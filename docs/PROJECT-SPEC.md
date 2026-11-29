@@ -225,6 +225,13 @@ Do not consider Phase 1 complete until available editor source code has actually
 - **Sibling-build analysis** — separate retrokit workspace for the demo `tnp.exe` (`c8f95768…`), then a retail-vs-demo function delta to isolate retail-only features.
 - **Vampire Engine Research Report** — the §"Mandatory deliverable" write-up, assembled from `research/notes/`.
 
+### Completed (agent pass 4, 2026-11-29)
+- **`.SFD` format `confirmed`** (`research/notes/formats/sfd.md`) — Vampire **sprite frame definitions**: a flat array of independently sized, tightly cropped 8-bit indexed pixel frames, no magic/version/trailer.
+  - Layout: `int32 frameCount`; `int32 frameOffset[i]` (absolute from file start); per frame `int16 width, height, originX, originY` then `width*height` row-major indexed pixels, **index 0 = transparent**.
+  - Confirmed three independent ways: producer source (`mtools/SPRCLIP.POC`), consumer binary (`FUN_00438f10` frame lookup, `FUN_00434510`/`FUN_00435ac0` blitters, `FUN_0046fcb0` RLE == `CCompressor::Decompress`), and **650/650 shipped files tiling exactly**.
+  - Census: 650 files (594 RLE / 56 stored), 6,730 frames, 26.06 M pixels, 50.7 % transparent, frame count 1–97, max dimension 625, 1955/6730 frames carry a negative origin. Content classes: creature/robot sprites, HUD icons, minimaps, full-screen images, and font glyph sheets.
+  - Still open: frame→animation/view/action indexing (lives in the sprite/anim actor layer, not the file), the palette-binding path, and the `.SFD`-vs-`.TEX` consumption boundary.
+
 ### Completed (agent pass 2, 2026-11-29)
 - **Format validation** (`research/notes/formats/validation.md`) — every recovered spec checked byte-by-byte against the shipped archives:
   - **VPK `confirmed`** — both archives, all 2192 index records in range; a re-implemented RLE decoder decompressed all **1184** compressed entries with 0 failures; compressed set is exactly `{TEX, SFD}`.
