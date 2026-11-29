@@ -224,6 +224,14 @@ Do not consider Phase 1 complete until available editor source code has actually
 ### Queued
 - **Vampire Engine Research Report** — the §"Mandatory deliverable" write-up, assembled from `research/notes/`.
 
+### Completed (agent pass 6, 2026-11-29)
+- **Workspace triage** (`research/notes/analysis/{coverage,module-map,rtti-classes,seed-validation,import-surface}.md`):
+  - Coverage raised **3720 → 3981 functions** (95 entry gaps → 40 residual). **1185/1294 (91.6 %)** of recomp's code-start addresses have a function at the exact address; the remaining **105** are ready-made extra entries.
+  - **Correction to the toolchain note:** the COFF symbol table is empty (`NumberOfSymbols=0`) and Ghidra finds **no line-number records**. The engine source names in the image come from **embedded assert/error/log strings**, so `retrokit modules` maps only 80/3981 functions. The full recovered source-name set is 11 engine `.c` files plus `tnp.c` and `userdef.c`.
+  - **Architecture:** all 57 RTTI classes are MSVC CRT/STL — **the engine is C, not C++**. ~129 embedded `Name:` log strings name engine routines per subsystem (`MM_` zone, `MSG_R*`/`W*` netcode, `SEQ_`, `VP_`, `CON_`, `DISK_`, `CD_`/`DS_`/`SND_`, `KV_`/`SC_`/`PC_`).
+  - **Anchor validation:** `main` `0x4B0920` confirmed as `WinMainCRTStartup`, real entry `WinMain` = `FUN_0047f7a0`; video-mode chooser and `acos`/`asin` confirmed as claimed; the claimed "bot-sight caller" `0x4AF60C` is **rejected** — it is CRT `log`/`log10`. 52 names applied.
+  - Highest-value next targets recorded, led by `ParseVBMFile` `0x493f00` (11 KB map loader), `DISK_Load` `0x433660`, and the `MM_` zone allocator.
+
 ### Completed (agent pass 5, 2026-11-29)
 - **Sibling-build analysis** (`research/notes/analysis/demo-sibling.md`) — the demo `tnp.exe` is an **earlier build**: link stamp **1997-07-20** vs retail **1997-09-24**, entry RVA `0x9AD70` vs `0xB0920`, SizeOfImage `0x225000` vs `0x300000`, **3489 vs 3720 functions**, 731,473 vs 817,299 code bytes.
   - **Retail-only imports:** `WSOCK32` (13 Winsock ordinals → TCP/IP) and `ADVAPI32` (3 registry APIs), plus +16 `KERNEL32` (CreateProcess/WinExec, shared memory, drive/CD enumeration) and +8 `USER32` (inter-window messaging, WaitForInputIdle). No demo-only DLLs.

@@ -218,7 +218,7 @@ Sections (VA includes image base):
 - **Microsoft Visual C++ 5.0** (linker 5.0; no Rich header — Rich headers appeared with VC6/1998).
 - Embedded strings: `Microsoft Visual C++ Runtime Library`, and PDB path **`G:\tnp\outrage\ORelease\tnp.pdb`** (build tree `G:\tnp\outrage`, "ORelease" config).
 - Engine source file names visible in debug/line strings: `Vampire.c`, `Vp_main.c`, `Vp_rend.c`, `dr_draw.c`, `mnu_man.c`, `ovl_man.c`, `seq_man.c`, `Con_man.c`, `cl_event.c`, `cl_stat.c` — direct Vampire-engine module names, high value for the `retrokit modules` rules file.
-- **Stripped?** COFF symbol table is empty (objdump: "symbols stripped"), but the binary retains **line-number + FPO/COFF debug records and the source file-name table**, so `retrokit modules` (assert-path/source mapping) has real material to work with. Not packed (no UPX/SteamStub indicators; normal entropy, entry in .text).
+- **Stripped?** COFF symbol table is empty (objdump: "symbols stripped"). **CORRECTION (2026-11-29, `analysis/coverage.md`):** despite the `F_FILE_LINE_NUMS`/`F_DEBUG` characteristic bits and the debug-directory entries, there are **no usable line-number records** — `NumberOfSymbols=0` and Ghidra's `SourceFileManager` reports 0. The source file names visible in the image come from **embedded assert/error/log strings**, not from debug records, so `retrokit modules` maps only ~80 of 3981 functions. Not packed (no UPX/SteamStub indicators; normal entropy, entry in .text).
 
 ### Imports (12 DLLs, 202 names)
 
