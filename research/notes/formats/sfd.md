@@ -2,7 +2,7 @@
 
 **Status:** `confirmed` — format validated three independent ways: (1) recovered **producer** source `mtools/SPRCLIP.POC` (the tool that writes `.SFD`), (2) the **consumer** loader/blitters in `tnp.exe`, and (3) byte-exact tiling of **all 650 shipped `.SFD` files** (0 failures).
 **Producer source:** `research/sources/mtools/SPRCLIP.POC` — *SprClip*, an Autodesk Animator (".ani pro") plugin that "Clips graphics from a flic to a sprite file" (`research/sources/mtools/TOOLS.DOC`, Vampire Tools table). The tool's own save dialog string is *"Create VAMPIRE Sprite Frame Definition File"* (`SPRCLIP.POC:88`).
-**Consumer evidence:** `research/bin/tnp_z_extract/tnp.exe` (image base `0x400000`), decompiled at `~/tools/ws/tnp_analysis/decomp/`. Key functions: `FUN_00438f10` (font/anim frame lookup, `dr_draw.c`), `FUN_00434510` / `FUN_00435ac0` (sprite blitters), `FUN_0046f6f0`/`FUN_0046fa80`/`FUN_0046fcb0` (resource manager + RLE).
+**Consumer evidence:** `research/bin/tnp_z_extract/tnp.exe` (image base `0x400000`), decompiled at `~/tools/ws/tnp_analysis/decomp/`. Key functions: `FUN_00438f10` (font/anim frame lookup, `dr_draw.c`), `FUN_00434510` / `FUN_00435ac0` (sprite blitters), `FUN_0046f6f0`/`FUN_0046fa80`/`FUN_0046fcb0` (resource manager + RLE). Added 2026-11-29 from `loader-validation.md` §4: `VP_RenderActor` (`0x4907a0`), `SetupRenderSprite` (`0x4909f0`), `SEQ_ModelFromHandle` (`FUN_00475850`), `VP_RenderSpriteQuad` (`FUN_00491000`).
 **Provenance:** `mtools` (see `research/notes/sources.md`); `rtsource` for the shared RLE scheme (`formats/vpk.md`).
 **Method:** throwaway Python under `/tmp/kilo/` (VPK reader + RLE decoder reused from `formats/vpk.md` §1.4 + SFD parser). All game data read-only.
 
@@ -27,6 +27,8 @@ Evidence for the content class:
 Pixel census over all 6730 frames (26,061,215 pixels): all 256 byte values occur (min 0, max 255) → **8-bit indexed color**; value `0` is the transparent index (50.7% of all pixels are 0, consistent with `TRANSPARENT_COLOR 0` in `SPRCLIP.POC:16` and the blitter's `if (*px != 0)` skip). Colors resolve through the single shared 256×3 palette `VAMPIRE.PAL` (768 B, `formats/validation.md` §5.6) — SFD frames carry **no** embedded palette.
 
 > Note: the `SPRITETYPE:%d` string (`tnp.exe` VA `0x004edef0` / file `0xeccf0`) is a **client-actor render property** (`sprtype` keyvalue in the `CL_DUMP` actor dump), **not** a field of the `.SFD` file. Do not confuse it with the file format.
+>
+> **2026-11-29 confirmed:** `SetupRenderSprite` (`0x004909f0`) reads `spritetype` from the render struct (`*(char*)(DAT_006b73b4+0xb)`, cases 0–4) to build the billboard orientation matrix — i.e. it is an actor/render property as stated, and it controls **orientation**, not frame selection (frame selection is SEQ-driven, see §2 step 5 and `loader-validation.md` §4.2).
 
 ---
 
@@ -88,6 +90,8 @@ Verified in **650/650** files: `frameOffset[0] == 4 + 4·frameCount` (first fram
 4. To draw frame *i* at `(drawX, drawY)`: for each pixel, skip index 0, else blit `palette[index]` to `(drawX − originX + col, drawY − originY + row)`.
 5. **Frame→animation mapping is external to the file.** The `.SFD` is a flat frame array; which frame index is used for a given view/action/state is decided by the actor/script layer (the "anim index" / `SPRITETYPE` system), not stored in the file. For **fonts**, the mapping is direct: `frameIndex = char − firstChar`, where `firstChar` is `'0'` (digits-only font) or `' '` (full printable font) — see `FUN_00438f10` (`param_5` set to `'0'`/`' '`, upper bound `'9'`/`'}'`).
 
+   > **2026-11-29 — open question §7.1 RESOLVED, now `confirmed`.** The frame index is supplied by the **SEQ animation-sequence layer**, not by anything in `.SFD`. Chain (all in `research/bin/tnp_z_extract/tnp.exe`, evidence `loader-validation.md` §4.2): `VP_RenderActor` (`0x4907a0`) reads the actor's render flags (`actor[10]`) and render-type byte (`*(char*)(actor+0xb)`, `< 5`), then resolves the actor's **model handle** `actor[9]` through `SEQ_ModelFromHandle` (`FUN_00475850`, asserts `seq_man.c:0xb1`) and takes the **current frame from the SEQ object**. `SetupRenderSprite` (`0x4909f0`) does **not** select a frame at all — it only builds the billboard orientation matrix from `spritetype` (`*(char*)(DAT_006b73b4+0xb)`, cases 0–4 = full / vertical / floor / vector / camera-facing) plus the sprite size; the quad itself is rendered by `VP_RenderSpriteQuad` (`FUN_00491000`). So `.SFD` carries **no** per-frame metadata, and the earlier `SPRITETYPE` guess was right in spirit but wrong about the mechanism: orientation comes from `spritetype`, frame selection comes from SEQ. Font indexing (`char − firstChar`) is unchanged and independently confirmed at `DR_DrawFont` (`FUN_00438f10`).
+
 The game loads the (decompressed) `.SFD` bytes verbatim into memory via the resource manager and parses them in place — the in-memory blob is byte-identical to the file, so the offsets above are also the in-memory layout.
 
 ---
@@ -104,6 +108,10 @@ The game loads the (decompressed) `.SFD` bytes verbatim into memory via the reso
 | `0x00438f10` | — | `DR_DrawFont` / anim-frame lookup (`dr_draw.c:0xe40/0xe64`) | `*param_1` = `frameCount` (index bound); `param_1[i+1]` = `frameOffset[i]`; `*(short*)(base+off)` = `width` (glyph advance) |
 | `0x00434510` | — | opaque sprite blit | `*p`=width, `p[1]`=height, `p[2]`=originX, `p[3]`=originY, pixels at `p+8`, skip index 0 |
 | `0x00435ac0` | — | translucent sprite blit | same `spritedef_t` walk; blends via colormap table |
+| `0x004907a0` | — | `VP_RenderActor` — actor render entry (added 2026-11-29) | reads render flags `actor[10]`, render-type `*(char*)(actor+0xb)` (`< 5`), resolves model handle `actor[9]` via `SEQ_ModelFromHandle` — the source of the frame index |
+| `0x004909f0` | — | `SetupRenderSprite` — billboard setup (added 2026-11-29) | handles **orientation/spritetype only** (`*(char*)(DAT_006b73b4+0xb)`, cases 0–4) and sprite size; **does not read or select a frame** |
+| `0x00475850` | — | `SEQ_ModelFromHandle` (`seq_man.c:0xb1`) (added 2026-11-29) | model handle → SEQ object → current frame; proves frame indexing lives outside `.SFD` |
+| `0x00491000` | — | `VP_RenderSpriteQuad` (added 2026-11-29) | draws the resolved frame as a quad |
 
 The producer (`SPRCLIP.POC`) and consumer (`FUN_00438f10` + `FUN_00434510`) agree field-for-field with the on-disk layout, and all 650 shipped files tile under that layout — this is what raises the format from `probable` to **`confirmed`**.
 
@@ -167,7 +175,7 @@ count=1       off[0]=8       w=1 h=1 ox=-4 oy=-3       px[0]=0 (transparent)
 | Index 0 = transparent | **confirmed** | `SPRCLIP.POC:16` + blitter `if(*px!=0)` |
 | origin = signed anchor subtracted from draw pos | **confirmed** | `FUN_00434510` `drawX − p[2]`; negative origins present |
 | Palette = shared `VAMPIRE.PAL` (no per-frame palette) | **probable** | no palette bytes in any SFD; single 256×3 PAL ships; blitters index a global palette — exact palette-selection call path not traced |
-| Frame→animation/view mapping is external (not in file) | **probable** | no per-frame metadata beyond `spritedef_t`; `SPRITETYPE`/anim-index live in actor/script layer |
+| Frame→animation/view mapping is external (not in file) | **confirmed** (raised from **probable** 2026-11-29) | previously: no per-frame metadata beyond `spritedef_t`. Now positively confirmed at the consumer: `VP_RenderActor` `0x4907a0` → model handle `actor[9]` → `SEQ_ModelFromHandle` `FUN_00475850` (`seq_man.c`) → SEQ current frame; `SetupRenderSprite` `0x004909f0` handles orientation/`spritetype` only. Evidence: `loader-validation.md` §4.2 |
 | Font glyph index = `char − firstChar` | **confirmed** | `FUN_00438f10` first/last-char logic |
 
 ---
@@ -175,6 +183,7 @@ count=1       off[0]=8       w=1 h=1 ox=-4 oy=-3       px[0]=0 (transparent)
 ## 7. Open questions
 
 1. **Frame→animation semantics.** How the engine maps `(sprite, view, action, frame)` to a `.SFD` frame index is not in the file. Recover the sprite/actor animation tables (the `SPRITETYPE`/`anim` layer, `dr_draw.c` callers and the `.RPC` script services) to document the view/action indexing.
+   > **2026-11-29 — RESOLVED as to *where*; narrowed, not closed.** The indexing is **external to `.SFD`** and is driven by the SEQ layer: `VP_RenderActor` (`0x4907a0`) → actor model handle (`actor+9`) → `SEQ_ModelFromHandle` (`FUN_00475850`, `seq_man.c`) → SEQ current frame. `SetupRenderSprite` (`0x004909f0`) only handles orientation/`spritetype`, so it is not the frame selector. Evidence: `loader-validation.md` §4.2. **Still open:** the per-frame selection arithmetic *inside* the SEQ interpreter (how a SEQ frame number is derived from view/action/state) was not traced — that is `.SEQ`-format territory, not `.SFD`.
 2. **Palette binding.** Confirm exactly which palette is active when a given SFD is drawn (single global `VAMPIRE.PAL` vs per-context remap / the `blackandwhite` toggle seen in strings). Trace the palette pointer used by the blitters (`DAT_006b7e50` colormap / the palette table).
 3. **Negative-origin authoring.** `SPRCLIP.POC` never emits negative origins; identify the other producer (in-game sprite editor / `VampEd`) that sets signed anchors, to confirm the full value semantics.
 4. **`width==0`/`height==0` degenerate frames.** None observed (min dimension ≥1), but the blitter's behavior for zero-size frames is untested.
