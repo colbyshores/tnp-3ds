@@ -216,13 +216,17 @@ Do not consider Phase 1 complete until available editor source code has actually
 - Research directory skeleton created.
 - `tnp-3ds` created as a **private** repo with `main` + `retrokit` pushed; `.gitignore` policy and this spec committed.
 
-### Active (concurrent research agents, max 3, 2026-11-29)
-- **Remaining formats** — `.TEX`, `.SEQ`, `.TBL`, `.LMP`, minor formats → `research/notes/formats/{tex,seq,tbl,colormap,minor-formats}.md`.
-- **Loader validation** — `ParseVBMFile` `0x493f00`, `DISK_Load` `0x433660`, texture/sprite paths, zone allocator, pcode interpreter hunt → `research/notes/analysis/loader-validation.md`.
-- **Audio/music** — settle `.MDS`, `MID2STRM`, the DirectSound/MIDI architecture → `research/notes/formats/mds-music.md`, `analysis/audio-subsystem.md`.
+### Phase 1 complete (2026-11-29)
+**Mandatory deliverable delivered:** `research/notes/VAMPIRE-ENGINE-RESEARCH-REPORT.md`.
 
-### Queued
-- **Vampire Engine Research Report** — the §"Mandatory deliverable" write-up, assembled from `research/notes/`.
+Final agent pass added:
+- **Remaining formats `confirmed`** — `.TEX` (one texture per file, 20-byte `miptex_t`, mip chain halves, 1033/1033 + 247/247 tile), `.SEQ` (v4, 24-byte frame records, **animations are singly linked frame lists** — the missing SEQ→SFD link), `.TBL` (flat 256-byte palette-index remap tints, all 13 decoded), `.LMP` (`colormap.lmp` 65×256, `transtbl.lmp` 256×256 blend, `redmap.lmp` 66×256), and the minor formats.
+- **Loader validation** — `ParseVBMFile` `0x493f00` confirms the VBM layout and the face formula; resource chain `name → id → fseek/fread → CCompressor_Decompress` (in-memory index record is 76 B vs the 64 B on-disk record); zone allocator (40-byte header, `ZONEID 0x1d4a11`, first-fit, purge-on-OOM); **pcode interpreter found** — `PC_Interpret` `FUN_00455a40`, opcode order matches `RCCInstruction_t`, `PC_LoadObject` gates major 2 / minor 17, entity size 444. 14 names applied.
+- **Audio settled** — `.MDS` is a Microsoft `mid2strm` RIFF/MIDS stream container (`fmt` = {384 PPQ, 4096 block, flags}) and **is** loaded by the game via WinMM MIDI streaming. Three independent audio subsystems with no unified mixer; 3D audio is vestigial. Correction: 425/427 WAVs are 8-bit — `ROCKS.WAV` and `SURVDETH.WAV` are 16-bit. 12 names applied.
+
+### Queued (Phase 2)
+- Netcode (`MSG_R*`/`W*`) and the actor/entity schema — the two largest un-mapped subsystems.
+- Console/config and the `KV_`/`SC_`/`PC_` parser layer.
 
 ### Completed (agent pass 7, 2026-11-29)
 - **mtools / asset pipeline** (`research/notes/mtools-findings.md`) — chain confirmed `VMDEXP → BSP → FACIFY → BSPBIN → VPACK`. The **shipping invocation** is `facify -i -c -l384 -L384` (from `FASTNC.BAT`/`FINAL.BAT`), not the defaults. `DEMO1.RA1` is provably `VMDEXP.DLE` output via a shared `emmisive` misspelling. Tool PE timestamps were re-read correctly (`TimeDateStamp` at `e_lfanew+8`); VPKView's 2032 date was discarded as unreliable.

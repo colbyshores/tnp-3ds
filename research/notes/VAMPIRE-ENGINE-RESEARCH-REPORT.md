@@ -109,7 +109,7 @@ Specs in `research/notes/formats/`. Confidence per §0.4.
 | **LMP** colormaps | `confirmed` | `colormap.lmp` 65×256 light translation (level 0 brightest, 64 all black, index 0→0); `transtbl.lmp` 256×256 blend; `redmap.lmp` 66×256. |
 | **RPC / RCC pcode** | `confirmed` | `"RCC-OBJ\0"` + major/minor; **shipped versions are 2.1 and 2.17**, so a loader must accept a range. Opcode enum matches the interpreter `PC_Interpret` (`FUN_00455a40`) opcode-for-opcode. Info-table records carry an **undocumented 2-byte field**; entity size 444. |
 | **MDS** music | `confirmed` | Microsoft **`mid2strm`** RIFF/`MIDS` container: `fmt` = `{timeDivision 384, blockSize 4096, flags}`, `data` = block-framed WinMM MIDI stream (`u32 count`, then `{streamId, size, payload}`). Loaded and played by `tnp.exe` via `midiStreamOpen`/`midiStreamOut`. The earlier "12-byte record" reading was a framing misread. |
-| **WAV** | `confirmed` | PCM mono 11025 Hz 8-bit, 427 files. |
+| **WAV** | `confirmed` | PCM mono 11025 Hz 8-bit in **425 of 427** files; `ROCKS.WAV` and `SURVDETH.WAV` are **16-bit**, which the hardcoded 8-bit loader does not obviously handle. `TC/Music/*.ogg` are 2022 GOG CD-audio replacements, not original data. |
 | **TRI / `.ra`** | `confirmed` **negative** | **Zero** `.ra/.ra1/.ra2/.ra3/.tri` ship; the text grammar is editor-side only. |
 | Minor | `confirmed` | `.CFG` = `LAN.CFG` cvars; 14 `.TXT` sidecars (localized string tables, render lists, build logs); `.ME` = MultiEdit 7.0 HUD layout; extension-less `TEXTURES\X` = MIPGEN manifest. |
 
@@ -147,6 +147,8 @@ Validated against the binary, not assumed. Details: `research/notes/analysis/loa
 
 **Zone allocator** (constrains any reconstruction): 40-byte block header, `ZONEID 0x1d4a11`, tagged allocations, first-fit with split when remainder > 0x40, **purge-on-OOM**, coalescing free.
 
+**Audio architecture** (`analysis/audio-subsystem.md`): **three independent subsystems with no unified mixer** — sound effects via DirectSound (`DS_Init` `0x4a5700`, `DS_LoadSound` `0x4a67a0` with a hardcoded 11025/mono/8-bit expectation and `DuplicateSoundBuffer` polyphony up to 10), music via WinMM MIDI streaming, and CD audio via MCI `cdaudio` (`CD_Init` `0x4a19a0`, `CD_Play` `0x4a1ef0`); each song is dual-path, gated by `midi_active`/`cd_active`. **3D positional audio is vestigial** — no 3D buffer calls, and the `-3dsound` flag is stored but never read; attenuation is a flat scalar. Volume is four independent controls (`snd_volume` → primary, per-sound, `midi_volume` → `auxSetVolume`, `cd_volume` → aux).
+
 **Retail-only features** (from the retail-vs-demo delta, corroborated by strings + imports + demo README): TCP/IP, modem and direct-connect networking (`WSOCK32`), the **Red Orb Zone / Mplayer** online subsystem (`ADVAPI32` registry + external process + shared memory), co-op / Arsenal / Capture-the-Crystal modes, quick save/load, dedicated server, CD copy-protection, extra territories/movies.
 
 ---
@@ -176,6 +178,8 @@ Ranked, with detail in `research/notes/accelerators.md`.
 - `.LMP`: which `.tbl`/colormap applies first; who consumes `redmap.lmp` and the unused 65th colormap row.
 - `.MDS`: per-event delta/MIDI encoding inside a block payload (probable, not byte-decoded); exact `MOM_DONE` requeue behaviour.
 - VBM: the shipped **minor** version cannot be settled from the loader, which never reads it.
+- `.WAV`: how `ROCKS.WAV` and `SURVDETH.WAV` (16-bit) are handled by a loader that hardcodes 8-bit — either a silent misinterpretation in the original or an unlocated branch.
+- MIDI device-id source for `midiStreamOpen` (`DAT_0051bd98`).
 
 **Engine**
 - Full enumeration of the ~137-opcode pcode dispatch table (only sampled so far).
