@@ -115,8 +115,10 @@ If source code is unavailable, inspect available binaries, documentation, screen
 | `vpk2wad/` (from `vpk2wad.zip`) | ✅ extracted | `VPK2WAD.TXT` documents texture extraction from VPK into WAD. |
 | `TakeNoPrisoners_WavExtractor/` | ✅ cloned | Audio asset extraction. |
 | `game-decomp-compendium/` | ✅ cloned | Index of decomp projects; source of further leads. |
-| `vpkview_installshield/` | ⚠️ partial | VPKView installer unpacked; **nested InstallShield payload still to be inspected**. |
-| `mtools.zip` | ❌ invalid | Wayback capture `20240702220907`, digest `5E3SAKYHKOH5Z4OQO45PMOGPFXIKNJDP` returned **HTML, not a ZIP** (4660 bytes). Retry from another capture or source. |
+| `vpkview_extracted/` | ✅ extracted | Delphi VCL viewer, Sprite/Texture/Sound tabs, BMP/WAV export. **MageSlayer-only** — not usable for TNP archives. |
+| `mtools/` | ✅ recovered | BSP/BSPBIN/FACIFY/MID2STRM/VPACK/MNUGEN + 3ds Max plugins VMDEXP.DLE/VAMPED.DLU + MIPGEN + SPRCLIP.POC + `TOOLS.DOC`, which documents the whole asset pipeline. Wayback's CDX record was dangling; recovered from archive.org item `mageslayer-tnp-tools`. |
+| `vpacksrc/` | ✅ recovered | Standalone `VPACK.CPP` — the VPK **writer**, for cross-checking the reader spec. |
+| `hexen2/`, `quaketools/`, `heretic/`, `hexen/`, `necrodome-re/` | ✅ cloned | Engine lineage. `hexen2` (GPL, Raven's 1997 Quake engine) is the closest published relative; `necrodome-re` is low-confidence. Priors only — a different engine. |
 
 ### 1.3 Correlate findings with the original executable
 
@@ -214,10 +216,14 @@ Do not consider Phase 1 complete until available editor source code has actually
 - Research directory skeleton created.
 - `tnp-3ds` created as a **private** repo with `main` + `retrokit` pushed; `.gitignore` policy and this spec committed.
 
-### Active (concurrent research agents, 2026-11-29)
-- **Recovery/discovery** — mtools, Steam guide, VPKView nested payload, new Vampire/Raven leads → `research/notes/sources.md`, `unresolved.md`.
+### Active (concurrent research agents, max 3, 2026-11-29)
 - **Workspace triage** — module map from line records, RTTI classes, entry re-export, seed validation → `research/notes/analysis/`.
 - **`.SFD` reverse** — the largest undocumented format (650 files / 12.5 MB) → `research/notes/formats/sfd.md`.
+- **mtools + lineage** — VPACK writer source, BSP/FACIFY/BSPBIN pipeline, hexen2/quaketools priors → `research/notes/mtools-findings.md`, `formats/vpack-writer.md`, `lineage-findings.md`.
+
+### Queued
+- **Sibling-build analysis** — separate retrokit workspace for the demo `tnp.exe` (`c8f95768…`), then a retail-vs-demo function delta to isolate retail-only features.
+- **Vampire Engine Research Report** — the §"Mandatory deliverable" write-up, assembled from `research/notes/`.
 
 ### Completed (agent pass 2, 2026-11-29)
 - **Format validation** (`research/notes/formats/validation.md`) — every recovered spec checked byte-by-byte against the shipped archives:
@@ -237,10 +243,16 @@ Do not consider Phase 1 complete until available editor source code has actually
 - Noted: `game-decomp-compendium` contains **no** TNP/Vampire/Raven entries — generic methodology only.
 
 ### Blocked
-- `mtools.zip` Wayback fetch returned HTML (see 1.2).
-- Steam technical guide returned HTTP 429; Wayback fallback 404. Retry with delay/alternate capture.
-- Original `TNP.mds` disc image not found.
-- VPKView nested InstallShield payload not yet inspected.
+- Original retail `TNP.mds`/`.mdf` disc image still unfound (archive.org advancedsearch + GitHub searched; only the demo ISO, the v1.2 patch, and the manual exist). Evidence: `research/notes/unresolved.md`.
+
+### Resolved (agent pass 3, 2026-11-29)
+- **`mtools` recovered** — the Wayback CDX record was **dangling** (all of `id_`/`if_`/plain return 404 "not archived"); retrieved instead from archive.org item `mageslayer-tnp-tools` (`artifacts/mtools.zip`, sha256 `f4ad9446…d085d`). Contains BSP, BSPBIN, FACIFY, MID2STRM, VPACK, MNUGEN, the 3ds Max plugins VMDEXP.DLE/VAMPED.DLU, MIPGEN, SPRCLIP.POC, a DEMO1 level, and **TOOLS.DOC**.
+- **Asset pipeline documented** from TOOLS.DOC: Max exporter / VampEd / MAPPER → `.ra1`; BSP → `.ra2`; FACIFY → `.ra3`/`.rb3`; BSPBIN → `.vbm`; **SPRCLIP → `.sfd`** (sprite clip data, not sound or bitmaps); MIPGEN → `.tex`; SeqMan → `anims.seq`; MnuGen → `.mnu`; RCC → `scripts.rpc`. `MAPPER` is a 3ds Max plugin.
+- **Steam guide recovered** — the earlier 429 was transient; a single retry returned HTTP 200 (`web/steam-guide-2995911675-20261129200334.{html,txt}`). Confirms Vampire as a heavily modified Quake 1, 20 levels, 4 damage types, IPX/DirectPlay multiplayer.
+- **VPKView nested payload extracted** (InstallShield 4.x `_SETUP.1`, rejected by unshield/7z/cabextract; extracted under Wine) → Delphi VCL app with Sprite/Texture/Sound tabs and BMP/WAV export; **MageSlayer-only**, not TNP.
+- **Sibling build obtained** — official demo CD (`artifacts/TNP_DEMO_I.ISO`) yields `research/bin/tnp_demo_extract/tnp.exe`, sha256 `c8f957685aa795292a6b8493a8cd2a27a88b9d0baa73da9717d90d545121014d`, 1,196,032 B vs retail 1,310,208 B. This satisfies the §1.3 precondition; it requires its **own** retrokit workspace. The demo also ships `.sfd`/`.tex`/`.mds`/`.tbl`/`scripts.rpc`/`Anims.seq`/`vampire.pal` **loose and uncompressed** — clean format ground truth.
+- Also recovered: `vpack.exe` + `VPACK.CPP` source (the VPK **writer**), `VAMPIRETEX_PK3.zip` (443 PNG textures), and engine-lineage clones `hexen2` (GPL, Raven's 1997 Quake engine — closest published relative), `quaketools`, `heretic`, `hexen`, `necrodome-re` (low confidence).
+- Checked and **rejected**: `richard-evans/vampire-workshop` (VAMPIRE micromagnetics, name collision); Dark Sun/Shadow Wars (SSI, not Raven).
 
 ## Next Move
 1. ~~`git init`, add `.gitignore`, create private `tnp-3ds`, push `main`, branch `retrokit`.~~ **Done 2026-11-29.**
