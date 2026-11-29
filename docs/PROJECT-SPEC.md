@@ -217,12 +217,19 @@ Do not consider Phase 1 complete until available editor source code has actually
 - `tnp-3ds` created as a **private** repo with `main` + `retrokit` pushed; `.gitignore` policy and this spec committed.
 
 ### Active (concurrent research agents, max 3, 2026-11-29)
-- **Workspace triage** — module map from line records, RTTI classes, entry re-export, seed validation → `research/notes/analysis/`.
-- **mtools + lineage** — VPACK writer source, BSP/FACIFY/BSPBIN pipeline, hexen2/quaketools priors → `research/notes/mtools-findings.md`, `formats/vpack-writer.md`, `lineage-findings.md`.
 - **Remaining formats** — `.TEX`, `.SEQ`, `.TBL`, `.LMP`, minor formats → `research/notes/formats/{tex,seq,tbl,colormap,minor-formats}.md`.
+- **Loader validation** — `ParseVBMFile` `0x493f00`, `DISK_Load` `0x433660`, texture/sprite paths, zone allocator, pcode interpreter hunt → `research/notes/analysis/loader-validation.md`.
+- **Audio/music** — settle `.MDS`, `MID2STRM`, the DirectSound/MIDI architecture → `research/notes/formats/mds-music.md`, `analysis/audio-subsystem.md`.
 
 ### Queued
 - **Vampire Engine Research Report** — the §"Mandatory deliverable" write-up, assembled from `research/notes/`.
+
+### Completed (agent pass 7, 2026-11-29)
+- **mtools / asset pipeline** (`research/notes/mtools-findings.md`) — chain confirmed `VMDEXP → BSP → FACIFY → BSPBIN → VPACK`. The **shipping invocation** is `facify -i -c -l384 -L384` (from `FASTNC.BAT`/`FINAL.BAT`), not the defaults. `DEMO1.RA1` is provably `VMDEXP.DLE` output via a shared `emmisive` misspelling. Tool PE timestamps were re-read correctly (`TimeDateStamp` at `e_lfanew+8`); VPKView's 2032 date was discarded as unreliable.
+- **VPACK writer** (`research/notes/formats/vpack-writer.md`) — `sizeof(packheader_t)` is **48, not 44**: `packDirPos − Σ filelen == 48` in both archives and `max(filepos+filelen) == packDirPos`, so there is **zero padding**. Codec is sentinel RLE, not DEFLATE. The compression allowlist is `.SFD`/`.TEX` only with a **>25 % savings gate**, which explains the census exactly (1184 = 590 TEX + 594 SFD). Title padding is **uninitialized stack** — both packs carry `"Pack File"` plus byte-identical stack residue, tying them to a single build run.
+- **Audio provenance** — WAV authors Kevin Schilder (295) / Chia Chin Lee (110), authored in Sound Forge 4.0 and Cool Edit 1.51, `ICRD` dates 1994-08-03 → 1997-08-25; the 55 pre-1997 files are probable reused Raven assets. The `cue`-chunk loop-point hypothesis is **refuted** (they are Sound Forge markers; the only `smpl` chunk has `numSampleLoops=0`).
+- **Lineage priors** (`research/notes/lineage-findings.md`) — WAD→VPK, QBSP→BSP/FACIFY/BSPBIN, `miptex`→`.TEX`, `mspriteframe_t`→`.SFD`, each labelled `hypothesis`/`probable` and kept separate from confirmed Vampire facts.
+- Still open: the `.MDS` repeating 12-byte record is **not a flat struct** (three alignments tested, each leaves ~30 % invalid status nibbles), and whether `tnp.exe` loads `.MDS` at all.
 
 ### Completed (agent pass 6, 2026-11-29)
 - **Workspace triage** (`research/notes/analysis/{coverage,module-map,rtti-classes,seed-validation,import-surface}.md`):
