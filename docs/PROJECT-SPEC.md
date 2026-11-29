@@ -218,12 +218,18 @@ Do not consider Phase 1 complete until available editor source code has actually
 
 ### Active (concurrent research agents, max 3, 2026-11-29)
 - **Workspace triage** — module map from line records, RTTI classes, entry re-export, seed validation → `research/notes/analysis/`.
-- **`.SFD` reverse** — the largest undocumented format (650 files / 12.5 MB) → `research/notes/formats/sfd.md`.
 - **mtools + lineage** — VPACK writer source, BSP/FACIFY/BSPBIN pipeline, hexen2/quaketools priors → `research/notes/mtools-findings.md`, `formats/vpack-writer.md`, `lineage-findings.md`.
+- **Remaining formats** — `.TEX`, `.SEQ`, `.TBL`, `.LMP`, minor formats → `research/notes/formats/{tex,seq,tbl,colormap,minor-formats}.md`.
 
 ### Queued
-- **Sibling-build analysis** — separate retrokit workspace for the demo `tnp.exe` (`c8f95768…`), then a retail-vs-demo function delta to isolate retail-only features.
 - **Vampire Engine Research Report** — the §"Mandatory deliverable" write-up, assembled from `research/notes/`.
+
+### Completed (agent pass 5, 2026-11-29)
+- **Sibling-build analysis** (`research/notes/analysis/demo-sibling.md`) — the demo `tnp.exe` is an **earlier build**: link stamp **1997-07-20** vs retail **1997-09-24**, entry RVA `0x9AD70` vs `0xB0920`, SizeOfImage `0x225000` vs `0x300000`, **3489 vs 3720 functions**, 731,473 vs 817,299 code bytes.
+  - **Retail-only imports:** `WSOCK32` (13 Winsock ordinals → TCP/IP) and `ADVAPI32` (3 registry APIs), plus +16 `KERNEL32` (CreateProcess/WinExec, shared memory, drive/CD enumeration) and +8 `USER32` (inter-window messaging, WaitForInputIdle). No demo-only DLLs.
+  - **Retail-only features** (strings + imports + demo README agree): TCP/IP, modem and direct-connect networking; the **Red Orb Zone / Mplayer** online subsystem (external process + shared memory + registry); **co-op, Arsenal, and Capture-the-Crystal** modes; quick save/load; a dedicated server; CD copy-protection; extra territories/movies.
+  - **Cross-build anchoring validated:** a string-xref signature (set of strings referenced in the decompiled body), corroborated by size and call degree, matched 10/10 hand-checked functions and 92.9 % size precision over 224 string-anchored pairs (162 fully agreeing anchors). Structural hashing alone is too brittle (**42.8 %**) because of codegen drift between the July and September builds — corroborate only. Address equality was never used, per §1.3.
+- **Loose demo assets corroborate every existing spec** (`research/notes/formats/demo-samples.md`) — `.SFD` 379/379 tile, `.TEX` 247/247 conform, and `default.tex`, `default.tbl`, `vampire.pal`, `colormap.lmp`, `default.rpc` are **byte-identical** to the RLE-decompressed retail members, which independently validates the VPK RLE decoder. Content differs (demo `default.sfd` is a real 36×51 sprite where retail ships a 1×1 placeholder; retail `scripts.rpc` is larger) but no format was contradicted.
 
 ### Completed (agent pass 4, 2026-11-29)
 - **`.SFD` format `confirmed`** (`research/notes/formats/sfd.md`) — Vampire **sprite frame definitions**: a flat array of independently sized, tightly cropped 8-bit indexed pixel frames, no magic/version/trailer.
