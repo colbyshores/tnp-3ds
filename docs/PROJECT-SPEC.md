@@ -25,18 +25,19 @@
 
 - **Reverse Engineer Anything (REA) is disabled and must not be re-enabled.** `research/../.kilo/kilo.json` sets `"rea": { "enabled": false }`.
 - The reverse-engineering toolkit is **retrokit**: <https://github.com/nautilusbits/retrokit>.
-  - Pinned upstream commit at time of writing: `7625c6b6a1f29d4793bc528c31621cd9ef784b1d` (2026-10-27). Re-verify and record the pin in the branch when it is vendored/installed.
+  - Pinned upstream commit: `7625c6b6a1f29d4793bc528c31621cd9ef784b1d` (2026-10-27) — **retrokit 0.2.1**, installed at `~/tools/retrokit` (venv `~/tools/retrokit/.venv`).
   - Documented workflow: `docs/WORKFLOW.md`, `AGENTS.md`, `docs/AGENT_PROMPTS.md`, `docs/MCP.md`. It supports Win32 PE analysis, which matches the target.
-- Requirements status on this host:
+- Requirements status on this host (full detail + command reference: `research/notes/toolchain.md`):
 
   | Requirement | Status |
   |---|---|
   | Python 3.10+ | ✅ 3.13.2 |
   | JDK 21+ | ✅ OpenJDK 21.0.12.1 |
-  | Ghidra 12.x | ❌ **not installed** (`~/ghidra_scripts` exists from prior work, but no Ghidra runtime was found on `PATH` or in standard prefixes). Install is a Phase 1 setup task. |
-  | `retrokit doctor` | ⬜ not yet run |
+  | Ghidra 12.x | ✅ **12.1.4 PUBLIC** at `~/tools/ghidra-12.1.4` (sha256 `ddac49f9…d2d4db`, headless verified). Ghidra **12.2 requires JDK 25** and fails on 21, so 12.1.4 is the newest usable 12.x here. |
+  | `retrokit doctor` | ✅ **PASS** (`all good`). Required `chmod +x support/* os/*`, `retrokit install-loader`, and `pip install Pillow`. |
 
-- Pin and record tool versions (retrokit commit, Ghidra version, `retrokit doctor` output) in `research/notes/toolchain.md` before any analysis results are trusted.
+- Every retrokit invocation needs: `JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64`, `GHIDRA_INSTALL_DIR=$HOME/tools/ghidra-12.1.4`, and `~/tools/retrokit/.venv/bin` on `PATH`.
+- Tool versions, install paths, the full `retrokit doctor` output, and the retrokit command reference are recorded in `research/notes/toolchain.md`.
 
 ### 0.3 Never commit
 
@@ -178,8 +179,8 @@ Confirmed extraction inventory: `unpacked/TNP/` = 2169 files, `unpacked/MAPS/` =
 
 On the `retrokit` branch:
 
-1. Install retrokit at the pinned commit; install Ghidra 12.x + JDK 21.
-2. Run `retrokit doctor`; record full output and versions in `research/notes/toolchain.md`.
+1. ✅ Install retrokit at the pinned commit; install Ghidra 12.x + JDK 21. (Ghidra 12.1.4 — 12.2 needs JDK 25.)
+2. ✅ Run `retrokit doctor`; full output and versions recorded in `research/notes/toolchain.md`.
 3. Create a fresh retrokit analysis for the canonical `tnp.exe`. Do not reuse analyses across differently-hashed binaries.
 4. Import recovered structure/format definitions from `rtsource` and recomp metadata as **candidate** types and names only.
 5. Apply retrokit's documented agent workflow (analysis → seed functions → decompile → name/type) for the subsystems that block the 3DS plan: level loading, BSP/geometry, texture and VPK resource loading, entity/model/animation formats, audio, and the game-loop/tick layer.
@@ -213,17 +214,22 @@ Do not consider Phase 1 complete until available editor source code has actually
 - Research directory skeleton created.
 - `tnp-3ds` created as a **private** repo with `main` + `retrokit` pushed; `.gitignore` policy and this spec committed.
 
-### Active (three concurrent research agents, 2026-11-29)
-- **Source inspection** — deep read of `rtsource`, `vpk2wad`, recomp LLASM metadata → `research/notes/formats/`, `rtsource-findings.md`, `recomp-findings.md`, `accelerators.md`.
-- **Recovery/discovery** — mtools, Steam guide, VPKView nested payload, new Vampire/Raven leads → `research/notes/sources.md`, `unresolved.md`.
-- **Toolchain** — Ghidra 12.x + retrokit install and `retrokit doctor` → `research/notes/toolchain.md`.
+### Active (concurrent research agents, 2026-11-29)
+- **Recovery/discovery** (running) — mtools, Steam guide, VPKView nested payload, new Vampire/Raven leads → `research/notes/sources.md`, `unresolved.md`.
+- **Format validation** (running) — byte-level verification of the recovered VPK/VBM/TRI/RCC specs against the shipped `TC/*.VPK` + `unpacked/` data → `research/notes/formats/validation.md`.
+- **Canonical retrokit analysis** (running) — `retrokit analyze tnp.exe -o ~/tools/ws/tnp_analysis` (workspace kept off the NAS and out of git).
+
+### Completed (agent pass 1, 2026-11-29)
+- **Toolchain** — Ghidra 12.1.4 + retrokit 0.2.1 installed, `retrokit doctor` PASS, PE facts for `tnp.exe` recorded (`research/notes/toolchain.md`).
+- **Source inspection** — `rtsource`, `vpk2wad`, and recomp inspected with `file:line` citations → `research/notes/formats/{vpk,vbm,tri-ra,rcc-pcode}.md`, `rtsource-findings.md`, `recomp-findings.md`, `accelerators.md`.
+- **Cross-validation** — the recomp project's target SHA-256 **matches** the canonical `tnp.exe`, and its `main() = 0x4B0920` equals the PE entry point RVA `0x000B0920` measured independently from the header. Two independent sources agree, so `main()` is `confirmed`.
+- Noted: `game-decomp-compendium` contains **no** TNP/Vampire/Raven entries — generic methodology only.
 
 ### Blocked
 - `mtools.zip` Wayback fetch returned HTML (see 1.2).
 - Steam technical guide returned HTTP 429; Wayback fallback 404. Retry with delay/alternate capture.
 - Original `TNP.mds` disc image not found.
 - VPKView nested InstallShield payload not yet inspected.
-- Ghidra 12.x not installed on this host.
 
 ## Next Move
 1. ~~`git init`, add `.gitignore`, create private `tnp-3ds`, push `main`, branch `retrokit`.~~ **Done 2026-11-29.**
