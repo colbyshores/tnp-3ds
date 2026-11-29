@@ -215,9 +215,20 @@ Do not consider Phase 1 complete until available editor source code has actually
 - `tnp-3ds` created as a **private** repo with `main` + `retrokit` pushed; `.gitignore` policy and this spec committed.
 
 ### Active (concurrent research agents, 2026-11-29)
-- **Recovery/discovery** (running) — mtools, Steam guide, VPKView nested payload, new Vampire/Raven leads → `research/notes/sources.md`, `unresolved.md`.
-- **Format validation** (running) — byte-level verification of the recovered VPK/VBM/TRI/RCC specs against the shipped `TC/*.VPK` + `unpacked/` data → `research/notes/formats/validation.md`.
-- **Canonical retrokit analysis** (running) — `retrokit analyze tnp.exe -o ~/tools/ws/tnp_analysis` (workspace kept off the NAS and out of git).
+- **Recovery/discovery** — mtools, Steam guide, VPKView nested payload, new Vampire/Raven leads → `research/notes/sources.md`, `unresolved.md`.
+- **Workspace triage** — module map from line records, RTTI classes, entry re-export, seed validation → `research/notes/analysis/`.
+- **`.SFD` reverse** — the largest undocumented format (650 files / 12.5 MB) → `research/notes/formats/sfd.md`.
+
+### Completed (agent pass 2, 2026-11-29)
+- **Format validation** (`research/notes/formats/validation.md`) — every recovered spec checked byte-by-byte against the shipped archives:
+  - **VPK `confirmed`** — both archives, all 2192 index records in range; a re-implemented RLE decoder decompressed all **1184** compressed entries with 0 failures; compressed set is exactly `{TEX, SFD}`.
+  - **VBM `confirmed`** (was hypothesis) — 23/23 maps; variable-length face records of size `42 + 5·nV + 3·nV·nD` tile exactly up to `bspOffset`; lightmaps sum to `fileSize`.
+  - **TRI/`.ra` `confirmed` negative** — **zero** `.ra/.ra1/.ra2/.ra3/.tri` ship; shipped maps are `.VBM` only. The `.ra` grammar is editor-side.
+  - **RCC/pcode** — object header `confirmed`, but the `rccobj.txt` 0.7 doc is **contradicted**: shipped `.RPC` objects are major **2** (`DEFAULT.RPC` 2.1, `SCRIPTS.RPC` 2.17), every service/string record has an **undocumented 2-byte field**, and extra name-keyed sub-tables exist.
+  - **Corrections:** `.MDS` is **MIDI (RIFF/MIDS)**, not models; there are no `.MDL/.ACT/.SND`. `VPK` `title` is NUL-terminated, not zero-padded.
+  - **Caveat:** `unpacked/TNP/` stores the 1184 compressed entries as **raw RLE blobs** — offsets are valid but content is not decompressed. Any `.TEX`/`.SFD` work must decompress first.
+  - **Extension census (2192 entries / 79,244,780 B):** VBM 23/48.1 MB · SFD 650/12.5 MB · TEX 1033/10.2 MB · WAV 427/6.5 MB · MDS 21/944 KB · RPC 2/521 KB · SEQ 1 · LMP 3 · TXT 14 · TBL 13 · PAL 1 · CFG 1 · ME 1 · (none) 1 · AVI 1.
+- **Canonical retrokit analysis** — `retrokit analyze` completed: **3720 functions**, 5.3 MB decompiled C, RTTI `classes.txt`, `strings.txt`, `fixups.txt`, `imports.txt` in `~/tools/ws/tnp_analysis/decomp/` (off-NAS, out of git).
 
 ### Completed (agent pass 1, 2026-11-29)
 - **Toolchain** — Ghidra 12.1.4 + retrokit 0.2.1 installed, `retrokit doctor` PASS, PE facts for `tnp.exe` recorded (`research/notes/toolchain.md`).

@@ -1,6 +1,6 @@
 # RCC / pcode — Raven C Compiler scripting VM
 
-**Status:** `confirmed` instruction set and object format (recovered compiler source + docs). `hypothesis` that TNP uses this exact VM/version until matched against `tnp.exe`'s pcode interpreter.
+**Status:** `confirmed` instruction set and object format (recovered compiler source + docs), and `confirmed` against shipped data — see `validation.md`. `hypothesis` that TNP uses this exact opcode dispatch until matched against `tnp.exe`'s pcode interpreter.
 **Primary sources:** `research/sources/rtsource/rcc-freeze/rccobj.h`, `CommonTypes.h`, `doc/rcc.txt`, `doc/rccobj.txt`.
 **Lineage:** same scripting VM family as MageSlayer / Vampire engine (`rcc.txt:273` imports `mageslay.h`).
 
@@ -17,7 +17,9 @@ info table offset (4)
 
 Info table: service table (`count`, then per service `name\0` + `pcode address`), then string table (`count`, then per string a 4-byte address into the string heap) (`doc/rccobj.txt:13-31`).
 
-> **Version discrepancy (open question):** the doc text (major 0 / minor 7) disagrees with `rccobj.h:11-12` (`OBJECT_MAJOR_VERSION 2`, `OBJECT_MINOR_VERSION 17`). Treat the header as the newer authority; confirm against a shipped script object's header.
+> **CORRECTED by shipped data (`validation.md`):** the 0.7 doc layout is **incomplete**. In the shipped `.RPC` objects every service and string record carries an **extra undocumented 2-byte field** after the 4-byte address, and there are additional **name-keyed sub-tables** the 0.7 doc omits entirely. Do not write a reader from `doc/rccobj.txt` — derive it from `DEFAULT.RPC` / `SCRIPTS.RPC`.
+
+> **RESOLVED version discrepancy:** the shipped objects confirm `rccobj.h` (major 2), not the doc. `DEFAULT.RPC` = **2.1**, `SCRIPTS.RPC` = **2.17** — two pcode minor versions ship in one game, so a loader must accept a **range**, not a single version. The `"RCC-OBJ\0"` magic also appears in `tnp.exe` at file offset `1,134,264` (`0x114458`).
 
 ## Value types (`rccobj.h:206-214`)
 
@@ -54,5 +56,6 @@ Terminator `PCODE_INSTRUCTION_COUNT` (`:185`).
 
 ## Open questions
 
-- Locate the pcode interpreter in `tnp.exe` (search for the opcode dispatch table sized `PCODE_INSTRUCTION_COUNT`, and the `"RCC-OBJ"` magic if scripts are embedded). This is the anchor for the AI/scripting subsystem.
-- Confirm which version TNP ships (doc 0.7 vs header 2.17) and whether scripts are separate files in `TNP.VPK` or embedded.
+- Locate the pcode interpreter in `tnp.exe` — search for the opcode dispatch table sized `PCODE_INSTRUCTION_COUNT` and xrefs to the `"RCC-OBJ"` string (file offset `0x114458`). This is the anchor for the AI/scripting subsystem.
+- ~~Confirm which version TNP ships~~ **Resolved:** scripts ship as two separate `.RPC` members of `TNP.VPK` (`DEFAULT.RPC` 2.1, `SCRIPTS.RPC` 2.17, 521 KB total), not embedded in the EXE.
+- Document the undocumented 2-byte per-record field and the extra name-keyed sub-tables (what do they index?).
