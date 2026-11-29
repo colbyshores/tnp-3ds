@@ -1,0 +1,227 @@
+# Take No Prisoners — Project Specification
+
+**Project:** `tnp-3ds` — evidence-backed reconstruction of *Take No Prisoners* (Raven Software, 1997, Vampire Engine) with a long-term view toward a 3DS port.
+**Spec version:** 2 (supersedes the Phase 1 draft circulated in-session; this file is the authoritative copy).
+**Last updated:** 2026-11-29
+**Location:** `docs/PROJECT-SPEC.md`
+
+---
+
+## 0. Working Agreements
+
+### 0.1 Repository
+
+| Item | Decision |
+|---|---|
+| Repository name | `tnp-3ds` |
+| Host | GitHub, account `colbyshores` |
+| Visibility | **Private** by default. Game binaries and assets are not redistributable. |
+| `main` | Stable project documentation, specs, research notes, format definitions, and (later) reconstructed source. |
+| `retrokit` | Dedicated branch for toolkit-driven reverse engineering: analysis state, symbol maps, structure drafts, decompilation notes. |
+| Working dir | `/mnt/nas/Development/Take_No_Prisoners` (currently **not** a git repository — `git init` is a Phase 1 task). |
+
+### 0.2 Tooling — retrokit replaces Reverse Engineer Anything
+
+- **Reverse Engineer Anything (REA) is disabled and must not be re-enabled.** `research/../.kilo/kilo.json` sets `"rea": { "enabled": false }`.
+- The reverse-engineering toolkit is **retrokit**: <https://github.com/nautilusbits/retrokit>.
+  - Pinned upstream commit at time of writing: `7625c6b6a1f29d4793bc528c31621cd9ef784b1d` (2026-10-27). Re-verify and record the pin in the branch when it is vendored/installed.
+  - Documented workflow: `docs/WORKFLOW.md`, `AGENTS.md`, `docs/AGENT_PROMPTS.md`, `docs/MCP.md`. It supports Win32 PE analysis, which matches the target.
+- Requirements status on this host:
+
+  | Requirement | Status |
+  |---|---|
+  | Python 3.10+ | ✅ 3.13.2 |
+  | JDK 21+ | ✅ OpenJDK 21.0.12.1 |
+  | Ghidra 12.x | ❌ **not installed** (`~/ghidra_scripts` exists from prior work, but no Ghidra runtime was found on `PATH` or in standard prefixes). Install is a Phase 1 setup task. |
+  | `retrokit doctor` | ⬜ not yet run |
+
+- Pin and record tool versions (retrokit commit, Ghidra version, `retrokit doctor` output) in `research/notes/toolchain.md` before any analysis results are trusted.
+
+### 0.3 Never commit
+
+Game executables, `TC/`, `unpacked/`, extracted assets, AVIs/VPKs, decompiled output, Ghidra project files, retrokit workspaces, and any archive containing them. Maintain `.gitignore` accordingly. Third-party recovered sources are kept under `research/sources/` and are **not** copied into reconstructed code without an explicit license and provenance check.
+
+### 0.4 Evidence standard (applies to every finding)
+
+Every claim about the engine must record:
+1. **Evidence** — binary address (module-relative and file offset), source file/function, or archive member.
+2. **Provenance** — URL + commit/SHA-256 for recovered sources; Wayback timestamp + digest for web material.
+3. **Confidence** — `confirmed` / `probable` / `hypothesis`.
+4. **Open questions** — what would raise the confidence.
+
+A correspondence between editor source and game binary is a **hypothesis** until validated against the actual game binary or observed runtime behavior. Matching decompilation accelerates recovery but is not proof of equivalence.
+
+---
+
+## Phase 1: Vampire Engine Research, Source Recovery, and Reference Analysis
+
+Before beginning extensive binary analysis, conduct a comprehensive investigation of existing Vampire Engine research, documentation, tools, and recoverable source code.
+
+The purpose is to leverage existing knowledge rather than independently rediscover functionality that already documented or implemented in surviving tools.
+
+### 1.1 Investigate existing projects
+
+Start with these resources:
+
+- Vampire Engine Workshop: <https://thebaratusii.com/vampire/> (archive mirror: <https://web.archive.org/web/20250824165859/https://thebaratusii.com/vampire/tools.html> — captured in `research/web/`)
+- Take No Prisoners technical guide: <https://steamcommunity.com/sharedfiles/filedetails/?id=2995911675>
+- Game Decomp Compendium: <https://github.com/madpai/game-decomp-compendium>
+- Original Quake source: <https://github.com/id-Software/Quake>
+- retrokit toolkit: <https://github.com/nautilusbits/retrokit>
+
+Investigate additional projects and documentation relating to:
+
+- Take No Prisoners
+- MageSlayer
+- Necrodome
+- Other Raven Software titles using related technology (Dark Sun, Shadow Wars; *Hexen: Beyond Heretic* tooling where relevant)
+- Vampire Engine editing and development tools (Vampire Workshop, VPKView, VPK2WAD, mtools, RT/RTSource editors)
+- Community reverse-engineering projects, including the `take_no_prisoners-recomp` recompilation effort and its LLASM hooks
+
+For each project record: URL, retrieval date, commit/archive identifier, license, what it contains, and whether source or only binaries were obtained.
+
+### 1.2 Actively recover and inspect editor tool source code
+
+This is a mandatory research task, not an optional recommendation.
+
+Locate rediscovered Vampire Engine editors, map editors, asset utilities, development tools, and any other surviving software associated with the engine.
+
+For every project where source code is publicly available:
+
+1. Locate the original repository or source distribution.
+2. Download or clone the complete source code.
+3. Inspect the implementation rather than relying exclusively on README files or documentation.
+4. Identify structures, classes, enumerations, and data types corresponding to engine functionality.
+5. Examine map parsing, geometry representation, entity definitions, texture handling, model formats, animation formats, and resource management.
+6. Identify original naming conventions, function names, constants, and configuration formats.
+7. Identify any documented or implemented engine algorithms.
+8. Map relevant findings to corresponding structures and functions in Take No Prisoners.
+9. Preserve the original source references and identify the exact files and functions supporting each finding.
+
+Do not assume that editor source code is equivalent to game engine source code. Treat it as a potentially valuable source of architectural information and format specifications.
+
+If source code is unavailable, inspect available binaries, documentation, screenshots, file formats, and archived releases. Record what could and could not be recovered.
+
+**Recovered so far** (all under `research/sources/`, archives in `research/artifacts/`):
+
+| Artifact | Status | Notes |
+|---|---|---|
+| `take_no_prisoners-recomp/` | ✅ cloned | Recompilation effort; LLASM metadata and hook points — primary correlation reference. |
+| `rtsource/` (from `rtsource.zip`) | ✅ extracted, inspected | Recovered Raven/Vampire editor + tool sources. Highest-value format reference. |
+| `vpk2wad/` (from `vpk2wad.zip`) | ✅ extracted | `VPK2WAD.TXT` documents texture extraction from VPK into WAD. |
+| `TakeNoPrisoners_WavExtractor/` | ✅ cloned | Audio asset extraction. |
+| `game-decomp-compendium/` | ✅ cloned | Index of decomp projects; source of further leads. |
+| `vpkview_installshield/` | ⚠️ partial | VPKView installer unpacked; **nested InstallShield payload still to be inspected**. |
+| `mtools.zip` | ❌ invalid | Wayback capture `20240702220907`, digest `5E3SAKYHKOH5Z4OQO45PMOGPFXIKNJDP` returned **HTML, not a ZIP** (4660 bytes). Retry from another capture or source. |
+
+### 1.3 Correlate findings with the original executable
+
+Use recovered editor source code and documentation as reference material when analyzing the Take No Prisoners executable.
+
+**Canonical analysis target:**
+
+| Path | SHA-256 | Size |
+|---|---|---|
+| `research/bin/tnp_z_extract/tnp.exe` | `1b67aba5c321bef66dbc28b0d52025da2951c55dd727c70a5f029a83b04af92b` | 1,310,208 bytes |
+
+Recovered from the InstallShield/self-extracting `TC/TNP/tnp.z` alongside `TNP.VPK`, `tnp.cfg`, and `demo1–3.dem`. **Correction to the earlier draft:** there is currently **no second game executable on disk** — the previously cited `TC/TNP.EXE` sibling build and its hash are unverified and must not be relied on. Sibling-build comparison (demo vs. retail, GOG vs. 1997 CD) remains a Phase 1 task contingent on actually obtaining a differently-hashed binary; if one is obtained, run a **separate** retrokit analysis per binary and treat cross-build symbol matching as a hypothesis to validate, never as a shortcut.
+
+Specifically investigate whether:
+
+- Editor structures correspond to runtime structures.
+- Editor entity definitions correspond to game entity representations.
+- Map formats correspond to the game's level-loading implementation.
+- Texture and model formats correspond to runtime resource loaders.
+- Shared engine constants appear in the executable.
+- Editor naming conventions can help identify otherwise unknown functions and global variables.
+
+Any proposed correspondence must be validated against the actual game binary or runtime behavior.
+
+### 1.4 Build a permanent reference library
+
+Maintain a local research repository containing:
+
+- Downloaded and inspected source repositories.
+- Original source URLs and commit identifiers.
+- Documentation and technical specifications.
+- Recovered data structures.
+- File-format definitions.
+- Engine constants and enumerations.
+- Function and subsystem mappings.
+- Binary addresses supporting each finding.
+- Confidence ratings and unresolved questions.
+
+Preserve third-party licenses and attribution. Do not copy code into the reconstructed project without checking its licensing and provenance.
+
+**Directory contract** (already created; keep it stable):
+
+```
+docs/                              this spec and project documentation
+research/
+  sources/                         cloned/extracted third-party sources (gitignored if licensed so)
+  artifacts/                       downloaded archives + binaries (gitignored)
+  web/                             archived web captures (filename = capture timestamp)
+  bin/                             analysis targets (gitignored)
+  notes/                           durable notes: toolchain.md, sources.md, formats/, findings/
+  docs/ findings/                  scratch — promote durable material into notes/
+unpacked/                          extracted VPK contents (gitignored)
+TC/                                original game tree (gitignored)
+tools/                             local helper scripts
+```
+
+Confirmed extraction inventory: `unpacked/TNP/` = 2169 files, `unpacked/MAPS/` = 23 files; all 2192 archive entries and offsets validated.
+
+### 1.5 retrokit-driven analysis workflow
+
+On the `retrokit` branch:
+
+1. Install retrokit at the pinned commit; install Ghidra 12.x + JDK 21.
+2. Run `retrokit doctor`; record full output and versions in `research/notes/toolchain.md`.
+3. Create a fresh retrokit analysis for the canonical `tnp.exe`. Do not reuse analyses across differently-hashed binaries.
+4. Import recovered structure/format definitions from `rtsource` and recomp metadata as **candidate** types and names only.
+5. Apply retrokit's documented agent workflow (analysis → seed functions → decompile → name/type) for the subsystems that block the 3DS plan: level loading, BSP/geometry, texture and VPK resource loading, entity/model/animation formats, audio, and the game-loop/tick layer.
+6. For each named function, record address, evidence, confidence, and the source that motivated the name.
+7. Commit analysis state and notes to `retrokit`; promote only validated conclusions into `main` documentation.
+
+### Mandatory deliverable
+
+Before proceeding to large-scale decompilation, produce a **Vampire Engine Research Report** at `research/notes/VAMPIRE-ENGINE-RESEARCH-REPORT.md` containing:
+
+1. Every relevant project discovered.
+2. Every source repository successfully recovered.
+3. A summary of the actual source code inspected.
+4. Recovered structures and file formats.
+5. Potential correlations with Take No Prisoners.
+6. A list of findings that can directly accelerate binary reconstruction.
+7. A list of unresolved research questions.
+
+Do not consider Phase 1 complete until available editor source code has actually been retrieved and inspected, or its unavailability has been explicitly established.
+
+---
+
+## Status
+
+### Completed
+- REA disabled in project Kilo config; retrokit selected and its workflow/docs reviewed.
+- VPK archives extracted and fully validated (`TNP` 2169, `MAPS` 23).
+- Canonical `tnp.exe` recovered from `TC/TNP/tnp.z` and hash-verified.
+- `take_no_prisoners-recomp`, wav-extractor, `game-decomp-compendium` cloned; `rtsource.zip` and `vpk2wad.zip` recovered, extracted, and inspected.
+- Vampire Workshop index + tools pages archived to `research/web/`.
+- Research directory skeleton created.
+
+### Active
+- `git init` + create private `tnp-3ds` on GitHub; establish `main` and `retrokit`.
+- Install Ghidra 12.x and retrokit at the pinned commit; run `retrokit doctor`.
+- Deep inspection of `rtsource` for map/entity/texture/model formats; correlation pass against `tnp.exe`.
+- Begin permanent notes under `research/notes/`.
+
+### Blocked
+- `mtools.zip` Wayback fetch returned HTML (see 1.2).
+- Steam technical guide returned HTTP 429; Wayback fallback 404. Retry with delay/alternate capture.
+- Original `TNP.mds` disc image not found.
+- VPKView nested InstallShield payload not yet inspected.
+- Ghidra 12.x not installed on this host.
+
+## Next Move
+1. `git init`, add `.gitignore` per §0.3, create private `tnp-3ds`, push `main`, branch `retrokit`.
+2. Install Ghidra + retrokit, run `retrokit doctor`, start the canonical analysis, and log all evidence.

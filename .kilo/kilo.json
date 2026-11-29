@@ -1,0 +1,11 @@
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "mcp": {
+    "rea": { "enabled": false },
+    "obsidian": { "enabled": true },
+    "cognee": { "enabled": false },
+    "vault": { "enabled": false },
+    "reverify": { "enabled": false },
+    "codebase-memory": { "enabled": false }
+  }
+}

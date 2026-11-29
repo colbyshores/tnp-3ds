@@ -1,0 +1,49 @@
+# --- Game content: not redistributable, never commit ---
+TC/
+unpacked/
+Manual + Cover/
+tools/
+research/bin/
+research/artifacts/
+research/sources/
+research/web/
+
+*.VPK
+*.vpk
+*.EXE
+*.exe
+*.AVI
+*.avi
+*.DEM
+*.dem
+*.WAD
+*.wad
+*.mds
+*.mdf
+*.iso
+*.z
+
+# --- Analysis state ---
+*.gpr
+*.rep/
+.rep/
+.ghidra/
+ghidra_*/
+*.i64
+*.bin
+
+# --- Python / tooling ---
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+*.log
+*.tmp
+
+# Third-party repack launcher (contains a personal email address)
+Take No Prisioners.bat
