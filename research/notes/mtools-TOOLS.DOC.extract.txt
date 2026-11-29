@@ -1,0 +1,123 @@
+N~(
+N~(
+Vampire Tools
+Tool
+Input
+Output
+Description
+Vpack
+all game resources
+(maps, text, graphics, sound, music, and data)
+.vpk
+Packs all resources used by the game into a single file.
+Rcc
+Scripts (.s, .sh)
+scripts.rpc
+Compiles scripts into an object file.
+Raven Software Inc
+Microsoft Word Document
+MSWordDoc
+Word.Document.6
+Normal.dot
+James Monroe
+Microsoft Word for Windows 95
+N~(
+Vampire Tools
+Tool
+Input
+Output
+Description
+Vpack
+all game resources
+(maps, text, graphics, sound, music, and data)
+.vpk
+Packs all resources used by the game into a single file.
+Rcc
+Scripts (.s, .sh)
+scripts.rpc
+Compiles scripts into an object file.
+Exporter (Max plugin)
+3DS Max files
+.ra1
+Exports Max files to a text file.
+VampEd (Max plugin)
+services.txt
+n/a
+Manages services to create actors in Max.
+Mapper (Max plugin)
+textures
+n/a
+Helps apply and align textures on Max objects.
+Bsp
+.ra1
+.ra2
+Creates a BSP tree from the triangles.
+Facify
+.ra2
+.ra3, .rb3
+Creates quads from the triangles, applies lighting.
+BspBin.ra3, .rb3.vbmCombines the text and binary files into a Vampire Binary Map.SeqMan 
+Normal
+Default Paragraph Font
+Editor.rsm - main database.
+Also references .sfd, .tex and .wavanims.seq, anims.hList and define properties for sounds.  Create animations.SprClip (ani pro plugin).flc.sfdClips graphics from a flic to a sprite file.MipGen (ani pro plugin).flc.texClips graphics to a Texture file.MnuGen.mtx.mnuCompiles menus. (used by MageSlayer)
+James Monroe%C:\projects\mageslayer\docs\tools.doc
+@HP LaserJet 4 Plus
+\\printserver\hp
+HPPCL5MS
+HP LaserJet 4 Plus
+HP LaserJet 4 Plus
+MSUDN
+HP LaserJet 4 Plus
+porter (Max plugin)
+3DS Max files
+.ra1
+Exports Max files to a text file.
+VampEd (Max plugin)
+services.txt
+n/a
+Manages services to create actors in Max.
+Mapper (Max plugin)
+textures
+n/a
+Helps apply and align textures on Max objects.
+Bsp
+.ra1
+.ra2
+Creates a BSP tree from the triangles.
+Facify
+.ra2
+.ra3, .rb3
+Creates quads from the triangles, applies lighting.
+BspBin.ra3, .rb3.vbmCombines the text and binary files into a Vampire Binary Map.SeqMan 
+Normal
+Default Paragraph Font
+Editor.rsm - main database.
+Also references .sfd, .tex and .wavanims.seq, anims.hList and define properties for sounds.  Create animations.SprClip (ani pro plugin).flc.sfdClips graphics from a flic to a sprite file.MipGen (ani pro plugin).flc.texClips graphics to a Texture file.MnuGen.mtx.mnuCompiles menus. (used by MageSlayer)
+James Monroe%C:\projects\mageslayer\docs\tools.doc
+@HP LaserJet 4 Plus
+\\printserver\hp
+HPPCL5MS
+HP LaserJet 4 Plus
+HP LaserJet 4 Plus
+MSUDN
+HP LaserJet 4 Plus
+HP LaserJet 4 Plus
+MSUDN
+HP LaserJet 4 Plus
+Times New Roman
+Symbol
+Arial
+MS Sans Serif
+HP LaserJet 4 Plus
+MSUDN
+HP LaserJet 4 Plus
+Times New Roman
+Symbol
+Arial
+MS Sans Serif
+James Monroe
+Times New Roman
+Symbol
+Arial
+MS Sans Serif
