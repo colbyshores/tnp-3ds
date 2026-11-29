@@ -18,7 +18,8 @@
 | Visibility | **Private** by default. Game binaries and assets are not redistributable. |
 | `main` | Stable project documentation, specs, research notes, format definitions, and (later) reconstructed source. |
 | `retrokit` | Dedicated branch for toolkit-driven reverse engineering: analysis state, symbol maps, structure drafts, decompilation notes. |
-| Working dir | `/mnt/nas/Development/Take_No_Prisoners` (currently **not** a git repository — `git init` is a Phase 1 task). |
+| Working dir | `/mnt/nas/Development/Take_No_Prisoners` |
+| Remote | `git@github.com:colbyshores/tnp-3ds.git` — **created 2026-11-29**, private, `main` and `retrokit` both pushed. |
 
 ### 0.2 Tooling — retrokit replaces Reverse Engineer Anything
 
@@ -40,6 +41,8 @@
 ### 0.3 Never commit
 
 Game executables, `TC/`, `unpacked/`, extracted assets, AVIs/VPKs, decompiled output, Ghidra project files, retrokit workspaces, and any archive containing them. Maintain `.gitignore` accordingly. Third-party recovered sources are kept under `research/sources/` and are **not** copied into reconstructed code without an explicit license and provenance check.
+
+**Only documentation and notes are version-controlled.** `research/sources/`, `research/web/`, `research/artifacts/`, and `research/bin/` are gitignored; the reference library is tracked through the manifest `research/notes/sources.md` (URL + commit/sha256 + license + contents per artifact) so the library is reproducible without redistributing it. `Take No Prisioners.bat` (a third-party repack launcher containing a personal email address) is also excluded.
 
 ### 0.4 Evidence standard (applies to every finding)
 
@@ -124,7 +127,7 @@ Use recovered editor source code and documentation as reference material when an
 |---|---|---|
 | `research/bin/tnp_z_extract/tnp.exe` | `1b67aba5c321bef66dbc28b0d52025da2951c55dd727c70a5f029a83b04af92b` | 1,310,208 bytes |
 
-Recovered from the InstallShield/self-extracting `TC/TNP/tnp.z` alongside `TNP.VPK`, `tnp.cfg`, and `demo1–3.dem`. **Correction to the earlier draft:** there is currently **no second game executable on disk** — the previously cited `TC/TNP.EXE` sibling build and its hash are unverified and must not be relied on. Sibling-build comparison (demo vs. retail, GOG vs. 1997 CD) remains a Phase 1 task contingent on actually obtaining a differently-hashed binary; if one is obtained, run a **separate** retrokit analysis per binary and treat cross-build symbol matching as a hypothesis to validate, never as a shortcut.
+Recovered from the InstallShield/self-extracting `TC/TNP/tnp.z` alongside `TNP.VPK`, `tnp.cfg`, and `demo1–3.dem`. **Correction to the earlier draft:** there is currently **no second game executable on disk** — the previously cited `TC/TNP.EXE` sibling build and its hash are unverified and must not be relied on. The likely origin of that claim: the bundled repack launcher `Take No Prisioners.bat` ends with `cd TC` / `start TNP.EXE`, so the distribution *expects* `TC/TNP.EXE`, but that file is absent from this copy — only `TC/TNP/tnp.z` carried the executable. Sibling-build comparison (demo vs. retail, GOG vs. 1997 CD) remains a Phase 1 task contingent on actually obtaining a differently-hashed binary; if one is obtained, run a **separate** retrokit analysis per binary and treat cross-build symbol matching as a hypothesis to validate, never as a shortcut.
 
 Specifically investigate whether:
 
@@ -208,12 +211,12 @@ Do not consider Phase 1 complete until available editor source code has actually
 - `take_no_prisoners-recomp`, wav-extractor, `game-decomp-compendium` cloned; `rtsource.zip` and `vpk2wad.zip` recovered, extracted, and inspected.
 - Vampire Workshop index + tools pages archived to `research/web/`.
 - Research directory skeleton created.
+- `tnp-3ds` created as a **private** repo with `main` + `retrokit` pushed; `.gitignore` policy and this spec committed.
 
-### Active
-- `git init` + create private `tnp-3ds` on GitHub; establish `main` and `retrokit`.
-- Install Ghidra 12.x and retrokit at the pinned commit; run `retrokit doctor`.
-- Deep inspection of `rtsource` for map/entity/texture/model formats; correlation pass against `tnp.exe`.
-- Begin permanent notes under `research/notes/`.
+### Active (three concurrent research agents, 2026-11-29)
+- **Source inspection** — deep read of `rtsource`, `vpk2wad`, recomp LLASM metadata → `research/notes/formats/`, `rtsource-findings.md`, `recomp-findings.md`, `accelerators.md`.
+- **Recovery/discovery** — mtools, Steam guide, VPKView nested payload, new Vampire/Raven leads → `research/notes/sources.md`, `unresolved.md`.
+- **Toolchain** — Ghidra 12.x + retrokit install and `retrokit doctor` → `research/notes/toolchain.md`.
 
 ### Blocked
 - `mtools.zip` Wayback fetch returned HTML (see 1.2).
@@ -223,5 +226,6 @@ Do not consider Phase 1 complete until available editor source code has actually
 - Ghidra 12.x not installed on this host.
 
 ## Next Move
-1. `git init`, add `.gitignore` per §0.3, create private `tnp-3ds`, push `main`, branch `retrokit`.
-2. Install Ghidra + retrokit, run `retrokit doctor`, start the canonical analysis, and log all evidence.
+1. ~~`git init`, add `.gitignore`, create private `tnp-3ds`, push `main`, branch `retrokit`.~~ **Done 2026-11-29.**
+2. Install Ghidra + retrokit, run `retrokit doctor`, start the canonical analysis on `retrokit`, and log all evidence.
+3. Merge agent findings into `research/notes/`, then write the Vampire Engine Research Report (§"Mandatory deliverable").
