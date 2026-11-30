@@ -18,14 +18,15 @@ Names in `names/actor.csv` are **proposals only** and are not applied to the Ghi
    a slot is free when `+0x11c` bit 31 is **clear**. The cursor wraps at `DAT_005245d0 + 0xdd91`, i.e. after
    roughly 128 slots — the allocator's scan window is much smaller than the 512-slot array.
 3. **`+0x11c` is the entity flag word.** Bit 31 = in use, bit 14 (`0x4000`) = linked into the actor grid,
-   bit 15 (`0x8000`) = "player-like" (changes velocity Z aiming and blocks `SEQ_SetNextState`),
+   bit 15 (`0x8000`) = **polyobj** (selects the `+0x08` union arm, changes velocity Z aiming and blocks `SEQ_SetNextState`),
    bit 25 (`0x2000000`) = pending destruction, serviced lazily by the allocator.
 4. **The collider is a vertical cylinder**: `+0x68/+0x6c/+0x70` origin (float x,y,z), `+0xdc` radius,
    `+0xe0` height. 51 / 50 / 44 of the 234 named primitives touch the three origin fields.
 5. **Inventory is two intrusive index chains**: `+0x138` item chain, `+0x140` weapon chain, each a
    next-index field terminated by `-1`, destroyed recursively and guarded by the in-use bit.
-6. **The `+0x08` field has two contradictory readings in the current evidence** (§5). This is unresolved and
-   must not be ported on either interpretation.
+6. **The `+0x08` field is a class-keyed union** (§5), discriminated by flag bit 15 — polyobj index for
+   brush-backed actors, animation-sequence index for sprite actors. Resolved during verification; both
+   earlier readings were correct for their own entity class.
 
 ---
 
@@ -72,10 +73,10 @@ reference the field, which is the strength signal used for confidence.
 |---|---|---|---|
 | `+0x00` | int | animation state **previous** | `SEQ_SetNextState`: `piVar1[0] = piVar1[1]` |
 | `+0x04` | int | animation state **current** | `SEQ_SetNextState`: compared against the requested state |
-| `+0x08` | int | **contested** — see §5 | `SEQ_SetNextState` writes a sequence index here; `map-geometry.md` records it as the polyobj index |
+| `+0x08` | int | **class-keyed union** — polyobj index **or** animation-sequence index, gated by flag bit 15 (`0x8000`). Resolved by `verification/scripting-entity-audit.md` | `0x4976b8` writes `entity+8` = polyobj index together with `0x8000`; `SEQ_SetNextState` writes a sequence index and rejects `0x8000` entities |
 | `+0x0c` | int | animation end time | `SEQ_SetNextState` computes it from the sequence table and `DAT_006bc64c` |
-| `+0x10` | int | keyed-value target | `keyValueActor`, `leadTarget`, `leadTargetShotGun` |
-| `+0x1c` | char* | entity **name** | `findActorNamed`, `findAllActorsNamed`, `countActorsNamed`, `countActorsInLargeRangeNamed` |
+| `+0x10` | **float** | **speed** — corrected by audit: it is a float, not an int KV target | `keyValueActor`, `leadTarget`, `leadTargetShotGun` |
+| `+0x1c` | **int** | **string index** into the string table (not a `char*`) | `findActorNamed`, `findAllActorsNamed`, `countActorsNamed`, `countActorsInLargeRangeNamed` |
 | `+0x20` | ? | floor-alignment / camera reference | `alignActorSpriteToFloor`, `cameraTarget` |
 | `+0x24` | int | **spawner index** | written by the `spawn` prim to the new actor; read by `spawn`, `spawnXYZ`, `findVisibleActorsInRange` |
 | `+0x54` | uint mask | type mask A | first `countActors`/`findActors*` filter argument |
@@ -93,10 +94,10 @@ reference the field, which is the strength signal used for confidence.
 | `+0xdc` | float | collider **radius** | `distBetweenActors`, `expandActor`, `shootAt`, `findActorsInLine` |
 | `+0xe0` | float | collider **height** | 20 prims; `FUN_0046e340` uses `z - height * -0.5` as the aim point for non-player-like entities |
 | `+0xe8` | float | mass (probable) | only `elasticCollision`, `inelasticCollision`, `perfectInelasticCollision` |
-| `+0xec` | int | owner / team | `performDamage`, `findPlayer`, `findPlayers`, `findNearestVisiblePlayer` |
+| `+0xec` | int | **health** — corrected by audit; it is not owner/team | `performDamage`, `findPlayer`, `findPlayers`, `findNearestVisiblePlayer` |
 | `+0x11c` | uint | **flags** — see §4 | 22 prims plus the allocator, grid link/unlink and `SEQ_SetNextState` |
 | `+0x120` | uint | bit 0 = has a `PCsav` block | set by `I_SUS`, cleared by `Actor_Destroy` |
-| `+0x134` | ptr | keyed-value store | `getKeyValue`, `getKeyValueTo`, `keyString`, `keyNormalFor`, `dimmerGetIndexFromTargetName` |
+| `+0x134` | **int index** | keyed-value store index — corrected by audit; not a pointer | `getKeyValue`, `getKeyValueTo`, `keyString`, `keyNormalFor`, `dimmerGetIndexFromTargetName` |
 | `+0x138` | int | **item inventory** chain head / next-index, `-1` terminated | `Actor_Destroy` |
 | `+0x140` | int | **weapon inventory** chain head / next-index, `-1` terminated | `Actor_Destroy` |
 | `+0x148` | ? | unresolved | seen in pcode-adjacent code, semantics not established |
@@ -117,12 +118,12 @@ onward is engine-private (see `analysis/scripting.md` §2.4).
 | Bit | Mask | Meaning | Evidence |
 |---|---|---|---|
 | 31 | `0x80000000` | **in use** | allocator takes slots where it is clear; `countActors` counts only slots where it is set; `Actor_Destroy` refuses inventory chains whose members lost it |
-| 15 | `0x00008000` | player-like | `FUN_0046e340` aims at the origin instead of the mid-height point when set; `SEQ_SetNextState` logs `"SEQ_SetNextState: Invalid on polyobj"` |
+| 15 | `0x00008000` | **polyobj** — corrected by audit; the engine's own string is `"SEQ_SetNextState: Invalid on polyobj"` | `FUN_0046e340` aims at the origin instead of the mid-height point when set; `SEQ_SetNextState` refuses these entities; `0x4976b8` sets it alongside the polyobj index |
 | 14 | `0x00004000` | linked into the actor grid | set/cleared by `Actor_GridLink` / `Actor_GridUnlink` |
 | 12 | `0x00001000` | blocks grid insertion | `Actor_GridLink` returns early when `+0x11c & 0x14000` |
 | 25 | `0x02000000` | pending destruction | serviced inline by `Actor_Create` when the cursor reaches such a slot |
 
-## 5. Unresolved: the `+0x08` conflict
+## 5. Resolved: the `+0x08` union
 
 `analysis/map-geometry.md` records `entity + 0x08` as the **polyobj index** used by
 `VP_GetPolyFromActor`. `SEQ_SetNextState` (`0x47f1xx` family, anchored by the unique string
@@ -130,9 +131,12 @@ onward is engine-private (see `analysis/scripting.md` §2.4).
 state table at `DAT_0068e590 + 4 + state * 8`, and then uses it to index a 24-byte-per-entry table at
 `DAT_0068e58c + 0x10`.
 
-Both readings are backed by disassembly and they cannot both be right for the same entity class. The
-likely reconciliation is that the two subsystems use the slot for different entity kinds (a brush-backed
-polyobj actor versus a sprite/sequence actor), but that is a **hypothesis with no supporting evidence yet**.
+**Resolved by `verification/scripting-entity-audit.md`: it is a class-keyed union gated by flag bit 15.**
+Polyobj actors store the polyobj index there — `0x4976b8` writes `entity+8` together with `0x8000` —
+while sprite/sequence actors store the animation sequence index, and `SEQ_SetNextState` explicitly
+*rejects* entities carrying `0x8000` (`"SEQ_SetNextState: Invalid on polyobj"`). The two readings were
+never in conflict; each is correct for its own entity class, and the flag bit is the discriminator.
+A port must reproduce the union and the guard, not pick one field.
 Do not encode either meaning in a port until it is settled.
 
 ## 6. Script access path

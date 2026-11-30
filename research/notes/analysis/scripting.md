@@ -18,10 +18,13 @@ Names in `names/scripting.csv` are **proposals only** and are not applied to the
 2. **The shipped opcode enum matches this binary 1:1.** The interpreter's jump table has 138 targets
    (opcodes `0x00`–`0x89`) and they align index-for-index with the `I_*` enum in `rccobj.h`
    (`PCODE_INSTRUCTION_COUNT` = 139). Enum value 138, `I_CALLDAS`, is **not implemented** in this binary.
-   This closes the "doc 0.7 vs header 2.17" open question for the opcode space: the binary implements the
-   2.17-era header, minus `I_CALLDAS`. §5.
+   This **narrows but does not close** the "doc 0.7 vs header 2.17" open question. The verifier found a
+   binary mnemonic table at `0x5152c8` matching `rccobj.h` **137/137 at indices 0–136 with zero
+   mismatches**, with 137 (`CALLAS`) and 138 (`CALLDAS`) null — so the **object format is 2.x and 0.7 is
+   refuted**, but dropping the highest-valued enumerator cannot distinguish 2.17 from any header ending
+   at `CALLAS`. **The interpreter revision is not pinned.** §5.
 3. **The engine contains 234 named pcode primitives** bound to concrete C functions, extracted from
-   `PC_RegisterPrim` call sites and inline registration blocks. 222 of the 238 primitives declared by the
+   `PC_RegisterPrim` call sites and inline registration blocks. **230** of the 238 primitives declared by the
    two shipped objects resolve to a registered function. §6, §7.
 4. **Eight primitives are declared by the shipped objects but never registered by the engine** — they hit
    the `"PC_Parse: Primary (%s) unregistered!"` path at run time. Four are registered but never declared. §7.
@@ -36,7 +39,7 @@ Names in `names/scripting.csv` are **proposals only** and are not applied to the
 |---|---|---|
 | `0x455a40` | `PC_Interpret` | the pcode interpreter, 13 300 B, 138-case switch |
 | `0x4546c0` | `PC_LoadObject` | `.RPC` object image parser |
-| `0x459980` | `PC_RegisterPrim` | primitive registration, 356 call sites |
+| `0x459980` | `PC_RegisterPrim` | primitive registration, **218** call sites (plus 16 inline blocks = 234 distinct) |
 | `0x459910` | `PC_PrimExists` | duplicate-name predicate used at every registration site |
 | `0x450e20` | `PC_RegisterCorePrims` | VM's own commands + first inline prim block |
 | `0x459b30` | `PC_EntityMsgQueueHead` | per-entity pending-message list head |
@@ -177,8 +180,9 @@ Tag values for *code* and *entity* are **not yet pinned**. `I_PUSHC` writes the 
 set earlier in the handler and was not traced to a constant. Prims do not distinguish entity arguments
 from float arguments: they test `type == 2` and reinterpret the converted integer as an entity index.
 
-**Stack capacity:** `I_SUS` copies `0x101` dwords of both the value array and the tag array, so the usable
-depth is 257 slots (indices 0…256) with the pointer stored at index `0x100`.
+**Stack capacity:** **128 slots** — corrected by `verification/scripting-entity-audit.md`. An earlier
+draft derived 257 from reading the `I_SUS` save size as a dword count; the save region is a byte count
+(see §6, `0x810` bytes), and the usable value-stack depth is 128.
 
 ---
 
@@ -315,7 +319,8 @@ one. `thrustStraffe` and `rand` occur only in the older 2.1 image and look like 
 
 ## 8. Suspension and the exec stack
 
-`I_SUS` allocates `0x101` bytes tagged `"PCsav"`, copies the value stack and the exec stack into it, and
+`I_SUS` allocates **`0x810` bytes** tagged `"PCsav"` (corrected by the audit from an earlier `0x101`),
+copies the value stack and the exec stack into it, and
 stores the pointer at `entity + 0x1b0`; it also sets bit 0 of `entity + 0x120`. `Actor_Destroy`
 (`0x402660`) clears `+0x1b0` when `+0x120 & 1`. `I_DLY` reads `entity + 0x64` as the next-think time.
 Frame bookkeeping uses `DAT_0052e5f8` (frame pointer) and `DAT_0052e5f4` (frame depth); a frame is rejected
