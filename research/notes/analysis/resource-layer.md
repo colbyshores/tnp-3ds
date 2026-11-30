@@ -17,7 +17,7 @@
 3. **Mount order and precedence are pinned**: `TNP` → registry `PakDirs` → `-game`/`+game` args → `maps.vpk`, and **last mount wins** on a name collision because insertion overwrites the existing record in place. §4.3.
 4. **The resource-id layer is a separate table with its own scope/lock model** (`+0x3c` lockcount, `+0x40` scope 0/1/2 = None/Level/Game) that drives the MM tag transitions 12 ↔ 5 ↔ 1. §3.4, §4.5.
 5. **The `DEFAULT.` fallback is per-extension** (`DEFAULT.` + the text after the first `.`), not a fixed filename. §4.4.
-6. **A second, unrelated RLE codec** exists inside `.TEX` mip data and VBM lightmaps (`value|0x80` + count). It is *not* the VPK codec. §6.
+6. **A second, unrelated RLE codec** exists in the VBM **lightmap / static-map** path (`value|0x80` + count). It is *not* the VPK codec, and — corrected by `verification/resource-zone-audit.md` §5 — it is **not** in `.TEX` mip data either: `.TEX` is raw after VPK decompression (the 5460-byte mip arithmetic is `20+4096+1024+256+64`). §6.
 7. **The game reader does not validate `versionMajor`** — only the 3-byte `VPK` marker. §7.
 8. `DISK_Load` and `MM_MallocFromZone` have **zero xrefs** in the retail build. §2.
 
@@ -153,7 +153,7 @@ Derived from the reverse call graph on `DISK_Load`/`DISK_AllocLoad`/`RES_*`/`VPK
 
 | off | size | field | evidence |
 |--:|--:|---|---|
-| `0x00` | 60 | `char path[60]` — pack path or loose-directory path; written with `strncpy(dst, src, 0x37)` so at most 55 chars | `RES_MountPack` |
+| `0x00` | 56 | `char path[56]` — pack path or loose-directory path; written with `strncpy(dst, src, 0x37)` so at most 55 chars | `RES_MountPack` |
 | `0x38` | 4 | `int isPack` — `1` = opened `.VPK` file, `0` = loose directory, `-1` = unused slot | `RES_MountPack` sets 1 / 0; `VPK_LookupFile` and `RES_LoadResource` branch on it; `res_fileinfo` prints it as `IsPack: %d` |
 | `0x3c` | 4 | `int fd` — raw **file descriptor** from `_open`, `-1` when unused | `DISK_Open` stores it; `DISK_Seek`/`DISK_Read`/`DISK_Close` take it |
 
@@ -227,7 +227,7 @@ RES_Init (0x470c00)
   ├─ zero 10 pack descriptors; DAT_006c9fb4/fac = new directory page list (1024×76 B)
   │  DAT_006c9fb8/b0 = new resource page list (1024×80 B)
   ├─ RES_MountPack("TNP")                       ; PTR_DAT_00517400
-  ├─ RegOpenKeyExA(HKCU, "SOFTWARE\Microsoft\DirectPlay\Applications\Take No Prisoners")
+  ├─ RegOpenKeyExA(HKLM, "SOFTWARE\Microsoft\DirectPlay\Applications\Take No Prisoners")
   │  RegQueryValueExA("PakDirs") → split on spaces → RES_MountPack(each)
   ├─ -game / +game command-line args → RES_MountPack(each)
   ├─ RES_MountPack("maps.vpk")
@@ -407,7 +407,7 @@ Only caller: `RES_LoadResource`. Sentinel `4` occurs in 76 shipped entries and d
 
 ### 6.2 Texel run codec — a **second, unrelated** codec — **confirmed**
 
-Present inside `.TEX` mip payloads and VBM lightmaps, i.e. applied *after* VPK decompression.
+Present in the VBM lightmap / static-map payloads, i.e. applied *after* VPK decompression. **Corrected:** an earlier draft said this codec also appears in `.TEX` mip payloads — it does not. `.TEX` is raw once the VPK layer is decoded; the only texel-decoder `&0xffffff7f` sites are `MungeTexture` and `VP_RenderSpriteQuad` `0x491000`, both operating on `VbmFace` lightmaps.
 
 * **Decoder** — `MungeTexture` `0x4a05e0`:
   ```c
@@ -418,7 +418,7 @@ Present inside `.TEX` mip payloads and VBM lightmaps, i.e. applied *after* VPK d
       for (i = 0; i < count; i++) *dst++ = value;
   }
   ```
-* **Encoder** — `ParseVBMFile` `0x493f00` (lightmap path, halving each texel with `>>1` first): a run of ≥2 identical values emits `(value | 0x80)` then the count byte, capped at `0xfe`; a single value emits the literal byte.
+* **Encoder** — `ParseVBMFile` `0x493f00` (lightmap path, halving each texel with `>>1` first): a run of ≥2 identical values emits `(value | 0x80)` then the count byte, capped at **`0xff`** (not `0xfe` — audit §5); a single value emits the literal byte.
 
 This is the Quake-lineage `value|0x80` + count RLE, **not** the VPK sentinel RLE: different escape rule (high bit vs a chosen sentinel bucket), different count width (byte vs 5 bits), no header, no terminator. A reimplementation needs both codecs and must apply them at different layers. Confidence: **confirmed** (both directions read directly).
 
@@ -498,7 +498,7 @@ No third codec was found in the layer: `CCompressor_Decompress` is the only deco
 1. **Why is `DISK_Load` unreferenced?** No code or data xref in the retail build, yet it is the only place the `DISK_Load:` strings appear, so it is compiled-in, not dead-stripped. A demo-build comparison (`~/tools/ws/tnp_demo_analysis`) would show whether it is used there. *Raises:* cross-build string-xref match per §2.1.3.
 2. **Is `RES_Shutdown` ever reached?** Same question; it is the only zone-teardown of the resource tables.
 3. **`RES_FindByPrefix` prefix value** — `DAT_0051772c`/`DAT_00517730` are written by the menu subsystem; the exact prefix (and therefore which asset family the menu enumerates) is unresolved. Owned by subsystem 12.
-4. **Registry `PakDirs`** — read from `HKCU\SOFTWARE\Microsoft\DirectPlay\Applications\Take No Prisoners`. Never set by the installer on this copy, so the multi-root search is untested with real data. *Would raise to confirmed:* a retail install that sets it.
+4. **Registry `PakDirs`** — read from **`HKLM`** (`0x80000002`, corrected by audit §P1.5 — an earlier draft said HKCU), `SOFTWARE\Microsoft\DirectPlay\Applications\Take No Prisoners`. Never set by the installer on this copy, so the multi-root search is untested with real data. *Would raise to confirmed:* a retail install that sets it.
 5. **`DAT_00691ba8`** cleared by `RES_UnlockLevel` — purpose unknown (outside this layer).
 6. **`res_idrec+0x3c` lockCount vs `+0x40` scope** — the interaction when a record is locked at Game scope and then Level scope (or vice versa) is only guarded by a non-fatal warning; whether the retail content ever hits `Warning: Improper Level Lock` is unobserved. *Would resolve:* a Wine trace of a level change.
 7. **`RES_DirSortCompare`** — a comparator with no caller. Either a removed sort or a callback reached through a pointer Ghidra did not resolve. `retrokit entries`/`fixups` review needed.

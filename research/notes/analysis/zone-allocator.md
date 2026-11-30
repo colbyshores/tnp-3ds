@@ -60,9 +60,9 @@ Four of the 27 (`MM_DumpHeap`, `MM_DumpAll`, `MM_DumpToFile`, `MM_CheckHeapFromZ
 
 ```
 zone + 0x00  uint32   totalSize          (shrinks as MM_Reserve carves regions off the tail)
-zone + 0x04  ┌──────────────── sentinel block header (40 B) ────────────────┐
-             │ size = 0 | tag = 1 | zoneid = 0 | prev = zone+0x30 | user = zone+0x30 │
-zone + 0x28  └──────────────────────────────────────────────────────────────┘
+zone + 0x04  ┌──────────────── sentinel block header (40 B, spans +0x04..+0x2b) ────────────────┐
+             │ size = 0 | tag = 1 | zoneid = 0 | prev = zone+0x30 | user = **zone + 0x00** │
+zone + 0x2c  └──────────────────────────────────────────────────────────────┘
 zone + 0x2c  block *searchHead          (first-fit cursor, initially zone+0x30)
 zone + 0x30  block 0 header (40 B) ─┐
              ...                    ├─ allocation arena
@@ -224,7 +224,7 @@ Two behaviours worth calling out:
 
 `MM_ChangeTag(user, newTag)` checks ZONEID, then refuses `newTag >= 10` when `userptr < 0x100` (`MM_ChangeTag: an owner is required for purgable blocks`), then writes the tag. This is the mechanism by which the resource layer moves a block between the permanent / level / purgable classes — see `resource-layer.md` §3.5 and §4.7.
 
-`MM_FreeTag(zone, lo, hi)` / `MM_FreeTagFromZone` walk from `zone+0x10` and free every block whose tag falls in the inclusive range. Only two uses exist, both scope-based: `RES_UnlockLevel → MM_FreeTag(5,5)` and `VP_FreeSurfaceCache → MM_FreeTagFromZone(surfcache, 0xd, 0xd)`.
+`MM_FreeTag(lo, hi)` takes **2** arguments and always operates on the main zone; only `MM_FreeTagFromZone(zone, lo, hi)` takes a zone. Both walk from `zone+0x10` and free every block whose tag falls in the inclusive range. Only two uses exist, both scope-based: `RES_UnlockLevel → MM_FreeTag(5,5)` and `VP_FreeSurfaceCache → MM_FreeTagFromZone(surfcache, 0xd, 0xd)`.
 
 ---
 

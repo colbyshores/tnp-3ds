@@ -42,7 +42,7 @@ The header is written first as a stub, file blobs are appended, then the index a
 
 ## In-memory index record — 76 bytes (`0x4c`) — added 2026-11-29
 
-**`confirmed`** — code-derived from `VPK_LookupFile` (`FUN_00470370`) and the resource manager in `research/bin/tnp_z_extract/tnp.exe` (`loader-validation.md` §2.2). The loader reads the 64-byte on-disk `packindex_t` and expands it into this 76-byte record, which adds the owning-pack index and a hash-slot id. **The 76-byte record is in-memory only — it never appears in a `.VPK` file.**
+**`confirmed`** — code-derived from `VPK_LookupFile` (`FUN_00470370`) and the resource manager in `research/bin/tnp_z_extract/tnp.exe` (`loader-validation.md` §2.2). The loader reads the 64-byte on-disk `packindex_t` and expands it into this 76-byte record, which adds the owning-pack index and the record's own dense directory index. **The 76-byte record is in-memory only — it never appears in a `.VPK` file.**
 
 | Off | Size | Field | Notes (evidence: use in `FUN_00470370` / `FUN_0046fa80`) |
 |----:|-----:|-------|-------|
@@ -51,9 +51,9 @@ The header is written first as a stub, file blobs are appended, then the index a
 | 0x3c | 4 | `int compresstype` | ≠ 0 → the blob must be run through `CCompressor_Decompress` |
 | 0x40 | 4 | `int filepos` | absolute blob offset inside the owning pack (seek target) |
 | 0x44 | 4 | `int filelen` | stored (possibly compressed) length (read size) |
-| 0x48 | 4 | `int hashId` | hash-slot id, desync-checked against the table — error string `"RES_MAN: Dir List Desynchronized"` |
+| 0x48 | 4 | `int dirIndex` | **this record's own dense index in the paged array** (assigned `= DAT_005356c8` at insert); compared by `RES_LoadResource` for the `"RES_MAN: Dir List Desynchronized."` identity check. Not a hash slot. |
 
-The mounted index is a **chained hash table of these 76-byte records** (table head `DAT_006c9fb4`, pages of 1024 entries linked via `rec[1]`).
+The mounted index is a **paged linear array of 76-byte records**, not a hash table: 1024 records per page, pages chained through the 8-byte page header `ResPage { void *records; ResPage *next; }` (`next` at `+0x04`). Lookup (`VPK_LookupFile`, `FUN_00470370`) is an O(n) linear scan over all `DAT_005356c8` records with an inline `strcmp`; there is no hash function and no per-record chain link. An earlier draft described this as a chained hash table linked via `rec[1]` — `rec[1]` is never accessed; it was a misread of the *page node's* `next`. Corrected per `verification/resource-zone-audit.md` §2.
 
 Sibling reader-side tables from the same pass (`loader-validation.md` §2.2), all `confirmed`:
 
@@ -68,7 +68,7 @@ Sibling reader-side tables from the same pass (`loader-validation.md` §2.2), al
 **`confirmed`** (`loader-validation.md` §2.1). Shape of the chain: **`name → id → fseek(filepos) + fread(filelen) → CCompressor_Decompress when compresstype != 0`**.
 
 1. **Raw-file path.** `DISK_AllocLoad(name, &out, flag)` (`0x433720`) calls `VPK_LookupFile(name, &filepos, &filelen, &pathbuf)`; on success it `fopen`s the resolved pack path `"rb"`, `fseek(filepos)`, and `fread`s `filelen` bytes into a zone block (`MM_Malloc`). `DISK_Load` (`0x433660`) is the same into a caller-supplied buffer.
-2. **`VPK_LookupFile` (`FUN_00470370`).** Normalizes the name (`FUN_004dd130`), then scans the mounted-pack chained hash table of 76-byte records. On a name match it returns `filepos = rec+0x40`, `filelen = rec+0x44`, and the owning pack's path from `DAT_006c9fc0` indexed by `rec+0x38`.
+2. **`VPK_LookupFile` (`FUN_00470370`).** Normalizes the name (`FUN_004dd130`), then scans the mounted-pack **paged linear array** of 76-byte records (linear `strcmp`, no hash). On a name match it returns `filepos = rec+0x40`, `filelen = rec+0x44`, and the owning pack's path from `DAT_006c9fc0` indexed by `rec+0x38`.
 3. **Resource-manager path** (used by `queuepic`, texture and sprite loads). `RES_FindResource(name)` (`FUN_0046f6f0`) scans the resource-id table (`DAT_006c9fb8`, stride 0x50) with a `DEFAULT.` fallback and returns a **resource id**; `RES_GetData(id)` (`FUN_0046fd50`) returns the loaded pointer, calling `RES_LoadResource` if the resource is not yet resident.
 4. **`RES_LoadResource` (`FUN_0046fa80`).** Maps the resource id → index record (via id-table `+0x44`), then `fseek(filepos)` + `fread(filelen)`. If the record's `compresstype` (`rec+0x3c`) ≠ 0 it mallocs a temp, reads the compressed blob, calls `CCompressor_Decompress(temp, 0, len, 0)` in **size-query mode** to get the uncompressed size, allocates that size in the resource zone (tag 0xc), then calls `CCompressor_Decompress(temp, dst, len, 1)` to fill it. If `compresstype == 0` it reads `filelen` bytes straight into the buffer.
 

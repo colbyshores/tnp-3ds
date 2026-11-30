@@ -104,8 +104,8 @@ Runtime stores pointers where the writer stored indices (plane/texsys/vertex arr
 
 ### 2.1 Filename → bytes in memory
 
-1. **`DISK_AllocLoad(name, &out, flag)`** calls `VPK_LookupFile(name, &filepos, &filelen, &pathbuf)`; on success `fopen(path,"rb")`, `fseek(filepos)`, `fread(filelen)` into a zone block (`MM_Malloc`). `DISK_Load` is the same into a caller buffer.
-2. **`VPK_LookupFile` (`FUN_00470370`)** normalizes the name (`FUN_004dd130`), then scans the mounted-pack index: a chained hash table of **76-byte (0x4c) records** (head `DAT_006c9fb4`, pages of 1024 linked via `rec[1]`). On a name match it returns `filepos = rec+0x40`, `filelen = rec+0x44`, and the owning pack's path from the pack-descriptor array `DAT_006c9fc0` (stride 0x40) indexed by `rec+0x38`.
+1. **`DISK_AllocLoad(name, &out, flag)`** calls `VPK_LookupFile(&pathbuf, &filepos, &filelen, name)` — **name is argument 4**, verified at the call site `0x433720`: `VPK_LookupFile(local_80,&local_88,&local_84,param_1)`. On success `fopen(path,"rb")`, `fseek(filepos)`, `fread(filelen)` into a zone block (`MM_Malloc`). `DISK_Load` is the same into a caller buffer.
+2. **`VPK_LookupFile` (`FUN_00470370`)** normalizes the name (`FUN_004dd130`), then scans the mounted-pack index: a **paged linear array** of **76-byte (0x4c) records** (head page `DAT_006c9fb4`, 1024 records/page, pages chained via the page header's `next` at `+0x04`; lookup is a linear inline `strcmp`, **no hash** — an earlier "chained hash table linked via `rec[1]`" description was wrong, see `verification/resource-zone-audit.md` §2). On a name match it returns `filepos = rec+0x40`, `filelen = rec+0x44`, and the owning pack's path from the pack-descriptor array `DAT_006c9fc0` (stride 0x40) indexed by `rec+0x38`.
 3. **Resource-manager path** (used by `queuepic`/texture/sprite loads): `RES_FindResource(name)` (`FUN_0046f6f0`) scans the resource-id table (`DAT_006c9fb8`, stride 0x50) with a `DEFAULT.` fallback and returns a resource id; `RES_GetData(id)` (`FUN_0046fd50`) returns the loaded pointer, calling `RES_LoadResource` if not yet resident.
 4. **`RES_LoadResource` (`FUN_0046fa80`)** maps the resource id → index record (via id-table `+0x44`), `fseek(filepos)`, `fread(filelen)`. If the record's `compresstype` (`rec+0x3c`) ≠ 0 it mallocs a temp, reads the compressed blob, calls `CCompressor_Decompress(temp,0,len,0)` to get the uncompressed size, allocates that size in the resource zone (tag 0xc), then `CCompressor_Decompress(temp, dst, len, 1)` to fill it; otherwise it reads `filelen` bytes straight into the buffer.
 
@@ -114,10 +114,10 @@ Runtime stores pointers where the writer stored indices (plane/texsys/vertex arr
 | table | stride | fields |
 |---|--:|---|
 | pack descriptor `DAT_006c9fc0` | 0x40 | path/title @0, FILE* @0x3c |
-| VPK index record | **0x4c (76)** | name @0, packIdx @0x38, compresstype @0x3c, filepos @0x40, filelen @0x44, hashId @0x48 |
+| VPK index record | **0x4c (76)** | name @0, packIdx @0x38, compresstype @0x3c, filepos @0x40, filelen @0x44, **dirIndex** @0x48 (record's own dense index) |
 | resource-id record | 0x50 (80) | name @0, dataPtr @0x38, indexHashId @0x44, resId @0x48, loadedSize @0x4c |
 
-The on-disk `packindex_t` is 64 B (name[55], compresstype@55, filepos@56, filelen@60); the loader expands it to a 76-B in-memory record that adds the owning-pack index and a hash-slot id (desync-checked: "RES_MAN: Dir List Desynchronized").
+The on-disk `packindex_t` is 64 B (name[55], compresstype@55, filepos@56, filelen@60); the loader expands it to a 76-B in-memory record that adds the owning-pack index and the record's own dense directory index (desync-checked: "RES_MAN: Dir List Desynchronized").
 
 ### 2.3 RLE decompressor `CCompressor_Decompress` (`FUN_0046fcb0`) — **confirmed**
 
@@ -258,7 +258,7 @@ Checks the magic against the `"RCC-OBJ\0"` literal (`DAT_005160b8`) → "Not a v
 ## 8. Spec corrections required (for the format-note owner)
 
 1. **`vbm.md`** — (a) the runtime header read is **104 bytes**; `collDataOffset` (+104) is **not consumed** by `ParseVBMFile` (runtime header struct = 104 B). (b) `lightMapOffset` (+48) is read into the struct but **never used** — lightmaps are reached only via the per-face back-patched `lightmapFileOffset`; dim-lightmaps via the per-dimMap `lightMapOffset`. (c) Add the runtime struct sizes from §1.5 (plane 24, texsys 28, face 136, bsp 92, actor 28, poly 236, dimmer 48) to close the "ptr in the game" open question. (d) `minorVersion` is not validated by the loader (only `major==10`).
-2. **`vpk.md`** — document the **in-memory** index record as **76 B (0x4c)**: name@0, packIdx@0x38, compresstype@0x3c, filepos@0x40, filelen@0x44, hashId@0x48 (the on-disk 64-B `packindex_t` is expanded at mount). Add the pack-descriptor (64 B, FILE*@0x3c) and resource-id record (80 B: dataPtr@0x38, indexHashId@0x44, resId@0x48, size@0x4c) layouts.
+2. **`vpk.md`** — document the **in-memory** index record as **76 B (0x4c)**: name@0, packIdx@0x38, compresstype@0x3c, filepos@0x40, filelen@0x44, **dirIndex@0x48** (the on-disk 64-B `packindex_t` is expanded at mount). Add the pack-descriptor (64 B: **`path[56]@0`, `int isPack@0x38`, `int fd@0x3c`** — the fd comes from `_open` and is used only by `_lseek`/`_read`/`_close`, it is **not** a `FILE *`) and resource-id record (80 B: dataPtr@0x38, **lockCount@0x3c, scope@0x40, dirIndex@0x44**, resId@0x48, size@0x4c) layouts.
 3. **`sfd.md`** — §7.1 open question **resolved**: sprite frame→animation indexing is driven by the SEQ layer (actor model handle → `seq_man.c` → current frame), confirmed at `SEQ_ModelFromHandle` (`FUN_00475850`); `.SFD` carries no per-frame metadata. Font indexing = `char − firstChar`.
 4. **`rcc-pcode.md`** — opcode enum **confirmed** against `PC_Interpret` (order + operand sizes for the head opcodes; complete 11-entry JmpTbl). Loader requires **major==2 (error)** / **minor==17 (warning only)**. Info-table records = `name\0` + 4-byte addr + **2-byte field** (in-memory stride 0x10); sub-tables = Services/Routines/Prims/Nats/Globals/Strings; entity size = **0x1bc (444)**.
 5. **`.TEX` (no owned note)** — runtime confirms `rmiptex_t` (width@0, height@2, mipOfs[4]@4); runtime texture struct width@0x3a, height@0x3c, mip-cache[4]@0x58; palette binding is via the global colormap table (lightmap→colormap row), not a per-texture palette.

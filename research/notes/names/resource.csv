@@ -28,7 +28,7 @@ addr,name,confidence,comment
 00470a10,RES_FileInfoCmd,V,"Console command 'res_fileinfo'; prints 'IsPack: %d' which is the pack-descriptor +0x38 flag."
 00470b80,RES_LocatorCmd,V,"Console command 'res_locator'; prints Filename/Position/Length from VPK_LookupFile."
 004708d0,RES_FindByPrefix,G,"Scans the whole directory list with _strncmp against a fixed prefix (DAT_0051772c/DAT_00517730) and collects matching names; called only from the menu init."
-004708b0,RES_DirSortCompare,G,"25-byte case-insensitive comparator: __strcmpi(a+4,b+4) - compares the name field of two records whose key sits at +4. Zero callers: dead or reached through an unrecognised function pointer (qsort/bsearch callback)."
+004708b0,RES_DirSortCompare,G,"25-byte case-insensitive comparator: __strcmpi(a+4,b+4) - compares the name field of two records whose key sits at +4. No direct call edge, but it is NOT dead: it is passed as a live qsort callback (verification/resource-zone-audit.md P2.13). Zero-caller in the call graph means indirect dispatch here, not dead code."
 00471730,RES_Shutdown,G,"Walks both page lists (DAT_006c9fb4, DAT_006c9fb8) and MM_Frees every array and header; zero callers (shutdown path not wired)."
 00433550,DISK_Open,G,"_open(path, O_BINARY, 0666) then _fstat; stores the descriptor through the out-pointer and returns the file size. Fatal 'Error fstating %s' on fstat failure."
 004335f0,DISK_Close,G,"14-byte thunk to the CRT _close wrapper; called by RES_LoadResource raw path and the save/load loaders."
