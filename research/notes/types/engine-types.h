@@ -98,7 +98,10 @@ typedef struct rface_t {
     int    unknown_00;         /* +0x00  zeroed, never written by the loader */
     int    flags;              /* +0x04  0x08 liquid, 0x20 reverse winding,
                                         * 0x40000 no-lightmap */
-    int    unknown_08[6];      /* +0x08  zeroed, never written by the loader */
+    int    unknown_08[6];      /* +0x08  bbox mins[3]/maxs[3] floats; read by
+                                        * Grid_InsertFace/BuildFaceCellGrid
+                                        * (0x496ad0/0x496cd0); zeroed by loader,
+                                        * filled by the post-load BSP pass */
     void  *plane;              /* +0x20  planes + idx*6 dwords */
     short  vertexCount;        /* +0x24 */
     short  unknown_26;         /* +0x26  upper half of the +0x24 dword */
@@ -118,12 +121,13 @@ typedef struct rface_t {
     short  unknown_6a;         /* +0x6a  upper half of the +0x68 dword */
     void  *dims;               /* +0x6c  VbmDimRef[dimCount], 8 bytes each */
     char  *dimColors;          /* +0x70  dimCount*vertexCount*3 bytes, else 0 */
-    short  mungePending;       /* +0x74  tested/cleared by MungeTexture */
+    short  mungePending;       /* +0x74  set by renderer light-style pass; tested/cleared by MungeTexture */
     short  unknown_76;         /* +0x76 */
-    int    lightStamp;         /* +0x78  int32, compared with DAT_006bc5d0 frame
-                                        * counter. Was typed void* and named
-                                        * owner; textures-audit corrected the
-                                        * width and the reading. */
+    int    lightStamp;         /* +0x78  int32 light-generation stamp; written =
+                                        * DAT_006bc5d0 frame counter by the renderer
+                                        * light-style pass, compared by MungeTexture.
+                                        * Was typed void* and named owner;
+                                        * textures-audit corrected the reading. */
     char   unknown_7c;         /* +0x7c */
     char   expandedCount;      /* +0x7d  fan-triangle count, written as (char)n+2 */
     char   unknown_7e[2];      /* +0x7e */
