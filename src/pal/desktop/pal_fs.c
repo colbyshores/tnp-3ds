@@ -24,12 +24,25 @@
  * only for whole-file load and directory scan.
  */
 
-pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize)
+pal_result PAL_FS_OpenMode(const char *path, pal_file *out, size_t *outSize, int mode)
 {
     if (out) *out = PAL_FILE_NONE;
+    if (outSize) *outSize = 0;
     if (!path)
         return PAL_NOTFOUND;
-    int fd = open(path, O_RDONLY);
+    int fd;
+    if (mode == PAL_FS_WRITE) {
+        /* Writable/create entry point: config and savegame writes (PHASE2-FINDINGS
+         * §4 "Console config": userdef.cfg is raw fopen; savegames are fwrite'd).
+         * O_TRUNC matches the original's rewrite-whole-file behaviour. */
+        fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0)
+            return PAL_NOTFOUND;
+        if (out)
+            *out = (pal_file)fd;
+        return PAL_OK; /* a fresh file is empty: *outSize stays 0 */
+    }
+    fd = open(path, O_RDONLY);
     if (fd < 0)
         return PAL_NOTFOUND;
     struct stat st;
@@ -42,6 +55,11 @@ pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize)
     if (out)
         *out = (pal_file)fd;
     return PAL_OK;
+}
+
+pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize)
+{
+    return PAL_FS_OpenMode(path, out, outSize, PAL_FS_READ);
 }
 
 void PAL_FS_Close(pal_file f)

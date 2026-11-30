@@ -260,22 +260,34 @@ pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride)
  * rasteriser's float->int error budget must then be re-derived in integer
  * arithmetic (renderer.md §13.1). The engine calls these around the span either
  * way; only the effect differs.
+ *
+ * The fields that matter are the 16-bit x87 control-word fields fnstcw/fldcw
+ * actually move (NOT the 32-bit _control87 abstract constants):
+ *   Precision Control  bits 8-9   (mask 0x0300): 00=24-bit, 10=53-bit, 11=64-bit
+ *   Rounding Control   bits 10-11 (mask 0x0C00): 00=nearest, 11=chop
+ * Combined mask 0x0F00. The renderer's entry word is 0x037F (PC=11 64-bit,
+ * RC=00 nearest, all exception masks set). Note raw 0x27F is 53-bit (PC=10),
+ * NOT 64-bit; the 64-bit word is 0x37F.
+ *   Begin: (0x037F & ~0x0F00) | 0x0C00 = 0x007F | 0x0C00 = 0x0C7F  (24-bit/chop)
+ *   End:   (0x037F & ~0x0F00) | 0x0300 = 0x007F | 0x0300 = 0x037F  (64-bit/nearest)
+ * Every other bit (the exception masks in bits 0-5) is preserved.
  */
 #if defined(__i386__) || defined(__x86_64__)
 static unsigned short pal_saved_cw;
 void PAL_FpuBeginRender(void)
 {
-    /* _MCW_PC = 0x3000 (mask), _PC_24 = 0x2000; _MCW_RC = 0x0C00, _RC_CHOP = 0x0C00.
-     * Matches the original's mask 0x30300 semantics (renderer.md §3). */
+    /* PC=00 (24-bit), RC=11 (chop): from 0x037F -> 0x0C7F (renderer.md §3). */
     __asm__ __volatile__("fnstcw %0" : "=m"(pal_saved_cw));
-    unsigned short cw = (unsigned short)((pal_saved_cw & ~0x30300) | 0x20300);
+    unsigned short cw = (unsigned short)((pal_saved_cw & ~0x0F00) | 0x0C00);
     __asm__ __volatile__("fldcw %0" : : "m"(cw));
 }
 void PAL_FpuEndRender(void)
 {
-    /* The original restored 64-bit/nearest (push 0), not the prior word; we
-     * restore the saved word, which on entry is already 64-bit/nearest. */
-    __asm__ __volatile__("fldcw %0" : : "m"(pal_saved_cw));
+    /* The original restored 64-bit/nearest (renderer.md §3), not the prior word;
+     * rebuild that mode from the saved word so the exception masks survive.
+     * From 0x037F -> 0x037F (PC=11 64-bit, RC=00 nearest). */
+    unsigned short cw = (unsigned short)((pal_saved_cw & ~0x0F00) | 0x0300);
+    __asm__ __volatile__("fldcw %0" : : "m"(cw));
 }
 #else
 void PAL_FpuBeginRender(void) { /* no 24-bit precision mode on this arch */ }

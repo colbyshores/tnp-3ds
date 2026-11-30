@@ -214,6 +214,12 @@ pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride);
  * 64-bit/nearest) (renderer.md §3, §13.1). Scope is exactly the BSP->entity->
  * sprite->translucent->overlay span, not the whole pass (renderer.md §0.4).
  *
+ * Target control words (16-bit x87 fields: PC bits 8-9 mask 0x0300, RC bits
+ * 10-11 mask 0x0C00). From the renderer's entry word 0x037F (64-bit/nearest):
+ *   Begin -> 0x0C7F  (PC=00 24-bit, RC=11 chop)
+ *   End   -> 0x037F  (PC=11 64-bit, RC=00 nearest)
+ * Raw 0x27F is 53-bit (PC=10), NOT 64-bit; the 64-bit word is 0x37F.
+ *
  * This is the single largest port risk in the renderer (renderer.md §13.1). On
  * an x86 backend the desktop implementation sets the control word; on a
  * non-x86 target (SSE/NEON have no 24-bit precision mode) it is a documented
@@ -422,6 +428,25 @@ int PAL_CD_IsPlaying(void);
  */
 pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize);
 
+/*
+ * Open-mode flags for PAL_FS_OpenMode. PAL_FS_READ is the read-only behaviour of
+ * PAL_FS_Open; PAL_FS_WRITE opens for writing, creating the file if absent and
+ * truncating it if present (O_WRONLY|O_CREAT|O_TRUNC, mode 0644) — the entry
+ * point that makes PAL_FS_Write reachable (config/savegame writes,
+ * PHASE2-FINDINGS §4).
+ */
+#define PAL_FS_READ  0
+#define PAL_FS_WRITE 1
+
+/*
+ * PAL_FS_OpenMode — open `path` with an explicit read/write mode. In read mode
+ * this is identical to PAL_FS_Open (size reported in *outSize). In write mode
+ * the file is created/truncated and *outSize is 0; bytes are written with
+ * PAL_FS_Write. This is the writable counterpart the original's raw fopen("w")
+ * config/save writes needed; PAL_FS_Open is kept read-only for clarity.
+ */
+pal_result PAL_FS_OpenMode(const char *path, pal_file *out, size_t *outSize, int mode);
+
 /* PAL_FS_Close — close a handle (DISK_Close @ 0x4335f0). */
 void PAL_FS_Close(pal_file f);
 
@@ -432,9 +457,10 @@ pal_result PAL_FS_Seek(pal_file f, long offset);
 size_t PAL_FS_Read(pal_file f, void *dst, size_t count);
 
 /*
- * PAL_FS_Write — write bytes, return bytes written. The original wrote configs
- * and savegames as literal-path disk files (PHASE2-FINDINGS §4 "Console config":
- * userdef.cfg is raw fopen; savegames are fread/fwrite'd).
+ * PAL_FS_Write — write bytes, return bytes written. Reachable via a handle from
+ * PAL_FS_OpenMode(..., PAL_FS_WRITE). The original wrote configs and savegames
+ * as literal-path disk files (PHASE2-FINDINGS §4 "Console config": userdef.cfg
+ * is raw fopen; savegames are fread/fwrite'd).
  */
 size_t PAL_FS_Write(pal_file f, const void *src, size_t count);
 

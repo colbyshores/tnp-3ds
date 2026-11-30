@@ -1,0 +1,31 @@
+#include "pal.h"
+#include <stdio.h>
+#include <string.h>
+int main(void){
+  if (PAL_Init()!=PAL_OK){printf("PAL_Init failed (headless?)\n");}
+  PAL_Srand(1);
+  printf("rand=%d time=%.3f\n", PAL_Rand(), PAL_Time_Seconds());
+  pal_mode m[8]; int n=PAL_Video_ListModes(m,8);
+  printf("modes=%d first=%dx%d\n", n, n?m[0].width:0, n?m[0].height:0);
+  const pal_transport_t *t=PAL_Net_Transport();
+  printf("transport=%s maxmsg=%d\n", t?t->name:"(null)", t?t->GetMaxMessageSize():0);
+  PAL_Shutdown();
+#if defined(__i386__) || defined(__x86_64__)
+  { unsigned short base=0x037F; __asm__ __volatile__("fldcw %0" : : "m"(base));
+    PAL_FpuBeginRender(); unsigned short b; __asm__ __volatile__("fnstcw %0" : "=m"(b));
+    PAL_FpuEndRender();   unsigned short e; __asm__ __volatile__("fnstcw %0" : "=m"(e));
+    printf("fpu begin=0x%04X end=0x%04X %s\n", (unsigned)b, (unsigned)e, (b==0x0C7F&&e==0x037F)?"OK":"FAIL");
+    if (b!=0x0C7F||e!=0x037F) return 1; }
+#endif
+  { const char *p="pal_write_test.bin"; unsigned char buf[8];
+    for (int i=0;i<8;i++) buf[i]=(unsigned char)(i*37);
+    pal_file f=PAL_FILE_NONE; size_t sz=0;
+    if (PAL_FS_OpenMode(p,&f,&sz,PAL_FS_WRITE)!=PAL_OK){printf("fs open-write FAIL\n");return 1;}
+    size_t w=PAL_FS_Write(f,buf,sizeof buf); PAL_FS_Close(f);
+    void *rd=0; size_t rsz=0;
+    if (PAL_FS_LoadFile(p,&rd,&rsz)!=PAL_OK){printf("fs load FAIL\n");return 1;}
+    int ok=(w==sizeof buf)&&(rsz==sizeof buf)&&memcmp(rd,buf,sizeof buf)==0;
+    printf("fs write wrote=%zu readback=%zu %s\n", w, rsz, ok?"OK":"FAIL");
+    PAL_FS_FreeFile(rd); remove(p);
+    if (!ok) return 1; }
+  printf("PAL link OK\n"); return 0; }

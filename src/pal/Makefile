@@ -67,23 +67,11 @@ desktop/%.o: desktop/%.c pal.h
 
 # Link a minimal driver against the library to prove every PAL symbol resolves.
 # The generated source lives in /tmp so it never pollutes the repo.
-check: $(LIB)
-	@printf '%s\n' \
-	  '#include "pal.h"' \
-	  '#include <stdio.h>' \
-	  'int main(void){' \
-	  '  if (PAL_Init()!=PAL_OK){printf("PAL_Init failed (headless?)\n");}' \
-	  '  PAL_Srand(1);' \
-	  '  printf("rand=%d time=%.3f\n", PAL_Rand(), PAL_Time_Seconds());' \
-	  '  pal_mode m[8]; int n=PAL_Video_ListModes(m,8);' \
-	  '  printf("modes=%d first=%dx%d\n", n, n?m[0].width:0, n?m[0].height:0);' \
-	  '  const pal_transport_t *t=PAL_Net_Transport();' \
-	  '  printf("transport=%s maxmsg=%d\n", t?t->name:"(null)", t?t->GetMaxMessageSize():0);' \
-	  '  PAL_Shutdown();' \
-	  '  printf("PAL link OK\n"); return 0; }' \
-	  > /tmp/kilo/pal_selftest.c
-	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) /tmp/kilo/pal_selftest.c $(LIB) $(LDLIBS) -lm -o /tmp/kilo/pal_selftest
-	@/tmp/kilo/pal_selftest
+check: $(LIB) tests/selftest
+	@./tests/selftest
+
+tests/selftest: tests/selftest.c $(LIB) pal.h
+	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) $< $(LIB) $(LDLIBS) -lm -o $@
 
 clean:
-	rm -f $(OBJS) $(LIB)
+	rm -f $(OBJS) $(LIB) tests/selftest

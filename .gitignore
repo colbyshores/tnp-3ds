@@ -54,3 +54,4 @@ Take No Prisioners.bat
 *.o
 *.a
 *.so
+src/pal/tests/selftest
