@@ -1,0 +1,655 @@
+/*
+ * pal.h — Take No Prisoners (Vampire engine) Platform Abstraction Layer
+ *
+ * Phase 3 slice 1 (docs/PROJECT-SPEC.md §3.2 item 1). This header is the
+ * complete platform surface the engine core is allowed to touch. The exit
+ * criterion this design is judged against (PROJECT-SPEC §3.4): "No platform API
+ * outside the PAL; the engine core compiles unmodified for a non-Windows
+ * target."
+ *
+ * Scope discipline (§3.2.1): the original's real platform dependencies are
+ * DirectDraw (framebuffer only), DirectSound (2-D only — 3-D audio is vestigial
+ * and is NOT modelled), WinMM MIDI, MCI cdaudio, Winsock/DirectPlay, and AVI
+ * playback for cutscenes. This header exposes exactly those seams and nothing
+ * the engine does not actually need.
+ *
+ * Every declaration below cites (a) the original API it replaces and (b) the
+ * Phase 2 subsystem note section that justifies it. Where a Phase 2 fact is
+ * uncertain the comment says so and src/pal/README.md records the open question
+ * rather than inventing behaviour.
+ *
+ * Licensing posture: GPL v2 derivative (PROJECT-SPEC §3.1.1). Naming of the
+ * seams that mirror Raven's own engine (Sys_*, VID_*, S_*, CDAudio_*, NET_*) is
+ * GPL-derived from research/sources/hexen2/H2W (Raven's 1997 Quake engine,
+ * GPL v2); the file:line provenance is recorded in src/pal/README.md. The
+ * decompiled tnp.exe bodies remain specification only (PROJECT-SPEC §3.1.1) —
+ * nothing here is copied from the binary.
+ *
+ * Portable C11. No platform headers leak through this file.
+ */
+#ifndef TNP_PAL_H
+#define TNP_PAL_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Common result / handle types                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Uniform result code. The original had no unified code: DirectSound returned
+ * HRESULTs (DSERR_BUFFERLOST etc., audio-subsystem.md §5), WinMM returned
+ * MMRESULTs (audio-subsystem.md §9), MCI returned MCI errors (audio §10), and
+ * the resource layer used fatal/non-fatal conventions (resource-layer.md §7).
+ * The PAL collapses those into one enum so the engine core has no per-API
+ * error vocabulary.
+ */
+typedef enum pal_result {
+    PAL_OK = 0,
+    PAL_ERROR = -1,          /* generic failure                          */
+    PAL_NOTAVAILABLE = -2,   /* subsystem absent on this platform (e.g. CD) */
+    PAL_NOTREADY = -3,       /* subsystem present but not initialised    */
+    PAL_BUFFERLOST = -4,     /* DirectSound DSERR_BUFFERLOST analogue (audio §5) */
+    PAL_NOTFOUND = -5,       /* file / resource absent                   */
+    PAL_TRUNCATED = -6       /* short read/write (resource-layer.md §7)  */
+} pal_result;
+
+/* Opaque file handle. The original mixed raw file descriptors (_open, DISK_Open
+ * resource-layer.md §1.1) with stdio FILE* (DISK_AllocLoad §4.6); the PAL hides
+ * both behind one handle so the engine core never names either. */
+typedef int pal_file;
+#define PAL_FILE_NONE ((pal_file)-1)
+
+/* Directory-scan handle (replaces _findfirst/_findnext used by the loose
+ * directory mount scan, resource-layer.md §4.1 step 3). */
+typedef int pal_find;
+#define PAL_FIND_NONE ((pal_find)-1)
+
+/* ------------------------------------------------------------------ */
+/* 0. Lifecycle and system services                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * PAL_Init / PAL_Shutdown — process-wide bring-up/teardown of the platform
+ * layer (SDL_Init on the desktop backend). Replaces the scattered Win32
+ * entry-point init the original did in WinMain (renderer.md §2 frame loop is
+ * driven from WinMain FUN_0047f7a0). Must be called before any other PAL call.
+ */
+pal_result PAL_Init(void);
+void       PAL_Shutdown(void);
+
+/*
+ * PAL_FatalError — the platform half of Sys_Error (resource-layer.md §1.4:
+ * vsnprintf, flush, MessageBoxA("Fatal Error...Shutting down"), exit(1)). The
+ * engine formats the message; the PAL shows the platform dialog and aborts.
+ * Never returns.
+ */
+void PAL_FatalError(const char *msg);
+
+/*
+ * PAL_Log — the platform half of Sys_Log (resource-layer.md §1.4: routes to
+ * WriteConsoleA / OutputDebugStringA / a log file per DAT_0068ece0). Non-fatal
+ * reporting. The engine owns formatting and the sink-selection cvar; the PAL
+ * provides the platform write.
+ */
+void PAL_Log(const char *msg);
+
+/* ------------------------------------------------------------------ */
+/* 1. Timing and deterministic RNG                                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * PAL_Time_Seconds — monotonic seconds since init. Replaces Sys_DoubleTime
+ * (hexen2 sys.h:38) and the engine's global clock DAT_006bc64c (renderer.md §2
+ * "total time", animation.md §1 "global clock in seconds"). The frame loop and
+ * the animation deadline model both read this.
+ */
+double PAL_Time_Seconds(void);
+
+/* PAL_Time_Milliseconds — integer millisecond clock, for pacing/console. */
+int PAL_Time_Milliseconds(void);
+
+/*
+ * PAL_Time_Sleep — yield the CPU for the given milliseconds. Replaces the
+ * host sleep the original did around the timed main loop (renderer.md §2). Used
+ * to hold a frame rate without busy-spinning.
+ */
+void PAL_Time_Sleep(unsigned int milliseconds);
+
+/*
+ * PAL_Rand / PAL_Srand — deterministic PRNG replacing the MSVC CRT rand() the
+ * original linked (renderer.md §13.8 "MSVC LCG FUN_004aed40", animation.md §6.2
+ * jitter). The original depends on the exact MSVC sequence (seed*0x343fd +
+ * 0x269ec3, return (seed>>16)&0x7fff) for view jitter, light flicker, surface
+ * colour jitter and animation desynchronisation. glibc rand() differs, so the
+ * engine core must NOT call libc rand(); it calls PAL_Rand() to stay
+ * bit-identical across platforms. Returns 0..32767 like MSVC rand().
+ */
+int  PAL_Rand(void);
+void PAL_Srand(unsigned int seed);
+
+/* ------------------------------------------------------------------ */
+/* 2. Framebuffer (DirectDraw: framebuffer only)                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A display mode. The original enumerated 320/640/800 x 200/400/480/600
+ * (PROJECT-SPEC §4.1 resolution row) via VID_EnumModes @ 0x443fc0 (renderer.md
+ * §4). Colour is 8-bit indexed throughout (PROJECT-SPEC §4.1 colour model).
+ */
+typedef struct pal_mode {
+    int width;
+    int height;
+    int bpp;                 /* always 8 for the original's indexed model */
+} pal_mode;
+
+/*
+ * PAL_Video_Init — create the window + primary surface. Replaces DirectDraw
+ * Create + SetCooperativeLevel + primary surface acquisition (renderer.md §4).
+ * The engine is a software rasteriser that writes palette indices straight into
+ * the surface, so the PAL exposes the surface pointer rather than a draw API.
+ */
+pal_result PAL_Video_Init(int width, int height, int fullscreen);
+void       PAL_Video_Shutdown(void);
+
+/*
+ * PAL_Video_ListModes — fill `out` (capacity `max`) with available modes and
+ * return the count. Replaces VID_EnumModes @ 0x443fc0 (renderer.md §4), which
+ * filtered the mode list and emitted "VID_SETMODE %d".
+ */
+int PAL_Video_ListModes(pal_mode *out, int max);
+
+/*
+ * PAL_Video_SetMode — switch to mode index `modeIndex` (from ListModes).
+ * Replaces VID_SetMode @ 0x47e660 (renderer.md §4), which on success reported
+ * back stride and height so the engine could rebuild its row-offset table
+ * (DAT_006bc5f8 / DAT_006bc600). The engine rebuilds its own row-pointer and
+ * letterbox tables; the PAL only changes the surface and reports geometry.
+ */
+pal_result PAL_Video_SetMode(int modeIndex);
+
+/*
+ * PAL_Video_GetFramebuffer — hand the engine the raw surface pointer, byte
+ * stride and row count so the software rasteriser can write indexed pixels
+ * directly (renderer.md §4: the render target is a letterboxed sub-rectangle
+ * the engine centres itself). `pixels` is 8-bit indexed. The engine owns the
+ * Z-buffer (DAT_006b8448) and the 64x256 colormap table — see README
+ * "deliberately not abstracted".
+ */
+pal_result PAL_Video_GetFramebuffer(uint8_t **pixels, int *stride, int *height);
+
+/*
+ * PAL_Video_SetPalette — upload the shared 256-entry palette (VAMPIRE.PAL).
+ * Replaces DirectDraw IDirectDrawPalette SetEntries. `rgb` is 768 bytes of
+ * R,G,B triples. The colormap (light translation) is a separate engine table
+ * and is NOT the palette (renderer.md §8, PROJECT-SPEC §4.1).
+ */
+pal_result PAL_Video_SetPalette(const uint8_t *rgb /* 256*3 */);
+
+/*
+ * PAL_Video_Update — present the framebuffer (page flip / blit). Replaces the
+ * present thunk thunk_FUN_004a47a0 -> FUN_00403d80 (renderer.md §4 "Page
+ * flipping"). The original's D3D back-buffer index path is replaced wholesale
+ * (renderer.md §13.2); the software path is a plain flip/blit.
+ */
+void PAL_Video_Update(void);
+
+/*
+ * PAL_Video_ReadPixels — read back the current indexed framebuffer for the
+ * screenshot path (M_ScreenShot @ 0x43e280, renderer.md §4: the only place the
+ * framebuffer is read back in full). `dst` receives `height` rows of `stride`
+ * bytes. Returns PAL_OK or PAL_ERROR.
+ */
+pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride);
+
+/*
+ * PAL_FpuBeginRender / PAL_FpuEndRender — the x87 control-word bracket the
+ * software rasteriser depends on. Replaces VID_BeginFrame @ 0x47e360 (set
+ * 24-bit precision + round-chop) and VID_EndFrame @ 0x47e380 (restore
+ * 64-bit/nearest) (renderer.md §3, §13.1). Scope is exactly the BSP->entity->
+ * sprite->translucent->overlay span, not the whole pass (renderer.md §0.4).
+ *
+ * This is the single largest port risk in the renderer (renderer.md §13.1). On
+ * an x86 backend the desktop implementation sets the control word; on a
+ * non-x86 target (SSE/NEON have no 24-bit precision mode) it is a documented
+ * no-op and the rasteriser's float->int error budget must be re-derived in
+ * integer arithmetic instead. The engine calls these around the span; the PAL
+ * decides whether the effect is real. See README.
+ */
+void PAL_FpuBeginRender(void);
+void PAL_FpuEndRender(void);
+
+/* ------------------------------------------------------------------ */
+/* 3. PCM audio (DirectSound, 2-D only)                                */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The PAL PCM layer is the DirectSound seam (the DS_* layer, audio-subsystem.md
+ * §5), NOT the mixer policy. The mixer (SND_* §3/§4/§6: priority preemption,
+ * per-(actor,sound) dedup, per-emitter concurrency cap, Manhattan attenuation,
+ * 10 Hz refresh) is engine policy that reads CLACTORS/cvars and drives these
+ * primitives. The PAL provides the mechanism DirectSound gave the original:
+ * a fixed set of voice slots, per-instance volume in DirectSound centibels,
+ * per-instance pan, multiple playback instances over one clip (the
+ * DuplicateSoundBuffer idiom, audio §5), and a free-instance query.
+ *
+ * Format is fixed 8-bit unsigned mono at the rate passed to PAL_Audio_Init
+ * (the original hardcodes 11025 Hz, audio §5 / §12.7). The engine scans the
+ * WAV `data` chunk itself (DS_LoadSound was the engine's only WAV parser,
+ * audio §5) and hands the PAL already-extracted PCM.
+ */
+
+/*
+ * PAL_Audio_Init — open the output device and allocate the voice pool.
+ * Replaces DirectSoundCreate + SetCooperativeLevel + primary buffer
+ * (DS_Init @ 0x4a5700, audio §5). `rate` is the mix rate (11025 for the
+ * original); `maxVoices` is the voice cap (the original had 31 usable voices,
+ * channel 0 reserved, audio §2/§12.2 — the cap is engine policy, the PAL just
+ * honours whatever number it is given).
+ */
+pal_result PAL_Audio_Init(int rate, int maxVoices);
+void       PAL_Audio_Shutdown(void);
+
+/*
+ * PAL_Audio_LoadSound — register a PCM clip in slot `slot` with `instances`
+ * playback cursors. Replaces DS_LoadSound @ 0x4a67a0 (audio §5), which created
+ * a static secondary buffer and `instanceCount` DuplicateSoundBuffer copies.
+ * `pcm` is 8-bit unsigned mono at the init rate. `instances` must be <= 10 to
+ * match the original's instances[10] array; the original logged but then
+ * overran past 10 (audio §5 latent overrun) — the PAL rejects >10 with
+ * PAL_ERROR instead of reproducing the overrun (documented deviation).
+ */
+pal_result PAL_Audio_LoadSound(int slot, const uint8_t *pcm, size_t len, int instances);
+
+/* PAL_Audio_FreeSound — release a slot's buffers (DS_Shutdown's per-slot release). */
+void PAL_Audio_FreeSound(int slot);
+
+/*
+ * PAL_Audio_Play — start a free instance of `slot`, rewinding it first. On
+ * success writes the chosen instance index to `*outInstance` and returns
+ * PAL_OK; if every instance is busy returns PAL_ERROR with *outInstance = -1.
+ * Replaces DS_Play @ 0x4a5af0 (audio §5): GetStatus each instance, skip while
+ * playing, SetCurrentPosition(0) then Play(loop). The original's third
+ * parameter was dead (audio §3) and is not carried.
+ */
+pal_result PAL_Audio_Play(int slot, int *outInstance, int loop);
+
+/* PAL_Audio_Stop — stop one instance (DS_StopInstance @ 0x4a5f00, audio §5). */
+void PAL_Audio_Stop(int slot, int instance);
+
+/*
+ * PAL_Audio_SetVolume — set one instance's volume in DirectSound centibels
+ * (0 = full scale, -10000 = silence). Replaces DS_SetVolume @ 0x4a7190, which
+ * clamped at -10000 before SetVolume (audio §5). The engine computes the dB
+ * value from the Manhattan attenuation law (audio §6) and passes it through.
+ */
+void PAL_Audio_SetVolume(int slot, int instance, int centibels);
+
+/*
+ * PAL_Audio_SetPan — set one instance's pan, -1000 (left) .. 1000 (right).
+ * Replaces DS_SetPan @ 0x4a7350 (audio §5). The engine computes pan only beyond
+ * 48 world units and passes 0 (centred) inside that radius (audio §6).
+ */
+void PAL_Audio_SetPan(int slot, int instance, int pan);
+
+/*
+ * PAL_Audio_IsPlaying — 1 if the instance's buffer is still playing, else 0.
+ * Replaces DS_IsPlaying @ 0x4a78d0 (GetStatus + DSBSTATUS_PLAYING, audio §5).
+ * This is the only path the mixer uses to reclaim finished non-looping voices
+ * (audio §6 "Completion detection").
+ */
+int PAL_Audio_IsPlaying(int slot, int instance);
+
+/*
+ * PAL_Audio_SetMasterVolume — master output level, 0.0..1.0. Replaces
+ * DS_SetPrimaryVolume @ 0x4a7040 (the snd_volume cvar callback, audio §5/§11).
+ */
+void PAL_Audio_SetMasterVolume(float scalar);
+
+/* ------------------------------------------------------------------ */
+/* 4. MIDI music (WinMM MIDI streaming)                                */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The original streamed .MDS files (a Microsoft mid2strm RIFF/MIDS container,
+ * 384 PPQ) through WinMM midiStream* (MID_* layer, audio-subsystem.md §9). The
+ * PAL seam takes the .MDS blob and drives a software/hardware MIDI synth. The
+ * song-number -> filename table (TEXT\MUSIC.TXT) and the midi_active/midi_volume
+ * cvars are engine-side (audio §9/§11).
+ *
+ * NOTE (uncertain): whether the .MDS RIFF/MIDS container is parsed here or
+ * engine-side is a Phase 2 open item (PROJECT-SPEC "Status / Queued": the .MDS
+ * repeating record is not a flat struct). This PAL takes the whole .MDS blob
+ * and documents that the backend extracts the MIDI byte stream from the RIFF
+ * `data` chunk (audio §9). See README open questions.
+ */
+
+/* PAL_MIDI_Init — open a MIDI stream device (MID_Init @ 0x4a7b30, audio §9). */
+pal_result PAL_MIDI_Init(void);
+void       PAL_MIDI_Shutdown(void);
+
+/*
+ * PAL_MIDI_Play — play a .MDS blob, replacing MID_PlayFile @ 0x4a98f0
+ * (audio §9): parse container, build the block chain, set time division, queue
+ * and restart. Looping is the backend's responsibility (the original re-queued
+ * the chain on MOM_STREAMDONE, audio §9).
+ */
+pal_result PAL_MIDI_Play(const uint8_t *mds, size_t len);
+
+/* PAL_MIDI_Stop — stop playback (MID_Stop @ 0x4a7e80, audio §9). */
+void PAL_MIDI_Stop(void);
+
+/* PAL_MIDI_Pause — pause/resume (midi_pause @ 0x4aa580, audio §9). */
+void PAL_MIDI_Pause(int on);
+
+/*
+ * PAL_MIDI_SetVolume — music volume 0.0..1.0 (MID_SetChannelVolumes @ 0x4a8470,
+ * the midi_volume cvar callback, audio §9). The original applied CC#7 to
+ * channels 0..blockCount-1 (a bug: block count used as channel count, audio
+ * §9/§12.11); the PAL applies volume to the whole stream instead — documented
+ * deviation.
+ */
+void PAL_MIDI_SetVolume(float scalar);
+
+/* PAL_MIDI_IsPlaying — 1 if music is playing (MID_Status fields, audio §9). */
+int PAL_MIDI_IsPlaying(void);
+
+/* ------------------------------------------------------------------ */
+/* 5. CD audio (MCI cdaudio)                                           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Red-Book CD music via WinMM MCI "cdaudio" + auxSetVolume (CD_* layer,
+ * audio-subsystem.md §10). This is an alternative music path to MIDI; the two
+ * are two realisations of one song-number concept (audio §0). On platforms with
+ * no CD drive (and on 3DS, PROJECT-SPEC §4.1 "the CD path must be dropped
+ * entirely") PAL_CD_Init returns PAL_NOTAVAILABLE and the engine falls through
+ * to MIDI — matching the original's hard-drive-install behaviour (audio §10).
+ */
+
+/* PAL_CD_Init — open the cdaudio device (CD_Init @ 0x4a19a0, audio §10). */
+pal_result PAL_CD_Init(void);
+void       PAL_CD_Shutdown(void);
+
+/* PAL_CD_TrackCount — number of audio tracks, 0 if none (MCI_STATUS MMS_NUMBER, audio §10). */
+int PAL_CD_TrackCount(void);
+
+/*
+ * PAL_CD_Play — play one track (CD_Play @ 0x4a1ef0, audio §10). The original
+ * fell back to track 1 if `track` exceeded the count. Returns PAL_NOTAVAILABLE
+ * when cd_active is off / no disc (the engine then plays MIDI).
+ */
+pal_result PAL_CD_Play(int track);
+
+/* PAL_CD_Stop — stop the CD (CD_Stop @ 0x4a2af0, audio §10). */
+void PAL_CD_Stop(void);
+
+/* PAL_CD_Pause — pause/resume (cd_pause @ 0x4a3a90, audio §10). */
+void PAL_CD_Pause(int on);
+
+/* PAL_CD_Next — advance to the next track (cd_next @ 0x4a3490, audio §10). */
+void PAL_CD_Next(void);
+
+/* PAL_CD_SetVolume — CD volume 0.0..1.0 via auxSetVolume (CD_SetVolume @ 0x4a2e90, audio §10). */
+void PAL_CD_SetVolume(float scalar);
+
+/* PAL_CD_IsPlaying — 1 if a track is playing (MCI_STATUS MMS_MODE, audio §10). */
+int PAL_CD_IsPlaying(void);
+
+/* ------------------------------------------------------------------ */
+/* 6. File I/O (asset access from a user-supplied copy)                */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Raw byte access to files the user supplies. The VPK container parse, the
+ * sentinel-RLE and texel-run codecs, name normalisation (uppercase), the
+ * DEFAULT.<ext> fallback and mount precedence are all engine asset-format logic
+ * (resource-layer.md §4/§6), NOT platform — the PAL only gives byte access to a
+ * file. No game content is ever bundled (PROJECT-SPEC §0.3).
+ *
+ * These mirror the DISK_* primitives (resource-layer.md §1.1) and hexen2's
+ * Sys_File* (sys.h:10-17, GPL-derived).
+ */
+
+/*
+ * PAL_FS_Open — open a file read-only, return its size in *outSize. Replaces
+ * DISK_Open @ 0x433550 (_open + _fstat, resource-layer.md §1.1).
+ */
+pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize);
+
+/* PAL_FS_Close — close a handle (DISK_Close @ 0x4335f0). */
+void PAL_FS_Close(pal_file f);
+
+/* PAL_FS_Seek — absolute seek from start (DISK_Seek @ 0x433600, SEEK_SET). */
+pal_result PAL_FS_Seek(pal_file f, long offset);
+
+/* PAL_FS_Read — read up to `count` bytes, return bytes read (DISK_Read @ 0x433620). */
+size_t PAL_FS_Read(pal_file f, void *dst, size_t count);
+
+/*
+ * PAL_FS_Write — write bytes, return bytes written. The original wrote configs
+ * and savegames as literal-path disk files (PHASE2-FINDINGS §4 "Console config":
+ * userdef.cfg is raw fopen; savegames are fread/fwrite'd).
+ */
+size_t PAL_FS_Write(pal_file f, const void *src, size_t count);
+
+/*
+ * PAL_FS_LoadFile — read a whole file into a PAL-allocated buffer. Replaces
+ * DISK_AllocLoad @ 0x433720 with flag==0 (raw filesystem path, bypasses VPK,
+ * resource-layer.md §4.6). On a short read returns PAL_TRUNCATED and frees.
+ * Caller releases with PAL_FS_FreeFile.
+ */
+pal_result PAL_FS_LoadFile(const char *path, void **out, size_t *outSize);
+
+/* PAL_FS_FreeFile — free a buffer from PAL_FS_LoadFile. */
+void PAL_FS_FreeFile(void *p);
+
+/* PAL_FS_Exists — 1 if the path exists (the _findfirst existence test, resource §4.1). */
+int PAL_FS_Exists(const char *path);
+
+/*
+ * PAL_FS_FindFirst / FindNext / FindClose — directory enumeration for the
+ * loose-directory mount scan (RES_MountDirectory's _findfirst/_findnext,
+ * resource-layer.md §4.1 step 3). `pattern` may end in a wildcard; on the first
+ * match the name is copied to `outName` and a handle returned (PAL_FIND_NONE on
+ * no match). FindNext returns 1 while more entries exist, else 0.
+ */
+pal_find PAL_FS_FindFirst(const char *pattern, char *outName, size_t cap);
+int      PAL_FS_FindNext(pal_find h, char *outName, size_t cap);
+void     PAL_FS_FindClose(pal_find h);
+
+/* ------------------------------------------------------------------ */
+/* 7. Input (keyboard / mouse / gamepad)                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Portable key codes the PAL delivers. The engine keeps its own Quake-derived
+ * key enum (ASCII for printable keys, K_* >= 0x70 for specials — the console/
+ * chat key grab is documented in menu-ui.md) and maps these to it. The split
+ * between a key-code event (down/up) and a text event (a typed character)
+ * mirrors Quake's Key_Event / Key_Text and hexen2 in_win.c (GPL-derived).
+ */
+typedef enum pal_key {
+    PAL_KEY_NONE = 0,
+    PAL_KEY_ESCAPE, PAL_KEY_ENTER, PAL_KEY_SPACE, PAL_KEY_TAB, PAL_KEY_BACKSPACE,
+    PAL_KEY_INSERT, PAL_KEY_DELETE, PAL_KEY_HOME, PAL_KEY_END,
+    PAL_KEY_PAGEUP, PAL_KEY_PAGEDOWN,
+    PAL_KEY_UP, PAL_KEY_DOWN, PAL_KEY_LEFT, PAL_KEY_RIGHT,
+    PAL_KEY_F1, PAL_KEY_F2, PAL_KEY_F3, PAL_KEY_F4, PAL_KEY_F5, PAL_KEY_F6,
+    PAL_KEY_F7, PAL_KEY_F8, PAL_KEY_F9, PAL_KEY_F10, PAL_KEY_F11, PAL_KEY_F12,
+    PAL_KEY_LSHIFT, PAL_KEY_RSHIFT, PAL_KEY_LCTRL, PAL_KEY_RCTRL,
+    PAL_KEY_LALT, PAL_KEY_RALT,
+    PAL_KEY_MOUSE1, PAL_KEY_MOUSE2, PAL_KEY_MOUSE3,
+    PAL_KEY_A, PAL_KEY_B, PAL_KEY_C, PAL_KEY_D, PAL_KEY_E, PAL_KEY_F, PAL_KEY_G,
+    PAL_KEY_H, PAL_KEY_I, PAL_KEY_J, PAL_KEY_K, PAL_KEY_L, PAL_KEY_M, PAL_KEY_N,
+    PAL_KEY_O, PAL_KEY_P, PAL_KEY_Q, PAL_KEY_R, PAL_KEY_S, PAL_KEY_T, PAL_KEY_U,
+    PAL_KEY_V, PAL_KEY_W, PAL_KEY_X, PAL_KEY_Y, PAL_KEY_Z,
+    PAL_KEY_0, PAL_KEY_1, PAL_KEY_2, PAL_KEY_3, PAL_KEY_4, PAL_KEY_5,
+    PAL_KEY_6, PAL_KEY_7, PAL_KEY_8, PAL_KEY_9,
+    PAL_KEY_MINUS, PAL_KEY_EQUALS, PAL_KEY_LBRACKET, PAL_KEY_RBRACKET,
+    PAL_KEY_SEMICOLON, PAL_KEY_APOSTROPHE, PAL_KEY_BACKQUOTE, PAL_KEY_COMMA,
+    PAL_KEY_PERIOD, PAL_KEY_SLASH, PAL_KEY_BACKSLASH,
+    PAL_KEY_MAX
+} pal_key;
+
+/* Callbacks the engine registers. All are called from PAL_Input_Pump. */
+typedef void (*pal_key_fn)(pal_key key, int down);
+typedef void (*pal_char_fn)(int codepoint);                 /* console/chat text */
+typedef void (*pal_mouse_fn)(int dx, int dy, int buttons);  /* relative motion   */
+
+/*
+ * PAL_Input_Init — open keyboard/mouse/gamepad. Replaces DirectInput + the
+ * Win32 message pump (PROJECT-SPEC §4.1 input row; hexen2 in_win.c IN_Init,
+ * GPL-derived).
+ */
+pal_result PAL_Input_Init(void);
+void       PAL_Input_Shutdown(void);
+
+/* Register the engine's handlers (any may be NULL). */
+void PAL_Input_SetKeyHandler(pal_key_fn fn);
+void PAL_Input_SetCharHandler(pal_char_fn fn);
+void PAL_Input_SetMouseHandler(pal_mouse_fn fn);
+
+/*
+ * PAL_Input_Pump — drain platform input events and dispatch to the registered
+ * handlers. Called once per frame from the input phase of the frame loop
+ * (renderer.md §2 "Input" marker).
+ */
+void PAL_Input_Pump(void);
+
+/*
+ * PAL_Input_SetGrab — capture the mouse (relative mode) when on, release when
+ * off. Replaces the in_grab / VID_HandlePause mouse capture (hexen2 vid.h
+ * VID_HandlePause; menu-ui.md console/chat key grab releases the grab).
+ */
+void PAL_Input_SetGrab(int on);
+
+/*
+ * PAL_Input_Gamepad — poll a gamepad. `axes` receives up to 6 floats (lx, ly,
+ * rx, ry, triggerL, triggerR) in [-1,1] (triggers [0,1]); `*buttons` is a bitmask
+ * of the standard face/shoulder buttons. Returns 1 if the pad is connected,
+ * else 0. The original had no gamepad (keyboard+mouse only, PROJECT-SPEC §4.1);
+ * this slot exists so the port can satisfy the gamepad requirement without the
+ * engine core changing.
+ */
+int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons);
+
+/* ------------------------------------------------------------------ */
+/* 8. Network transport (Winsock / DirectPlay seam)                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The transport abstraction is an 18-slot vtable with three interchangeable
+ * drivers in the original (DirectPlay, VCR/demo, loopback) — netcode.md §4.
+ * This is the port seam: a new platform implements the same 18 slots and nothing
+ * above it changes (netcode.md §9 "Clean seams"). The Huffman coder, the
+ * reliable layer, the entity delta and the message taxonomy are all engine-side
+ * (netcode §3/§5/§6/§7) and are NOT here.
+ *
+ * The slot order and semantics are copied from netcode.md §4 verbatim so a
+ * faithful port can drop in a driver. `player` ids are the engine's 0..32
+ * (33-slot player table, netcode §5).
+ */
+typedef struct pal_transport {
+    const char *name;
+
+    /* slot 0  (+0x00) Init: tear down previous session, lazy setup. */
+    int   (*Init)(void);
+    /* slot 1  (+0x04) Close: destroy the session/endpoint. */
+    void  (*Close)(void);
+    /* slot 2  (+0x08) Send(from,to,data,len,reliable) -> bool. */
+    int   (*Send)(int from, int to, const uint8_t *data, int len, int reliable);
+    /* slot 3  (+0x0c) Receive(&from,&data,&len) -> 0 empty, 1 message, 2 system msg consumed. */
+    int   (*Receive)(int *from, const uint8_t **data, int *len);
+    /* slot 4  (+0x10) CanSend(). */
+    int   (*CanSend)(void);
+    /* slot 5  (+0x14) IsConnected(). */
+    int   (*IsConnected)(void);
+    /* slot 6  (+0x18) GetMaxMessageSize(): DP clamps [256,1024]; VCR 2048. */
+    int   (*GetMaxMessageSize)(void);
+    /* slot 7  (+0x1c) GetTimeoutMs(): DP clamp(cvar,10,5000)+50; VCR 1000. */
+    int   (*GetTimeoutMs)(void);
+    /* slot 8  (+0x20) GetProtocolCount(). */
+    int   (*GetProtocolCount)(void);
+    /* slot 9  (+0x24) OpenProtocol(index) -> bool. */
+    int   (*OpenProtocol)(int index);
+    /* slot 10 (+0x28) CloseProtocol(). */
+    void  (*CloseProtocol)(void);
+    /* slot 11 (+0x2c) GetSessionName() -> const char*. */
+    const char *(*GetSessionName)(void);
+    /* slot 12 (+0x30) CreateSession() (host). */
+    int   (*CreateSession)(void);
+    /* slot 13 (+0x34) JoinSession(name) -> bool. */
+    int   (*JoinSession)(const char *name);
+    /* slot 14 (+0x38) LeaveSession(). */
+    void  (*LeaveSession)(void);
+    /* slot 15 (+0x3c) AddPlayer(event,isServer). */
+    void  (*AddPlayer)(void *event, int isServer);
+    /* slot 16 (+0x40) FlushOutgoing(). */
+    void  (*FlushOutgoing)(void);
+    /* slot 17 (+0x44) ResetPlayers(). */
+    void  (*ResetPlayers)(void);
+} pal_transport_t;
+
+/*
+ * PAL_Net_Init — bring up the network stack (Winsock WSAStartup analogue).
+ * `port` is the UDP port for the desktop transport (netcode.md §4: the original
+ * used DirectPlay service providers, of which IPX/TCP were just enumerated
+ * entries; there is no separate IPX path to port, netcode §4.2).
+ */
+pal_result PAL_Net_Init(int port);
+void       PAL_Net_Shutdown(void);
+
+/*
+ * PAL_Net_Transport — return the active transport vtable (the desktop backend
+ * returns a BSD-socket UDP driver). The engine drives everything through these
+ * 18 slots; the reliable layer above reserves 10 bytes and the wire payload is
+ * capped at GetMaxMessageSize() (netcode §5, §9.2: usable game payload <= 1014
+ * bytes).
+ */
+const pal_transport_t *PAL_Net_Transport(void);
+
+/* ------------------------------------------------------------------ */
+/* 9. AVI cutscene playback (AVIFIL32 / MSVFW32)                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The original played shipped .AVI cutscenes through AVIFIL32/MSVFW32
+ * (PROJECT-SPEC §3.2.1, §4.1 cutscenes row; the mount checked for
+ * avis\raven.avi, resource-layer.md §4.1). The engine draws the decoded frames
+ * through the framebuffer, so the PAL only has to hand back decoded frames.
+ *
+ * On the desktop backend this is a stub (no MSVFW on Linux): PAL_AVI_Open
+ * returns PAL_NOTAVAILABLE and the engine skips the movie, matching the
+ * original's "movies were not found" continue path (resource-layer.md §4.1).
+ * On 3DS the substitution is a pre-converted frame sequence (PROJECT-SPEC §4.1).
+ */
+
+/* PAL_AVI_Init / PAL_AVI_Shutdown — bring up the movie decoder. */
+pal_result PAL_AVI_Init(void);
+void       PAL_AVI_Shutdown(void);
+
+/* PAL_AVI_Open — open a movie by path (a user-supplied file). */
+pal_result PAL_AVI_Open(const char *path);
+
+/*
+ * PAL_AVI_DecodeFrame — decode the next frame into a 24-bit RGB buffer. On a
+ * frame, returns 1 and sets *rgb (owned by the PAL, valid until the next call),
+ * *w, *h. Returns 0 at end of stream, PAL_NOTAVAILABLE (-2) if the backend
+ * cannot play movies.
+ */
+int PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h);
+
+/* PAL_AVI_Close — close the current movie. */
+void PAL_AVI_Close(void);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TNP_PAL_H */

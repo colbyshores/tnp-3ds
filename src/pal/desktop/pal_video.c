@@ -1,0 +1,283 @@
+/*
+ * pal_video.c — desktop framebuffer backend (SDL2).
+ *
+ * The engine is a software rasteriser that writes 8-bit palette indices straight
+ * into the surface (renderer.md §4). SDL2 models this exactly with an INDEX8
+ * SDL_Surface plus an SDL_Palette: the rasteriser writes surface->pixels at
+ * surface->pitch, and present blits the indexed surface to the window (SDL
+ * applies the palette during the blit). When no display is available the backend
+ * runs offscreen (SDL_CreateRGBSurfaceWithFormat needs no window), so the
+ * rasteriser still has a real surface to write into in a headless build.
+ */
+#include "pal.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef PAL_HAVE_SDL2
+#include <SDL.h>
+#endif
+
+typedef struct {
+    int width, height, stride;
+    uint8_t *pixels;      /* 8-bit indexed pixels the engine writes directly */
+#ifdef PAL_HAVE_SDL2
+    SDL_Surface *surface; /* INDEX8 surface owning `pixels` */
+    SDL_Window  *window;  /* NULL when offscreen */
+    SDL_Surface *winSurface;
+    SDL_Palette *palette;
+#endif
+    pal_mode modes[32];
+    int nmodes;
+    int inited;
+} pal_video_state;
+
+static pal_video_state vid;
+
+/* A neutral grayscale ramp so an unset palette still shows something. */
+#ifdef PAL_HAVE_SDL2
+static void default_palette(uint8_t *rgb)
+{
+    for (int i = 0; i < 256; i++) {
+        rgb[i * 3 + 0] = (uint8_t)i;
+        rgb[i * 3 + 1] = (uint8_t)i;
+        rgb[i * 3 + 2] = (uint8_t)i;
+    }
+}
+
+static void video_apply_palette(const uint8_t *rgb)
+{
+    if (!vid.palette)
+        return;
+    SDL_Color colors[256];
+    for (int i = 0; i < 256; i++) {
+        colors[i].r = rgb[i * 3 + 0];
+        colors[i].g = rgb[i * 3 + 1];
+        colors[i].b = rgb[i * 3 + 2];
+        colors[i].a = 255;
+    }
+    SDL_SetPaletteColors(vid.palette, colors, 0, 256);
+}
+
+static int video_make_surface(int w, int h)
+{
+    SDL_Surface *s = SDL_CreateRGBSurfaceWithFormat(0, w, h, 8, SDL_PIXELFORMAT_INDEX8);
+    if (!s)
+        return 0;
+    vid.palette = SDL_AllocPalette(256);
+    if (vid.palette) {
+        SDL_SetSurfacePalette(s, vid.palette);
+        uint8_t rgb[768];
+        default_palette(rgb);
+        video_apply_palette(rgb);
+    }
+    vid.surface = s;
+    vid.pixels = (uint8_t *)s->pixels;
+    vid.stride = s->pitch;
+    vid.width = w;
+    vid.height = h;
+    return 1;
+}
+#endif /* PAL_HAVE_SDL2 */
+
+pal_result PAL_Video_Init(int width, int height, int fullscreen)
+{
+    memset(&vid, 0, sizeof(vid));
+#ifdef PAL_HAVE_SDL2
+    Uint32 flags = SDL_WINDOW_HIDDEN;
+    if (fullscreen)
+        flags |= SDL_WINDOW_FULLSCREEN;
+    /* A window is best-effort: a headless host has no display, in which case we
+     * still create an offscreen INDEX8 surface so the rasteriser works. */
+    vid.window = SDL_CreateWindow("Take No Prisoners",
+                                  SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
+                                  width, height, flags);
+    if (vid.window)
+        vid.winSurface = SDL_GetWindowSurface(vid.window);
+    if (!video_make_surface(width, height)) {
+        if (vid.window) SDL_DestroyWindow(vid.window);
+        vid.window = NULL;
+        return PAL_ERROR;
+    }
+#else
+    (void)fullscreen;
+    vid.width = width;
+    vid.height = height;
+    vid.stride = width;
+    vid.pixels = (uint8_t *)calloc((size_t)width * (size_t)height, 1);
+    if (!vid.pixels)
+        return PAL_ERROR;
+#endif
+    vid.inited = 1;
+    return PAL_OK;
+}
+
+void PAL_Video_Shutdown(void)
+{
+    if (!vid.inited)
+        return;
+#ifdef PAL_HAVE_SDL2
+    if (vid.surface) SDL_FreeSurface(vid.surface);
+    if (vid.palette) SDL_FreePalette(vid.palette);
+    if (vid.window)  SDL_DestroyWindow(vid.window);
+    vid.surface = NULL; vid.palette = NULL; vid.window = NULL; vid.winSurface = NULL;
+    vid.pixels = NULL;
+#else
+    free(vid.pixels);
+    vid.pixels = NULL;
+#endif
+    vid.inited = 0;
+}
+
+int PAL_Video_ListModes(pal_mode *out, int max)
+{
+    if (!vid.inited || !out || max <= 0)
+        return 0;
+#ifdef PAL_HAVE_SDL2
+    int n = SDL_GetNumDisplayModes(0);
+    int count = 0;
+    for (int i = 0; i < n && count < max; i++) {
+        SDL_DisplayMode dm;
+        if (SDL_GetDisplayMode(0, i, &dm) != 0)
+            continue;
+        /* The engine is 8-bit indexed regardless of the desktop's native depth. */
+        out[count].width = dm.w;
+        out[count].height = dm.h;
+        out[count].bpp = 8;
+        /* remember the mode so SetMode can rebuild the surface */
+        if (vid.nmodes < (int)(sizeof(vid.modes) / sizeof(vid.modes[0])))
+            vid.modes[vid.nmodes++] = out[count];
+        count++;
+    }
+    return count;
+#else
+    /* Headless: expose the original's canonical mode set (PROJECT-SPEC §4.1). */
+    static const pal_mode base[] = {
+        {320, 200, 8}, {320, 400, 8}, {640, 400, 8}, {640, 480, 8}, {800, 600, 8}
+    };
+    int count = 0;
+    for (int i = 0; i < (int)(sizeof(base) / sizeof(base[0])) && count < max; i++) {
+        out[count++] = base[i];
+        if (vid.nmodes < (int)(sizeof(vid.modes) / sizeof(vid.modes[0])))
+            vid.modes[vid.nmodes++] = base[i];
+    }
+    return count;
+#endif
+}
+
+pal_result PAL_Video_SetMode(int modeIndex)
+{
+    if (!vid.inited)
+        return PAL_NOTREADY;
+    if (modeIndex < 0 || modeIndex >= vid.nmodes)
+        return PAL_ERROR;
+    int w = vid.modes[modeIndex].width;
+    int h = vid.modes[modeIndex].height;
+#ifdef PAL_HAVE_SDL2
+    uint8_t saved[768];
+    /* preserve the current palette across the surface rebuild */
+    if (vid.palette) {
+        for (int i = 0; i < 256; i++) {
+            saved[i * 3 + 0] = vid.palette->colors[i].r;
+            saved[i * 3 + 1] = vid.palette->colors[i].g;
+            saved[i * 3 + 2] = vid.palette->colors[i].b;
+        }
+    } else {
+        default_palette(saved);
+    }
+    if (vid.surface) SDL_FreeSurface(vid.surface);
+    if (vid.palette) SDL_FreePalette(vid.palette);
+    vid.surface = NULL; vid.palette = NULL;
+    if (!video_make_surface(w, h))
+        return PAL_ERROR;
+    video_apply_palette(saved);
+    if (vid.window)
+        SDL_SetWindowSize(vid.window, w, h);
+#else
+    free(vid.pixels);
+    vid.stride = w;
+    vid.width = w;
+    vid.height = h;
+    vid.pixels = (uint8_t *)calloc((size_t)w * (size_t)h, 1);
+    if (!vid.pixels)
+        return PAL_ERROR;
+#endif
+    return PAL_OK;
+}
+
+pal_result PAL_Video_GetFramebuffer(uint8_t **pixels, int *stride, int *height)
+{
+    if (!vid.inited || !vid.pixels)
+        return PAL_NOTREADY;
+    if (pixels) *pixels = vid.pixels;
+    if (stride) *stride = vid.stride;
+    if (height) *height = vid.height;
+    return PAL_OK;
+}
+
+pal_result PAL_Video_SetPalette(const uint8_t *rgb)
+{
+    if (!vid.inited || !rgb)
+        return PAL_NOTREADY;
+#ifdef PAL_HAVE_SDL2
+    video_apply_palette(rgb);
+#endif
+    return PAL_OK;
+}
+
+void PAL_Video_Update(void)
+{
+    if (!vid.inited)
+        return;
+#ifdef PAL_HAVE_SDL2
+    if (!vid.window || !vid.winSurface || !vid.surface)
+        return; /* offscreen: nothing to present */
+    if (SDL_BlitSurface(vid.surface, NULL, vid.winSurface, NULL) == 0)
+        SDL_UpdateWindowSurface(vid.window);
+#endif
+}
+
+pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride)
+{
+    if (!vid.inited || !vid.pixels || !dst)
+        return PAL_NOTREADY;
+    int rowbytes = vid.width < dstStride ? vid.width : dstStride;
+    for (int y = 0; y < vid.height; y++)
+        memcpy(dst + (size_t)y * (size_t)dstStride,
+               vid.pixels + (size_t)y * (size_t)vid.stride,
+               (size_t)rowbytes);
+    return PAL_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* x87 control-word bracket (renderer.md §3, §13.1)                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * On x86 the original set 24-bit precision + round-chop for the render span and
+ * restored 64-bit/nearest after (VID_BeginFrame/VID_EndFrame). On a non-x86
+ * target there is no 24-bit precision mode and this is a documented no-op; the
+ * rasteriser's float->int error budget must then be re-derived in integer
+ * arithmetic (renderer.md §13.1). The engine calls these around the span either
+ * way; only the effect differs.
+ */
+#if defined(__i386__) || defined(__x86_64__)
+static unsigned short pal_saved_cw;
+void PAL_FpuBeginRender(void)
+{
+    /* _MCW_PC = 0x3000 (mask), _PC_24 = 0x2000; _MCW_RC = 0x0C00, _RC_CHOP = 0x0C00.
+     * Matches the original's mask 0x30300 semantics (renderer.md §3). */
+    __asm__ __volatile__("fnstcw %0" : "=m"(pal_saved_cw));
+    unsigned short cw = (unsigned short)((pal_saved_cw & ~0x30300) | 0x20300);
+    __asm__ __volatile__("fldcw %0" : : "m"(cw));
+}
+void PAL_FpuEndRender(void)
+{
+    /* The original restored 64-bit/nearest (push 0), not the prior word; we
+     * restore the saved word, which on entry is already 64-bit/nearest. */
+    __asm__ __volatile__("fldcw %0" : : "m"(pal_saved_cw));
+}
+#else
+void PAL_FpuBeginRender(void) { /* no 24-bit precision mode on this arch */ }
+void PAL_FpuEndRender(void)    { /* see README: re-derive fixed point in integers */ }
+#endif

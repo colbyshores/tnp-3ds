@@ -2,7 +2,9 @@
 TC/
 unpacked/
 Manual + Cover/
-tools/
+tools/*
+!tools/parity/
+!tools/assets/
 research/bin/
 research/artifacts/
 research/sources/
@@ -47,3 +49,8 @@ Thumbs.db
 
 # Third-party repack launcher (contains a personal email address)
 Take No Prisioners.bat
+
+# --- build artifacts ---
+*.o
+*.a
+*.so
