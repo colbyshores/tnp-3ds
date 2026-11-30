@@ -1,6 +1,43 @@
 # Name-collision resolution (pre-apply deduplication)
 
-**Status: complete - 0 addresses carry more than one live name.** 566 live name rows across 564 unique addresses; 61 rows retained as `SUPERSEDED_*` so the losing reasoning is not lost.
+**Status: complete - 0 addresses carry more than one live name.** Refreshed 2026-11-30 after all 13
+subsystems were drafted and audited: **811 live name rows across 796 unique addresses; 64 rows retained as
+`SUPERSEDED_*`** so the losing reasoning is not lost. All 13 CSVs parse at exactly four columns.
+
+## Refreshed ledger (2026-11-30, post-audit)
+
+| CSV | Rows | `V` | Note |
+|---|---:|---:|---|
+| `scripting.csv` | 249 | 215 | |
+| `netcode.csv` | 117 | 77 | |
+| `renderer.csv` | 82 | 9 | |
+| `physics.csv` | 74 | **0** | both `V` demoted by `physics-audit.md` - dead code, no self-anchor |
+| `console.csv` | 69 | 10 | |
+| `audio.csv` | 53 | 5 | |
+| `menu.csv` | 52 | **2** | 4 of 6 `V` demoted by `menu-audit.md` |
+| `resource.csv` | 52 | 15 | |
+| `map.csv` | 43 | 7 | |
+| `zone.csv` | 27 | 14 | |
+| `actor.csv` | 25 | 5 | |
+| `animation.csv` | 18 | 2 | |
+| `textures.csv` | 14 | 3 | |
+
+### Conflicts resolved since the original pass
+
+| Address | Winner | Loser | Rule |
+|---|---|---|---|
+| `0x460eb0` | `PH_SlideMove` (physics) | `map.csv` name | C - owner-subsystem |
+| `0x4612c0` | `PH_SlopeSlide` (physics) | `map.csv` name | C - owner-subsystem |
+| `0x44d030` | `OVL_DrawList` (menu) | `OVL_ConsoleBegin` (renderer) | **E** - behaviour, not strings |
+
+`0x44d030` is the instructive one and it cuts both ways. The renderer row's `V` rested on the module-level
+string `ovl_man.c`, which names a module and not a function - the anchor class demoted in five separate
+notes - so the behavioural reading (it walks the whole overlay list and invokes every callback) won the
+*name*. But `menu-audit.md` then found that the winning menu row rested on **the same bare `ovl_man.c`
+assert**, and that `renderer-audit.md` had already demoted this exact address to `G` on that string. The
+name is right and the grade was wrong on both sides; it is now `G`. **A CSV-vs-CSV grade divergence on a
+shared address survived the original pass unnoticed**, which is why the apply step must read grades as well
+as names.
 
 This pass is a **prerequisite** for writing names into the Ghidra DTM: the apply step is serial and single-writer, and a duplicate address with two live names would silently overwrite. Nothing here mutates Ghidra.
 
