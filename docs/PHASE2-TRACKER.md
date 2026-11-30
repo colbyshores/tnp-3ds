@@ -1,0 +1,60 @@
+# Phase 2 Tracker — Decompilation and Structural Reconstruction
+
+**Branch:** `retrokit` (notes land on `main` until Phase 2 work is committed to its branch).
+**Spec:** `docs/PROJECT-SPEC.md` §Phase 2.
+**Started:** 2026-11-30.
+
+## Ground rules for this phase
+
+- **Single writer on the Ghidra workspace.** Only one agent at a time may run `retrokit names` / `reexport` / anything that mutates `~/tools/ws/tnp_analysis`. All other agents read the **read-only snapshot** `~/tools/ws/tnp_snapshot_v1/decomp/` (copy of `functions.csv`, `tnp_decompiled.c`, `calls.txt`, `strings.txt`, `imports.txt`, `data_symbols.txt`, `fixups.txt`).
+- **Name proposals are files, not direct edits.** Each worker writes `research/notes/names/names_<subsystem>.csv` with header `addr,name,confidence,comment` (`V`=verified, `G`=guess) and does **not** apply it. Names are applied serially by the coordinator.
+- **Evidence standard** (`docs/PROJECT-SPEC.md` §0.4) applies to every name and every claim.
+- **Verification:** every subsystem note is audited by the independent verifier agent (`litellm/deepseek-v4.1-flash-th`) before it counts as done.
+
+## Subsystem status
+
+| # | Subsystem | Anchor | Note | Names CSV | Drafted | Verified |
+|---|---|---|---|---|---|---|
+| 0 | Foundation (types, coverage, name application) | — | — | — | ☐ | ☐ |
+| 1 | Resource / VPK layer | `DISK_Load` `0x433660`, `RES_*`, `VPK_LookupFile` `FUN_00470370` | `analysis/resource-layer.md` | `names/resource.csv` | ☐ | ☐ |
+| 2 | Zone allocator | `MM_MallocFromZone` `0x440140` | `analysis/zone-allocator.md` | `names/zone.csv` | ☐ | ☐ |
+| 3 | Map loading and geometry | `ParseVBMFile` `0x493f00`, `BuildFaceCellGrid` `0x496cd0`, `InitializePolyobjData` `0x498200` | `analysis/map-geometry.md` | `names/map.md` | ☐ | ☐ |
+| 4 | Software renderer | `VP_RenderActor` `0x4907a0`, `SetupRenderSprite` `0x4909f0`, `DR_DrawFont` `FUN_00438f10` | `analysis/renderer.md` | `names/renderer.csv` | ☐ | ☐ |
+| 5 | Textures and colour | `VP_BuildTextureCache` `FUN_00493b80`, `MungeTexture` `0x4a05e0` | `analysis/textures.md` | `names/textures.csv` | ☐ | ☐ |
+| 6 | Animation | `SEQ_ModelFromHandle` `FUN_00475850` | `analysis/animation.md` | `names/animation.csv` | ☐ | ☐ |
+| 7 | Actor / entity model | RCC entity size 444 | `analysis/actor-entity.md` | `names/actor.csv` | ☐ | ☐ |
+| 8 | Scripting VM | `PC_Interpret` `FUN_00455a40`, `PC_LoadObject` `FUN_004546c0` | `analysis/scripting.md` | `names/scripting.csv` | ☐ | ☐ |
+| 9 | Netcode | `MSG_RA`/`MSG_WA` `0x42b6e0–0x42c100` | `analysis/netcode.md` | `names/netcode.csv` | ☐ | ☐ |
+| 10 | Audio | `DS_*`, `MID_*`, `CD_*` | `analysis/audio-subsystem.md` (drafted in Phase 1) | `names_audio.csv` (applied) | ☐ | ☐ |
+| 11 | Console, config, parsers | `CON_`, `KV_`/`SC_`/`PC_` | `analysis/console-config.md` | `names/console.csv` | ☐ | ☐ |
+| 12 | Menu / UI | `mnu_man.c` strings, `STATUS.ME` | `analysis/menu-ui.md` | `names/menu.csv` | ☐ | ☐ |
+
+## Type library (`research/notes/types/`)
+
+| File | Contents | Status |
+|---|---|---|
+| `vbm-runtime.md` | plane 24, texsys 28, face 136, bsp 92, actor 28, poly 236, dimmer 48 + field offsets | ☐ |
+| `vpk-runtime.md` | 76-byte in-memory index record, pack descriptor 0x40, resource record 0x50 | ☐ |
+| `zone.md` | 40-byte block header, `ZONEID 0x1d4a11` | ☐ |
+| `sprite-seq.md` | `.SFD` frame header, `.SEQ` 24-byte frame record, render flags | ☐ |
+| `texture.md` | `miptex_t` 20 B, runtime texture struct | ☐ |
+| `pcode.md` | value stack, exec stack, info-table record, entity 444 | ☐ |
+| `audio.md` | `MIDIHDR` usage, sound struct, zone tags | ☐ |
+
+## Exit criteria (from the spec)
+
+- ☐ All twelve subsystems documented and independently verified.
+- ☐ No unexplained function on a hot path reachable from `WinMain` `FUN_0047f7a0`.
+- ☐ Tier-1 functions 100 % named and typed; ≥ 50 % of 3981 functions named with evidence.
+- ☐ Every runtime struct backed by a loader or writer.
+- ☐ pcode opcode table fully enumerated and matched to `RCCInstruction_t`.
+
+## Baseline at Phase 2 start
+
+- Functions: **4012** in `functions.csv`; **448** carry non-`FUN_` names (mostly library signatures).
+- Names applied so far: 52 (seeds) + 14 (loaders) + 12 (audio).
+- Known coverage gaps: 40 residual `retrokit entries` addresses; 105 uncovered addresses from recomp's code-start map.
+
+## Log
+
+- 2026-11-30 — Phase 2 opened. Snapshot `~/tools/ws/tnp_snapshot_v1` created for concurrent read-only work. `research/notes/names/` and `research/notes/types/` created.
