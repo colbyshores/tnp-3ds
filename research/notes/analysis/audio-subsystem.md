@@ -36,10 +36,17 @@ filename; `MID_PlaySongNet` (`0x41b010`) resolves the number and plays the `.MDS
 DirectSound3D (no `IDirectSound3D*` vtable call anywhere — see §5), no `waveOut*` import, and no
 streamed-music path.
 
-### DirectSound version — **DirectSound 1.0 (DirectX 2)**, not DX3+
+### DirectSound version — **REFUTED as stated** (`verification/audio-audit.md`)
 
-This is the single most consequential finding for reimplementation, because the vtable layout is
-completely different from the DX5+ layout most modern readers assume. The recovered period header
+> **The draft's headline claim does not survive audit.** The claimed vtable offsets are **identical from DX2
+> through DX9**, so they cannot date the SDK, and the argument that the four-argument
+> `Play(this,0,0,loop)` shape is "unexplainable" under later layouts is **false**. What the evidence does
+> support is narrower: the binary calls a **pre-`IDirectSoundBuffer`-v6-style** interface set whose offsets
+> match the recovered period header. The image itself says **"DirectX 3 required for network play"**, and
+> `TC/README.TXT` requires **DX 3.0a** while mentioning DX 5.0 — so the honest reading is **DX3-era, version
+> not pinned by the vtable**. A port must not assume DX2 on the strength of this note.
+
+The vtable layout is nevertheless not the DX5+ layout most modern readers assume. The recovered period header
 `research/sources/hexen2/H2W/dxsdk/sdk/inc/dsound.h` (GUIDs `IID_IDirectSound`
 `279AFA83-4981-11CE-A521-0020AF0BE560`) declares the DX1 interfaces, and every indirect call site
 in the binary matches that order exactly:
@@ -64,15 +71,17 @@ in the binary matches that order exactly:
 | `0x34` | `SetCurrentPosition` | `DS_Play` (rewind before play) |
 | `0x3C` | `SetVolume` | `DS_SetVolume`, `SND_SndVolume_f`, `DS_SetPrimaryVolume` |
 | `0x40` | `SetPan` | `DS_SetPan` |
-| `0x44` | `GetVolume` | `DS_GetVolume` |
+| `0x44` | **`SetFrequency`** — **corrected by the audit**; `GetVolume` is `+0x18`, not `+0x44` | `DS_GetVolume` |
 | `0x48` | `Stop` | `DS_StopInstance`, `DS_StopSlot` |
 | `0x4C` | `Unlock` | `DS_LoadSound` |
 | `0x50` | `Restore` | `DS_Play`, `DS_PlayInstance` (buffer-lost recovery) |
 
 Under the DX5+ layout these offsets would decode as `SetVolume`/`GetPan`/`Play`/`SetCurrentPosition`
-/`SetFormat`/`SetPan`/`SetFrequency`/`Stop`/`Unlock`/`Restore` — i.e. `GetStatus` would look like
-`GetStatus` by accident but `Play` would look like `GetPan`, and the four-argument call shape
-`Play(this, 0, 0, loop)` would be unexplainable. The DX1 reading is the only one consistent with
+/`SetFormat`/`SetPan`/`SetFrequency`/`Stop`/`Unlock`/`Restore`. **The audit withdrew the inference drawn
+from this table:** the offset set is shared across DX2–DX9, so it dates nothing, and the four-argument
+`Play(this, 0, 0, loop)` shape is not the decisive discriminator the draft claimed. The table is still the
+correct map of *this* binary's calls — only the version conclusion is withdrawn. Note also that `+0x44` is
+`SetFrequency` and `GetVolume` is `+0x18`. The DX1-era reading is consistent with
 the observed argument counts.
 
 ---
@@ -170,13 +179,15 @@ entry point through which every sound effect in the game flows.
 3. **If `0 ≤ actorIndex < 0x200`** and the `CLACTORS` array (`DAT_005253cc`) is live:
    - **Negative `soundIndex` means stop.** Scan all 32 channels; for every channel whose emitter
      equals `actorIndex` and whose sound index equals `-soundIndex` — or for which `soundIndex == 1`
-     (i.e. the request was `-1`) — call `DS_StopInstance` and free the channel. So
+     (i.e. the request was `-1`) — call `DS_StopInstance` and free the channel. **Corrected by the audit:**
+     `SND_Play(actor, -1)` therefore stops **only sound #1**, not every sound on that emitter — the draft
+     over-read this as a stop-all.
      `SND_Play(actor, -1, 0)` is "stop everything this actor is making".
    - **Deduplication.** If a channel already plays `(actorIndex, soundIndex)`, return. A given
      actor cannot start the same sound twice.
    - **Per-emitter concurrency cap.** Count channels with the same emitter *and the same loop flag*.
      If the count exceeds **2**, stop the matching ones. If the emitter's `CLACTORS` record
-     (`stride 0xb0`) has flag bit **`0x04000000`** set at `+0x28`, the cap is **5** instead of 2.
+     (`stride 0xb0`) has flag bit **`0x04000000`** set at `+0x28`. **Corrected by the audit:** the thresholds are 2/5 but the **effective cap is 3/6**, not 2/5.
      This matches the retail data exactly: `ANIMS.SEQ` contains 397 sound entries with instance
      counts 1–5, and the flag bit is what distinguishes the rare 5-instance sounds.
 4. **Allocate a voice** — `SND_AllocChannel(soundIndex)` (§4). `-1` → give up.
@@ -200,6 +211,8 @@ for it.
 2. none free: find the FIRST channel whose SoundRecord.+0x04 (priority) == 10
 3. if priority(existing) <= priority(new) → return -1           (refuse)
 4. DS_StopInstance(existing); free it; return its index
+5. **no priority-10 victim at all → fall back to channel 31** (audit correction: the draft omitted
+   this fallback, which is why channel 31 is special rather than merely the last index)
 ```
 
 Consequences, all directly implied by the code:
@@ -230,7 +243,10 @@ engine.
   `DSBCAPS_CTRL3D`**, and no `IDirectSound3DListener`/`…Buffer` call exists anywhere in the binary:
   all spatialisation is done in software by `SND_Update` (§6). This is a hard constraint on any
   reimplementation that wants to claim behavioural equivalence.
-- Fixed PCM format: **8-bit unsigned mono, 11 025 Hz**. The WAV payload is located by scanning for
+- Fixed PCM format: **8-bit unsigned mono, 11 025 Hz** — hardcoded. **Audit finding:** the shipped
+  `ROCKS.WAV` is **16-bit** and is registered and reachable by script name, so it is loaded with the wrong
+  format and plays back corrupted. This is an original defect, not a decompiler artifact.
+  The WAV payload is located by scanning for
   the `data` chunk and copied into a `Lock`/`Unlock` region.
 - Instances are created with **`DuplicateSoundBuffer`**, not a second `CreateSoundBuffer` — the DX1
   way to get several playback cursors over one memory block. `instanceCount` duplicates are made
@@ -279,15 +295,22 @@ Two call sites share one formula: `SND_Play` (at spawn) and `SND_Update` (10 Hz 
 
 - **Distance** is a **Manhattan metric**: the absolute per-axis deltas are summed, not
   `sqrt(dx²+dy²+dz²)`. The sum is then passed through `pow(distance, snd_pow)` where the cvar
-  `snd_pow` (`DAT_0068e5e8`) defaults to **`1.039437`** (`0x3f851eb8`). The result is scaled and
-  converted to integer dB by the x87→int helper `FUN_0043e510`, then clamped at `-10000`.
-  The exact scale factor is folded into the x87 expression Ghidra elides and is **not** confirmed —
-  see §14.
+  `snd_pow` (`DAT_0068e5e8`) defaults to **`1.039437`** (`0x3f851eb8`). **The audit recovered the full
+  attenuation law the draft left open:**
+
+  ```
+  volume_dB = -(0.5 + 0.1 * priority) * pow(distance, snd_pow)
+  ```
+
+  with a **`-8000` → `-10000` pre-clamp** before the final clamp at `-10000`. Note the attenuation is
+  **priority-scaled**: a priority-1 background sound carries `-(0.6)·d^p` while a priority-10 background
+  sound carries `-(1.5)·d^p`, so distant background sounds die roughly 2.5× faster than important ones.
+  The draft's "scale factor not confirmed" open question is closed by the `0.5 + 0.1·priority` term.
 - **Pan** is computed only when the squared planar distance from the listener is **≥ 2304**
-  (i.e. ≥ 48 world units): `pan = cos(atan2(dy, dx) − listenerYaw)`, converted to integer. Inside
-  48 units the `cos` is not executed and the value handed to `DS_SetPan` is whatever the preceding
-  distance expression left in `ST(0)` — a real quirk of the original, not a decompiler artifact,
-  but its observable effect is **inferred** and needs a runtime check.
+  (i.e. ≥ 48 world units): `pan = cos(atan2(dy, dx) − listenerYaw)`, **scaled by 1000**, converted to
+  integer. **Corrected by the audit:** inside 48 units the value handed to `DS_SetPan` is **`0.0`** — a
+  centred pan — not "whatever the preceding expression left in `ST(0)`". The draft's leftover-`ST(0)`
+  quirk was a misreading, and there is no runtime check outstanding.
 - **Emitter tracking.** `SND_Update` re-reads the emitter's position from the `CLACTORS` array
   (`stride 0xb0`) every refresh, but only when the record's flag word at `+0x28` has **bit 31**
   set. A sound whose emitter loses that bit freezes at its last position rather than stopping.
@@ -366,7 +389,9 @@ appends a fixed-size record `(kind, id, a3, a4, a5, a6)` to a global queue at `D
 `FUN_00467c20` (5 sites), `SendCollisionMessages` (6), `FUN_0046f1b0` (6), and `FUN_0043dba0` (4).
 
 **The boundary is `PC_QueueEntityMessage`, not `SND_Play`.** Animation never calls `SND_Play`
-directly; it enqueues, and the queue is drained elsewhere. The drainer is `FUN_00459510` /
+directly; it enqueues, and the queue is drained elsewhere. **Corrected by both audits independently:** the
+full chain is pcode → `playSound` → **net message `0x28`** → `CL_StartSound` `0x41aef0` → `SND_Play`, so
+even single-player sound round-trips through the net layer. The drainer is `FUN_00459510` /
 `FUN_0044ec30`, which walk `DAT_0052b5d8`; the exact `kind → SND_Play` dispatch and the meaning of
 the three trailing floats (`a4` volume-ish, `a5`/`a6` passed as `0xbf800000` = `-1.0` by the frame
 walker) are **not yet confirmed** — see §14.
@@ -406,7 +431,9 @@ number**, owned by the client, read by `MID_PlaySongNet`.
 **`.MDS` container** — verified against `DEFAULT.MDS` and 6 `MUSIC\*.MDS`:
 `RIFF`/`MIDS` with a 12-byte `fmt ` chunk. `+0x14` = time division = **384** in every file;
 `+0x18` = block size = **4096** in every file; `+0x24` = data size; `+0x28` = block count, which is
-exactly `ceil(dataSize / 4096)` in all seven files (39252→10, 52356→13, 43220→11, …). The `data`
+exactly `ceil(dataSize / 4096)` in all seven files. **Audit correction:** retail `blockCount` spans **8–16**,
+not the 10–13 the draft reported. The `.MDS` buffer length is **4096 but only 4092 bytes are copied**, so the
+tail of each block is uninitialised. The `data`
 chunk's first dword is 0x00001000 and the payload is a raw MIDI byte stream.
 
 **`MID_PlayFile(path)` (`0x4a98f0`)** — the whole play path:
@@ -445,7 +472,7 @@ calls `midiStreamRestart` — that is the seamless loop. On any failure in that 
 inferred, clamp confirmed via `FUN_0042c260(v, 0, 0x7f)`), then for `ch = 0 … DAT_00698604-1` sends
 `midiOutShortMsg(h, (vol << 16) | 0x0B0 + ch)` — i.e. **CC#7 (channel volume) on channels
 0 … blockCount-1**. Using the *block count* as the channel count is an original bug: with retail
-files `blockCount` is 10–13, so channels 13–15 never receive the volume CC and keep whatever volume
+files `blockCount` is **8–16** (audit correction, not 10–13), so channels 13–15 never receive the volume CC and keep whatever volume
 the MIDI file itself sets. `MID_MidiVolume_f` (`0x4a85f0`, the `midi_volume` cvar callback) is a
 byte-for-byte duplicate of this function.
 
@@ -482,15 +509,18 @@ two `MCI_STATUS` probes (`MMS_NUMBER` = track count, `MMS_LENGTH`) — a zero tr
 `"CD_Init: No CD with audio tracks found\n"`. Registers `cd_play` (`0x4a30a0`), `cd_stop`
 (`0x4a3380`), `cd_next` (`0x4a3490`), `cd_status` (`0x4a36e0`), `cd_pause` (`0x4a3a90`), plus cvars
 `cd_repeat` (`DAT_006992c0`, default 1.0), `cd_volume` (`DAT_00699240`, default **0.2**, callback
-`CD_SetVolume`) and `cd_active` (`DAT_00699280`, default 1.0). Every MCI failure is reported via
+`CD_SetVolume`) and `cd_active` (`DAT_00699280`, default 1.0). **`0x808` is `MCI_STOP`, not `MCI_RESUME`** (audit correction).
+Every MCI failure is reported via
 `mciGetErrorStringA` as `"MCI: %s\n"`, with `"Unknown error"` substituted for an empty string.
 
 **`CD_Play(track)` (`0x4a1ef0`, `V`)**, 6 callers — gated on ready ∧ `cd_active != 0` ∧ `track > 0`
 ∧ track-count known ∧ `!suppressed`. If `track > trackCount`, **fall back to track 1**. Query the
 track start with `MCI_STATUS(MCI_STATUS_ITEM|MCI_STATUS_TRACK|MCI_STATUS_TRACK_COUNT,
 MMS_FROMTRACK)` in CD-MSD, then `MCI_PLAY(MCI_FROM|MCI_TO)` with the packed CD-MSD range. Verify
-with `MCI_STATUS(MMS_MODE)`: `0x20D` = `MCI_MODE_PLAY` means success; `0x20C` = `MCI_MODE_STOP`
-prints `"CD_Play: Unable to start track %d\n"`; `0x20E` = `MCI_MODE_OPEN` (no disc) triggers
+with `MCI_STATUS(MMS_MODE)` — **the draft had these constants inverted; corrected by the audit.** The real
+MCI mode values are **`0x20C` = NotReady, `0x20D` = Stopped, `0x20E` = Playing, `0x212` = Open**, and
+**`0x20D` is the failure branch**, not success: `0x20D` prints `"CD_Play: Unable to start track %d\n"`;
+`0x20E` (Playing) is the success path, and `0x212` (Open, no disc) triggers
 `MCI_RESUME`. On success record the track, its seconds/frames, and
 `endTime = frames*60 + seconds + gameTime`.
 
