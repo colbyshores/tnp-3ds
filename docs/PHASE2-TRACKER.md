@@ -15,7 +15,7 @@
 
 | # | Subsystem | Anchor | Note | Names CSV | Drafted | Verified |
 |---|---|---|---|---|---|---|
-| 0 | Foundation (types, coverage, name application) | — | — | — | ☐ | ☐ |
+| 0 | Foundation (types, coverage, name application) | — | `analysis/foundation.md` | — | ☑ | ☐ |
 | 1 | Resource / VPK layer | `DISK_Load` `0x433660`, `RES_*`, `VPK_LookupFile` `FUN_00470370` | `analysis/resource-layer.md` | `names/resource.csv` | ☐ | ☐ |
 | 2 | Zone allocator | `MM_MallocFromZone` `0x440140` | `analysis/zone-allocator.md` | `names/zone.csv` | ☐ | ☐ |
 | 3 | Map loading and geometry | `ParseVBMFile` `0x493f00`, `BuildFaceCellGrid` `0x496cd0`, `InitializePolyobjData` `0x498200` | `analysis/map-geometry.md` | `names/map.md` | ☐ | ☐ |
@@ -33,6 +33,7 @@
 
 | File | Contents | Status |
 |---|---|---|
+| `engine-types.h` | The 16 runtime structs, machine-applied into the Ghidra program DTM via `ApplyEngineTypes.java` | ☑ |
 | `vbm-runtime.md` | plane 24, texsys 28, face 136, bsp 92, actor 28, poly 236, dimmer 48 + field offsets | ☐ |
 | `vpk-runtime.md` | 76-byte in-memory index record, pack descriptor 0x40, resource record 0x50 | ☐ |
 | `zone.md` | 40-byte block header, `ZONEID 0x1d4a11` | ☐ |
@@ -58,3 +59,6 @@
 ## Log
 
 - 2026-11-30 — Phase 2 opened. Snapshot `~/tools/ws/tnp_snapshot_v1` created for concurrent read-only work. `research/notes/names/` and `research/notes/types/` created.
+- 2026-11-30 — **Foundation complete.** Functions **4012 → 4104** (+92) from a deduped 106-address seed (32 `entries` + 76 recomp-uncovered) over 3 entry passes. All 78 name proposals applied (0 invalid); **453** non-`FUN_` names now. recomp code-start map now **1289/1294** exact, 4 inside functions, **1 uncovered** (`0x4a8408`); 35 low-value `entries` stubs remain (vtable/pointer-table).
+- 2026-11-30 — **Headless type application works** (major capability gain). `analyzeHeadless` + `ApplyEngineTypes.java` using `CParserUtils.parseHeaderFiles` with an **absolute** header path registers the types in the program DTM (dtypes 5318 → 5349). Gotchas: `CParserSource` does not exist in Ghidra 12.1.4; raw `CParser.parse` registers zero typedefs; `#define` lines must be stripped. All 16 runtime structs created and size-verified (vbm 104, plane 24, texsys 28, face 136, bsp 92, actor 28, poly 236, dimmer 48, vpk index 76, res 80, zone 40, miptex 20, seq 24, sfd 8). Header: `research/notes/types/engine-types.h`. **Not yet done:** applying the types to function locals/params.
+- 2026-11-30 — Snapshot refreshed to 4104 functions / 453 named.
