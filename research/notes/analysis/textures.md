@@ -1,6 +1,12 @@
 # Subsystem 5 — Textures and Colour
 
 **Anchor:** `VP_BuildTextureCache` `0x493b80`, `MungeTexture` `0x4a05e0`.
+
+> **Scope note (`corrections-audit.md` 7.2).** `MungeTexture` is also the sole caller of
+> `VP_BuildScrollAtlas` (`0x4a0a20`), which the ledger assigns to **`renderer.csv`**, not here, because the
+> one-address-one-owning-file partition follows the caller's owner. The ledger is consistent; the *notes*
+> overlap, since the scroll atlas is texture-pipeline behaviour reached through a renderer-owned function.
+> Read the renderer row for that address.
 **Binary:** `research/bin/tnp_z_extract/tnp.exe` (image base `0x400000`).
 **Decompilation:** read-only snapshot `~/tools/ws/tnp_snapshot_v1/decomp/` (4104 functions). Line
 citations `L<n>` are `tnp_decompiled.c` line numbers in that snapshot.
