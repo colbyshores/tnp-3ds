@@ -34,6 +34,14 @@
 | File | Contents | Status |
 |---|---|---|
 | `engine-types.h` | The 16 runtime structs, machine-applied into the Ghidra program DTM via `ApplyEngineTypes.java` | ☑ |
+| `vbm.md` | 13 structs / 124 field rows (103 confirmed) | ☑ drafted, ☐ verified |
+| `vpk.md` | 4 structs / 19 rows | ☑ drafted, ☐ verified |
+| `zone.md` | 3 structs / 21 rows | ☑ drafted, ☐ verified |
+| `texture.md` | 4 structs / 26 rows | ☑ drafted, ☐ verified |
+| `sprite-seq.md` | 6 structs / 41 rows | ☑ drafted, ☐ verified |
+| `pcode.md` | 5 structs / 17 rows | ☑ drafted, ☐ verified |
+| `audio.md` | 5 structs / 31 rows | ☑ drafted, ☐ verified |
+| **Total** | **40 structs / 279 rows — 234 confirmed, 7 probable, 0 hypothesis, 37 open** | ☐ verified |
 | `vbm-runtime.md` | plane 24, texsys 28, face 136, bsp 92, actor 28, poly 236, dimmer 48 + field offsets | ☐ |
 | `vpk-runtime.md` | 76-byte in-memory index record, pack descriptor 0x40, resource record 0x50 | ☐ |
 | `zone.md` | 40-byte block header, `ZONEID 0x1d4a11` | ☐ |
@@ -64,3 +72,6 @@
 - 2026-11-30 — Snapshot refreshed to 4104 functions / 453 named.
 - 2026-11-30 — **Subsystem inventory complete** (`analysis/subsystem-inventory.md`). **82.6 %** of all functions attributed; **61.4 %** of the 1819 non-library functions. **CRT/library = 2193 functions (54.7 %), 291,094 B (33.7 % of code)** — excluded from the naming target. Hot path from `WinMain`: **1107 reachable, 93.0 % attributed, 78 unexplained** (top-level dispatchers, led by `FUN_004878f0` 16 KB frame loop). Unclassified: 701 functions / 156,742 B, of which 570 have zero direct callers (vtable/pointer-table targets) and a **20-function / 20,858 B uniform handler cluster at `0x499–0x49e`** that is probably the pcode opcode handlers. Shared infrastructure (≥3 subsystems): 124 functions.
 - 2026-11-30 — **Exit criterion denominator corrected.** "≥50 % named" is measured against the **1819 non-library functions**, not all 4104 — 54.7 % of the binary is MSVC CRT/STL/OS thunks and naming them is busywork. Attribution ≠ naming; the inventory measures attribution.
+- 2026-11-30 — **Type library drafted**: 40 structs / 279 field rows (234 confirmed, 7 probable, 0 hypothesis, 37 explicitly open). Headline claims raised: `MungeTexture` operates on a `VbmFace*` not a texture struct; `VpkDirEntry` stride `0x4c` vs `ResRecord` `0x50`; the resource "hash table" is a chained linear list; `MemBlock` header `0x28` with `name[0]` doubling as a state mark. Biggest gap: the 444-byte `Entity` is ~10 % characterised and cannot be finished statically, because pcode addresses entity fields by bytecode offset.
+- 2026-11-30 — **Open conflict flagged**: `engine-types.h` vs `types/vbm.md` on whether VBM header `+0x08` and `+0x30` are read at all, and whether describing `collDataOffset` (+104) as part of the header is misleading. This blocks applying types to locals/params, so it must be settled first.
+- 2026-11-30 — **Verifier engaged** (`litellm/deepseek-v4.1-flash-th`, read-only): auditing the type library with instructions to refute rather than confirm → `research/notes/verification/type-library-audit.md`.
