@@ -34,15 +34,23 @@ dimmers), `types/texture.md` (surface-cache records, `MungeTexture` field use), 
    `FUN_0048db90` (D3D submit) instead of `FUN_00499780` (software span draw) (§3, §6).
 4. **The software rasterizer depends on x87 FPU control-word state.** `FUN_0047e360` (frame begin) sets
    the FPU to **24-bit precision + round-chop** (`0x20300` under mask `0x30300`); `FUN_0047e380` (frame
-   end) restores **53-bit + round-nearest**. This is the classic Quake `_control87(_PC_24, _MCW_PC)` /
-   `_RC_CHOP` trick to make float→fixed conversion cheap. It is a hard portability constraint (§13).
+   end) restores **64-bit precision + round-nearest** — it pushes `0`, which is `PC=11`/`RC=00`
+   (CW `0x037F`), **not** 53-bit, and it does **not** preserve whatever control word was in effect
+   before. This is the classic Quake `_control87(_PC_24, _MCW_PC)` /
+   `_RC_CHOP` trick to make float→fixed conversion cheap. **Scope is narrower than "the whole render
+   pass"**: the bracket is `0x486a85`→`0x486aaf` inside `FUN_00486670` (single `ret`), i.e. BSP →
+   entities → sprites → translucent → overlay only. View setup, buffer/Z allocation, clears and the
+   visible-set build all run at default 64-bit. It is a hard portability constraint (§13).
+   Corrected per `verification/renderer-audit.md`.
 5. **The subsystem's module boundaries are recoverable from embedded `__FILE__` strings.** `Vampire.c`
    owns the frame loop, `Vp_main.c` owns the view/overlay layer, `Vp_rend.c` owns the rasterizer,
    `dr_draw.c` owns the 2-D drawer, `ovl_man.c` owns overlays (§1).
 6. **The broad inventory's address buckets mis-assign this subsystem in three places.** The
    `0x499–0x49e` cluster is *not* pcode opcode handlers — it is the span-drawer family. The
-   `0x401–0x414` "CRT" low block contains video/renderer-object code (`FUN_00403920`,
-   `FUN_00403bb0`–`FUN_00403e80` all write the renderer-selection flag). And `FUN_004878f0` is not the
+   `0x401–0x414` "CRT" low block contains video/renderer-object code. **Corrected:** `FUN_00403920`
+   and `FUN_00403bb0`–`FUN_00403e80` only **read** the renderer-selection flag; the sole stores are
+   `0x4a4213` (writes 0) and `0x4a4361` (writes 1), both inside `FUN_004a4310`, so the D3D path is
+   conditionally live rather than unconditionally dead. And `FUN_004878f0` is not the
    frame loop — it is a 49-case effect dispatcher (§11). Subsystem membership must be decided per
    function, not by address range.
 
@@ -150,7 +158,7 @@ frame wrappers are:
 
 | function | call | meaning |
 | --- | --- | --- |
-| `FUN_0047e360` (frame begin, software only) | `FUN_004b0290(0x20300, 0x300)` | set `_MCW_PC` = `_PC_24` (0x200) and `_MCW_RC` = `_RC_CHOP` (0x20000) |
+| `FUN_0047e360` (frame begin, software only) | `FUN_004b0290(0x20300, 0x300)` | set `_MCW_PC` = `_PC_24` (**`0x20000`**) and `_MCW_RC` = `_RC_CHOP` (**`0x300`**) — an earlier draft had these two constants swapped |
 | `FUN_0047e380` (frame end) | `FUN_004b0290(0, 0x300)` | restore `_PC_53` + `_RC_NEAR` |
 
 The mask `0x30300` is exactly `_MCW_PC | _MCW_RC`. This is the Quake idiom that lets the rasterizer use
@@ -513,7 +521,13 @@ offset** `(255 - light) >> 2 << 8`, i.e. 64 brightness levels at 256 bytes each 
 `colormap.lmp` geometry, confirming `map-geometry.md`'s finding that `colormap.lmp` is consumed
 renderer-side in `R_InitMaterials`. Step 5's row-delta transform is a stride optimisation for the
 per-mip blit routines in step 7. Step 7's `PTR_FUN_0051b4e8[mip]` is the per-mip blit table already
-recorded in `types/texture.md`; it is the only place the colormap is actually dereferenced.
+recorded in `types/texture.md`.
+
+> **Corrected — this is NOT the only place the colormap is dereferenced.** `VP_RenderSpriteQuad`
+> computes a per-object colormap row at `0x6b7364` (`0x4916cf`, sine/random), and **seven live sibling
+> drawers read `colormap[row + texel]` per pixel**, Z-tested (`0x499fa2`/`0x499fac`). The baked
+> surface-cache path applies to **world faces only**; a port must keep the 64×256 colormap table live
+> for sprites. See `verification/renderer-audit.md`.
 
 `face+0x68` (jitter count) is a **per-face random light jitter** applied at munge time — combined with
 the dimmer flicker from §8 this gives animated firelight without any per-pixel cost. `face+0x74/+0x78`
@@ -593,7 +607,8 @@ Note the Z buffer is **not** used for opaque BSP ordering (that is the BSP trave
   `0x4000000` (submerged) fetches a full-screen texture with
   `FUN_00439c00("Vp_main.c", 0x8f4, RES_GetData(DAT_006e8f24), …)` and draws it via `FUN_00434510`.
   Confidence `G`.
-* **`FUN_004878f0` is not the frame loop.** 15 973 B, 23 parameters, a 49-case switch on `param_2 & 0xff`,
+* **`FUN_004878f0` is not the frame loop.** 15 973 B, **23 callers** (an earlier draft said "23
+  parameters" — it has 5), a 49-case switch on `param_2 & 0xff`,
   heavy use of `FUN_004aed40` (random) and `FUN_0048bb00`. It is the **particle / effect event dispatcher**
   (one case per effect id). Refuting the inventory's frame-loop guess is `V`-adjacent: `FUN_00480a10` is
   the only per-frame caller and is anchored by `Vampire.c`. Confidence `G`.
@@ -624,7 +639,10 @@ Confidence `G`; this area is shared with the UI subsystem and is deliberately sh
 
 Ordered by how much work they cost:
 
-1. **x87 FPU control word** (§3). `_control87(_PC_24 | _RC_CHOP)` for the duration of the render pass.
+1. **x87 FPU control word** (§3). `_control87(_PC_24 | _RC_CHOP)` for the BSP-through-overlay span
+   only (not the whole pass), restored to **64-bit/nearest** rather than to the previous word. A port
+   must reproduce the 24-bit/chop error budget over exactly that span, or reproduce its absence
+   deliberately.
    Not expressible on ARM/RISC-V; on x86-64 SSE defaults already give IEEE double so the *fast* path is
    gone and every `(int)` cast in the rasterisers becomes a real `cvttsd2si`. Either emulate 24-bit
    precision (slow) or re-derive the setup in integer arithmetic. This is the single largest port risk in
