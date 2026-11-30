@@ -361,8 +361,11 @@ Dimmer record: stride `0x30` at `DAT_006b5db0`, count `DAT_006b5dcc`.
   on the assumption that the name-taking signature meant pcode native, which is backwards. The registered
   native `PC_Prim_dimmerSetIntensity` (`0x454040`) passes an **int index** to `0x4a11f0`, so `0x4a11f0` is
   the live setter and keeps the clean name. The assert
-  `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"` is shared across the family
-  (`0x4a1170`/`0x4a11b0`/`0x4a11f0`/`0x4a1320`) and was never a valid per-function anchor. The dead pair
+  `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"` (`0x51b568`) is owned by
+  `0x4a1170`/`0x4a11b0`/`0x4a11f0`/`0x4a1260`, and the separate
+  `"VP_DimmerGetIntensity:  Invalid dimmer #%d\n"` (`0x51b594`) by `0x4a1320`/`0x4a1360` — **two asserts with
+  four owners each, not one string shared by six.** Neither is a valid per-function anchor; an earlier draft of
+  this note crossed the two lists (`corrections-audit.md` 2.4). The dead pair
   still documents the name-based API shape: sets intensity and ORs `0xf0000000` into `face->flags` for every
   face in the dimmer's range, i.e. marks the affected lightmaps dirty.
 - `FUN_004a1100` → `DIM_DimmerIndexForName` — hand-rolled byte-wise `strcmp` **linear scan** over the

@@ -29,14 +29,17 @@ carries physics output onto the wire), `analysis/scripting.md` (`FUN_00459ba0` =
    `map-geometry.md` §0.2. World faces use `DAT_006b5d84` (counts) / `DAT_006b5dac` (Z-sorted record arrays)
    over `DAT_006b5d54` × `DAT_006b5d98` cells of 256 world units with origin `DAT_006b5dc0/dc4`; actors use
    `DAT_005245d4`; polyobjs use `DAT_005245d8`. All three are walked with the same cell-range helpers.
-4. **The subsystem is bounded by hand at 82 functions — widened after the audit found it OVER-NARROW.**
-   The arithmetic was right (and the group census actually sums to **46,355 B**, not the 43,823 stated),
+4. **The subsystem is bounded by hand at 82 ledger rows — 81 live names, 77 of them applied functions —
+   widened after the audit found it OVER-NARROW.** Rows, functions and applied names are three different
+   counts and the earlier draft conflated them (`corrections-audit.md` 6.1). The census arithmetic was right
+   (it sums to **46,355 B**; the old 43,823 heading was simply wrong),
    yet live collision code was left out: **`0x4615e0`, `0x45f6c0`, `0x4652e0`, `0x467430`** (1,251 B), and
    `functions.csv` itself is missing **`0x45e3f0`, `0x45e420`, `0x464f80`, `0x464ff0`** — not missing from
    the binary but from the export, i.e. **Ghidra function-boundary defects**: `0x452160`-style cases where
    Ghidra's start is wrong or a neighbouring body over-runs the boundary. All eight are now in
-   `names/physics.csv` (74 → 82 rows), so the boundary is actually reconciled rather than merely
-   acknowledged. The four table holes are still flagged for re-analysis. A call-graph reachability cut from
+   `names/physics.csv` (74 → 82 rows). **The boundary is widened, not closed** — it is still a hand-drawn
+   cut, and the four table holes are unowned, absent from `functions.csv`, and flagged for re-analysis. Of
+   the 81 live names, 77 are Ghidra functions and 4 are ledger-only labels. A call-graph reachability cut from
    the physics roots over-converges (the tracker measured 569 functions / 170 KB, pulling in `PC_Interpret`
    and the renderer) because physics both *calls* shared math and *is called by* the pcode prims. §2 gives
    the inclusion rule and the explicit exclusions.
@@ -100,7 +103,14 @@ polyobj geometry, (b) hull/face clipping arithmetic, (c) movement resolution (sw
 (d) the collision-record and collision-event pipeline, or (e) the fixed-capacity pools that exist only to
 serve those. Everything else is a dependency or a client, not a member.
 
-**Owned: 74 functions, 43,823 bytes.** Group census:
+**Owned: 74 census rows, 46,355 bytes** (the 43,823 figure this heading carried was wrong even before the
+widening; `corrections-audit.md` 6.2). `Grid_CellRangeForSphere` (350 B) is counted below but is
+**map-owned** and superseded in `physics.csv`, so it is a cross-reference, not owned bytes — 46,005 B is the
+owned figure. Adding the 4 named live functions (1,251 B) gives **77 applied functions / 47,256 B**; the four
+boundary holes are unmeasured, since the next ledger row after `0x45e3f0` is `0x45e420`, bounding that region
+at 48 B rather than the ~35 B its row asserted.
+
+Group census:
 
 | group | fns | bytes | character |
 |---|---:|---:|---|

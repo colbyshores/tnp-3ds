@@ -5,23 +5,52 @@
 `SUPERSEDED_*` rows**, all 13 CSVs parsing at exactly four columns. Three validator rules must all pass
 before any apply: address→many-names, name→many-addresses, and duplicate `(addr,name)` pairs.
 
-## Refreshed ledger (2026-11-30, post-audit)
+## Refreshed ledger (2026-11-30, post-`corrections-audit.md`)
 
-| CSV | Rows | `V` | Note |
-|---|---:|---:|---|
-| `scripting.csv` | 249 | 215 | |
-| `netcode.csv` | 117 | 77 | |
-| `renderer.csv` | 82 | 9 | |
-| `physics.csv` | 74 | **0** | both `V` demoted by `physics-audit.md` - dead code, no self-anchor |
-| `console.csv` | 69 | 10 | |
-| `audio.csv` | 53 | 5 | |
-| `menu.csv` | 52 | **2** | 4 of 6 `V` demoted by `menu-audit.md` |
-| `resource.csv` | 52 | 15 | |
-| `map.csv` | 43 | 7 | |
-| `zone.csv` | 27 | 14 | |
-| `actor.csv` | 25 | 5 | |
-| `animation.csv` | 18 | 2 | |
-| `textures.csv` | 14 | 3 | |
+**805 live rows, 805 distinct addresses, 805 distinct names, 80 `SUPERSEDED_*`, 0 malformed.** All three
+validator rules pass (address→many-names, name→many-addresses, duplicate `(addr,name)`). Of the 805
+addresses, **799 are applied Ghidra function names and 6 are ledger-only labels** — the four physics
+boundary holes plus `0x452160`/`0x4542d0`. Do not describe 805 as "805 renamed functions".
+
+| CSV | Live rows | `V` |
+|---|---:|---:|
+| `scripting.csv` | 221 | 215 |
+| `netcode.csv` | 117 | 74 |
+| `physics.csv` | 81 | 0 |
+| `renderer.csv` | 73 | 7 |
+| `console.csv` | 69 | 9 |
+| `audio.csv` | 53 | 5 |
+| `menu.csv` | 53 | 2 |
+| `resource.csv` | 52 | 14 |
+| `zone.csv` | 27 | 14 |
+| `map.csv` | 21 | 4 |
+| `animation.csv` | 18 | 1 |
+| `textures.csv` | 13 | 3 |
+| `actor.csv` | 7 | 5 |
+| **total** | **805** | **353** |
+
+These counts are generated from the CSVs, not hand-maintained; earlier versions of this table drifted by up
+to 8 rows per file after each demotion round.
+
+## The `V` bar, written down once
+
+`corrections-audit.md` 2.3 caught a genuine defect: the ledger had been applying **two incompatible `V`
+standards** at once — an embedded-string rule in some notes and a registration-binding rule in others — with
+`SC_GetFloat` (`V`) and `SC_ExpectFloat` (`G`) sitting on the *same* literal as the proof. The bar is now
+explicit, and a row's `V` must name which tier it rests on:
+
+| Tier | Anchor class | Grade |
+|---|---|---|
+| 1 | Embedded string that names this function and is referenced **only** by it | `V` |
+| 2 | A **binding site** attaching a script- or console-visible name to this exact address — `PC_RegisterPrim("name", fn)`, `CON_AddCommand("name", fn, …)`, or a pcode prim wrapper passing this function its arguments — **plus** a body consistent with that name | `V` |
+| 3 | Embedded string shared inside a sibling family, **where the body independently pins the identity** | `V` |
+| 4 | Shared string with nothing distinguishing this function from its siblings; body inference alone; adjacency | `G` |
+
+Consequences: the dimmer setter/getter are `V` on **tier 2** — a registration edge is a unique call edge,
+stronger than a copy-pasteable assert string — not on the family assert. The seven shared-anchor demotions
+stay `G` because they are **tier 4**: any of the seven `MSG_W*` writers could be the one named `MSG_WB` and
+the body does not say which. `SC_GetFloat` is demoted to `G` to match its sibling, which was the rule the
+console audit had already applied.
 
 ### The class the original pass could not see: one name, two addresses
 
