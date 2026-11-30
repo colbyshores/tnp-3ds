@@ -382,7 +382,7 @@ callbacks. This is the whole side-effect surface.
 | cvar | default | callback | side effect |
 |---|---|---|---|
 | `bandwidth` | — | `0x418bd0` | if no client: `"No effect without client\n"`; else builds a `MSG_WF` net message (`0x42b6c0`/`0x42b7f0`) and sends it |
-| `sb_speed` | — | `0x41cae0` | re-scales **nine** sound-buffer structures via `FUN_0044d480` |
+| `sb_speed` | — | `0x41cae0` | **Corrected by `menu-ui.md`: `sb_` is statbar, not sound buffer.** The nine objects are the nine statbar overlays that `0x41c1e0` creates via `OVL_Create` with `statbar\*.sfd` graphics, and `FUN_0044d480` writes overlay fields `+0x20`/`+0x24` — not sound buffers. The trap was `MM_Malloc(…,"notebuffer")` / `"talkbuffer"` in the same init function. The semantics of `+0x20`/`+0x24` remain open. |
 | `name` | `"Slade"` | `0x448c90` | empty → reset to `"Slade"`; broadcasts the new name to the session (`MSG_WSTR`) |
 | `hostname` | `"UNNAMED"` | `0x448d70` | broadcasts the new server name to every connected client |
 | `team` | — | `0x44dff0` | `netgame_clampteam`, then re-derives `teamname` and `teamcolor` from the team table and broadcasts |
