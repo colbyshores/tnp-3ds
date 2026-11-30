@@ -11,6 +11,13 @@ re-derived here), `analysis/scripting.md` (pcode prims, `PC_Interpret`), `analys
 
 Names in `names/animation.csv` are **proposals only** and are not applied to the Ghidra program.
 
+> **Knowledge-base check (mandatory step).** Queried the shared vault over the live Obsidian MCP
+> (`search_notes` for "Take No Prisoners SEQ animation" and the project slug): **no Project Midas notes
+> exist** in the vault, and nothing under `10-projects/`, `30-architecture/patterns/` or `50-tooling/`
+> covers `.SEQ`/`.SFD` or sprite-animation drivers in any other project. Nothing reusable to adapt, so all
+> findings here are derived from the binary and assets. (Cognee was not queried; the Obsidian path returned
+> an authoritative empty result for this project slug.)
+
 > **Asset discrepancy.** The task brief referred to demo `Anims.seq` / `.SFD` samples.
 > `research/bin/tnp_demo_extract/` contains only `tnp.exe` and `DEMO-README.txt` — no `.SEQ` or `.SFD`
 > assets exist there. Every byte-level claim below was validated against the **retail**
