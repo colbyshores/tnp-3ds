@@ -28,7 +28,7 @@
 | 10 | Audio | `DS_*`, `MID_*`, `CD_*` | `analysis/audio-subsystem.md` (drafted in Phase 1) | `names_audio.csv` (applied) | ☐ | ☐ |
 | 11 | Console, config, parsers | `CON_`, `KV_`/`SC_`/`PC_` | `analysis/console-config.md` | `names/console.csv` | ☐ | ☐ |
 | 12 | Menu / UI | `mnu_man.c` strings, `STATUS.ME` | `analysis/menu-ui.md` | `names/menu.csv` | ☐ | ☐ |
-| 13 | **Physics / collision** (`PH_`) — discovered during subsystem 6 | `PH_TraceHull` `0x461700`, `PH_SweepActors` `0x460eb0`, `FUN_00467c20`, `FUN_0048bd30`, `FUN_0043edb0` | `analysis/physics-collision.md` | `names/physics.csv` | ☐ | ☐ |
+| 13 | **Physics / collision** (`PH_`) — discovered during subsystem 6 | `PH_TraceHull` `0x461700`, `PH_SweepActors` `0x460eb0`, `FUN_00467c20`, `FUN_0048bd30`, `FUN_0043edb0` | `analysis/physics-collision.md` | `names/physics.csv` | ☐ in progress | ☐ |
 
 ## Type library (`research/notes/types/`)
 
