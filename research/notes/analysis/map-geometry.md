@@ -5,11 +5,17 @@
 **Workspace:** `~/tools/ws/tnp_analysis` (Ghidra 12.1.4, retrokit 0.2.1; 4104 functions). Read-only
 inspection via `retrokit show` / `decomp/tnp_decompiled.c`; no `retrokit analyze` / `names` / `reexport`
 was run in this pass.
-**Evidence standard:** PROJECT-SPEC §0.4. `V` = anchored by a unique embedded log string or by an
-allocation tag string; `G` = derived from call-graph, control flow, and arithmetic.
+**Evidence standard:** PROJECT-SPEC §0.4. `V` = anchored by an embedded log/assert string that names the
+function, **including asserts shared within a sibling family** provided the body independently pins the
+identity; `G` = derived from call-graph, control flow, and arithmetic. (This rule was tightened during
+verification — the original wording said "unique" string, which 3 of the 6 `V` rows did not actually
+satisfy; see `verification/map-geometry-audit.md` §6.)
 **Companion:** `formats/vbm.md` (on-disk container), `analysis/loader-validation.md` (header/face-record
 validation), `types/engine-types.h` (runtime structs), `names/map.csv` (name proposals).
 **Names are proposals only** — nothing in this pass was applied to the workspace.
+**Verification:** audited by `verification/map-geometry-audit.md` (17 upheld / 4 partial / 2 refuted).
+The refuted items — the 20-byte cell record field table and the "single `MM_FreeTags(5,5)` releases the
+level" lifetime claim — **have been corrected in place** in §5.1 and §9.
 
 ---
 
@@ -80,8 +86,9 @@ is populated separately by the actor code.
 3. Frees three client pools: `DAT_005253cc` `"CLACTORS"` (0x16000 B, 0xb0-byte records, 512 slots,
    pre-seeded with `+0x30=+0x34=2.0`, `+0x40=0.5`, `+0x38/+0x3c=1.0`, `+0x62=-1`),
    `DAT_005253d0` `"CLEXTRA"` (0xb800 B), `DAT_005258c0` `"CLSTATBAR"` (0x2e8 B).
-4. `VP_LoadMap(name)`, then `BuildFaceCellGrid()` and `SV_SpawnWorldActors()` — the client builds the
-   same grid because client-side prediction traces against world brushes.
+4. `VP_LoadMap(name)`, then `SV_SpawnWorldActors()` and then `BuildFaceCellGrid()` — actors spawn
+   **before** the grid is built, the same order as the server path in §1.2. The client builds the same
+   grid because client-side prediction traces against world brushes.
 5. 40 callees total, including `RES_FindResource`/`RES_GetData`/`VPK_LookupFile` (asset precache) and
    `PushScript`.
 
@@ -201,21 +208,29 @@ Anchored by its own assert string `"BuildFaceCellGrid: verifymidZ failure\n"`.
    - Otherwise carve `n·0x14` bytes off the arena (growing it when fewer than `n·0x14` remain, via
      `MM_Shrink` of the remainder + a fresh 20000-byte block) and store the pointer in
      `vp_FaceCellGrid[y·cols+x]`.
-   - **Forward pass** (ascending Z, list is already Z-sorted): assert
-     `midZ(face) > runningValue − 0.001`; write `{face, mins.z, maxs.z}`; compute
-     `planeZ = plane->normal.z · (flags & 0x20 ? −1 : +1)`; if `planeZ < −0.001` set
-     `vp_FaceGridHasCeiling[cell] = 1`; track the running highest floor Z (`local_14`, only updated
-     when `planeZ > 0.001`) and lowest mins.z (`local_24`).
-   - **Backward pass** (descending Z): symmetric, producing the running lowest ceiling Z.
+    - **Forward pass** (ascending Z, list is already Z-sorted): assert
+      `midZ(face) > runningValue − 0.001`; compute
+      `planeZ = plane->normal.z · (flags & 0x20 ? −1 : +1)`; if `planeZ < −0.001` set
+      `vp_FaceGridHasCeiling[cell] = 1`. Writes `+0x08` = running **min** of `face→mins.z`
+      (`0x496fbc`) and `+0x10` = the **ascending floor accumulator** (`0x496fc3`), only updated when
+      `planeZ > 0.001`.
+    - **Backward pass** (descending Z): writes `+0x04` = running **max** of `face→maxs.z`
+      (`0x497062`) and `+0x0c` = the **descending floor accumulator** (`0x497065`), same
+      `planeZ > 0.001` gate. `+0x0c` is the binary-search key.
 
-**Cell record = 20 bytes (`0x14`), Z-sorted ascending:**
+**Cell record = 20 bytes (`0x14`), Z-sorted ascending.** Corrected per
+`verification/map-geometry-audit.md` §2.3 — the originally drafted table read the two envelope
+accumulators as the face's own mins/maxs and invented a per-record ceiling field:
 
 | +0x00 | +0x04 | +0x08 | +0x0c | +0x10 |
 |---|---|---|---|---|
-| face ptr | mins.z | maxs.z | running highest **floor** Z | running lowest **ceiling** Z |
+| face ptr | running **max**(`face→maxs.z`) | running **min**(`face→mins.z`) | **descending** floor accumulator (bisect key) | **ascending** floor accumulator |
 
-The two running fields are what make a vertical sweep cheap: the query can binary-search on `+0x0c`
-and stop as soon as the candidate is below the actor's feet.
+There is **no per-record ceiling Z**. Ceiling is a per-cell one-byte flag,
+`vp_FaceGridHasCeiling` (`DAT_006b5da4`), set when `planeZ < −0.001` (`0x496fb0`).
+
+The two running fields are what make a vertical sweep cheap: the query binary-searches on `+0x0c`
+and then walks *down* until `record+0x08` exceeds `z + reach`.
 
 ### 5.2 Insert during parse — `Grid_InsertFace` @ `0x496ad0` (500 B, 1 caller: `ParseVBMFile`)
 
@@ -233,9 +248,11 @@ rectangle insert the face into the doubly-linked list at `DAT_006b5d78[cell]`. N
 - `Grid_CellRangeForSphere` @ `0x46dc00` (350 B, 13 callers) — sphere `(center, radius)` → clamped
   inclusive cell-index range; returns false when the sphere is entirely outside the grid. Same
   1/256 + origin transform. This is the single entry point every grid query funnels through.
-- `Grid_BisectByZ` @ `0x463a40` (127 B, 1 caller) — binary search a cell's 20-byte records for the
-  highest index with `rec[+0x0c] >= z`; returns `-1` if the cell is empty or its first record is
-  already above `z`.
+- `Grid_BisectByZ` @ `0x463a40` (127 B, 1 caller) — hand-rolled binary search over a cell's
+  20-byte records keyed on `+0x0c` (`0x463a84`–`0x463abe`). Early outs: `count == 0 → −1`;
+  `rec[0].+0x0c < z → −1`; `z < rec[last].+0x0c → count−1`. It converges on the
+  **descending-crossing bracket** — the caller then walks *down* until `record+0x08` exceeds
+  `z + reach` — not exactly "the highest index with `rec[+0x0c] >= z`".
 
 ---
 
@@ -335,20 +352,24 @@ Dimmer record: stride `0x30` at `DAT_006b5db0`, count `DAT_006b5dcc`.
 |--:|---|---|
 | `0x00` | `VP_DimmerSetIntensity` loop bound | first face index into `vbm_dimMapFaces` |
 | `0x04` | same | face count |
-| `0x08` | `FUN_004a1100` binary-searches names at `+0x08`, stride `0x30` | name (0x30-byte field) |
+| `0x08` | `FUN_004a1100` scans names at `+0x08`, stride `0x30` | name (**0x20-byte field**, `+0x08..+0x27`) |
 | `0x28` | `piVar4[10] = param_2` in `VP_DimmerSetIntensity` | intensity |
 
-- `VP_DimmerSetIntensity` @ `0x4a1260` — **anchored by its assert string**
-  `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"`. Sets intensity and ORs `0xf0000000` into
-  `face->flags` for every face in the dimmer's range, i.e. marks the affected lightmaps dirty.
-- `FUN_004a1100` → `DIM_DimmerIndexForName` — hand-rolled byte-wise `strcmp` binary search over the
-  dimmer name field.
-- `DIM_InitLightStyles` @ `0x484480` (434 B, called from `VP_LoadMap`) resolves the 13 light-style
-  names to dimmer indices and seeds their animation parameters:
+- `VP_DimmerSetIntensity` @ `0x4a1260` — anchored by its assert
+  `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"`. Note that this assert string is **shared with
+  siblings** `0x4a1170`/`0x4a11b0`/`0x4a11f0`, so it is a family anchor rather than a unique one
+  (audit §4.1); the body (writes intensity, dirties faces) is what pins the identity. Sets intensity
+  and ORs `0xf0000000` into `face->flags` for every face in the dimmer's range, i.e. marks the
+  affected lightmaps dirty.
+- `FUN_004a1100` → `DIM_DimmerIndexForName` — hand-rolled byte-wise `strcmp` **linear scan** over the
+  dimmer name field. (An earlier draft called this a binary search; it is not — audit §5 item 5.)
+- `DIM_InitLightStyles` @ `0x484480` (434 B, called from `VP_LoadMap`) resolves **12** light-style
+  names to dimmer indices (12 `FUN_004a1100` calls, not 13) and seeds their animation parameters:
   `DIM_GLOWVERYFAST` (2.0), `DIM_GLOWFAST` (1.25), `DIM_GLOW` (0.75), `DIM_GLOWSLOW` (0.4),
   `DIM_GLOWVERYSLOW` (0.2), `DIM_FLASHVERYFAST`, `DIM_FLASHFAST`, `DIM_FLASH`, `DIM_FLASHSLOW`,
-  `DIM_FLASHVERYSLOW`, `DIM_FLASHRANDOM`, `DIM_FLICKER` (seeded with a time-derived random phase
-  `0.1 − (time & 0xff)·0.00390625`).
+  `DIM_FLASHVERYSLOW`, `DIM_FLASHRANDOM`, `DIM_FLICKER`. The time-derived random phase belongs to
+  **`DIM_FLASHRANDOM`** (`DAT_006b82c8`/`_DAT_006b82d0`), not `DIM_FLICKER`, and its sign is
+  **plus**: `0.1 + (time & 0xff)·0.00390625`.
 
 ### 8.3 Colormap
 
@@ -379,8 +400,14 @@ The whole level is released by tag. Three steps:
 3. **Free the map.** `FUN_00440570(5, 5)` → `MM_FreeTags(5, 5)`: walk the main zone block list and
    `MM_Free` every block with `5 ≤ tag ≤ 5`. Because every `ParseVBMFile` and `BuildFaceCellGrid`
    allocation used tag 5, this single call releases textures, kvpairs, vertices, planes, texsys,
-   faces, BSP nodes, world actors, polyobjs, dimmers, dim-map faces, the cell grid, and the transient
-   cell lists at once.
+   faces, BSP nodes, world actors, polyobjs, dimmers, dim-map faces, and the cell grid.
+
+**Caveat — tag 5 does not release everything** (`verification/map-geometry-audit.md` §2, P3b). Two
+transients live on the **CRT heap**, not in the zone: the 2 × 20000 B parse buffers, and the
+`DAT_006b5d78` heads array plus its 12-byte list nodes. Those are allocated with `FUN_004ae680` and
+freed with `FUN_004ae730`; the nodes/heads are freed inside `BuildFaceCellGrid` rather than in
+`VP_FreeLevel`. A port must reproduce those explicit frees, and must not expect tag 5 to reclaim them
+if a load aborts between parse and grid build.
 
 Finally `DAT_00517408 = 1` (level-loaded flag, reset by `VP_ResetLevelFlag` at `0x4702b0` before a
 load) and `DAT_00691ba8 = 0` (texture count).
@@ -392,9 +419,11 @@ the latter temporarily swaps `DAT_00528194` (current zone) so it can free in a s
 
 ## 10. Collision — face-based, grid-accelerated
 
-**The BSP is not consulted by collision.** `DAT_006b5d94` (`BSPnodes`) has exactly 13 references:
-5 in `ParseVBMFile` and 8 in the renderer cluster (`FUN_00482a70`, `0x482b30`, `0x482d50`, `0x482ee0`,
-`0x483000`, `0x483390`, `0x483ac0`). `FUN_00482b30` is representative: it copies the four corner
+**The BSP is not consulted by collision.** `DAT_006b5d94` (`BSPnodes`) has **10 machine reference
+sites** — 3 in the loader and 7 renderer functions (`FUN_00482a70`, `0x482b30`, `0x482d50`, `0x482ee0`,
+`0x483000`, `0x483390`, `0x483ac0`). (An earlier draft said "13 references: 5 parser + 8 renderer";
+that was a decompiled-*text* grep count, not fixup sites — the audit corrected it. The substantive
+conclusion is unchanged.) `FUN_00482b30` is representative: it copies the four corner
 vectors at `node+0x2c` (confirming the 4×3 corner layout in `engine-types.h`) and frustum-clips them
 against `DAT_006b8180`.
 
@@ -492,14 +521,21 @@ individual function's role is `G`.)*
 
 ## 12. Open questions / next steps
 
-1. **`buildsurface` element count.** The allocation is `local_77c · 8`; `local_77c` is a parser local
-   whose derivation (max lightmap area vs. face count) was not traced to a decisive site. Needs a pass
-   over the lightmap section of `ParseVBMFile`.
+1. ~~**`buildsurface` element count.**~~ **CLOSED** by `verification/map-geometry-audit.md` §3.
+   `local_77c` = the **maximum lightmap area** (`max samplesU·samplesV`) over faces that actually have a
+   lightmap (gate `(faceflags & 0x40000) == 0`), accumulated in the face loop at `ParseVBMFile`
+   L124388–124392; the allocation is `local_77c · 8` at L124545. It is neither the BSP count nor the
+   face count. `DAT_006b5d80`, assigned on the very next line, is unambiguously the BSP node count.
+   The §2 footnote was already correct; this item was stale.
 2. **Polyobj `+0xbc` field.** Read as a gate (`piVar5[0x2f] != 0`) before a polyobj's faces are tested,
    and the polyobj bounds live at `+0x5c..+0x6c`. Neither is confirmed against a writer site; needs a
    pass over `InitializeServerPolyobjData`.
-3. **Actor-side grid `DAT_005245d8`.** Same dimensions as the face grid and traversed with the same
-   idiom in `PH_SweepVertical`, but its builder was not located — it belongs to subsystem 7.
+3. ~~**Actor-side grid builder.**~~ **CLOSED** by audit §P4b. There are **three** per-cell grids, not
+   two: `DAT_006b5dac` = `"vp_FaceCellGrid"` (20-byte records, contiguous array), `DAT_005245d8` =
+   `"a_polygrid"` (entity/polyobj pointers, linked list), and `DAT_005245d4` = `"a_actorgrid"` (entity
+   list via `entity+0x1a8`). Both actor grids are built by **`FUN_00401000`**, using
+   the same `rows·cols` derived from `DAT_006b5d98`/`DAT_006b5d54`. The traversal *shape* is shared
+   with the face grid but the structures differ, so there is no false unification.
 4. **`FUN_00429340` (5402 B, 0 callers).** Takes a `float*`, calls `FUN_00492270`/`FUN_004878f0`;
    almost certainly a console-command or pcode callback registered by table rather than by call. Not
    map geometry; deferred.
