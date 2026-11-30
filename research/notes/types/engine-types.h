@@ -172,10 +172,16 @@ typedef struct dimmer_t {
  * Proven by VPK_LookupFile (FUN_00470370), RES_LoadResource (FUN_0046fa80)
  * (loader-validation.md 2.2). Confidence: confirmed. */
 
-/* pack descriptor — stride 0x40 (64). DAT_006c9fc0. */
+/* pack descriptor — stride 0x40 (64). DAT_006c9fc0. Proven by RES_MountPack
+ * (0x470ef0) write sequence and the raw-fd consumers in RES_LoadResource
+ * (0x46fa80): the +0x3c slot holds the result of _open (DISK_Open 0x433550) and
+ * is used only by _lseek/_read/_close, so it is an int file descriptor, not a
+ * FILE*. path is 56 bytes (strncpy limit 0x37 occupies +0x00..+0x37); a 60-byte
+ * path would overlap isPack@+0x38. Confidence: confirmed. */
 typedef struct vpk_packdesc_t {
-    char   path[60];           /* +0x00  pack path/title */
-    void  *file;               /* +0x3c  FILE* */
+    char   path[56];           /* +0x00  pack path/title (strncpy ...,0x37) */
+    int    isPack;             /* +0x38  1=pack, 0=loose dir, -1=free slot */
+    int    fd;                 /* +0x3c  _open descriptor, -1 if unused */
 } vpk_packdesc_t;              /* 64 bytes */
 
 /* in-memory VPK index record - stride 0x4c (76). The on-disk packindex_t is
