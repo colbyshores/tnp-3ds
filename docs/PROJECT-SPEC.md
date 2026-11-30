@@ -250,7 +250,7 @@ Do not consider Phase 1 complete until available editor source code has actually
 ### 2.4 Exit criteria
 
 - All twelve subsystems documented; no unexplained function on a hot path reachable from `WinMain` `FUN_0047f7a0`.
-- Tier-1 functions (subsystem entry points, everything touching a documented format, all netcode serialization) **100 %** named and typed; overall ≥ 50 % of the 3981 functions named with evidence.
+- Tier-1 functions (subsystem entry points, everything touching a documented format, all netcode serialization) **100 %** named and typed; ≥ 50 % of the **non-library** functions named with evidence. Measured against ~1819 functions, not all ~4100: 54.7 % of the binary is MSVC CRT/STL/OS thunks (291,094 code bytes) and naming them is not reconstruction. See `research/notes/analysis/subsystem-inventory.md`.
 - Every runtime struct in the type library is backed by a loader or writer, not by inference alone.
 - The pcode opcode table is fully enumerated and matches `RCCInstruction_t` case-for-case.
 

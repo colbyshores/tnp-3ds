@@ -46,7 +46,7 @@
 
 - ☐ All twelve subsystems documented and independently verified.
 - ☐ No unexplained function on a hot path reachable from `WinMain` `FUN_0047f7a0`.
-- ☐ Tier-1 functions 100 % named and typed; ≥ 50 % of 3981 functions named with evidence.
+- ☐ Tier-1 functions 100 % named and typed; ≥ 50 % of the **1819 non-library** functions named with evidence (CRT/STL/OS thunks excluded).
 - ☐ Every runtime struct backed by a loader or writer.
 - ☐ pcode opcode table fully enumerated and matched to `RCCInstruction_t`.
 
@@ -62,3 +62,5 @@
 - 2026-11-30 — **Foundation complete.** Functions **4012 → 4104** (+92) from a deduped 106-address seed (32 `entries` + 76 recomp-uncovered) over 3 entry passes. All 78 name proposals applied (0 invalid); **453** non-`FUN_` names now. recomp code-start map now **1289/1294** exact, 4 inside functions, **1 uncovered** (`0x4a8408`); 35 low-value `entries` stubs remain (vtable/pointer-table).
 - 2026-11-30 — **Headless type application works** (major capability gain). `analyzeHeadless` + `ApplyEngineTypes.java` using `CParserUtils.parseHeaderFiles` with an **absolute** header path registers the types in the program DTM (dtypes 5318 → 5349). Gotchas: `CParserSource` does not exist in Ghidra 12.1.4; raw `CParser.parse` registers zero typedefs; `#define` lines must be stripped. All 16 runtime structs created and size-verified (vbm 104, plane 24, texsys 28, face 136, bsp 92, actor 28, poly 236, dimmer 48, vpk index 76, res 80, zone 40, miptex 20, seq 24, sfd 8). Header: `research/notes/types/engine-types.h`. **Not yet done:** applying the types to function locals/params.
 - 2026-11-30 — Snapshot refreshed to 4104 functions / 453 named.
+- 2026-11-30 — **Subsystem inventory complete** (`analysis/subsystem-inventory.md`). **82.6 %** of all functions attributed; **61.4 %** of the 1819 non-library functions. **CRT/library = 2193 functions (54.7 %), 291,094 B (33.7 % of code)** — excluded from the naming target. Hot path from `WinMain`: **1107 reachable, 93.0 % attributed, 78 unexplained** (top-level dispatchers, led by `FUN_004878f0` 16 KB frame loop). Unclassified: 701 functions / 156,742 B, of which 570 have zero direct callers (vtable/pointer-table targets) and a **20-function / 20,858 B uniform handler cluster at `0x499–0x49e`** that is probably the pcode opcode handlers. Shared infrastructure (≥3 subsystems): 124 functions.
+- 2026-11-30 — **Exit criterion denominator corrected.** "≥50 % named" is measured against the **1819 non-library functions**, not all 4104 — 54.7 % of the binary is MSVC CRT/STL/OS thunks and naming them is busywork. Attribution ≠ naming; the inventory measures attribution.
