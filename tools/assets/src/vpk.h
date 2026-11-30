@@ -11,7 +11,10 @@
  *   The decoder mirrors CCompressor::Decompress (VPACK.CPP:865-912), which is
  *   byte-identical to the in-engine CCompressor_Decompress at tnp.exe 0x46fcb0.
  *   Bounds checks have been added where the original read out of bounds; the
- *   accept/reject verdict is unchanged.
+ *   accept/reject verdict is unchanged. The original's terminator test is
+ *   output-driven — it checks output completion (`ptr != sptr + oSize`), not
+ *   input EOF — so bytes stored after the 0x97 terminator are ignored here as
+ *   the original ignores them.
  *
  * Everything else here is derived from the Phase 1/2 written specs, not from
  * the recovered source.

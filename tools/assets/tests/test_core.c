@@ -194,19 +194,17 @@ static void t_rle_reject(void)
 {
     uint8_t good[64];
     size_t goodn;
-    uint8_t bad[64];
+    uint8_t bad[80];
+    uint8_t src[16];
     uint8_t out[128];
     size_t i;
 
     SECTION("rle rejection");
-    {
-        uint8_t src[16];
-        for (i = 0; i < sizeof(src); i++) src[i] = (uint8_t)(i / 4);
-        goodn = vpk_rle_compress(src, sizeof(src), good, sizeof(good));
-        CHECK(goodn > 0, "baseline compress failed");
-        CHECK(vpk_rle_decompress(good, goodn, out, sizeof(out)) == 16,
-              "baseline decompress failed");
-    }
+    for (i = 0; i < sizeof(src); i++) src[i] = (uint8_t)(i / 4);
+    goodn = vpk_rle_compress(src, sizeof(src), good, sizeof(good));
+    CHECK(goodn > 0, "baseline compress failed");
+    CHECK(vpk_rle_decompress(good, goodn, out, sizeof(out)) == 16,
+          "baseline decompress failed");
     /* sentinel > 7 */
     memcpy(bad, good, goodn);
     bad[0] = 8;
@@ -234,12 +232,20 @@ static void t_rle_reject(void)
     bad[3] = bad[4] = bad[5] = 0;
     CHECK(vpk_rle_decompress(bad, goodn, out, sizeof(out)) == -1,
           "oversized declared size was accepted");
-    /* trailing bytes after the terminator: the original rejected unless the
-     * input pointer landed exactly on sptr + oSize. */
+    /* Trailing bytes after the terminator are ignored, as in the original: its
+     * Decompress loops on the output pointer and its final test is
+     * `(input[n] != 0x97) || (ptr != sptr + oSize)` — output completion, never
+     * input EOF. Rejecting here would refuse a blob the original accepted. */
     memcpy(bad, good, goodn);
     bad[goodn] = 0x5A;
-    CHECK(vpk_rle_decompress(bad, goodn + 1, out, sizeof(out)) == -1,
-          "trailing byte after the terminator was accepted");
+    CHECK(vpk_rle_decompress(bad, goodn + 1, out, sizeof(out)) == 16,
+          "trailing byte after the terminator was rejected (original accepts it)");
+    CHECK(memcmp(out, src, sizeof(src)) == 0,
+          "payload changed when trailing bytes followed the terminator");
+    bad[goodn] = 0x00;
+    bad[goodn + 1] = 0x00;
+    CHECK(vpk_rle_decompress(bad, goodn + 2, out, sizeof(out)) == 16,
+          "two trailing bytes were rejected (original accepts them)");
     /* too short to even hold a container */
     CHECK(vpk_rle_decompressed_size(good, 5) == -1, "5-byte container accepted");
     /* empty input is refused rather than emitted as a broken stream */
@@ -630,6 +636,53 @@ static void build_seq(buf_t *x, size_t *pcOffOut)
     }
 }
 
+/* SEQ with an explicit frame table: nexts[i] is precache record i's `next` link
+ * and starts[j] is animation j's start frame. Used by the partition tests. */
+static void build_seq_frames(buf_t *x, const int32_t *nexts, size_t pcCount,
+                             const int32_t *starts, size_t animCount,
+                             size_t *pcOffOut)
+{
+    size_t sndOff = 52, sndCount = 1, sfdOff, sfdCount = 1, pcOff, animOff;
+    size_t i, j;
+
+    b_put(x, ".seq", 4);
+    b_i32(x, 4);
+    b_i32(x, (int32_t)sndOff);
+    b_i32(x, (int32_t)sndCount);
+    b_i32(x, 6);
+    b_i32(x, 0);            /* sfdOff (patched below) */
+    b_i32(x, (int32_t)sfdCount);
+    b_i32(x, 8);
+    b_i32(x, 0);            /* animOff (patched below) */
+    b_i32(x, (int32_t)animCount);
+    b_i32(x, 0);            /* animSize (patched below) */
+    b_i32(x, 0);            /* precacheOff (patched below) */
+    b_i32(x, (int32_t)pcCount);
+
+    b_cstr(x, "swim2");
+    b_bytes(x, 5, 3);
+    sfdOff = x->n;
+    b_cstr(x, "Flakjak");
+    pcOff = x->n;
+    for (i = 0; i < pcCount; i++) {
+        b_i32(x, 0); b_i32(x, (int32_t)i); b_i32(x, -1);
+        b_i32(x, nexts[i]); b_u32(x, 0x3dcccccd); b_i32(x, 0);
+    }
+    animOff = x->n;
+    for (j = 0; j < animCount; j++) {
+        char name[32];
+        snprintf(name, sizeof(name), "anim%u", (unsigned)j);
+        b_cstr(x, name);
+        b_i32(x, starts[j]);
+    }
+    if (pcOffOut) *pcOffOut = pcOff;
+
+    b_poke32(x, 0x14, (int32_t)sfdOff);
+    b_poke32(x, 0x20, (int32_t)animOff);
+    b_poke32(x, 0x28, (int32_t)(x->n - animOff));
+    b_poke32(x, 0x2c, (int32_t)pcOff);
+}
+
 static void t_seq(void)
 {
     buf_t b;
@@ -660,15 +713,56 @@ static void t_seq(void)
     b_reset(&b);
     build_seq(&b, &pcOff);
     /* A frame list may loop back to its own start; that is how a looping
-     * animation is stored (207 of 999 in the shipped ANIMS.SEQ). The precache
+     * animation is stored (206 of 999 in the shipped ANIMS.SEQ). The precache
      * record layout is sfd, frame, sound, next, duration, flags, so pc[1].next
-     * lives at pcOff + 24 + 12. */
+     * lives at pcOff + 24 + 12. This start is frame 0, so the self-link is
+     * `next == 0` and the engine's `next < 1` test makes it a one-shot. */
     b_poke32(&b, pcOff + 24 + 12, 0); /* 0 -> 1 -> 0 */
     CHECK(seq_validate(b.b, b.n, &r) == 0, "ring back to start rejected: %s", r.msg);
     b_reset(&b);
     build_seq(&b, &pcOff);
     b_poke32(&b, pcOff + 24 + 12, 1); /* 0 -> 1 -> 1 -> ... never returns to 0 */
     CHECK(seq_validate(b.b, b.n, &r) != 0, "frame list merging into a foreign ring accepted");
+
+    /* Partition proof: the chains must reach every frame record exactly once. */
+    {
+        static const int32_t nexts[4] = { 1, 2, 3, -1 };
+        static const int32_t starts[1] = { 0 };
+        b_reset(&b);
+        build_seq_frames(&b, nexts, 4, starts, 1, &pcOff);
+        CHECK(seq_validate(b.b, b.n, &r) == 0, "complete partition rejected: %s", r.msg);
+        CHECK(strstr(r.msg, "partition 4/4 frames visited exactly once") != NULL,
+              "partition proof missing: %s", r.msg);
+        b_poke32(&b, pcOff + 12, -1); /* 0 -> -1 leaves frames 1..3 unreached */
+        CHECK(seq_validate(b.b, b.n, &r) != 0, "orphan frame was accepted");
+    }
+    {
+        static const int32_t nexts[4] = { 1, 2, 3, -1 };
+        static const int32_t starts[2] = { 0, 0 };
+        b_reset(&b);
+        build_seq_frames(&b, nexts, 4, starts, 2, NULL);
+        CHECK(seq_validate(b.b, b.n, &r) != 0, "frame shared by two chains was accepted");
+    }
+    /* Runtime classification, not structural shape: `next < 1` terminates, so a
+     * self-link at frame 0 is a one-shot and one at frame >= 1 is a loop. */
+    {
+        static const int32_t nexts[1] = { 0 };
+        static const int32_t starts[1] = { 0 };
+        b_reset(&b);
+        build_seq_frames(&b, nexts, 1, starts, 1, NULL);
+        CHECK(seq_validate(b.b, b.n, &r) == 0, "frame-0 self-link rejected: %s", r.msg);
+        CHECK(strstr(r.msg, "1 one-shot, 0 looping") != NULL,
+              "frame-0 self-link was not a one-shot: %s", r.msg);
+    }
+    {
+        static const int32_t nexts[2] = { -1, 1 };
+        static const int32_t starts[2] = { 0, 1 };
+        b_reset(&b);
+        build_seq_frames(&b, nexts, 2, starts, 2, NULL);
+        CHECK(seq_validate(b.b, b.n, &r) == 0, "mixed census rejected: %s", r.msg);
+        CHECK(strstr(r.msg, "1 one-shot, 1 looping") != NULL,
+              "self-link at frame 1 was not a loop: %s", r.msg);
+    }
     b_free(&b);
 }
 

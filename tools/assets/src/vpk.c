@@ -111,8 +111,9 @@ long vpk_rle_decompress(const uint8_t *in, size_t inlen,
             if (n + 1 >= inlen) return -1;
             v = in[n + 1];
             cnt = (unsigned)(in[n] & 31);
-            /* The original wrote past the end and rejected on the final
-             * ptr != sptr+oSize test; rejecting here is equivalent and safe. */
+            /* The original wrote the whole run first and only caught overshoot
+             * on the final *output*-pointer test (`ptr != sptr + oSize`);
+             * rejecting here is equivalent and safe. */
             if (o + (size_t)cnt > (size_t)oSize) return -1;
             for (; cnt > 0; cnt--) out[o++] = v;
             n += 2;
@@ -122,9 +123,14 @@ long vpk_rle_decompress(const uint8_t *in, size_t inlen,
     }
     if (n >= inlen) return -1;
     if (in[n] != VPK_RLE_TERMINATOR) return -1;
-    /* The original rejected unless the input pointer had landed exactly on
-     * sptr + oSize, so the terminator must be the last stored byte. */
-    if (n + 1 != inlen) return -1;
+    /* Output-driven, exactly like the original. CCompressor::Decompress
+     * (VPACK.CPP:865-910) loops while the *output* pointer is short of
+     * sptr + oSize and then tests `(input[n] != 0x97) || (ptr != sptr + oSize)`.
+     * Both operands are about the output stream: it never compares the input
+     * cursor against iSize, so bytes stored after the terminator are ignored,
+     * not rejected. Requiring the terminator to be the final stored byte would
+     * refuse a blob the original accepted, so that rule is deliberately not
+     * imposed here. */
     return (long)o;
 }
 

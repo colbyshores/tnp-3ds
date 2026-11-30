@@ -20,6 +20,14 @@
         goto failed;                                \
     } while (0)
 
+/* As FAIL, but unwinds the .SEQ visited set through the shared cleanup. */
+#define SFAIL(...)                                  \
+    do {                                            \
+        r->ok = 0;                                  \
+        snprintf(r->msg, sizeof(r->msg), __VA_ARGS__); \
+        goto seq_failed;                            \
+    } while (0)
+
 #define OKF(...)                                    \
     do {                                            \
         r->ok = 1;                                  \
@@ -383,7 +391,8 @@ int seq_validate(const uint8_t *d, size_t n, fmt_result_t *r)
     int32_t animOff, animCount, animSize, pcOff, pcCount;
     size_t p;
     int32_t i;
-    long longestWalk = 0, rings = 0, terminated = 0;
+    uint8_t *visited = NULL;
+    long longestWalk = 0, loops = 0, one_shots = 0, visitedFrames = 0;
 
     if (n < 52) FAIL("file is %zu bytes, smaller than the 52-byte header", n);
     if (memcmp(d, ".seq", 4) != 0)
@@ -443,48 +452,81 @@ int seq_validate(const uint8_t *d, size_t n, fmt_result_t *r)
             FAIL("precache %d next %d is outside -1..%d", i, next, pcCount - 1);
     }
 
+    /* The frame records must be partitioned by the animation chains: every frame
+     * is reachable from exactly one animation start. `visited` is that proof —
+     * a frame reached twice fails the walk, and any frame left clear after all
+     * chains is an orphan. Verified against retail ANIMS.SEQ: 999 chains cover
+     * all 3,922 frame records exactly once, with no orphans and no sharing. */
+    visited = (uint8_t *)calloc((size_t)(pcCount > 0 ? pcCount : 1),
+                                sizeof(uint8_t));
+    if (visited == NULL)
+        FAIL("out of memory for the %d-record visited set", pcCount);
+
     p = (size_t)animOff;
     for (i = 0; i < animCount; i++) {
         size_t span = cstr_span(d, p, n);
         int32_t start;
-        long steps = 0;
+        long chainLen = 0;
         int32_t cur;
-        if (span == 0) FAIL("anim name %d is not NUL-terminated", i);
-        if (p + span + 4 > n) FAIL("anim record %d runs past EOF", i);
+        if (span == 0) SFAIL("anim name %d is not NUL-terminated", i);
+        if (p + span + 4 > n) SFAIL("anim record %d runs past EOF", i);
         start = rd32s(d + p + span);
         p += span + 4;
         if (start < 0 || start >= pcCount)
-            FAIL("anim %d startPrecacheIndex %d is outside 0..%d",
-                 i, start, pcCount - 1);
-        /* A frame list is either a one-shot chain ended by next == -1 or a
-         * looping animation ended by next == start. Anything else — a tail that
-         * merges into someone else's ring, or a walk longer than the table — is
-         * malformed. Verified against ANIMS.SEQ: 792 chains end in -1, 207 are
-         * rings back to their own start, and none are neither. */
-        steps = 0;
-        for (cur = rd32s(d + (size_t)pcOff + (size_t)24 * (size_t)start + 12);;) {
-            if (cur == -1 || cur == start) break;
+            SFAIL("anim %d startPrecacheIndex %d is outside 0..%d",
+                  i, start, pcCount - 1);
+        /* Classify the way the engine does, not by structural shape. The frame
+         * driver (animation.md:285, `if (next < 1) break;`) treats both -1 and 0
+         * as termination, so a chain is a one-shot when its walk stops on a
+         * `next < 1` and a loop only when it returns to its own start (which is
+         * then >= 1). Structural self-start is the wrong test: frame 0 self-links
+         * and is a one-shot at runtime, which is why the runtime census is
+         * 206 loops / 793 one-shots while the structural census is 207/792.
+         * Marking every frame touched also subsumes the old runaway bound: a tail
+         * that merges into a foreign ring revisits a frame and fails here. */
+        for (cur = start;;) {
+            int32_t next;
             if (cur < 0 || cur >= pcCount)
-                FAIL("anim %d walked to precache index %d, outside the table", i, cur);
-            if (++steps > (long)pcCount)
-                FAIL("anim %d frame list neither ends in -1 nor returns to its "
-                     "start %d within %d records", i, start, pcCount);
-            cur = rd32s(d + (size_t)pcOff + (size_t)24 * (size_t)cur + 12);
+                SFAIL("anim %d walked to precache index %d, outside the table",
+                      i, cur);
+            if (visited[cur])
+                SFAIL("frame %d is reached by anim %d and by an earlier chain: "
+                      "the %d chains do not partition the %d frame records",
+                      cur, i, animCount, pcCount);
+            visited[cur] = 1;
+            visitedFrames++;
+            chainLen++;
+            next = rd32s(d + (size_t)pcOff + (size_t)24 * (size_t)cur + 12);
+            if (next < 1) { one_shots++; break; }
+            if (next == start) { loops++; break; }
+            cur = next;
         }
-        if (cur == start) rings++; else terminated++;
-        if (steps + 1 > longestWalk) longestWalk = steps + 1;
+        if (chainLen > longestWalk) longestWalk = chainLen;
     }
     if (p != n)
-        FAIL("anim table ends at %lu but the file is %lu bytes",
-             (unsigned long)p, (unsigned long)n);
+        SFAIL("anim table ends at %lu but the file is %lu bytes",
+              (unsigned long)p, (unsigned long)n);
     if ((int64_t)animOff + (int64_t)animSize != (int64_t)n)
-        FAIL("animOff(%d) + animSize(%d) != filesize %lu (header size field is "
-             "documented as unreliable)", animOff, animSize, (unsigned long)n);
+        SFAIL("animOff(%d) + animSize(%d) != filesize %lu (header size field is "
+              "documented as unreliable)", animOff, animSize, (unsigned long)n);
 
+    for (i = 0; i < pcCount; i++) {
+        if (!visited[i])
+            SFAIL("frame %d is reached by none of the %d animations (%ld of %d "
+                  "frames covered): the chains do not partition the table",
+                  i, animCount, visitedFrames, pcCount);
+    }
+
+    free(visited);
     OKF("v%d, %d sounds, %d sfd sheets, %d frame records, %d animations "
-        "(%ld one-shot, %ld looping), longest chain %ld, name pools %d/%d/%d",
-        version, sndCount, sfdCount, pcCount, animCount, terminated, rings,
-        longestWalk, sndSize, sfdSize, animSize);
+        "(%ld one-shot, %ld looping), partition %ld/%d frames visited exactly "
+        "once, longest chain %ld, name pools %d/%d/%d",
+        version, sndCount, sfdCount, pcCount, animCount, one_shots, loops,
+        visitedFrames, pcCount, longestWalk, sndSize, sfdSize, animSize);
+
+seq_failed:
+    free(visited);
+    return -1;
 }
 
 /* --- .RPC — compiled pcode object (formats/rcc-pcode.md) ------------------ */
