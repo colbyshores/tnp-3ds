@@ -26,3 +26,20 @@ drafter, which buys independence, not superiority.
 - Name ledger must stay a clean bijection. Validate all three rules before applying:
   address→many-names, name→many-addresses, and duplicate `(addr,name)` pairs.
   Script: `/tmp/kilo/validate_names.py` (recreate from `research/notes/names/DEDUP.md` if missing).
+
+## Pre-apply gate (mechanical — do not skip because the work "looks fine")
+
+These four checks exist because coordinator work that no audit had touched still shipped a backwards name
+assignment and six phantom rows. Each one is cheap and none of them depend on judgement:
+
+1. **Naming evidence:** before assigning a name, record the caller count and the anchor — a registration
+   site (`PC_RegisterPrim`, `CON_AddCommand`), an embedded string, or a unique xref. **Never** infer identity
+   from a function's signature shape. A `byte *` parameter does not mean "pcode native"; dead code can carry
+   any signature.
+2. **Grade tier:** every `V` row must state which tier of the `DEDUP.md` bar it rests on. An unstated tier is
+   how two incompatible standards coexisted (`SC_GetFloat` `V` / `SC_ExpectFloat` `G` on one literal).
+3. **Ledger ↔ export reconciliation:** after applying, diff the ledger against `functions.csv`. Every live
+   address must be either an applied function or an explicitly disclosed label. Report both counts; never
+   describe "N addresses" as "N functions".
+4. **Arithmetic:** generate totals from the CSVs. Record superseded/duplicate rows as their own term — a
+   duplicate row collapsing is not a demotion (`360 − 1 duplicate − 7 + 2 = 354`, not `360 − 7 + 2`).
