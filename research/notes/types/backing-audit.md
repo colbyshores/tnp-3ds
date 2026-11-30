@@ -49,6 +49,13 @@ read-only; no `retrokit names`/`reexport`/`analyze` run). Independently confirme
 
 ## 1. Headline result
 
+> **Citation correction (coordinator, verified):** the original draft cited `SV_WriteEntityDelta` lines
+> "109701-109706" as the proof of the `Entity` transform band. Those lines are a `strlen`/string-copy tail
+> inside `FUN_00478a40`, a different function. The real proof is at **lines 111152-111174** of
+> `SV_WriteEntityDelta` (`0x47abb0`), which reads `+0x68/+0x6c/+0x70` as three floats and deltas each
+> against a cached baseline (`pfVar12[0x1c..0x1e]`). The *claim* is substantively supported; only the line
+> citation was wrong, and three copies of it are corrected below.
+
 **The single biggest backing gap in the type library — `Entity` — is largely closed, and the
 library's own "cannot be finished statically" claim is now scoped to a small residual band,
 not the whole struct.** `sprite-seq.md` presents `Entity` as 7 pinned offsets plus ~420
@@ -295,7 +302,7 @@ flagged for the note owner (I did not edit the markdown notes; they are the evid
 - **Most important field proved that was previously open:** the `Entity` transform/physics
   band. Concretely, **`Entity.+0x68/+0x6c/+0x70` = origin xyz** — the most-referenced entity
   fields (51/50/44 prim refs) — which the type library carried as opaque `unknown_0c[100]`
-  padding, now proven by `SV_WriteEntityDelta` @ `0x47abb0` (lines 109701-109706) and the
+  padding, now proven by `SV_WriteEntityDelta` @ `0x47abb0` (lines 111152-111174) and the
   actor-grid cell arithmetic. The same writer/reader plus `actor-entity.md` collapses the
   ~420-byte `Entity` padding to a small residual.
 - **Struct that cannot be finished statically:** `Entity` — the residual members are reached

@@ -1,788 +1,197 @@
-00431870,CON_sub_431870,G,no string/table anchor; classified by address adjacency to console module
-00429340,SB_DrawSlot46,G,"entry 46 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00430a10,CON_sub_430a10,G,no string/table anchor; classified by address adjacency to console module
-00474090,SV_WriteSaveInfo,V,"unique embedded string ""just saved, can't load\\n"" (referenced only by this function) + body pins the operation; unique strings '%s/levname','ERROR: couldn't open save info.'; writes save-slot level name [tier 3]"
+00474090,SV_LoadLevel,G,"Level load with a post-save guard. Body: Sys_Error(""just saved, can't load\n"") (line 104629), opens a FILE, zeros world/entity/sound buffers, Actor_Destroy over entities (EntityFromIndex, PC_EntityMsgQueueHead), builds a ""%s/levname"" path. The V and the SV_WriteSaveInfo name were both wrong - no save is written. Grade G: the exact entry point (SV_ vs CL_ load) is not pinned. naming-sprint-audit.md #17, re-judged on the true body."
 00478390,SV_Dump,V,"console command handler; CON_AddCommand(""sv_dump"", &this) binding + unique usage string in body [tier 2]"
-0049b870,R_sub_49b870,G,no string/table anchor; classified by address adjacency to renderer module
-0049a1c0,R_sub_49a1c0,G,no string/table anchor; classified by address adjacency to renderer module
-0049beb0,R_sub_49beb0,G,no string/table anchor; classified by address adjacency to renderer module
-00499ba0,R_sub_499ba0,G,no string/table anchor; classified by address adjacency to renderer module
-0049de00,R_sub_49de00,G,no string/table anchor; classified by address adjacency to renderer module
-0049e420,R_sub_49e420,G,no string/table anchor; classified by address adjacency to renderer module
-0049eb10,R_sub_49eb10,G,no string/table anchor; classified by address adjacency to renderer module
 004730a0,SV_SaveGame_4730a0,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0049ce90,R_sub_49ce90,G,no string/table anchor; classified by address adjacency to renderer module; calls R_UpdateSpanZ
-00450420,PC_sub_450420,G,"no string/table anchor; classified by address adjacency to scripting module; calls EntityFromIndex,Grid_CellRangeForSphere,acos"
-004275d0,SB_DrawSlot38,G,"entry 38 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 004185e0,SV_DumpList,V,unique embedded string '%d  [%s]' (referenced only by this function) + body pins the operation; '%d  [%s]'/'%d(%d)  [%s]' indexed dump [tier 3]
 00419150,TR_Dump,V,"console command handler; CON_AddCommand(""tr_dump"", &this) binding + unique usage string in body [tier 2]"
 00420480,SB_DrawMap,V,unique embedded string 'statbar\\maps\\samap.sfd' (referenced only by this function) + body pins the operation; 'statbar\maps\samap.sfd' + 'No Map Available' + 'Server shutdown' [tier 3]
-00493020,R_sub_493020,G,no string/table anchor; classified by address adjacency to renderer module; calls SCR_WarpScreen
-0046ec20,PH_sub_46ec20,G,"no string/table anchor; classified by address adjacency to physics module; calls PH_CellRangeFromSegment,acos"
-0042a860,SB_DrawSlot47,G,"entry 47 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00472c30,RES_sub_472c30,G,"no string/table anchor; classified by address adjacency to resource module; calls CON_Printf,DISK_Close,DISK_AllocLoad"
-00426060,SB_DrawSlot32,G,"entry 32 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00422620,SB_DrawSlot14,G,"entry 14 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00473670,SV_LoadGame,V,unique embedded string 'loading_pre' (referenced only by this function) + body pins the operation; unique 'loading_pre' + '%s/%d' save-tree walk; server load [tier 3]
-00424030,SB_DrawSlot18,G,"entry 18 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00423c50,SB_DrawSlot17,G,"entry 17 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00450020,PC_sub_450020,G,no string/table anchor; classified by address adjacency to scripting module; calls acos
-00427220,SB_DrawSlot56,G,"entry 56 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 004a3e70,MCI_Error,G,shared 'MCI: %s'/'Unknown error' family; MCI error-string helper (tier 4)
-00433b90,RES_sub_433b90,G,no string/table anchor; classified by address adjacency to resource module
-0047ed90,SV_DumpTotals,V,unique embedded string 'TOTAL: %d/%d' (referenced only by this function) + body pins the operation; 'TOTAL: %d/%d' + '%s %.0f' totals dump [tier 3]
-0049ab50,R_sub_49ab50,G,no string/table anchor; classified by address adjacency to renderer module
-0049aed0,R_sub_49aed0,G,no string/table anchor; classified by address adjacency to renderer module
+0047ed90,Sys_DrawGraph,G,"The sys_graph diagnostic overlay draw callback. Body: 7-lane timing ring (*1000.0, 0x32-entry ring DAT_0068e6c8), bars via FUN_00438a50/FUN_00438470, AND prints ""TOTAL: %d/%d"" (line 113015, inside this function) - so the drafter was half right and the SV_ subsystem attribution was wrong. Renamed from SV_DumpTotals; V demoted to G because Sys_/SV_ attribution and role were both contested. naming-sprint-audit.md #28."
 0041d290,TranslateItemToInvAnim,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0049c7e0,R_sub_49c7e0,G,no string/table anchor; classified by address adjacency to renderer module
-00414750,NET_sub_414750,G,"no string/table anchor; classified by address adjacency to netcode module; calls malloc,ICSendMessage,ICLocate"
-0049a800,R_sub_49a800,G,no string/table anchor; classified by address adjacency to renderer module
 00477470,DEMO_Play,V,"console command handler; CON_AddCommand(""demo_play"", &this) binding + unique usage string in body [tier 2]"
-0049cb50,R_sub_49cb50,G,no string/table anchor; classified by address adjacency to renderer module
-00426ed0,SB_DrawSlot54,G,"entry 54 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0041f830,SB_sub_41f830,G,"no string/table anchor; classified by address adjacency to statbar module; calls DR_DrawFont,MM_Free,MM_Malloc"
-00425d30,SB_DrawSlot31,G,"entry 31 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-004289e0,SB_DrawSlot39,G,"entry 39 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00435f70,R_sub_435f70,G,no string/table anchor; classified by address adjacency to renderer module
-00423260,SB_DrawSlot07,G,"entry 7 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00424b10,SB_DrawSlot22,G,"entry 22 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00422320,SB_DrawSlot12,G,"entry 12 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0049fa50,R_sub_49fa50,G,no string/table anchor; classified by address adjacency to renderer module
-004235d0,SB_DrawSlot10,G,"entry 10 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0049f450,R_sub_49f450,G,no string/table anchor; classified by address adjacency to renderer module
-0049f750,R_sub_49f750,G,no string/table anchor; classified by address adjacency to renderer module
-0049c4f0,R_sub_49c4f0,G,no string/table anchor; classified by address adjacency to renderer module
 00418e60,CL_Dump,V,"console command handler; CON_AddCommand(""cl_dump"", &this) binding + unique usage string in body [tier 2]"
 0043b4d0,CON_ListBindings,V,unique embedded string 'Bindable keys:\\n' (referenced only by this function) + body pins the operation; 'Bindable keys:' + '%10s' key-binding dump [tier 3]
-004998d0,R_sub_4998d0,G,no string/table anchor; classified by address adjacency to renderer module
 004727c0,SV_LoadRespawn,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-004778a0,DS_sub_4778a0,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WSTR"
 00472500,SV_LoadGameClient,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00427b40,SB_DrawSlot45,G,"entry 45 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00435cb0,R_sub_435cb0,G,no string/table anchor; classified by address adjacency to renderer module
-00426620,SB_DrawSlot34,G,"entry 34 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00421ef0,SB_DrawSlot11,G,"entry 11 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0041d610,TranslateItemToInvAnim2,G,shares 'TranslateItemToInvAnim' string with 0x41d290; sibling (tier 4)
-004874f0,R_sub_4874f0,G,no string/table anchor; classified by address adjacency to renderer module
 00476e30,NETVCR_Connect,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00425ac0,SB_DrawSlot30,G,"entry 30 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00444ad0,SV_RuleNetgame2,G,'rule_netgame' cvar handler (tier 4)
-00427e00,SB_DrawSlot48,G,"entry 48 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 004180c0,SB_TeamScores,V,unique embedded string 'Destination:' (referenced only by this function) + body pins the operation; 'Team Scores' + '%s  %d' scoreboard [tier 3]
 0047f340,Sys_WndProc,V,unique embedded string 'WM_POWERBROADCAST msg\\n' (referenced only by this function) + body pins the operation; 'Take No Prisoners' + 'WM_POWERBROADCAST msg' window proc [tier 3]
-004245d0,SB_DrawSlot58,G,"entry 58 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 004a2380,MCI_Error2,G,shared 'MCI: %s'/'Unknown error' family (tier 4)
-0046e0f0,PH_sub_46e0f0,G,"no string/table anchor; classified by address adjacency to physics module; calls PH_ReleaseFaceScratch,PH_BuildFaceEdgePlanes"
 00449d10,NET_DriverStatus,V,unique embedded string '  Driver:   ' (referenced only by this function) + body pins the operation; 'Driver:'/'Direct Play'/'Loopback' status print [tier 3]
-0043a620,R_sub_43a620,G,no string/table anchor; classified by address adjacency to renderer module
-004a4d30,DS_sub_4a4d30,G,no string/table anchor; classified by address adjacency to audio module; calls DS_DirectSoundError
-00424e20,SB_DrawSlot23,G,"entry 23 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0044a260,NET_Connect,V,unique embedded string 'Success\\n' (referenced only by this function) + body pins the operation; 'Disconnect first'/'Service not available'/'Already connected?' [tier 3]
-00482550,R_sub_482550,G,no string/table anchor; classified by address adjacency to renderer module
-00422db0,SB_DrawSlot03,G,"entry 3 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0041ce50,TranslateWeaponToInvAnim,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00422b70,SB_DrawSlot02,G,"entry 2 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 004211f0,NET_SuffixName,G,'%s_'/'%s' name-suffix helper (tier 4)
 00418c40,SV_DumpActor,V,"unique embedded string '   ID:%3d' (referenced only by this function) + body pins the operation; 'ID:%3d'/'(INACTIVE)'/'POS: <%.2f,%.2f,%.2f>' actor dump [tier 3]"
-00426970,SB_DrawSlot36,G,"entry 36 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00437a30,R_sub_437a30,G,no string/table anchor; classified by address adjacency to renderer module
-004196b0,NET_sub_4196b0,G,"no string/table anchor; classified by address adjacency to netcode module; calls MSG_Clear,MSG_WB,MSG_WL"
 004332f0,STL_LocaleFacet,G,'missing locale facet' = MSVC STL locale; CRT/STL leaked into band (tier 4)
 00480070,STL_LocaleFacet2,G,'missing locale facet' = MSVC STL locale (tier 4)
-00425060,SB_DrawSlot24,G,"entry 24 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0041d090,TranslateWeaponToInvAnim2,G,shares 'TranslateWeaponToInvAnim' string with 0x41ce50; sibling not distinguished (tier 4)
-0042ad50,SB_DrawSlot50,G,"entry 50 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00473db0,RES_sub_473db0,G,"no string/table anchor; classified by address adjacency to resource module; calls CON_Printf,Sys_Log,fclose"
 004a2c90,MCI_Error3,G,shared 'MCI: %s'/'Unknown error' family (tier 4)
-004654e0,PH_sub_4654e0,G,no string/table anchor; classified by address adjacency to physics module
-00443550,OVL_sub_443550,G,"no string/table anchor; classified by address adjacency to menu module; calls CON_StuffCmd,CON_OpenTextEntry,__strcmpi"
-00428de0,SB_DrawSlot42,G,"entry 42 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00418310,SB_TeamScores2,G,shares 'Team Scores' with 0x4180c0 (tier 4)
-0049d9c0,R_sub_49d9c0,G,no string/table anchor; classified by address adjacency to renderer module
 00417c30,SayPerson,V,"console command handler; CON_AddCommand(""sayperson"", &this) binding + unique usage string in body [tier 2]"
-00428fe0,SB_DrawSlot43,G,"entry 43 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00430430,CON_sub_430430,G,no string/table anchor; classified by address adjacency to console module
-00425720,SB_DrawSlot15,G,"entry 15 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00420970,SB_DrawLink,V,unique embedded string '*%s' (referenced only by this function) + body pins the operation; 'No Link Information' statbar link panel [tier 3]
 0047dbf0,SV_SetGameRules,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 0041ff20,TranslateArmorToPDDAnim,V,unique embedded string 'TranslateArmorToPDDAnim' (referenced only by this function) + body pins the operation; embedded string 'TranslateArmorToPDDAnim' + 'No Armor Information'; statbar armor->PDD anim [tier 1]
 004202a0,TranslateEnemyToPDDAnim,V,unique embedded string 'TranslateEnemyToPDDAnim' (referenced only by this function) + body pins the operation; embedded string 'TranslateEnemyToPDDAnim' + 'No Enemy Information'; statbar enemy->PDD anim [tier 1]
 00477d70,SV_ListPlayers,V,unique embedded string 'Map:%s  Players:%d\\n' (referenced only by this function) + body pins the operation; 'LCGS Started lastCCU Name' + 'Map:%s Players:%d' [tier 3]
-00423970,SB_DrawSlot28,G,"entry 28 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0043a190,R_sub_43a190,G,no string/table anchor; classified by address adjacency to renderer module
 0044ed40,SpawnThing,V,"console command handler; CON_AddCommand(""spawn_thing"", &this) binding + unique usage string in body [tier 2]"
-00426b80,SB_DrawSlot37,G,"entry 37 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00434340,RES_sub_434340,G,no string/table anchor; classified by address adjacency to resource module
-00425900,SB_DrawSlot29,G,"entry 29 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00482130,VID_SetModeByDesc,V,"console command handler; CON_AddCommand(""vid_setmodebydesc"", &this) binding + unique usage string in body [tier 2]"
 00417a80,SayTeam,V,"console command handler; CON_AddCommand(""sayteam"", &this) binding + unique usage string in body [tier 2]"
 00472a80,SaveLevel,V,"console command handler; CON_AddCommand(""savelevel"", &this) binding + unique usage string in body [tier 2]"
-004388a0,R_sub_4388a0,G,no string/table anchor; classified by address adjacency to renderer module
 0044a570,Remote,V,"console command handler; CON_AddCommand(""remote"", &this) binding + unique usage string in body [tier 2]"
-00425570,SB_DrawSlot13,G,"entry 13 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0044b7c0,NET_sub_44b7c0,G,no string/table anchor; classified by address adjacency to netcode module
-00438510,R_sub_438510,G,no string/table anchor; classified by address adjacency to renderer module
-00424820,SB_DrawSlot20,G,"entry 20 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0041fd80,TranslateWeaponToPDDAnim,V,unique embedded string 'No Weapon Information' (referenced only by this function) + body pins the operation; embedded string 'TranslateWeaponToPDDAnim' + 'No Weapon Information' [tier 1]
 00420100,TranslateItemToPDDAnim,V,unique embedded string 'No Data Available For Item' (referenced only by this function) + body pins the operation; embedded string 'TranslateItemToPDDAnim' + 'No Data Available For Item' [tier 1]
-00424430,SB_DrawSlot19,G,"entry 19 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-004285b0,NET_sub_4285b0,G,no string/table anchor; classified by address adjacency to netcode module
-00428070,NET_sub_428070,G,no string/table anchor; classified by address adjacency to netcode module
-004381e0,R_sub_4381e0,G,no string/table anchor; classified by address adjacency to renderer module
-0042b2d0,SB_DrawSlot59,G,"entry 59 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00422ff0,SB_DrawSlot05,G,"entry 5 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00478e40,DS_sub_478e40,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WS"
-00414c80,NET_sub_414c80,G,"no string/table anchor; classified by address adjacency to netcode module; calls ICDecompress,AVIStreamRead"
-0042b140,SB_DrawSlot57,G,"entry 57 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00415a70,NET_sub_415a70,G,"no string/table anchor; classified by address adjacency to netcode module; calls CON_Printf,RES_FindResource"
-00428230,NET_sub_428230,G,no string/table anchor; classified by address adjacency to netcode module
 00420c30,SB_DrawChat,V,unique embedded string 'Chat Not Available' (referenced only by this function) + body pins the operation; 'netgame_isMultiplayer' + 'Chat Not Available' statbar chat panel [tier 3]
-00426d50,SB_DrawSlot53,G,"entry 53 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-004221a0,NET_sub_4221a0,G,no string/table anchor; classified by address adjacency to netcode module
-00421d40,SB_DrawSlot00,G,"entry 0 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00428870,SB_DrawSlot26,G,"entry 26 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00448520,NETDP_SessionCheck,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00477f50,SV_Kick,V,"console command handler; CON_AddCommand(""kick"", &this) binding + unique usage string in body [tier 2]"
 0043df20,PC_DumpPlayerInfo,V,unique embedded string '%d (%s)' (referenced only by this function) + body pins the operation; 'race: %d' + 'More than 25 invitems' player info dump [tier 3]
-0043fa10,MM_sub_43fa10,G,no string/table anchor; classified by address adjacency to zone module
-004264b0,SB_DrawSlot33,G,"entry 33 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-004291d0,SB_DrawSlot44,G,"entry 44 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0044adc0,NETLB_Receive,V,slot 3 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-00415fb0,NET_sub_415fb0,G,no string/table anchor; classified by address adjacency to netcode module
-00439c90,R_sub_439c90,G,no string/table anchor; classified by address adjacency to renderer module
-0043d8f0,R_sub_43d8f0,G,no string/table anchor; classified by address adjacency to renderer module
 00477320,DEMO_Record,V,"console command handler; CON_AddCommand(""record"", &this) binding + unique usage string in body [tier 2]"
 00417930,Say,V,"console command handler; CON_AddCommand(""say"", &this) binding + unique usage string in body [tier 2]"
-004249c0,SB_DrawSlot21,G,"entry 21 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0041cd00,NET_sub_41cd00,G,"no string/table anchor; classified by address adjacency to netcode module; calls OVL_SetFlags,OVL_ClearFlags"
 0047e900,JoyBind,V,"console command handler; CON_AddCommand(""joybind"", &this) binding + unique usage string in body [tier 2]"
 0047bee0,NET_TraceToggle,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00425260,SB_DrawSlot25,G,"entry 25 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0041f4e0,SB_sub_41f4e0,G,no string/table anchor; classified by address adjacency to statbar module; calls OVL_MoveTo
 00444170,SV_DedicatedStatus,V,unique embedded string 'Current protocol is unavailable' (referenced only by this function) + body pins the operation; 'Current protocol is unavailable' + 'Dedicated Server Running' [tier 3]
-0041cbc0,NET_sub_41cbc0,G,"no string/table anchor; classified by address adjacency to netcode module; calls OVL_SetFlags,OVL_ClearFlags"
 00481820,SV_StartServer,V,unique embedded string 'Usage: LISTEN <map name>\\n' (referenced only by this function) + body pins the operation; '===== Take No Prisoners =====' banner + 'levelstart' + 'failed' [tier 3]
-0042b460,SB_DrawSlot60,G,"entry 60 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00469c80,PC_sub_469c80,G,no string/table anchor; classified by address adjacency to scripting module; calls PH_DispatchMoveMode
 00481a40,SV_ConnectRules,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0042af50,NET_sub_42af50,G,no string/table anchor; classified by address adjacency to netcode module; calls FX_DispatchEffect
 0047ea50,JoyPovBind,V,"console command handler; CON_AddCommand(""joypovbind"", &this) binding + unique usage string in body [tier 2]"
 0044a000,NET_Protocol,V,"console command handler; CON_AddCommand(""net_protocol"", &this) binding + unique usage string in body [tier 2]"
 004449a0,CON_CvarValue,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 0047e7b0,MouseBind,V,"console command handler; CON_AddCommand(""mousebind"", &this) binding + unique usage string in body [tier 2]"
-00422a40,SB_DrawSlot04,G,"entry 4 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-004346f0,R_sub_4346f0,G,no string/table anchor; classified by address adjacency to renderer module
 00481700,Serve,V,"console command handler; CON_AddCommand(""serve"", &this) binding + unique usage string in body [tier 2]"
-00467020,PH_sub_467020,G,no string/table anchor; classified by address adjacency to physics module
-0043e930,MM_sub_43e930,G,no string/table anchor; classified by address adjacency to zone module; calls acos
-00482790,R_sub_482790,G,no string/table anchor; classified by address adjacency to renderer module
-00439f50,R_sub_439f50,G,no string/table anchor; classified by address adjacency to renderer module
 0044c640,NETDP_StartZone,V,unique embedded string 'Unable to start Red Orb Zone' (referenced only by this function) + body pins the operation; 'TNPClass' + 'Unable to start Red Orb Zone' [tier 3]
 004815e0,Map,V,"console command handler; CON_AddCommand(""map"", &this) binding + unique usage string in body [tier 2]"
-00414b60,NET_sub_414b60,G,no string/table anchor; classified by address adjacency to netcode module
 00482010,VID_SetMode_482010,V,"console command handler; CON_AddCommand(""vid_setmode"", &this) binding + unique usage string in body [tier 2]"
 00481ef0,VID_ListModes,V,unique embedded string '======================================\\n' (referenced only by this function) + body pins the operation; unique 'Available Video Modes:' + 'Mode %d: %s-' WIN/D3D [tier 3]
-00432f10,CON_sub_432f10,G,no string/table anchor; classified by address adjacency to console module
-00467310,PH_sub_467310,G,no string/table anchor; classified by address adjacency to physics module
 00471cc0,SV_WriteGameInfo,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00471de0,SV_WriteRespInfo,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 0041fb60,SB_StatModule,G,cl_stat.c module string only; statbar helper (tier 4)
 0041fc70,SB_StatModule2,G,cl_stat.c module string only; statbar helper (tier 4)
 0045cf10,PC_AddLink,V,unique embedded string 'linking %d\\n' (referenced only by this function) + body pins the operation; 'linking %d' + '%d -> %d' link add [tier 3]
-0046e6f0,PH_sub_46e6f0,G,no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode
-00421790,SB_sub_421790,G,no string/table anchor; classified by address adjacency to statbar module; calls fread
 0045215c,PC_FormatFloat,G,'%.3f' float format (tier 4)
 004a3980,CD_Status,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 0047da00,NET_CompetitiveTimer,V,unique embedded string '%02d:%02d:%02d' (referenced only by this function) + body pins the operation; 'netgame_isCompetitive' + '%02d:%02d:%02d' timer [tier 3]
 0044dff0,NET_ClampTeam,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00423b40,SB_DrawSlot16,G,"entry 16 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0047e4e0,SV_Timer,V,unique embedded string 'Timer: %02d:%02d:%05.2f  (%5.2f)\\n' (referenced only by this function) + body pins the operation; 'Timer: %02d:%02d:%05.2f' [tier 3]
-0044b1f0,NET_sub_44b1f0,G,no string/table anchor; classified by address adjacency to netcode module
-004387a0,R_sub_4387a0,G,no string/table anchor; classified by address adjacency to renderer module
-00478fd0,DS_sub_478fd0,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WS"
 00481090,SV_LevelStart,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00447020,NET_sub_447020,G,no string/table anchor; classified by address adjacency to netcode module
-00467140,PH_sub_467140,G,no string/table anchor; classified by address adjacency to physics module
-004790d0,DS_sub_4790d0,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WS"
-00445050,OVL_sub_445050,G,"no string/table anchor; classified by address adjacency to menu module; calls DR_DrawFont,SC_GetTableString"
 004199b0,CL_PrecacheToggle,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 0046c190,PH_TraceHull_46c190,V,unique embedded string 'Usage:\\n  %s height radius\\n' (referenced only by this function) + body pins the operation; 'Usage: %s height radius' + 'No collisions' trace-hull command [tier 3]
 00421420,SB_IsMultiplayer,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00438bb0,R_sub_438bb0,G,no string/table anchor; classified by address adjacency to renderer module
 00480fa0,SV_ConnectRules2,G,same rule_* + 'levelstart' family as 0x481a40 (tier 4)
-0043a4c0,R_sub_43a4c0,G,no string/table anchor; classified by address adjacency to renderer module
-00463100,PH_sub_463100,G,no string/table anchor; classified by address adjacency to physics module; calls Actor_Destroy
-00473b00,RES_sub_473b00,G,"no string/table anchor; classified by address adjacency to resource module; calls Actor_Destroy,Actor_GridLink,InitializeServerPolyobjData"
-004253b0,SB_DrawSlot09,G,"entry 9 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00438380,R_sub_438380,G,no string/table anchor; classified by address adjacency to renderer module
-0044e100,PC_sub_44e100,G,"no string/table anchor; classified by address adjacency to scripting module; calls MSG_Clear,MSG_WB,MSG_WSTR"
-004283d0,NET_sub_4283d0,G,no string/table anchor; classified by address adjacency to netcode module
-0046e800,PH_sub_46e800,G,no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode
-004839d0,R_sub_4839d0,G,no string/table anchor; classified by address adjacency to renderer module
-00430930,CON_sub_430930,G,no string/table anchor; classified by address adjacency to console module
 0045b100,PC_RemoveLink,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 004a2f40,MCI_Status,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00420b50,SB_sub_420b50,G,"no string/table anchor; classified by address adjacency to statbar module; calls DR_SetDrawColor,DR_DrawFont,RES_GetData"
 004545e0,PC_SpawnActorError,V,unique embedded string 'Unable to spawn an actor for:  %s\\n' (referenced only by this function) + body pins the operation; 'Unable to spawn an actor for: %s' [tier 3]
-0046e8f0,PH_sub_46e8f0,G,no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode
-00414660,NET_sub_414660,G,"no string/table anchor; classified by address adjacency to netcode module; calls AVIFileExit,AVIStreamOpenFromFileA,AVIFileInit"
 00473fb0,Warp,V,"console command handler; CON_AddCommand(""warp"", &this) binding + unique usage string in body [tier 2]"
 0043b7a0,Unbind,V,"console command handler; CON_AddCommand(""unbind"", &this) binding + unique usage string in body [tier 2]"
 00444d70,NET_FormatAddr,G,'%s%s' address-format helper (tier 4)
-00474b10,RES_sub_474b10,G,"no string/table anchor; classified by address adjacency to resource module; calls EntityFromIndex,Actor_Create,Actor_GridLink"
 0047f6c0,Sys_TNPVersion,G,'TNP' version string helper (tier 4)
-004330f0,CON_sub_4330f0,G,no string/table anchor; classified by address adjacency to console module
-004386c0,R_sub_4386c0,G,no string/table anchor; classified by address adjacency to renderer module
 00418500,CL_IsMultiplayer,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 004459b0,CON_JoyBindAxis,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00445b30,CON_MouseBindAxis,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00448c90,NET_SladeDefault,G,'Slade' default-player string (tier 4)
 00472120,SV_ReadProtocol,V,"unique embedded string ""ERROR: couldn't read protocol.\\n"" (referenced only by this function) + body pins the operation; '%s/%d/protocol' rb + 'ERROR: couldn't read protocol.' + 'loopback' [tier 3]"
-00415eb0,NET_sub_415eb0,G,"no string/table anchor; classified by address adjacency to netcode module; calls RES_IsValidId,RES_GetSourcePath"
-00423180,SB_DrawSlot06,G,"entry 6 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00459390,PC_sub_459390,G,"no string/table anchor; classified by address adjacency to scripting module; calls PC_Interpret,__strcmpi"
-004216b0,SB_sub_4216b0,G,no string/table anchor; classified by address adjacency to statbar module
-00433220,CON_sub_433220,G,no string/table anchor; classified by address adjacency to console module
-0043a880,R_sub_43a880,G,no string/table anchor; classified by address adjacency to renderer module
-0047ffa0,PC_sub_47ffa0,G,no string/table anchor; classified by address adjacency to scripting module
-00439e50,R_sub_439e50,G,no string/table anchor; classified by address adjacency to renderer module
 004780c0,SV_PlayerPositions,V,"unique embedded string 'No server active\\n' (referenced only by this function) + body pins the operation; 'Player Positions:' + '<%.1f,%.1f,%.1f>' [tier 3]"
-004254a0,SB_DrawSlot27,G,"entry 27 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00438ae0,R_sub_438ae0,G,no string/table anchor; classified by address adjacency to renderer module
-0047c190,NET_sub_47c190,G,"no string/table anchor; classified by address adjacency to netcode module; calls MSG_Clear,MSG_WB,MSG_WL"
-0044afa0,NET_sub_44afa0,G,no string/table anchor; classified by address adjacency to netcode module
 004431a0,NET_Hostname,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 0044a4a0,NETLB_DumpPackets,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00471f00,SV_ReadGameInfo,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00471fd0,SV_ReadRespInfo,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00479810,NET_CreateSession,V,"unique embedded string ""couldn't create session\\n"" (referenced only by this function) + body pins the operation; unique ""couldn't create session"" [tier 3]"
-004542c0,PC_sub_4542c0,G,no string/table anchor; classified by address adjacency to scripting module; calls EntityFromIndex
-0046e590,PH_sub_46e590,G,no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode
-0044c860,NET_sub_44c860,G,no string/table anchor; classified by address adjacency to netcode module
-004791d0,DS_sub_4791d0,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WS"
-00482a70,R_sub_482a70,G,no string/table anchor; classified by address adjacency to renderer module
-00415740,NET_sub_415740,G,no string/table anchor; classified by address adjacency to netcode module
 00415910,DEMO_QueueDisplay,V,unique embedded string '[%02d] %3.0f/%3.0f ' (referenced only by this function) + body pins the operation; 'PIC: %s'/'DEM: %s'/'FLC: %s'/'NUL' demo-queue display [tier 3]
-0041f6d0,SB_sub_41f6d0,G,no string/table anchor; classified by address adjacency to statbar module; calls OVL_MoveTo
 00454d00,PC_GetPCsav,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 0044a130,NETDP_SearchSessions,V,unique embedded string 'Already in a session\\n' (referenced only by this function) + body pins the operation; 'Searching for sessions...' + 'No sessions available' [tier 3]
-00428d20,SB_DrawSlot41,G,"entry 41 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00448a80,NETDP_ServerEvent,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0045f540,PH_sub_45f540,G,no string/table anchor; classified by address adjacency to physics module; calls PH_ClipPointSweepToFace
-0045f600,PH_sub_45f600,G,no string/table anchor; classified by address adjacency to physics module; calls PH_CollideFace
 004442e0,NET_StartClient,V,unique embedded string 'Unable to start client\\n' (referenced only by this function) + body pins the operation; 'Unable to start client' [tier 3]
 004446d0,CON_DefaultBinds,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-004363b0,R_sub_4363b0,G,no string/table anchor; classified by address adjacency to renderer module
-004365b0,R_sub_4365b0,G,no string/table anchor; classified by address adjacency to renderer module
-0046e440,PH_sub_46e440,G,no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode
-0044b0d0,NET_sub_44b0d0,G,no string/table anchor; classified by address adjacency to netcode module
-004904e0,R_sub_4904e0,G,no string/table anchor; classified by address adjacency to renderer module
-00444f20,OVL_sub_444f20,G,no string/table anchor; classified by address adjacency to menu module
-00478ac0,DS_sub_478ac0,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WL"
 00444e60,NET_FormatAddr2,G,'%s%s' address-format helper (tier 4)
-0046e4f0,PH_sub_46e4f0,G,no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode
-0046e650,PH_sub_46e650,G,no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode
 004849a0,VP_PrintFOV,V,unique embedded string 'vp_fov = %.2f\\n' (referenced only by this function) + body pins the operation; unique 'vp_fov = %.2f' [tier 3]
 0044ad20,NETLB_Send,V,slot 2 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-004a04cd,R_sub_4a04cd,G,no string/table anchor; classified by address adjacency to renderer module
-00438470,R_sub_438470,G,no string/table anchor; classified by address adjacency to renderer module
 004457e0,CON_BindConflict,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-004467e0,NET_sub_4467e0,G,no string/table anchor; classified by address adjacency to netcode module
-00479770,NET_sub_479770,G,"no string/table anchor; classified by address adjacency to netcode module; calls MM_Free,RES_UnlockLevel"
-00421970,SB_sub_421970,G,no string/table anchor; classified by address adjacency to statbar module
 00449f60,NET_ListProtocols,V,unique embedded string 'Available network protocols\\n' (referenced only by this function) + body pins the operation; 'Available network protocols' + '[*%d] %s' [tier 3]
 00471b10,SV_ReadLevName,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0043a0f0,R_sub_43a0f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043b3f0,R_sub_43b3f0,G,no string/table anchor; classified by address adjacency to renderer module; calls MM_Free
-0046ea60,PH_sub_46ea60,G,"no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode,PH_BuildMoveBlock"
-00476190,DS_sub_476190,G,no string/table anchor; classified by address adjacency to audio module
-00448710,NET_sub_448710,G,"no string/table anchor; classified by address adjacency to netcode module; calls MM_Free,SV_PlayerSlotIndex"
-0046eb80,PH_sub_46eb80,G,"no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode,PH_BuildMoveBlock"
 00481960,SV_Failed,G,'  failed' print (tier 4)
-00478c40,DS_sub_478c40,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WSTR"
-00478cd0,DS_sub_478cd0,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WL"
 00445ca0,CON_PovBind,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00416200,DEMO_RunScript,V,unique embedded string 'queuecommand startmenu' (referenced only by this function) + body pins the operation; 'con_off'/'queueclear'/'queuecommand startmenu'/'queuedemo demo1' demo script [tier 3]
 00485360,VP_PrintFaceData,V,"console command handler; CON_AddCommand(""vp_printfacedata"", &this) binding + unique usage string in body [tier 2]"
 00445880,CON_BindForward,G,'+forward' bind helper (tier 4)
-004a52e0,DS_sub_4a52e0,G,no string/table anchor; classified by address adjacency to audio module; calls DS_DirectSoundError
-004a5370,DS_sub_4a5370,G,no string/table anchor; classified by address adjacency to audio module; calls DS_DirectSoundError
-00438a50,R_sub_438a50,G,no string/table anchor; classified by address adjacency to renderer module
-0046db70,PH_sub_46db70,G,no string/table anchor; classified by address adjacency to physics module
-0046e9d0,PH_sub_46e9d0,G,"no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode,PH_BuildMoveBlock"
 00471bb0,SV_WriteLevName,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-004268e0,SB_DrawSlot35,G,"entry 35 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00459ce0,PC_sub_459ce0,G,no string/table anchor; classified by address adjacency to scripting module; calls PC_QueueEntityMessage
-0043fb80,MM_sub_43fb80,G,no string/table anchor; classified by address adjacency to zone module
-00454c70,PC_sub_454c70,G,no string/table anchor; classified by address adjacency to scripting module; calls fread
-00448d70,NET_sub_448d70,G,"no string/table anchor; classified by address adjacency to netcode module; calls MSG_Clear,MSG_WB,MSG_WSTR"
-00479b90,NET_sub_479b90,G,no string/table anchor; classified by address adjacency to netcode module
 0047f5e0,Sys_EmergencyShutdown,V,unique embedded string 'Emergency Shutdown\\n' (referenced only by this function) + body pins the operation; unique 'Emergency Shutdown' [tier 3]
-0043fcd0,MM_sub_43fcd0,G,no string/table anchor; classified by address adjacency to zone module
-0046f550,PH_sub_46f550,G,no string/table anchor; classified by address adjacency to physics module
 00471a20,SV_OpenSaveInfo,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0047e390,VID_sub_47e390,G,no string/table anchor; classified by address adjacency to video module
-00478a40,DS_sub_478a40,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WSTR"
-00485590,R_sub_485590,G,no string/table anchor; classified by address adjacency to renderer module
 00478190,SV_Noclip,V,unique embedded string 'No Clipping Mode On\\n' (referenced only by this function) + body pins the operation; 'netgame_canCheat' + 'No Clipping Mode On/Off' [tier 3]
 00478210,SV_Fly,V,unique embedded string 'Fly Mode Off\\n' (referenced only by this function) + body pins the operation; 'netgame_canCheat' + 'Fly Mode On/Off' [tier 3]
-00478310,DS_sub_478310,G,no string/table anchor; classified by address adjacency to audio module; calls CON_Printf
 00485470,VP_PrintRenderDist,V,unique embedded string 'vp_RenderDist = %.1f\\n' (referenced only by this function) + body pins the operation; unique 'vp_RenderDist = %.1f' [tier 3]
 0043c830,Impulse,V,"console command handler; CON_AddCommand(""impulse"", &this) binding + unique usage string in body [tier 2]"
 00478290,SV_God,V,unique embedded string 'God Mode ON\\n' (referenced only by this function) + body pins the operation; 'netgame_canCheat' + 'God Mode ON/OFF' [tier 3]
-0044b9b0,NET_sub_44b9b0,G,no string/table anchor; classified by address adjacency to netcode module
 00455850,PC_InvalidRange,G,'>Invalid'/'<Invalid' range strings (tier 4)
 00444780,SV_RuleNetgame,G,'rule_netgame' cvar handler (tier 4)
-00446060,NET_sub_446060,G,no string/table anchor; classified by address adjacency to netcode module
-0044c540,NET_sub_44c540,G,no string/table anchor; classified by address adjacency to netcode module
 00471c40,SV_WriteDescript,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 004853f0,VP_PrintFadeDist,V,unique embedded string 'vp_FadeDist = %.1f\\n' (referenced only by this function) + body pins the operation; unique 'vp_FadeDist = %.1f' [tier 3]
-00467240,PH_sub_467240,G,no string/table anchor; classified by address adjacency to physics module
 004720a0,SV_WriteProtocol,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00473d30,SV_ReadDescript,V,"unique embedded string ""'Quicksave' Not Found"" (referenced only by this function) + body pins the operation; '%s/%d/descript' rb + ""'Quicksave' Not Found"" [tier 3]"
 004772a0,DEMO_MsgTooLong,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0041f790,SB_sub_41f790,G,"no string/table anchor; classified by address adjacency to statbar module; calls OVL_SetDrawFunc,SND_Play"
-00448b40,NET_sub_448b40,G,no string/table anchor; classified by address adjacency to netcode module
-00454b60,PC_sub_454b60,G,no string/table anchor; classified by address adjacency to scripting module
-0046eb00,PH_sub_46eb00,G,"no string/table anchor; classified by address adjacency to physics module; calls PH_DispatchMoveMode,PH_BuildMoveBlock"
 00481c00,SV_ConnDedicated,G,'-dedicated' flag handler (tier 4)
-0044a770,NET_sub_44a770,G,"no string/table anchor; classified by address adjacency to netcode module; calls MSG_Clear,MSG_WB,NET_SendMsg"
-004792a0,DS_sub_4792a0,G,"no string/table anchor; classified by address adjacency to audio module; calls MSG_Clear,MSG_WB,MSG_WL"
-0043a070,R_sub_43a070,G,no string/table anchor; classified by address adjacency to renderer module
-00459c70,PC_sub_459c70,G,no string/table anchor; classified by address adjacency to scripting module; calls PC_QueueEntityMessage
 00438ca0,DR_AnimIndexHelper,G,shares assert string with applied DR_PtrFromAnimIndex at another address; sibling not distinguished (tier 4)
 00438d20,DR_PtrFromAnimIndex2,G,shares DR_PtrFromAnimIndex assert with 0x438ca0 (tier 4)
 0043c750,CON_AutoRun,V,unique embedded string 'AutoRun Deactivated' (referenced only by this function) + body pins the operation; 'AutoRun Activated'/'AutoRun Deactivated' [tier 3]
 00448bc0,NETDP_ListSessions,V,unique embedded string 'Total Sessions available: %d\\n' (referenced only by this function) + body pins the operation; 'Total Sessions available: %d' + '[%d] %s' [tier 3]
 004489d0,NETDP_ListServices,V,unique embedded string 'Total Services available: %d\\n' (referenced only by this function) + body pins the operation; 'Total Services available: %d' [tier 3]
-00415e40,NET_sub_415e40,G,no string/table anchor; classified by address adjacency to netcode module
-00433080,CON_sub_433080,G,no string/table anchor; classified by address adjacency to console module
-00428540,NET_sub_428540,G,no string/table anchor; classified by address adjacency to netcode module
-0043a5b0,R_sub_43a5b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043f960,MM_sub_43f960,G,no string/table anchor; classified by address adjacency to zone module
-00443270,OVL_sub_443270,G,no string/table anchor; classified by address adjacency to menu module; calls CON_SetVariableValue
-00416590,NET_sub_416590,G,"no string/table anchor; classified by address adjacency to netcode module; calls CD_Play,MID_PlayFile"
 00443f10,NET_LaunchMplay,V,unique embedded string 'mplaynow.exe' (referenced only by this function) + body pins the operation; 'mplaynow.exe' + '.EXE is invalid' launch multiplayer setup [tier 3]
 0044c760,NETDP_Lobby,V,unique embedded string 'User initiated a JOIN GAME\\n' (referenced only by this function) + body pins the operation; 'User initiated a JOIN GAME'/'HOST GAME'/'User canceled' [tier 3]
-00414240,FUN_sub_414240,G,no string/table anchor; classified by address adjacency to unk module
 00418bd0,CL_NeedClient,V,unique embedded string 'No effect without client\\n' (referenced only by this function) + body pins the operation; 'No effect without client' [tier 3]
-00481190,R_sub_481190,G,no string/table anchor; classified by address adjacency to renderer module
-004828b0,R_sub_4828b0,G,no string/table anchor; classified by address adjacency to renderer module
 0044a1f0,NET_ServiceNA,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0044b740,NET_sub_44b740,G,no string/table anchor; classified by address adjacency to netcode module
 004777c0,SV_Disconnect,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00414030,FUN_sub_414030,G,no string/table anchor; classified by address adjacency to unk module
-00414100,FUN_sub_414100,G,no string/table anchor; classified by address adjacency to unk module
-00459db0,PC_sub_459db0,G,no string/table anchor; classified by address adjacency to scripting module
-0042b090,NET_sub_42b090,G,no string/table anchor; classified by address adjacency to netcode module
-004308a0,CON_sub_4308a0,G,no string/table anchor; classified by address adjacency to console module
-0044b180,NET_sub_44b180,G,no string/table anchor; classified by address adjacency to netcode module
-0043b020,R_sub_43b020,G,no string/table anchor; classified by address adjacency to renderer module; calls CON_StuffCmd
-004765a0,DS_sub_4765a0,G,no string/table anchor; classified by address adjacency to audio module; calls DS_StopInstance
-00419cd0,NET_sub_419cd0,G,"no string/table anchor; classified by address adjacency to netcode module; calls MSG_Clear,MSG_WB,MSG_WL"
-0043fc70,MM_sub_43fc70,G,no string/table anchor; classified by address adjacency to zone module
 0044ac30,NETLB_AddPlayer,V,slot 15 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-0047e410,VID_sub_47e410,G,no string/table anchor; classified by address adjacency to video module
-0043a3b0,R_sub_43a3b0,G,no string/table anchor; classified by address adjacency to renderer module
 004a7ad0,DS_Play_4a7ad0,V,"console command handler; CON_AddCommand(""ds_play"", &this) binding + unique usage string in body [tier 2]"
-0041d9b0,NET_sub_41d9b0,G,no string/table anchor; classified by address adjacency to netcode module; calls OVL_MoveTo
-0041da70,NET_sub_41da70,G,no string/table anchor; classified by address adjacency to netcode module; calls OVL_MoveTo
-00465ee0,PH_sub_465ee0,G,no string/table anchor; classified by address adjacency to physics module
 00471ab0,SV_ReadLevNameDefault,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00484940,R_sub_484940,G,no string/table anchor; classified by address adjacency to renderer module
-0042acf0,SB_DrawSlot49,G,"entry 49 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 00475420,PC_ScriptError,G,"shared 'Script error, ""%s"" line %d: %s' family (tier 4)"
 00444110,NET_KillMenu,V,unique embedded string 'KILLMENU' (referenced only by this function) + body pins the operation; 'KILLMENU' + 'WAIT;DISCONNECT'/'WAIT;PROTOCOL 0' menu script [tier 3]
 00459e30,PC_PrintLine,G,'%s\n' print helper (tier 4)
 004824f0,VID_Status,V,unique embedded string '-----------\\n' (referenced only by this function) + body pins the operation; unique 'vid_ScreenWidth:'/'vid_ScreenHeight:'/'current mode:' [tier 3]
 00444ff0,NET_FormatAddr3,G,'%s%s' address-format helper (tier 4)
-0045e430,PH_sub_45e430,G,no string/table anchor; classified by address adjacency to physics module
-004851f0,R_sub_4851f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043eab0,MM_sub_43eab0,G,no string/table anchor; classified by address adjacency to zone module
-00485250,R_sub_485250,G,no string/table anchor; classified by address adjacency to renderer module
-00485530,R_sub_485530,G,no string/table anchor; classified by address adjacency to renderer module
 004178a0,CL_Status,V,unique embedded string 'SYS_PAUSED' (referenced only by this function) + body pins the operation; 'SYS_PAUSED'/'SV_PAUSED'/'CL_PAUSED' status flags [tier 3]
-004284c0,NET_sub_4284c0,G,no string/table anchor; classified by address adjacency to netcode module
-00465e60,PH_sub_465e60,G,no string/table anchor; classified by address adjacency to physics module
 00481270,SV_Disconnecting,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 004819f0,SV_Disconnecting2,G,'Disconnecting....' sibling (tier 4)
-004a48c0,DS_sub_4a48c0,G,no string/table anchor; classified by address adjacency to audio module
-00433030,CON_sub_433030,G,no string/table anchor; classified by address adjacency to console module
-0046d330,PH_sub_46d330,G,no string/table anchor; classified by address adjacency to physics module
-00421100,SB_sub_421100,G,no string/table anchor; classified by address adjacency to statbar module
-0047c400,NET_sub_47c400,G,"no string/table anchor; classified by address adjacency to netcode module; calls MSG_Clear,MSG_WB,MSG_WL"
-0048f7c0,R_sub_48f7c0,G,no string/table anchor; classified by address adjacency to renderer module; calls R_LoadTexVec
-004238d0,SB_DrawSlot08,G,"entry 8 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00423920,SB_DrawSlot51,G,"entry 51 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 0044a720,NET_Mark,V,unique embedded string '\\n** User Mark ** (%.4f)\\n\\n' (referenced only by this function) + body pins the operation; '** User Mark ** (%.4f)' timing mark [tier 3]
-00473c00,RES_sub_473c00,G,no string/table anchor; classified by address adjacency to resource module
-00432e00,CON_sub_432e00,G,no string/table anchor; classified by address adjacency to console module
-00415880,NET_sub_415880,G,no string/table anchor; classified by address adjacency to netcode module; calls CON_CloseKeepScroll
 00473a80,SaveGame,V,"console command handler; CON_AddCommand(""savegame"", &this) binding + unique usage string in body [tier 2]"
 004a54c0,IN_KeyboardPolled,V,unique embedded string 'Keyboard is a polled device\\n' (referenced only by this function) + body pins the operation; 'Keyboard is a polled device' input notice [tier 3]
-00446c40,NET_sub_446c40,G,no string/table anchor; classified by address adjacency to netcode module; calls SV_RegisterPlayer
-0044c5c0,NET_sub_44c5c0,G,no string/table anchor; classified by address adjacency to netcode module
-00491ca0,R_sub_491ca0,G,no string/table anchor; classified by address adjacency to renderer module
-00428820,NET_sub_428820,G,no string/table anchor; classified by address adjacency to netcode module
-004154c0,NET_sub_4154c0,G,no string/table anchor; classified by address adjacency to netcode module
-00415830,NET_sub_415830,G,no string/table anchor; classified by address adjacency to netcode module
-00414e10,NET_sub_414e10,G,no string/table anchor; classified by address adjacency to netcode module
-0044dfa0,PC_sub_44dfa0,G,no string/table anchor; classified by address adjacency to scripting module
-0046d100,PH_sub_46d100,G,no string/table anchor; classified by address adjacency to physics module
 00484bb0,VP_PolyFromActorHelper,G,shares assert string with applied VP_GetPolyFromActor at another address; sibling not distinguished (tier 4)
-00418b80,NET_sub_418b80,G,"no string/table anchor; classified by address adjacency to netcode module; calls MSG_Clear,MSG_WB,NET_SendToLocal"
 0047f590,Sys_LastError,V,unique embedded string 'GetLastError' (referenced only by this function) + body pins the operation; 'GetLastError' wrapper [tier 3]
 0044ab80,NETLB_GetSessionName,V,slot 11 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 00421070,PDD_Download,V,"console command handler; CON_AddCommand(""pdd_download"", &this) binding + unique usage string in body [tier 2]"
 0045d4a0,PC_LinkMsg,G,'%d -> %d' link message (tier 4)
-004672c0,PH_sub_4672c0,G,no string/table anchor; classified by address adjacency to physics module
-004753d0,PC_sub_4753d0,G,no string/table anchor; classified by address adjacency to scripting module; calls __strcmpi
 004633b0,PC_StackUnderflow,V,unique embedded string 'fixedStack: Stack underflow\\n' (referenced only by this function) + body pins the operation; unique 'fixedStack: Stack underflow' [tier 3]
 004178f0,SV_AssassinTarget,V,unique embedded string 'Not playing assassin\\n' (referenced only by this function) + body pins the operation; 'Not playing assassin' + 'Your target is %s' [tier 3]
-0044f5b0,PC_sub_44f5b0,G,no string/table anchor; classified by address adjacency to scripting module
-00459d70,PC_sub_459d70,G,no string/table anchor; classified by address adjacency to scripting module; calls __strcmpi
-00416170,NET_sub_416170,G,no string/table anchor; classified by address adjacency to netcode module
 0044abd0,NETLB_CreateSession,V,slot 12 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-00421eb0,SB_DrawSlot01,G,"entry 1 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
 004335b0,RES_OpenError,V,unique embedded string 'Error opening %s' (referenced only by this function) + body pins the operation; 'Error opening %s' file-open error [tier 3]
 00448c50,NETDP_ClientEvent,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-0048db50,R_sub_48db50,G,no string/table anchor; classified by address adjacency to renderer module
 00416110,DEMO_StartQd,V,"unique embedded string 'Could not start Qd demo file ""%s""\\n' (referenced only by this function) + body pins the operation; 'Could not start Qd demo file ""%s""' [tier 3]"
-0045e600,PH_sub_45e600,G,no string/table anchor; classified by address adjacency to physics module
 00481ba0,SV_Banner,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
 00415e00,CL_EventModule,G,cl_stat/cl_event module string only; cl_event.c helper (tier 4)
 0044dba0,NET_None,G,'None' net status string (tier 4)
-004a5440,DS_sub_4a5440,G,no string/table anchor; classified by address adjacency to audio module; calls DS_DirectSoundError
-0043f9d0,MM_sub_43f9d0,G,no string/table anchor; classified by address adjacency to zone module
 0044aca0,NETLB_ResetPlayers,V,slot 17 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 00418b40,CL_Paused,V,unique embedded string 'PAUSED' (referenced only by this function) + body pins the operation; 'PAUSED' status [tier 3]
-00417e20,NET_sub_417e20,G,no string/table anchor; classified by address adjacency to netcode module
-0047ddd0,NET_sub_47ddd0,G,no string/table anchor; classified by address adjacency to netcode module
 004a1170,VP_DimmerSetIntensity_f,G,shared assert 'VP_DimmerSetIntensity: Invalid dimmer #' (family of 6 per DEDUP); cannot decide identity (tier 4)
-004a5400,DS_sub_4a5400,G,no string/table anchor; classified by address adjacency to audio module
 004156a0,QueuePic,V,"console command handler; CON_AddCommand(""queuepic"", &this) binding + unique usage string in body [tier 2]"
-0043c7c0,R_sub_43c7c0,G,no string/table anchor; classified by address adjacency to renderer module
-00455900,PC_sub_455900,G,no string/table anchor; classified by address adjacency to scripting module
-00455940,PC_sub_455940,G,no string/table anchor; classified by address adjacency to scripting module
-00455980,PC_sub_455980,G,no string/table anchor; classified by address adjacency to scripting module
-004559c0,PC_sub_4559c0,G,no string/table anchor; classified by address adjacency to scripting module
-00455a00,PC_sub_455a00,G,no string/table anchor; classified by address adjacency to scripting module
-004854f0,R_sub_4854f0,G,no string/table anchor; classified by address adjacency to renderer module
 004210c0,SB_SlotList,G,'[%d] %d' slot list print (tier 4)
-0044db30,OVL_sub_44db30,G,no string/table anchor; classified by address adjacency to menu module
-0044dc60,OVL_sub_44dc60,G,no string/table anchor; classified by address adjacency to menu module
-004a4880,DS_sub_4a4880,G,no string/table anchor; classified by address adjacency to audio module
-004158d0,NET_sub_4158d0,G,no string/table anchor; classified by address adjacency to netcode module
-0043e8f0,MM_sub_43e8f0,G,no string/table anchor; classified by address adjacency to zone module
 004a11b0,VP_DimmerSetIntensity_f2,G,shared dimmer assert family (tier 4)
-004161b0,NET_sub_4161b0,G,no string/table anchor; classified by address adjacency to netcode module; calls CON_StuffCmd
-00438e80,R_sub_438e80,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-0044af60,NET_sub_44af60,G,no string/table anchor; classified by address adjacency to netcode module
 0047f690,Sys_ExceptionHandler,V,unique embedded string 'There was an exception: %x\\n' (referenced only by this function) + body pins the operation; 'There was an exception: %x' [tier 3]
-0044df30,PC_sub_44df30,G,no string/table anchor; classified by address adjacency to scripting module
 00473ad0,LoadGame,V,"console command handler; CON_AddCommand(""loadgame"", &this) binding + unique usage string in body [tier 2]"
-0041d980,NET_sub_41d980,G,no string/table anchor; classified by address adjacency to netcode module; calls OVL_MoveTo
-0041da40,NET_sub_41da40,G,no string/table anchor; classified by address adjacency to netcode module; calls OVL_MoveTo
-00438d90,R_sub_438d90,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-00438dc0,R_sub_438dc0,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-00438df0,R_sub_438df0,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-00438e20,R_sub_438e20,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-00438e50,R_sub_438e50,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-00438eb0,R_sub_438eb0,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-00438ee0,R_sub_438ee0,G,no string/table anchor; classified by address adjacency to renderer module; calls DR_DrawFont
-0044db70,OVL_sub_44db70,G,no string/table anchor; classified by address adjacency to menu module
 004156e0,QueueDemo,V,"console command handler; CON_AddCommand(""queuedemo"", &this) binding + unique usage string in body [tier 2]"
 00415710,QueueFlic,V,"console command handler; CON_AddCommand(""queueflic"", &this) binding + unique usage string in body [tier 2]"
 00415800,QueueSound,V,"console command handler; CON_AddCommand(""queuesound"", &this) binding + unique usage string in body [tier 2]"
 00473d00,SV_Quicksave,V,"unique embedded string 'Quicksave' (referenced only by this function) + body pins the operation; 'Quicksave' + ""Game 'Quicksave' Saved"" [tier 3]"
-00428770,NET_sub_428770,G,no string/table anchor; classified by address adjacency to netcode module
-004287f0,NET_sub_4287f0,G,no string/table anchor; classified by address adjacency to netcode module
 0044ab40,NETLB_OpenProtocol,V,slot 9 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-0041b8a0,NET_sub_41b8a0,G,no string/table anchor; classified by address adjacency to netcode module
-004980e0,PC_sub_4980e0,G,no string/table anchor; classified by address adjacency to scripting module
-00498110,PC_sub_498110,G,no string/table anchor; classified by address adjacency to scripting module
-004487b0,NET_sub_4487b0,G,no string/table anchor; classified by address adjacency to netcode module; calls NETDP_GetProtocolCount
 004754a0,PC_ScriptError2,G,shares script-error format with 0x475420 (tier 4)
-004a45d0,DS_sub_4a45d0,G,no string/table anchor; classified by address adjacency to audio module
-004766b0,DS_sub_4766b0,G,no string/table anchor; classified by address adjacency to audio module
-0041d950,NET_sub_41d950,G,no string/table anchor; classified by address adjacency to netcode module; calls OVL_MoveTo
-0041da10,NET_sub_41da10,G,no string/table anchor; classified by address adjacency to netcode module; calls OVL_MoveTo
-0042b110,NET_sub_42b110,G,no string/table anchor; classified by address adjacency to netcode module
-0043c800,R_sub_43c800,G,no string/table anchor; classified by address adjacency to renderer module
 004981c0,R_FormatVec,G,'%g %g %g' vector format; table-referenced
-0044b0a0,NET_sub_44b0a0,G,no string/table anchor; classified by address adjacency to netcode module
-004287c0,NET_sub_4287c0,G,no string/table anchor; classified by address adjacency to netcode module
-00428510,NET_sub_428510,G,no string/table anchor; classified by address adjacency to netcode module
-00439f20,R_sub_439f20,G,no string/table anchor; classified by address adjacency to renderer module
-0044a7f0,NET_sub_44a7f0,G,no string/table anchor; classified by address adjacency to netcode module
-0045f390,PH_sub_45f390,G,no string/table anchor; classified by address adjacency to physics module; calls PH_ClipHullSweepToFace
-0045f3c0,PH_sub_45f3c0,G,no string/table anchor; classified by address adjacency to physics module; calls PH_ClipPointSweepToFace
-0045f3f0,PH_sub_45f3f0,G,no string/table anchor; classified by address adjacency to physics module; calls PH_CollideFace
-00465eb0,PH_sub_465eb0,G,no string/table anchor; classified by address adjacency to physics module
-004287a0,NET_sub_4287a0,G,no string/table anchor; classified by address adjacency to netcode module
-0045b040,PC_sub_45b040,G,no string/table anchor; classified by address adjacency to scripting module
 0047f670,Sys_SignalHandler,V,unique embedded string 'got sig : %d\\n' (referenced only by this function) + body pins the operation; 'got sig : %d' + 'system abort' [tier 3]
-00428750,NET_sub_428750,G,no string/table anchor; classified by address adjacency to netcode module
-0044af40,NET_sub_44af40,G,no string/table anchor; classified by address adjacency to netcode module
-0044b070,NET_sub_44b070,G,no string/table anchor; classified by address adjacency to netcode module
-0044c840,NET_sub_44c840,G,no string/table anchor; classified by address adjacency to netcode module
-004161e0,NET_sub_4161e0,G,"no string/table anchor; classified by address adjacency to netcode module; calls SEQ_SoundIndexFromName,SND_Play"
-0044db10,OVL_sub_44db10,G,no string/table anchor; classified by address adjacency to menu module
 004717a0,SV_SaveSlotPath,G,best-effort classification; no unique anchor string and no binding edge (tier 4)
-00498080,PC_sub_498080,G,no string/table anchor; classified by address adjacency to scripting module
-004a5480,DS_sub_4a5480,G,no string/table anchor; classified by address adjacency to audio module; calls DS_DirectSoundError
-004a54a0,DS_sub_4a54a0,G,no string/table anchor; classified by address adjacency to audio module; calls DS_DirectSoundError
-00421d20,NET_sub_421d20,G,no string/table anchor; classified by address adjacency to netcode module
-00433200,CON_sub_433200,G,no string/table anchor; classified by address adjacency to console module
-0043c030,R_sub_43c030,G,no string/table anchor; classified by address adjacency to renderer module
-0043c050,R_sub_43c050,G,no string/table anchor; classified by address adjacency to renderer module
-0043c070,R_sub_43c070,G,no string/table anchor; classified by address adjacency to renderer module
-0043c090,R_sub_43c090,G,no string/table anchor; classified by address adjacency to renderer module
-0043c0b0,R_sub_43c0b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c0d0,R_sub_43c0d0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c0f0,R_sub_43c0f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c110,R_sub_43c110,G,no string/table anchor; classified by address adjacency to renderer module
-0043c130,R_sub_43c130,G,no string/table anchor; classified by address adjacency to renderer module
-0043c150,R_sub_43c150,G,no string/table anchor; classified by address adjacency to renderer module
-0043c170,R_sub_43c170,G,no string/table anchor; classified by address adjacency to renderer module
-0043c190,R_sub_43c190,G,no string/table anchor; classified by address adjacency to renderer module
-0043c1b0,R_sub_43c1b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c1d0,R_sub_43c1d0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c1f0,R_sub_43c1f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c210,R_sub_43c210,G,no string/table anchor; classified by address adjacency to renderer module
-0043c230,R_sub_43c230,G,no string/table anchor; classified by address adjacency to renderer module
-0043c250,R_sub_43c250,G,no string/table anchor; classified by address adjacency to renderer module
-0043c270,R_sub_43c270,G,no string/table anchor; classified by address adjacency to renderer module
-0043c290,R_sub_43c290,G,no string/table anchor; classified by address adjacency to renderer module
-0043c2b0,R_sub_43c2b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c2d0,R_sub_43c2d0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c2f0,R_sub_43c2f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c310,R_sub_43c310,G,no string/table anchor; classified by address adjacency to renderer module
-0043c330,R_sub_43c330,G,no string/table anchor; classified by address adjacency to renderer module
-0043c350,R_sub_43c350,G,no string/table anchor; classified by address adjacency to renderer module
-0043c370,R_sub_43c370,G,no string/table anchor; classified by address adjacency to renderer module
-0043c390,R_sub_43c390,G,no string/table anchor; classified by address adjacency to renderer module
-0043c3b0,R_sub_43c3b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c3d0,R_sub_43c3d0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c3f0,R_sub_43c3f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c410,R_sub_43c410,G,no string/table anchor; classified by address adjacency to renderer module
-0043c430,R_sub_43c430,G,no string/table anchor; classified by address adjacency to renderer module
-0043c450,R_sub_43c450,G,no string/table anchor; classified by address adjacency to renderer module
-0043c470,R_sub_43c470,G,no string/table anchor; classified by address adjacency to renderer module
-0043c490,R_sub_43c490,G,no string/table anchor; classified by address adjacency to renderer module
-0043c4b0,R_sub_43c4b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c4d0,R_sub_43c4d0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c4f0,R_sub_43c4f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c510,R_sub_43c510,G,no string/table anchor; classified by address adjacency to renderer module
-0043c530,R_sub_43c530,G,no string/table anchor; classified by address adjacency to renderer module
-0043c550,R_sub_43c550,G,no string/table anchor; classified by address adjacency to renderer module
-0043c570,R_sub_43c570,G,no string/table anchor; classified by address adjacency to renderer module
-0043c590,R_sub_43c590,G,no string/table anchor; classified by address adjacency to renderer module
-0043c5b0,R_sub_43c5b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c5d0,R_sub_43c5d0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c5f0,R_sub_43c5f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c610,R_sub_43c610,G,no string/table anchor; classified by address adjacency to renderer module
-0043c630,R_sub_43c630,G,no string/table anchor; classified by address adjacency to renderer module
-0043c650,R_sub_43c650,G,no string/table anchor; classified by address adjacency to renderer module
-0043c670,R_sub_43c670,G,no string/table anchor; classified by address adjacency to renderer module
-0043c690,R_sub_43c690,G,no string/table anchor; classified by address adjacency to renderer module
-0043c6b0,R_sub_43c6b0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c6d0,R_sub_43c6d0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c6f0,R_sub_43c6f0,G,no string/table anchor; classified by address adjacency to renderer module
-0043c710,R_sub_43c710,G,no string/table anchor; classified by address adjacency to renderer module
-0043c730,R_sub_43c730,G,no string/table anchor; classified by address adjacency to renderer module
-0047f320,PC_sub_47f320,G,no string/table anchor; classified by address adjacency to scripting module
-00428210,NET_sub_428210,G,no string/table anchor; classified by address adjacency to netcode module
-00432de0,CON_sub_432de0,G,no string/table anchor; classified by address adjacency to console module
-0046d5b0,PH_sub_46d5b0,G,no string/table anchor; classified by address adjacency to physics module
-0043e4a0,R_sub_43e4a0,G,no string/table anchor; classified by address adjacency to renderer module
-0043e8d0,MM_sub_43e8d0,G,no string/table anchor; classified by address adjacency to zone module
-0044c800,NET_sub_44c800,G,no string/table anchor; classified by address adjacency to netcode module
-0044c820,NET_sub_44c820,G,no string/table anchor; classified by address adjacency to netcode module
-0045d480,PC_sub_45d480,G,no string/table anchor; classified by address adjacency to scripting module
-00475480,PC_sub_475480,G,no string/table anchor; classified by address adjacency to scripting module; calls __strcmpi
-00430620,CON_sub_430620,G,no string/table anchor; classified by address adjacency to console module
-00432e90,CON_sub_432e90,G,no string/table anchor; classified by address adjacency to console module
-00433640,RES_sub_433640,G,no string/table anchor; classified by address adjacency to resource module
-0043a950,R_sub_43a950,G,no string/table anchor; classified by address adjacency to renderer module
-0043a980,R_sub_43a980,G,no string/table anchor; classified by address adjacency to renderer module
-004558e0,PC_sub_4558e0,G,no string/table anchor; classified by address adjacency to scripting module
-0047e610,VID_sub_47e610,G,no string/table anchor; classified by address adjacency to video module
-004802a0,PC_sub_4802a0,G,no string/table anchor; classified by address adjacency to scripting module
-004802d0,PC_sub_4802d0,G,no string/table anchor; classified by address adjacency to scripting module
-00498140,PC_sub_498140,G,no string/table anchor; classified by address adjacency to scripting module
-00498160,PC_sub_498160,G,no string/table anchor; classified by address adjacency to scripting module
-00498180,PC_sub_498180,G,no string/table anchor; classified by address adjacency to scripting module
-004981a0,PC_sub_4981a0,G,no string/table anchor; classified by address adjacency to scripting module
-004a4860,DS_sub_4a4860,G,no string/table anchor; classified by address adjacency to audio module
-004283b0,NET_sub_4283b0,G,no string/table anchor; classified by address adjacency to netcode module
-0043db40,R_sub_43db40,G,no string/table anchor; classified by address adjacency to renderer module
-0043db60,R_sub_43db60,G,no string/table anchor; classified by address adjacency to renderer module
-0043db80,R_sub_43db80,G,no string/table anchor; classified by address adjacency to renderer module
-004a4800,DS_sub_4a4800,G,no string/table anchor; classified by address adjacency to audio module
-0047ed70,MM_sub_47ed70,G,no string/table anchor; classified by address adjacency to zone module
 00481b80,SV_QuitConfirm,V,unique embedded string 'Are you sure you want to quit? (y/n)' (referenced only by this function) + body pins the operation; 'Are you sure you want to quit? (y/n)' [tier 3]
-004980c0,PC_sub_4980c0,G,no string/table anchor; classified by address adjacency to scripting module
-00414640,NET_sub_414640,G,no string/table anchor; classified by address adjacency to netcode module
-004489b0,NET_sub_4489b0,G,no string/table anchor; classified by address adjacency to netcode module
-00448a60,NET_sub_448a60,G,no string/table anchor; classified by address adjacency to netcode module
-00414010,FUN_sub_414010,G,no string/table anchor; classified by address adjacency to unk module
-0043e250,R_sub_43e250,G,no string/table anchor; classified by address adjacency to renderer module
-00448a40,NET_sub_448a40,G,no string/table anchor; classified by address adjacency to netcode module
-00479b70,NET_sub_479b70,G,no string/table anchor; classified by address adjacency to netcode module
-004822f0,R_sub_4822f0,G,no string/table anchor; classified by address adjacency to renderer module
-00482310,R_sub_482310,G,no string/table anchor; classified by address adjacency to renderer module
-00482330,R_sub_482330,G,no string/table anchor; classified by address adjacency to renderer module
-00421930,SB_sub_421930,G,no string/table anchor; classified by address adjacency to statbar module
-00432eb0,CON_sub_432eb0,G,no string/table anchor; classified by address adjacency to console module
-004632f0,PH_sub_4632f0,G,no string/table anchor; classified by address adjacency to physics module; calls MM_Free
-0043a870,R_sub_43a870,G,no string/table anchor; classified by address adjacency to renderer module
-0044b970,NET_sub_44b970,G,no string/table anchor; classified by address adjacency to netcode module
-0045d790,PC_sub_45d790,G,no string/table anchor; classified by address adjacency to scripting module
-0045e220,PC_sub_45e220,G,no string/table anchor; classified by address adjacency to scripting module
-00416160,NET_sub_416160,G,no string/table anchor; classified by address adjacency to netcode module
-004440f0,OVL_sub_4440f0,G,no string/table anchor; classified by address adjacency to menu module
-00449860,NET_sub_449860,G,no string/table anchor; classified by address adjacency to netcode module
-004a4600,DS_sub_4a4600,G,no string/table anchor; classified by address adjacency to audio module
-00414170,FUN_sub_414170,G,no string/table anchor; classified by address adjacency to unk module
-0043db00,R_sub_43db00,G,no string/table anchor; classified by address adjacency to renderer module
-0043db10,R_sub_43db10,G,no string/table anchor; classified by address adjacency to renderer module
-0043db20,R_sub_43db20,G,no string/table anchor; classified by address adjacency to renderer module
-0043db30,R_sub_43db30,G,no string/table anchor; classified by address adjacency to renderer module
-00444100,OVL_sub_444100,G,no string/table anchor; classified by address adjacency to menu module
 0044ac10,NETLB_JoinSession,V,slot 13 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 0047f310,Sys_Newlines,G,run of newlines; console clear helper (tier 4)
 0044aac0,NETLB_Close,V,slot 1 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 0044ac20,NETLB_LeaveSession,V,slot 14 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-00415fa0,NET_sub_415fa0,G,no string/table anchor; classified by address adjacency to netcode module
-00430610,CON_sub_430610,G,no string/table anchor; classified by address adjacency to console module
-004442c0,OVL_sub_4442c0,G,no string/table anchor; classified by address adjacency to menu module
-004442d0,OVL_sub_4442d0,G,no string/table anchor; classified by address adjacency to menu module
-0043a970,R_sub_43a970,G,no string/table anchor; classified by address adjacency to renderer module
-0043a9a0,R_sub_43a9a0,G,no string/table anchor; classified by address adjacency to renderer module
-0044af90,NET_sub_44af90,G,no string/table anchor; classified by address adjacency to netcode module
-0044b090,NET_sub_44b090,G,no string/table anchor; classified by address adjacency to netcode module
-00479290,DS_sub_479290,G,no string/table anchor; classified by address adjacency to audio module
-004802c0,PC_sub_4802c0,G,no string/table anchor; classified by address adjacency to scripting module
-004802f0,PC_sub_4802f0,G,no string/table anchor; classified by address adjacency to scripting module
-0041cac8,NET_sub_41cac8,G,no string/table anchor; classified by address adjacency to netcode module
-0043e270,R_sub_43e270,G,no string/table anchor; classified by address adjacency to renderer module
 0044ace0,NETLB_CanSend,V,slot 4 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 0044acf0,NETLB_IsConnected,V,slot 5 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 0044ad00,NETLB_GetMaxMessageSize,V,slot 6 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 0044ad10,NETLB_GetTimeoutMs,V,slot 7 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-00416574,NET_sub_416574,G,no string/table anchor; classified by address adjacency to netcode module
-0041e9cc,SB_sub_41e9cc,G,no string/table anchor; classified by address adjacency to statbar module
-0041e9d0,SB_sub_41e9d0,G,no string/table anchor; classified by address adjacency to statbar module
-0041e9d4,SB_sub_41e9d4,G,no string/table anchor; classified by address adjacency to statbar module
-0041e9d8,SB_sub_41e9d8,G,no string/table anchor; classified by address adjacency to statbar module
-00443f79,OVL_sub_443f79,G,no string/table anchor; classified by address adjacency to menu module
-0044543c,NET_sub_44543c,G,no string/table anchor; classified by address adjacency to netcode module
-00452150,PC_sub_452150,G,no string/table anchor; classified by address adjacency to scripting module
-00452158,PC_sub_452158,G,no string/table anchor; classified by address adjacency to scripting module
-004a5d98,DS_sub_4a5d98,G,no string/table anchor; classified by address adjacency to audio module
-004a6574,DS_sub_4a6574,G,no string/table anchor; classified by address adjacency to audio module
-004a657c,DS_sub_4a657c,G,no string/table anchor; classified by address adjacency to audio module
-004a6580,DS_sub_4a6580,G,no string/table anchor; classified by address adjacency to audio module
-004a72a8,DS_sub_4a72a8,G,no string/table anchor; classified by address adjacency to audio module
-004a8714,DS_sub_4a8714,G,no string/table anchor; classified by address adjacency to audio module
-004a871c,DS_sub_4a871c,G,no string/table anchor; classified by address adjacency to audio module
-004a8720,DS_sub_4a8720,G,no string/table anchor; classified by address adjacency to audio module
-00415df0,NET_sub_415df0,G,no string/table anchor; classified by address adjacency to netcode module
-00439df0,R_sub_439df0,G,no string/table anchor; classified by address adjacency to renderer module
-00439e00,R_sub_439e00,G,no string/table anchor; classified by address adjacency to renderer module
-0043a868,R_sub_43a868,G,no string/table anchor; classified by address adjacency to renderer module
-0043a86c,R_sub_43a86c,G,no string/table anchor; classified by address adjacency to renderer module
-00444fcc,OVL_sub_444fcc,G,no string/table anchor; classified by address adjacency to menu module
-00444fd0,OVL_sub_444fd0,G,no string/table anchor; classified by address adjacency to menu module
-00444fd4,OVL_sub_444fd4,G,no string/table anchor; classified by address adjacency to menu module
-00444fd8,OVL_sub_444fd8,G,no string/table anchor; classified by address adjacency to menu module
-00445424,NET_sub_445424,G,no string/table anchor; classified by address adjacency to netcode module
-00445428,NET_sub_445428,G,no string/table anchor; classified by address adjacency to netcode module
-0044542c,NET_sub_44542c,G,no string/table anchor; classified by address adjacency to netcode module
-00445430,NET_sub_445430,G,no string/table anchor; classified by address adjacency to netcode module
-00445434,NET_sub_445434,G,no string/table anchor; classified by address adjacency to netcode module
-00445438,NET_sub_445438,G,no string/table anchor; classified by address adjacency to netcode module
-004457d4,NET_sub_4457d4,G,no string/table anchor; classified by address adjacency to netcode module
-004457d8,NET_sub_4457d8,G,no string/table anchor; classified by address adjacency to netcode module
-004457dc,NET_sub_4457dc,G,no string/table anchor; classified by address adjacency to netcode module
-00452154,PC_sub_452154,G,no string/table anchor; classified by address adjacency to scripting module
-004542b4,PC_sub_4542b4,G,no string/table anchor; classified by address adjacency to scripting module
-004542b8,PC_sub_4542b8,G,no string/table anchor; classified by address adjacency to scripting module
-004542bc,PC_sub_4542bc,G,no string/table anchor; classified by address adjacency to scripting module
-0045d784,PC_sub_45d784,G,no string/table anchor; classified by address adjacency to scripting module
-0045d788,PC_sub_45d788,G,no string/table anchor; classified by address adjacency to scripting module
-0045d78c,PC_sub_45d78c,G,no string/table anchor; classified by address adjacency to scripting module
-0045e214,PC_sub_45e214,G,no string/table anchor; classified by address adjacency to scripting module
-0045e218,PC_sub_45e218,G,no string/table anchor; classified by address adjacency to scripting module
-0045e21c,PC_sub_45e21c,G,no string/table anchor; classified by address adjacency to scripting module
-004a59b0,DS_sub_4a59b0,G,no string/table anchor; classified by address adjacency to audio module
-004a59b4,DS_sub_4a59b4,G,no string/table anchor; classified by address adjacency to audio module
-004a59b8,DS_sub_4a59b8,G,no string/table anchor; classified by address adjacency to audio module
-004a59bc,DS_sub_4a59bc,G,no string/table anchor; classified by address adjacency to audio module
-004a5d94,DS_sub_4a5d94,G,no string/table anchor; classified by address adjacency to audio module
-004a5d9c,DS_sub_4a5d9c,G,no string/table anchor; classified by address adjacency to audio module
-004a6578,DS_sub_4a6578,G,no string/table anchor; classified by address adjacency to audio module
-004a729c,DS_sub_4a729c,G,no string/table anchor; classified by address adjacency to audio module
-004a72a0,DS_sub_4a72a0,G,no string/table anchor; classified by address adjacency to audio module
-004a72a4,DS_sub_4a72a4,G,no string/table anchor; classified by address adjacency to audio module
-004a8718,DS_sub_4a8718,G,no string/table anchor; classified by address adjacency to audio module
-004159c6,NET_sub_4159c6,G,no string/table anchor; classified by address adjacency to netcode module
-00415bf2,NET_sub_415bf2,G,no string/table anchor; classified by address adjacency to netcode module
-00421046,SB_sub_421046,G,no string/table anchor; classified by address adjacency to statbar module
-004291ba,NET_sub_4291ba,G,no string/table anchor; classified by address adjacency to netcode module
-004410de,OVL_sub_4410de,G,no string/table anchor; classified by address adjacency to menu module
-00444e4a,OVL_sub_444e4a,G,no string/table anchor; classified by address adjacency to menu module
-0044541e,OVL_sub_44541e,G,no string/table anchor; classified by address adjacency to menu module
-004457ce,NET_sub_4457ce,G,no string/table anchor; classified by address adjacency to netcode module
-0044e1e6,PC_sub_44e1e6,G,no string/table anchor; classified by address adjacency to scripting module
-004542ae,PC_sub_4542ae,G,no string/table anchor; classified by address adjacency to scripting module
-00458e2e,PC_sub_458e2e,G,no string/table anchor; classified by address adjacency to scripting module
-0045a032,PC_sub_45a032,G,no string/table anchor; classified by address adjacency to scripting module
-0045bebe,PC_sub_45bebe,G,no string/table anchor; classified by address adjacency to scripting module
-0045e0a2,PC_sub_45e0a2,G,no string/table anchor; classified by address adjacency to scripting module
-0047fdd6,PC_sub_47fdd6,G,no string/table anchor; classified by address adjacency to scripting module
-004809ea,R_sub_4809ea,G,no string/table anchor; classified by address adjacency to renderer module
-0048b756,R_sub_48b756,G,no string/table anchor; classified by address adjacency to renderer module
-0048bbf6,R_sub_48bbf6,G,no string/table anchor; classified by address adjacency to renderer module
-0048d192,R_sub_48d192,G,no string/table anchor; classified by address adjacency to renderer module
-00497e82,PC_sub_497e82,G,no string/table anchor; classified by address adjacency to scripting module
-004a5d8e,DS_sub_4a5d8e,G,no string/table anchor; classified by address adjacency to audio module
-004a5ff6,DS_sub_4a5ff6,G,no string/table anchor; classified by address adjacency to audio module
-004a61a6,DS_sub_4a61a6,G,no string/table anchor; classified by address adjacency to audio module
-004a656e,DS_sub_4a656e,G,no string/table anchor; classified by address adjacency to audio module
-004a7f4a,DS_sub_4a7f4a,G,no string/table anchor; classified by address adjacency to audio module
-004a870e,DS_sub_4a870e,G,no string/table anchor; classified by address adjacency to audio module
-00415dc0,NET_sub_415dc0,G,no string/table anchor; classified by address adjacency to netcode module
-00415dd0,NET_sub_415dd0,G,no string/table anchor; classified by address adjacency to netcode module
-00415de0,NET_sub_415de0,G,no string/table anchor; classified by address adjacency to netcode module
-00415f90,NET_sub_415f90,G,no string/table anchor; classified by address adjacency to netcode module
-00416150,NET_sub_416150,G,no string/table anchor; classified by address adjacency to netcode module
-00417e10,NET_sub_417e10,G,no string/table anchor; classified by address adjacency to netcode module
-00427210,SB_DrawSlot55,G,"entry 55 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-00427b30,SB_DrawSlot40,G,"entry 40 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0042b100,SB_DrawSlot52,G,"entry 52 of function-pointer table PTR_FUN_004efc08, dispatched by VP_RenderActor/R_DrawSpriteModel as PTR_FUN_004efc08[type](p1,p2); per-effect-type statbar/sprite render callback; individual element not distinguished from siblings (tier 4)"
-0042ef40,CON_sub_42ef40,G,no string/table anchor; classified by address adjacency to console module
-00439c50,R_sub_439c50,G,no string/table anchor; classified by address adjacency to renderer module
-00439c60,R_sub_439c60,G,no string/table anchor; classified by address adjacency to renderer module
-00439c70,R_sub_439c70,G,no string/table anchor; classified by address adjacency to renderer module
-00439c80,R_sub_439c80,G,no string/table anchor; classified by address adjacency to renderer module
-00445441,NET_sub_445441,G,no string/table anchor; classified by address adjacency to netcode module
-00447d00,NET_sub_447d00,G,no string/table anchor; classified by address adjacency to netcode module
-00447d10,NET_sub_447d10,G,no string/table anchor; classified by address adjacency to netcode module
-00447d20,NET_sub_447d20,G,no string/table anchor; classified by address adjacency to netcode module
-00447d30,NET_sub_447d30,G,no string/table anchor; classified by address adjacency to netcode module
-00447d40,NET_sub_447d40,G,no string/table anchor; classified by address adjacency to netcode module
-00447d50,NET_sub_447d50,G,no string/table anchor; classified by address adjacency to netcode module
 0044ab70,NETLB_CloseProtocol,V,slot 10 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
 0044ac90,NETLB_FlushOutgoing,V,slot 16 of net-driver vtable @0x514e98 (same 18-slot interface as NETDP@0x5142e0/NETVCR@0x515030); loopback driver (sibling slot bodies + 'Loopback' strings in cluster) [tier 2]
-0044af30,NET_sub_44af30,G,no string/table anchor; classified by address adjacency to netcode module
-0044b7b0,NET_sub_44b7b0,G,no string/table anchor; classified by address adjacency to netcode module
-0044c920,NET_sub_44c920,G,no string/table anchor; classified by address adjacency to netcode module
-00470510,RES_sub_470510,G,no string/table anchor; classified by address adjacency to resource module
-00475f90,SEQ_sub_475f90,G,no string/table anchor; classified by address adjacency to animation module
-0047e770,VID_sub_47e770,G,no string/table anchor; classified by address adjacency to video module
-0047e780,VID_sub_47e780,G,no string/table anchor; classified by address adjacency to video module
-0047e7a0,VID_sub_47e7a0,G,no string/table anchor; classified by address adjacency to video module
-004981f0,PC_sub_4981f0,G,no string/table anchor; classified by address adjacency to scripting module
-0049d9b0,R_sub_49d9b0,G,no string/table anchor; classified by address adjacency to renderer module
