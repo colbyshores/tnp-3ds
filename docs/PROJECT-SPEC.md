@@ -1,9 +1,10 @@
 # Take No Prisoners — Project Specification
 
 **Project:** `tnp-3ds` — evidence-backed reconstruction of *Take No Prisoners* (Raven Software, 1997, Vampire Engine) with a long-term view toward a 3DS port.
-**Spec version:** 2 (supersedes the Phase 1 draft circulated in-session; this file is the authoritative copy).
-**Last updated:** 2026-11-29
+**Spec version:** 3 (v2 added the retrokit workflow and Phase 1 detail; v3 adds Phases 2–4).
+**Last updated:** 2026-11-30
 **Location:** `docs/PROJECT-SPEC.md`
+**Phase plan:** **4 phases.** Phase 1 research and source recovery (**complete**), Phase 2 decompilation and structural reconstruction, Phase 3 portable engine reimplementation, Phase 4 Nintendo 3DS port. Phase 3 is gated on a licensing decision (§3.1); Phase 4 is gated on a renderer decision (§4.2).
 
 ---
 
@@ -17,7 +18,9 @@
 | Host | GitHub, account `colbyshores` |
 | Visibility | **Private** by default. Game binaries and assets are not redistributable. |
 | `main` | Stable project documentation, specs, research notes, format definitions, and (later) reconstructed source. |
-| `retrokit` | Dedicated branch for toolkit-driven reverse engineering: analysis state, symbol maps, structure drafts, decompilation notes. |
+| `retrokit` | **Phase 2** — toolkit-driven reverse engineering: symbol maps, type library, structure drafts, decompilation notes. |
+| `reconstruction` | **Phase 3** — portable engine reimplementation (created when Phase 3 starts). |
+| `n3ds` | **Phase 4** — Nintendo 3DS port (created when Phase 4 starts). |
 | Working dir | `/mnt/nas/Development/Take_No_Prisoners` |
 | Remote | `git@github.com:colbyshores/tnp-3ds.git` — **created 2026-11-29**, private, `main` and `retrokit` both pushed. |
 
@@ -205,6 +208,146 @@ Do not consider Phase 1 complete until available editor source code has actually
 
 ---
 
+## Phase 2: Decompilation and Structural Reconstruction of the Original Binary
+
+**Goal:** turn the retail `tnp.exe` into a fully named, typed, and documented program — not a reimplementation, a *specification* of the original. Phase 2 output is the authoritative description that Phase 3 is written from.
+
+**Branch:** `retrokit`. **Workspace:** `~/tools/ws/tnp_analysis` (retail, 3981 functions) and `~/tools/ws/tnp_demo_analysis` (demo sibling). Workspaces stay out of git; the derived symbol/type/notes artifacts are committed.
+
+### 2.1 Method
+
+1. Apply the Phase 1 format specs as Ghidra types first, so every loader's field accesses become named on re-export rather than being re-derived by hand.
+2. Work subsystem by subsystem in dependency order (2.2), not address order. For each: enumerate functions from the call graph rooted at the known entry point, name and type them, and write the subsystem note.
+3. Use the validated cross-build technique (string-xref signature + size/call-degree, 92.9 % precision) to propagate names between the retail and demo builds. **Never** match on address equality.
+4. Seed from recomp's 1294-entry code-start map; close the remaining 105 uncovered addresses with `retrokit entries`/`reexport`.
+5. Adopt the recovered prefix conventions verbatim: `VP_`, `DR_`, `MM_`, `DISK_`, `RES_`, `MSG_`, `SEQ_`, `PC_`, `MID_`, `DS_`, `CD_`, `CON_`.
+6. Every name goes into a `notes/names_<subsystem>.csv` with `V`/`G` confidence and a comment citing the evidence, then `retrokit names`.
+
+### 2.2 Subsystem priority order
+
+| # | Subsystem | Anchor | Why this position |
+|---|---|---|---|
+| 1 | Resource / VPK layer | `DISK_Load` `0x433660`, `RES_*`, `VPK_LookupFile` `FUN_00470370` | Everything else depends on it; already largely understood |
+| 2 | Zone allocator | `MM_MallocFromZone` `0x440140` | Defines the memory model Phase 3 must reproduce or replace |
+| 3 | Map loading and geometry | `ParseVBMFile` `0x493f00`, `BuildFaceCellGrid` `0x496cd0`, `InitializePolyobjData` `0x498200` | Level runtime is the core data structure |
+| 4 | Software renderer | `VP_RenderActor` `0x4907a0`, `SetupRenderSprite` `0x4909f0`, `VP_RenderSpriteQuad` `FUN_00491000`, `DR_DrawFont` `FUN_00438f10` | The port-critical hot path; DirectDraw is only a framebuffer here |
+| 5 | Textures and colour | `VP_BuildTextureCache` `FUN_00493b80`, `MungeTexture` `0x4a05e0`, colormap/TBL binding | Feeds the renderer |
+| 6 | Animation | `SEQ_ModelFromHandle` `FUN_00475850` | Links `.SEQ` to `.SFD`; needed for any visible motion |
+| 7 | **Actor / entity model** | RCC `establish entity`, entity size 444 | Largest un-mapped subsystem; gameplay lives here |
+| 8 | Scripting VM | `PC_Interpret` `FUN_00455a40`, `PC_LoadObject` `FUN_004546c0` | Game logic is scripted; finish the ~137-opcode table |
+| 9 | **Netcode** | `MSG_RA`/`MSG_WA` cluster `0x42b6e0–0x42c100`, `DPLAYX`, `WSOCK32` | Largest un-mapped subsystem; decide explicitly whether the port needs it |
+| 10 | Audio | `DS_*`, `MID_*`, `CD_*` | Understood; needs porting decisions more than analysis |
+| 11 | Console, config, parsers | `CON_`, `KV_`/`SC_`/`PC_` | Input handling, cvars, text tables |
+| 12 | Menu / UI | `mnu_man.c` strings, `STATUS.ME` | Presentation layer |
+
+### 2.3 Deliverables
+
+- `research/notes/analysis/<subsystem>.md` for all twelve subsystems: function inventory, data structures, control flow, and open questions.
+- A consolidated **type library** (`research/notes/types/`) — every runtime struct with field offsets, sizes, and the function that proves each field.
+- A **symbol database** export from the workspace, plus the `names_*.csv` files that produced it.
+- A **reconstruction readiness matrix**: per subsystem, what is understood, what is inferred, and what blocks a rewrite.
+
+### 2.4 Exit criteria
+
+- All twelve subsystems documented; no unexplained function on a hot path reachable from `WinMain` `FUN_0047f7a0`.
+- Tier-1 functions (subsystem entry points, everything touching a documented format, all netcode serialization) **100 %** named and typed; overall ≥ 50 % of the 3981 functions named with evidence.
+- Every runtime struct in the type library is backed by a loader or writer, not by inference alone.
+- The pcode opcode table is fully enumerated and matches `RCCInstruction_t` case-for-case.
+
+---
+
+## Phase 3: Portable Engine Reimplementation (Desktop First)
+
+**Goal:** a portable, buildable engine that loads the original assets and reproduces gameplay, validated against the original binary before any console work begins.
+
+**Branch:** `reconstruction`.
+
+### 3.1 Licensing gate (blocking — resolve before writing code)
+
+This is the hard constraint on the whole phase, and it is not yet resolved:
+
+| Source | Status | Consequence |
+|---|---|---|
+| `rtsource`, `vpacksrc`, `mtools` | Recovered proprietary Raven material, **no license stated** | Usable as *documentation of formats and behaviour*. **Not** copyable into shipped code. |
+| `hexen2` | GPL v2 (Raven's official release) | Copyleft — usable only if the reconstruction accepts GPL. |
+| `heretic`, `hexen`, `quaketools` | Released id source, no SPDX | Reference only; terms unclear. |
+| Decompiled `tnp.exe` output | Derivative of the original binary | Treat as **specification only**. Do not paste decompiled bodies into the reimplementation. |
+| Game assets (`.VPK`, `.VBM`, …) | Copyrighted, not redistributable | The reconstruction must ship asset-less and consume a user-supplied copy. |
+
+**Required decision before Phase 3 code is merged:** either (a) clean-room discipline — one lane produces the Phase 2 specification, a separate lane writes code only from that specification, with the provenance recorded per file — or (b) accept a GPL/derivative posture and document it. Do not start Phase 3 without choosing.
+
+### 3.2 Work
+
+1. **Platform abstraction layer** covering exactly what the original touches and nothing more: framebuffer blit, PCM mixing + MIDI synthesis, file I/O, timing, input, sockets. The original's real dependencies are DirectDraw (framebuffer only), DirectSound (2D only — 3D audio is vestigial), WinMM MIDI, MCI `cdaudio`, Winsock/DirectPlay, and AVI playback for cutscenes.
+2. **Reimplement each subsystem from its Phase 2 note**, in the same dependency order as §2.2.
+3. **Differential test harness.** Use the demo build as an oracle: recorded demo files (`demo1–3.dem`), the three shipped `.DEM` recordings, and golden traces (entity state, damage resolution, script results) captured from the original under Wine. Parity is demonstrated by replay, not by assertion.
+4. **Asset tooling**: reimplement the authoring chain (`VMDEXP`→`BSP`→`FACIFY`→`BSPBIN`→`VPACK`, plus `SPRCLIP`, `MIPGEN`, `SeqMan`, `MnuGen`, `MID2STRM`) from the Phase 1 specs so new content can be produced, not just consumed.
+5. **Fix the known original defects** discovered in Phase 1, each behind a flag rather than silently: the two 16-bit `.WAV` files against a loader that hardcodes 8-bit, and the dead `lightMapOffset` / `collDataOffset` header fields.
+
+### 3.3 Deliverables
+
+Portable engine (desktop build), PAL with a second backend proving the abstraction holds, differential test harness + recorded parity evidence, asset pipeline tools, and a conformance report per subsystem.
+
+### 3.4 Exit criteria
+
+- Demo levels play to completion on desktop with replay parity against the original.
+- No platform API outside the PAL; the engine core compiles unmodified for a non-Windows target.
+- Provenance recorded per source file (spec-derived vs clean-room vs GPL-derived).
+- Full asset set loads from a user-supplied copy with no bundled game content in the repository.
+
+---
+
+## Phase 4: Nintendo 3DS Port
+
+**Goal:** run the reconstructed engine on 3DS homebrew at a playable framerate, with the original assets.
+
+**Branch:** `n3ds`.
+
+### 4.1 Hard constraints (established from Phase 1 measurements)
+
+| Constraint | Measurement | Consequence |
+|---|---|---|
+| **Asset size** | 79,244,780 B total; VBM 48.1 MB, SFD 12.5 MB, TEX 10.2 MB, WAV 6.5 MB | Exceeds practical resident memory on 3DS. **Per-level subsetting, streaming from SD, and recompression are mandatory**, not optional optimizations. |
+| **Resolution** | Original modes 320/640/800 × 200/400/480/600; 3DS top screen is 400×240 | 320×200 does not map cleanly to 400×240. Pick one: letterboxed 320×200, integer-scaled 2× to 640×400 (overflows), or a re-authored 400×240 render target with adjusted aspect. Decide before touching the renderer. |
+| **Colour model** | 8-bit indexed throughout, shared `VAMPIRE.PAL`, `colormap.lmp` 65×256 light translation, `.TBL` per-surface remaps | Promising: PICA200 supports colour-indexed (C4/C8) textures, so palette-indexed faces and sprites may map to hardware with the lightmap/colormap folded into per-face palettes. **Hypothesis — must be prototyped early, because it decides the renderer design.** |
+| **Renderer** | Software blitters (`DR_DrawFont`, sprite blitters with index-0 transparency) | Either keep the software path on ARM11 or move faces/sprites to PICA. Prototype both before committing. |
+| **Music** | WinMM MIDI streaming of `mid2strm` RIFF/MIDS at 384 PPQ; CD audio via MCI | 3DS has neither. Requires a **software MIDI synth** (or pre-rendered audio conversion) and the CD path must be dropped entirely — MIDI becomes the only music path. |
+| **Audio** | DirectSound 2D, 11025 Hz mono 8-bit, ≤10-voice polyphony, flat scalar attenuation | Trivially portable; the engine never used 3D audio, so nothing is lost. |
+| **Networking** | Winsock TCP/IP, IPX, DirectPlay, Red Orb/Mplayer online subsystem | All absent. Decide explicitly: LAN/Wi-Fi emulation, or ship single-player + local only. The Red Orb layer should be removed, not ported. |
+| **Cutscenes** | `AVIFIL32`/`MSVFW32` for the shipped `.AVI` files | No equivalent. Replace with a pre-converted frame sequence or drop. |
+| **Input** | Keyboard + mouse (`DINPUT`) | Requires a full input remap to 3DS face buttons, Circle Pad, and touch; the UI assumes a cursor. |
+
+### 4.2 Work
+
+1. **Renderer spike first** (highest technical risk): software-on-ARM11 vs PICA-with-palette-textures, measured on a real level. This decision gates everything else in the phase.
+2. **Asset packer**: per-level extraction from the user's VPKs, recompression of `.TEX`/`.SFD` payloads, and an SD streaming layer with a bounded resident budget.
+3. **MIDI synthesis** or offline conversion of the 21 `.MDS` tracks.
+4. **PAL backend** for 3DS: framebuffer/GSP, CSND audio, HID input, sockets, filesystem.
+5. Input mapping, UI adaptation for the second screen (map/status on the touch screen is the obvious fit), and performance profiling on Old 3DS as the floor, with New 3DS dual-core as an optimization.
+
+### 4.3 Deliverables
+
+3DS build (`.3dsx` for development, `.cia` for release), asset packer + streaming layer, MIDI solution, input/UI mapping document, and a performance report per level.
+
+### 4.4 Exit criteria
+
+- A demo level is playable on Old 3DS hardware at a stable target framerate with a documented memory budget that is actually met.
+- No bundled game assets in the repository; the packer runs on a user-supplied copy.
+- Both 3DS screens are used without breaking the original UI semantics.
+- Every Phase 4 substitution (music, cutscenes, networking, resolution) is documented as an explicit decision with its rationale.
+
+---
+
+## Cross-cutting rules (all phases)
+
+- **Concurrency:** at most 3 concurrent research agents; each owns a disjoint set of output files, declared before it starts.
+- **Evidence discipline:** §0.4 applies everywhere. A name without evidence is a guess and must be marked `G`.
+- **Provenance:** third-party material is never copied into reconstructed code without a recorded license check; decompiled output is specification, not source.
+- **Branch mapping:** `main` = documentation and notes, `retrokit` = Phase 2, `reconstruction` = Phase 3, `n3ds` = Phase 4.
+- **Gate discipline:** do not start a phase's implementation before its predecessor's exit criteria are met and its stated blocking decision (Phase 3 licensing, Phase 4 renderer) is made.
+
+---
+
 ## Status
 
 ### Completed
@@ -287,6 +430,12 @@ Final agent pass added:
 - Checked and **rejected**: `richard-evans/vampire-workshop` (VAMPIRE micromagnetics, name collision); Dark Sun/Shadow Wars (SSI, not Raven).
 
 ## Next Move
-1. ~~`git init`, add `.gitignore`, create private `tnp-3ds`, push `main`, branch `retrokit`.~~ **Done 2026-11-29.**
-2. Install Ghidra + retrokit, run `retrokit doctor`, start the canonical analysis on `retrokit`, and log all evidence.
-3. Merge agent findings into `research/notes/`, then write the Vampire Engine Research Report (§"Mandatory deliverable").
+
+Phase 1 is complete (`research/notes/VAMPIRE-ENGINE-RESEARCH-REPORT.md`). Phase 2 begins on `retrokit`:
+
+1. Apply the Phase 1 format specs as Ghidra types, then re-export so loader field accesses become named.
+2. Close the 105 uncovered code-start addresses from recomp's map and the 40 residual `retrokit entries` gaps.
+3. Work §2.2 in order, starting with the resource/VPK layer and the zone allocator.
+4. Two decisions to schedule early, because they gate later phases and cost nothing to think about now:
+   - **Phase 3 licensing posture** (§3.1) — clean-room vs GPL/derivative.
+   - **Phase 4 renderer spike** (§4.2) — software-on-ARM11 vs PICA palette textures, and the 320×200 → 400×240 mapping.
