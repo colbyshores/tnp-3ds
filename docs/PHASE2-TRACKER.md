@@ -33,22 +33,16 @@
 
 | File | Contents | Status |
 |---|---|---|
-| `engine-types.h` | The 16 runtime structs, machine-applied into the Ghidra program DTM via `ApplyEngineTypes.java` | ☑ |
-| `vbm.md` | 13 structs / 124 field rows (103 confirmed) | ☑ drafted, ☐ verified |
-| `vpk.md` | 4 structs / 19 rows | ☑ drafted, ☐ verified |
-| `zone.md` | 3 structs / 21 rows | ☑ drafted, ☐ verified |
-| `texture.md` | 4 structs / 26 rows | ☑ drafted, ☐ verified |
-| `sprite-seq.md` | 6 structs / 41 rows | ☑ drafted, ☐ verified |
-| `pcode.md` | 5 structs / 17 rows | ☑ drafted, ☐ verified |
-| `audio.md` | 5 structs / 31 rows | ☑ drafted, ☐ verified |
-| **Total** | **40 structs / 279 rows — 234 confirmed, 7 probable, 0 hypothesis, 37 open** | ☐ verified |
-| `vbm-runtime.md` | plane 24, texsys 28, face 136, bsp 92, actor 28, poly 236, dimmer 48 + field offsets | ☐ |
-| `vpk-runtime.md` | 76-byte in-memory index record, pack descriptor 0x40, resource record 0x50 | ☐ |
-| `zone.md` | 40-byte block header, `ZONEID 0x1d4a11` | ☐ |
-| `sprite-seq.md` | `.SFD` frame header, `.SEQ` 24-byte frame record, render flags | ☐ |
-| `texture.md` | `miptex_t` 20 B, runtime texture struct | ☐ |
-| `pcode.md` | value stack, exec stack, info-table record, entity 444 | ☐ |
-| `audio.md` | `MIDIHDR` usage, sound struct, zone tags | ☐ |
+| `engine-types.h` | The 16 runtime structs, machine-applied into the Ghidra program DTM via `ApplyEngineTypes.java` | ☑ drafted, ☐ **corrections pending re-apply** |
+| `vbm.md` | 13 structs / 124 field rows (103 confirmed) | ☑ drafted, ☑ audited → 1 correction (`VbmPlane` type field is +0x14) |
+| `vpk.md` | 4 structs / 19 rows | ☑ drafted, ☑ audited (upheld) |
+| `zone.md` | 3 structs / 21 rows | ☑ drafted, ☑ audited → 1 correction (`ZoneDescriptor` gap +0x1c..+0x2b, `freeHead` +0x2c) |
+| `texture.md` | 4 structs / 26 rows | ☑ drafted, ☑ audited (upheld; `rmiptex_t` relabelled format-tiling) |
+| `sprite-seq.md` | 6 structs / 41 rows | ☑ drafted, ☑ audited → 1 correction (`SeqSoundEntry` off-by-one) |
+| `pcode.md` | 5 structs / 17 rows | ☑ drafted, ☑ audited (upheld) |
+| `audio.md` | 5 structs / 31 rows | ☑ drafted, ☑ audited → 1 correction (`DsSlot` stride 0x30) |
+| `engine-types.h` | see above — **`rface_t` and `vbm_header_t` refuted, being rebuilt** | ☐ re-apply pending |
+| **Total** | **40 structs / 279 rows — 234 confirmed, 7 probable, 0 hypothesis, 37 open** | ☑ audited: 163 upheld / 7 refuted / 2 partial of 172 sampled |
 
 ## Exit criteria (from the spec)
 
@@ -75,3 +69,6 @@
 - 2026-11-30 — **Type library drafted**: 40 structs / 279 field rows (234 confirmed, 7 probable, 0 hypothesis, 37 explicitly open). Headline claims raised: `MungeTexture` operates on a `VbmFace*` not a texture struct; `VpkDirEntry` stride `0x4c` vs `ResRecord` `0x50`; the resource "hash table" is a chained linear list; `MemBlock` header `0x28` with `name[0]` doubling as a state mark. Biggest gap: the 444-byte `Entity` is ~10 % characterised and cannot be finished statically, because pcode addresses entity fields by bytecode offset.
 - 2026-11-30 — **Open conflict flagged**: `engine-types.h` vs `types/vbm.md` on whether VBM header `+0x08` and `+0x30` are read at all, and whether describing `collDataOffset` (+104) as part of the header is misleading. This blocks applying types to locals/params, so it must be settled first.
 - 2026-11-30 — **Verifier engaged** (`litellm/deepseek-v4.1-flash-th`, read-only): auditing the type library with instructions to refute rather than confirm → `research/notes/verification/type-library-audit.md`.
+- 2026-11-30 — **Type-library audit complete.** 172 field rows sampled across all seven notes: **163 upheld, 7 refuted, 2 partially refuted, 0 insufficient-evidence**. All five headline claims **confirmed** — including `MungeTexture` → `VbmFace*` (proven three ways, decisively `(DAT_006b5ca8−DAT_006b5d5c)/0x88`) and the `VpkDirEntry` `0x4c` vs `ResRecord` `0x50` stride split. Refutation pattern: the author read **dword-indexed** Ghidra expressions as **byte** strides.
+- 2026-11-30 — **The VBM header conflict is resolved against `engine-types.h`, not `vbm.md`.** The loader `fread`s exactly `0x68` bytes (`FUN_004ad130(&local_710,0x68,1,f)` @ `0x493f00`); `+0x08` and `+0x30` are **never read**, and `collDataOffset` (+104) is **not a header field**. `vbm.md` was right.
+- 2026-11-30 — **Consequence for the workspace:** `rface_t` as applied to the Ghidra DTM is **wrong** — `+0x30` is `triangleIndices` not padding, `lightmap` @ `+0x54` and `mipCache[4]` @ `+0x58` are missing, `pad6c` is `dims`, and `expandedCount`/`expandedIndices` are hidden in `reserved[5]`. The 16 structs are in the DTM but must be **rebuilt and re-applied** before any type is propagated to locals/params. Also refuted: `DsSlot` stride (0xc → **0x30**), `SeqSoundEntry` terminator, `VbmPlane` type field (+0x10 → **+0x14**), `ZoneDescriptor` gap extent. Corrections being applied in `research/notes/verification/corrections-applied.md`.
