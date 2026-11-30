@@ -18,7 +18,7 @@ Names in `names/actor.csv` are **proposals only** and are not applied to the Ghi
    a slot is free when `+0x11c` bit 31 is **clear**. The cursor wraps at `DAT_005245d0 + 0xdd91`, i.e. after
    roughly 128 slots — the allocator's scan window is much smaller than the 512-slot array.
 3. **`+0x11c` is the entity flag word.** Bit 31 = in use, bit 14 (`0x4000`) = linked into the actor grid,
-   bit 15 (`0x8000`) = **polyobj** (selects the `+0x08` union arm, changes velocity Z aiming and blocks `SEQ_SetNextState`),
+   bit 15 (`0x8000`) = **polyobj** (selects the `+0x08` union arm and changes velocity Z aiming). **Corrected by `verification/animation-audit.md`: it does NOT block `SEQ_SetNextState`** — the guard at `0x475929` logs and falls through, it does not return.
    bit 25 (`0x2000000`) = pending destruction, serviced lazily by the allocator.
 4. **The collider is a vertical cylinder**: `+0x68/+0x6c/+0x70` origin (float x,y,z), `+0xdc` radius,
    `+0xe0` height. 51 / 50 / 44 of the 234 named primitives touch the three origin fields.
@@ -73,7 +73,7 @@ reference the field, which is the strength signal used for confidence.
 |---|---|---|---|
 | `+0x00` | int | animation state **previous** | `SEQ_SetNextState`: `piVar1[0] = piVar1[1]` |
 | `+0x04` | int | animation state **current** | `SEQ_SetNextState`: compared against the requested state |
-| `+0x08` | int | **class-keyed union** — polyobj index **or** animation-sequence index, gated by flag bit 15 (`0x8000`). Resolved by `verification/scripting-entity-audit.md` | `0x4976b8` writes `entity+8` = polyobj index together with `0x8000`; `SEQ_SetNextState` writes a sequence index and rejects `0x8000` entities |
+| `+0x08` | int | **class-keyed union** — polyobj index **or** animation-sequence index, gated by flag bit 15 (`0x8000`). Resolved by `verification/scripting-entity-audit.md` | `0x4976b8` writes `entity+8` = polyobj index together with `0x8000`; `SEQ_SetNextState` writes a sequence index. **Corrected by `verification/animation-audit.md`: it does not reject `0x8000` entities** — `0x475929 je` → log → `0x475944` compare, with no return |
 | `+0x0c` | int | animation end time | `SEQ_SetNextState` computes it from the sequence table and `DAT_006bc64c` |
 | `+0x10` | **float** | **speed** — corrected by audit: it is a float, not an int KV target | `keyValueActor`, `leadTarget`, `leadTargetShotGun` |
 | `+0x1c` | **int** | **string index** into the string table (not a `char*`) | `findActorNamed`, `findAllActorsNamed`, `countActorsNamed`, `countActorsInLargeRangeNamed` |
@@ -118,7 +118,7 @@ onward is engine-private (see `analysis/scripting.md` §2.4).
 | Bit | Mask | Meaning | Evidence |
 |---|---|---|---|
 | 31 | `0x80000000` | **in use** | allocator takes slots where it is clear; `countActors` counts only slots where it is set; `Actor_Destroy` refuses inventory chains whose members lost it |
-| 15 | `0x00008000` | **polyobj** — corrected by audit; the engine's own string is `"SEQ_SetNextState: Invalid on polyobj"` | `FUN_0046e340` aims at the origin instead of the mid-height point when set; `SEQ_SetNextState` refuses these entities; `0x4976b8` sets it alongside the polyobj index |
+| 15 | `0x00008000` | **polyobj** — corrected by audit; the engine's own string is `"SEQ_SetNextState: Invalid on polyobj"` | `FUN_0046e340` aims at the origin instead of the mid-height point when set; `SEQ_SetNextState` **logs a warning but does not refuse them** — corrected by `verification/animation-audit.md`; `0x4976b8` sets it alongside the polyobj index |
 | 14 | `0x00004000` | linked into the actor grid | set/cleared by `Actor_GridLink` / `Actor_GridUnlink` |
 | 12 | `0x00001000` | blocks grid insertion | `Actor_GridLink` returns early when `+0x11c & 0x14000` |
 | 25 | `0x02000000` | pending destruction | serviced inline by `Actor_Create` when the cursor reaches such a slot |

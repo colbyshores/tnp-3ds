@@ -620,8 +620,20 @@ Scanner block `0x474bf0–0x4753c0`: **13** functions. Config/boot entry points 
 
 Highest-value unnamed-by-others by caller count: `Con_Printf` (197, already named),
 `CON_ExecuteCommand` (2), `CON_KeyboardInput` (2), `CON_StuffCmd` (43, already named),
-`CON_AddCommand` (26), `CON_AddVariable` (23), `CON_GetStringTable` (16 callers of `0x430370`),
+`CON_AddCommand` (26), `CON_AddVariable` (23), `CON_OpenTextEntry` (16 callers of `0x430370`),
 `CON_ClampVariable` (16, already named), `CON_PrintRaw` (16).
+
+**Already applied in the DTM and therefore *not* re-proposed** in `names/console.csv`:
+`CON_Init` `0x42c360`, `CON_StuffCmd` `0x42ed10`, `CON_RunFrameCommands` `0x4302e0`,
+`CON_ClampVariable` `0x42fdb0`, `PushScript` `0x474bf0`, plus `Con_Printf` `0x42f020`,
+`Sys_Error` `0x47f190`, `Sys_Log` `0x47f210`, `ClampInt` `0x42c260`, `NET_DebugLog` `0x447d60`,
+`fopen` `0x4ad110`, `MSG_RI8` `0x42c030` (each claimed by an existing CSV — see §12).
+
+**Proposed:** 69 names in [`names/console.csv`](../names/console.csv) — **63 `V` / 6 `G`**, prefixes
+`CON_` (55), `SC_` (13), `VP_` (1). Verified against every other `names/*.csv` for address
+collisions: **zero**. The 17 cvar callbacks of §5.1 are deliberately **not** named here — under the
+`DEDUP.md` owner-subsystem rule they belong to audio, video, and netcode, and naming them from this
+pass would create exactly the cross-CSV conflict that pass exists to prevent.
 
 ---
 

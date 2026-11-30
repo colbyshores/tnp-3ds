@@ -205,3 +205,14 @@ The earlier `0x499–0x49e` hypothesis is dead; the scripting note concedes it i
 14. `+0xe8` mass and `+0xac` roll remain **probable** (hedged correctly); flag the `+0xa4/a8/ac` reuse in the `+0x130 ≥ 5` per-frame path.
 15. Upgrade: `+0x148` = a third intrusive index chain; `+0x1a0` = float clock timestamp; `+0x190..0x19c` = a 4-float respawn-offset block; bit 29 (`0x20000000`) is a second pending flag.
 16. `rcc-pcode.md`: `PC_Interpret` has 10 callers, not 5.
+
+
+---
+
+## Correction (2026-11-30) — superseded by `verification/animation-audit.md`
+
+This audit stated that `SEQ_SetNextState` **rejects** entities with flag `0x8000` (polyobj). That is wrong.
+`verification/animation-audit.md` traced the guard: `0x475929 je` branches to the log call and then falls
+through to the compare at `0x475944` — **there is no return**, so the four `SEQ_Set*` polyobj guards are
+log-only diagnostics and the call proceeds. The `+0x08` class-keyed union conclusion in this file stands;
+only the "rejects" characterisation is withdrawn. `analysis/actor-entity.md` has been corrected to match.

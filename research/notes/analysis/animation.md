@@ -40,7 +40,7 @@ Names in `names/animation.csv` are **proposals only** and are not applied to the
    sharing, verified by full traversal). 793 chains terminate (`next < 1`), 206 loop, 3 self-loop at their
    start frame (including the `-NIL-` placeholder at frame 0).
 4. **Timing is absolute-deadline, per-frame, and jittered.** `SEQ_SetState` schedules
-   `deadline = duration(startFrame) * entity.speed + now - rand()/32767 * 0.127`; the driver accumulates
+   `deadline = duration(startFrame) * entity.speed + now + rand()/32767 * 0.127` (**sign corrected by the audit**); the driver accumulates
    `deadline += speed * duration(frame)` per frame and catches up across multiple frames in one tick (§6).
    There is **no frame interpolation** — the renderer receives exactly one frame record.
 5. **Frame events are entity messages, not direct audio calls.** On expiry the driver enqueues
@@ -102,8 +102,7 @@ whole).
 Version mismatch logs `"MisMatched Sequence file versions! (%d != %d)\n"` and (in the retail build)
 **continues** — the load is not aborted.
 
-Note the header does **not** store table sizes; the earlier `formats/seq.md` "size" fields are derived
-quantities (differences between consecutive offsets), not header fields. Corrected here.
+**Corrected by `verification/animation-audit.md`: the header DOES store the table sizes**, at `+0x10` / `+0x1c` / `+0x28` (retail `4160` / `3336` / `21768`, which equal the spans). The earlier `formats/seq.md` "size" fields were right all along; this draft's retraction was the error. The demo build confirms it — its `sndSize=1523` is the name-only pool, not evidence of an offset difference.
 
 ### 2.2 Table entry layouts (variable length, packed)
 
@@ -178,15 +177,17 @@ after moving to that frame:
 | Bit | Effect on `entity+0x11c` | Retail frames |
 |---|---|---|
 | `0x01` | set `0x200` | 0 (never set) |
-| `0x02` | set `0x400000` | 366 |
-| `0x04` | set `0x200` | 53 |
-| `0x08` | clear `0x200` | 0 (never set) |
-| `0x10` | clear `0x400000` | 331 |
-| `0x20` | clear `0x200` | 6 |
-| `0x40` | **no consumer — dead in the retail engine** | 839 |
+| `0x02` | set `0x400000` | 470 |
+| `0x04` | set `0x200` | 116 |
+| `0x08` | clear `0x200` | not restated by the audit — treat as open |
+| `0x10` | clear `0x400000` | 416 |
+| `0x20` | clear `0x200` | 0 (never set) |
+| `0x40` | **no consumer — dead in the retail engine** | 1015 |
+
+**The counts below are exact-value counts of the frame `flags` field, not bit-set populations** — the draft counted bit sets and got every row wrong except `0x40`, which it also undercounted.
 
 Bits `0x01`/`0x04` are redundant (both set `0x200`) as are `0x08`/`0x20` (both clear `0x200`), which suggests
-the bit layout predates a consolidation. Bit `0x40` is set on 839 frames (21 %) and is read into a local but
+the bit layout predates a consolidation. **Census corrected by the audit: these are exact-value counts, not bit-set counts.** Bit `0x40` is set on **1015** frames (**25.9 %**, not 839/21 %) and is read into a local but
 never tested; the most likely explanation is authoring/editor metadata. **Open question** (§14).
 
 ---
@@ -245,7 +246,7 @@ indexes `.SEQ` frames directly (e.g. the `TranslateWeaponToPDDAnim` / `Translate
 |---|---|
 | `entity+0x00` | previous state (saved by `SEQ_SetState`/`SEQ_SetNextState`/`SEQ_SetStateAtEquivFrame`) |
 | `entity+0x04` | current **state** = animation index into `animHdr` |
-| `entity+0x08` | current **frame** index into the frame table |
+| `entity+0x08` | current **frame** index into the frame table — **but this field is the class-keyed union already settled in `actor-entity.md`: polyobj index vs frame index, gated by polyobj flag `0x8000`.** The audit flagged this draft for dropping that qualifier. |
 | `entity+0x0c` | `float` absolute deadline (seconds); `-1.0` = stopped |
 | `entity+0x11c` | flag word (bit 31 in use, bit 15 polyobj, bits `0x200`/`0x400000` frame-driven) |
 | `entity+0x130` | actor kind; the tick only advances animation when `< 5` |
@@ -257,13 +258,17 @@ indexes `.SEQ` frames directly (e.g. the `TranslateWeaponToPDDAnim` / `Translate
 
 | Function | Prim | Behaviour |
 |---|---|---|
-| `SEQ_SetState` | `forceAnim` | unconditional restart: saves prev state, `state = s`, `frame = animHdr[s].startFrame`, `deadline = duration(start)*speed + now - rand()·0.127`. Runs **even if** `s == state`. |
+| `SEQ_SetState` | `forceAnim` | unconditional restart: saves prev state, `state = s`, `frame = animHdr[s].startFrame`, `deadline = duration(start)*speed + now + rand()·0.127`. Runs **even if** `s == state`. |
 | `SEQ_SetNextState` | `setAnim` | same, but only when `s != state` (the `if (param_2 != piVar1[1])` guard wraps the whole body). |
 | `SEQ_SetStateAtEquivFrame` | `setAnimMatch` | phase-preserving switch: computes `offset = frame - startFrame(oldState)`, then walks `next` exactly `offset` steps from `startFrame(newState)` (wrapping to the start if the new chain is shorter). Does **not** touch the deadline. |
 | `SEQ_PlaySounds` | `playSoundsOnSeq` | walks the new state's chain from its start frame and enqueues a type-1 message for the **first** sound-bearing frame only, then returns. |
 
-Jitter: `rand()` (`FUN_004aed40`, MSVC LCG, `rand() / 32767`) scaled by `0.127`, i.e. a random **negative**
-offset in `[0, 0.127)` s applied at state start so a crowd of identical actors does not step in lockstep.
+Jitter: `rand()` (`FUN_004aed40`, MSVC CRT `rand`, `rand() / 32767`) scaled by `0.127`, i.e. a random
+**positive** offset in `[0, 0.127)` s applied at state start so a crowd of identical actors does not step in
+lockstep. **Sign corrected by the audit:** the disassembly is `0x475983 fadds` → `0x47598b fmull [0x4e4e20]`
+(`-0.127`) → `0x475991 fsubp`, and `fsubp` computes `st1 − st0` (verified by executing `DE E9`), so subtracting
+a negative adds a positive. The CSV's double-negative formula contradicted the prose and was the source of
+the error.
 
 ### 6.3 The driver — `FUN_00475c70` (492 B, 1 caller)
 
@@ -289,9 +294,11 @@ entity.deadline = -1.0;                                          // stop
 
 Properties that matter for a faithful port:
 
-- **Deadline accumulation, not fixed step.** Because the new deadline is `old + duration`, a long frame
-  (e.g. the 4.0 s outlier) or a stalled tick makes the loop run several iterations in one frame, firing every
-  skipped frame's events in order and preserving phase.
+- **Deadline accumulation, not fixed step.** **Corrected by the audit — the draft had this backwards.** A long
+  frame does **not** force multi-frame catch-up: the 4.0 s outlier pushes the deadline *ahead* of the clock, so
+  the loop exits after a single iteration. Catch-up happens in the opposite case — when several short frames'
+  deadlines have already elapsed (a stalled tick), the loop iterates over each of them in order, firing their
+  events and preserving phase.
 - **Events fire on expiry of the frame they belong to**, i.e. at the transition out of that frame.
 - `duration == 0` does **not** advance the deadline, so a zero-duration frame in the middle of a chain is
   consumed in the same tick as its predecessor (19 such frames in retail).
@@ -367,7 +374,10 @@ Retail `sprtype` usage (all 3922 frames, before remap): `0`×3716, `9`×130, `11
 - The audio entry point that consumes those ids is `FUN_004766e0(entityIndex, soundIndex, origin*)`
   (14 callers), which keeps a 32-slot active-sound table, de-duplicates per (entity, sound), and reads the
   render object's flags. **This belongs to the audio subsystem** — handed off, not claimed here.
-- Net chain: `frame+0x08` → message type 1 → entity script → sound prim → `FUN_004766e0` → mixer.
+- Net chain: `frame+0x08` → message type 1 → entity script → sound prim → **`FUN_00478fd0` (broadcasts a net
+  message)** → client receive → `CL_StartSound` `0x41aef0` → `SND_Play` `FUN_004766e0` → mixer.
+  **Corrected by the audit:** the sound prim does *not* call `SND_Play` adjacently; the sound travels as a
+  network message even in single-player, which is why audio and animation never meet directly.
 
 ---
 
@@ -459,7 +469,7 @@ the `SEQ_Set*` functions only complain.** This supersedes the claim that `SEQ_Se
 | chains terminating / looping | 793 / 206 |
 | self-loop at start | 3 |
 | frames with a live `sprtype` event | 206 |
-| frames with flags ≠ 0 | 1800 (bit `0x40` on 839) |
+| frames with flags ≠ 0 | 1800 (bit `0x40` on 1015) |
 | `.SFD` files on disk / referenced | 461 referenced of 464 named (650 `.SFD` files exist in total, incl. stat-bar/PDD art) |
 
 Frame 0 is the `-NIL-` placeholder: `sfd = -1`, `frame = 0`, `sound = -1`, `next = 0`, `duration = 0`,
@@ -495,7 +505,7 @@ Frame 0 is the `-NIL-` placeholder: `sfd = -1`, `frame = 0`, `sound = -1`, `next
 | Message → pcode hand-off | **V** | `FUN_00459510` writes the pcode globals and calls `PC_Interpret` |
 | Polyobj guards are log-only | **V** | decompiled control flow in all four functions |
 | `sprtype` remap table values | **V** | dumped from the binary; indexed by the loader |
-| Meaning of flag bit `0x40` | **G / open** | read but never tested; 839 retail frames set it |
+| Meaning of flag bit `0x40` | **G / open** | read but never tested; 1015 retail frames set it (25.9 %) |
 | Meaning of each `sprtype` event id | **open** | lives in object scripts, not the engine |
 | Meaning of sound parameter bytes `p0..p2` | **open** | audio subsystem's territory |
 | Whether `FUN_00423580`'s target is a render object or a third struct | **G / open** | field offsets overlap both layouts |
