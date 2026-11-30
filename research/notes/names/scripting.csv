@@ -14,7 +14,6 @@ addr,name,confidence,comment
 00455260,PC_Con_PostTo,V,"Registered as console command 'pc_PostTo'."
 00459b30,PC_EntityMsgQueueHead,G,"Returns the head of an entity's pending-message list; called in a drain loop from Actor_Destroy (0x402660) with the entity pointer."
 0042f020,CON_DPrintf,G,"printf-style debug logger, 100+ callers including every PC_* error path ('PC_Parse: Primary (%s) unregistered!\n', 'Duplicate Primary! (%s)\n', 'entsize is %d, actual is %d\n')."
-0043e510,Math_FloatToInt,G,"x87 float->int conversion helper. Used by every arithmetic opcode's float path and by prims to coerce a type-tag-2 (float) argument into an entity index."
 004aed40,Math_IntToFloat,G,"int->x87 float helper, paired with Math_FloatToInt in I_ADD/I_SUB/I_MUL/I_DIV/I_MOD."
 0045d020,PC_Prim_AssassinGraphCheck,V,"Pcode primitive 'AssassinGraphCheck' (0 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045cee0,PC_Prim_AssassinGraphLink,V,"Pcode primitive 'AssassinGraphLink' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."

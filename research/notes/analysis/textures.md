@@ -97,7 +97,7 @@ total 21,780 bytes. `20 + 16384 + 4096 + 1024 + 256 = 21,780` — closes exactly
 `VP_BuildTextureCache` stops after three mips. Answer: **nothing — `+0x10` is `mipOfs[3]`**, and
 the fourth offset *is* read, just not by the hardware path.
 
-`FUN_00484ab0` `0x484ab0` (software path, `confirmed`):
+`FUN_00484ab0` `0x484ab0` (software path, `confirmed`, 62 B):
 
 ```c
 int VP_GetFaceMipPixels(int textureId, int isGenerated) {
@@ -108,7 +108,7 @@ int VP_GetFaceMipPixels(int textureId, int isGenerated) {
 ```
 
 `DAT_006afc38` is the current mip level (§5.1), so all four offsets are consumed at runtime.
-`FUN_00484af0` `0x484af0` sets the source dimensions from the same header:
+`FUN_00484af0` `0x484af0` (100 B) sets the source dimensions from the same header:
 `DAT_006afc40 = width >> mip`, `DAT_006b5c60 = height >> mip`; for generated textures the source
 is `RES_GetData(DAT_006bc5cc[textureId])` and mip is forced to 0.
 
@@ -154,7 +154,11 @@ what makes it safe to treat as a law of the renderer rather than an artefact of 
 Consequences:
 * 256 light levels collapse to **64 colormap rows** (`0x00..0x3f` after `>> 2`), so the lightmap
   is quantised 4:1 on its way to colour. Max row offset `0x3f00`, max index `0x3fff`.
-* Light `0xff` → row 0 (identity). Light `0x00..0x03` → row 63 (darkest).
+* Light `0xff` → row 0, light `0x00..0x03` → row 63 (darkest). **Corrected:** row 0 is a
+  *remap*, not an identity row — do not model full brightness as a passthrough.
+* **Corrected:** this law holds at **two** identical sites, not three. The sprite-shading site
+  (`0x4916c2`) uses a full 8-bit row and is a different law, so it does not corroborate the `>>2`
+  quantisation.
 * The 65th row in the file is unreachable: the loader copies `0x1000` dwords = 16,384 B = rows
   0–63, and no code path can form an offset ≥ `0x4000`. `confirmed`.
 * `VP_RenderSpriteQuad`'s fallback row pointer is `0x6ba460` = `DAT_006b8460 + 0x2000` = **row 32**,
@@ -162,7 +166,7 @@ Consequences:
 
 ### 3.2 Tint tables (`.TBL`) — the consumer
 
-`confirmed`. `face+0x2d` is a **signed byte tint-table index**; the active table pointer is
+`confirmed`. **`actor+0x2d`** (not `rface_t+0x2d`) is a **signed byte tint-table index**; the active table pointer is
 `DAT_006b61ec`:
 
 ```c
@@ -171,8 +175,10 @@ DAT_006b61ec = *(int *)(&DAT_006b83e0 + *(char *)(face + 0x2d) * 4);
 ```
 
 `_DAT_006b83e0 = 0` is explicitly initialised to `NULL` by `FUN_00483c10`, so **index 0 = no tint**;
-indices 1–10 are `red1, slime, black1, char, red2brn, bluetst, water, redtint, goldtst, grblood`
-in table order (`0x6b83e4`…`0x6b8408`). The remap is applied *before* the colormap lookup, in the
+The audit **refutes** the previously claimed 1–10 ordering. Only four slots are pinned by
+`verification/textures-audit.md`: **3 = `char`, 4 = `black1`, 8 = `goldtst`, 9 = `redtint`**. The
+remaining slots (`0x6b83e4`…`0x6b8408`) are **open** — the loader's string order in
+`FUN_00483c10` is *not* the table order, so do not infer the rest from it. The remap is applied *before* the colormap lookup, in the
 2-D blitters:
 
 ```c
@@ -213,8 +219,9 @@ DAT_006bc604 = MM_Malloc(0x300, "palette");
 DAT_0069154c = MM_Malloc(0x100, "gammatable");
 FUN_00470090("vampire.pal", &DAT_006bc604);
 RegisterCvar("GAMMA",      0.79999995f, archive=1, clamp [0,1], callback FUN_004822f0);
-RegisterCvar("BRIGHTNESS", 1.0f,        archive=1, clamp [0,1], callback FUN_00482310);
-RegisterCvar("CONTRAST",   1.0f,        archive=1, clamp [0,1], callback FUN_00482330);
+RegisterCvar("BRIGHTNESS", 0.5f,        archive=1, clamp [0,1], callback FUN_00482310);
+RegisterCvar("CONTRAST",   0.5f,        archive=1, clamp [0,1], callback FUN_00482330);
+/* Corrected by verification/textures-audit.md: both default to 0.5, not 1.0. */
 RegisterCommand("blackandwhite", FUN_00482550);
 ...
 for (i = 0; i < 0x300; i++)                       /* per COMPONENT byte, not per index */
@@ -239,7 +246,7 @@ Key findings:
 ### 5.1 Zone
 
 `VP_InitSurfaceCache` `0x4a0570` reserves a dedicated zone `DAT_006920c8` — `0x80000`, or
-`0x180000` when free memory ≥ `0x200001`. Per-mip surfaces are allocated into it with **tag 13**
+`0x200000` when free memory ≥ `0x200001` (corrected by the audit from an earlier `0x180000`). Per-mip surfaces are allocated into it with **tag 13**
 (`0xd`) and the name `"surfcache"` (`0x51b55c`):
 
 ```c
@@ -270,7 +277,9 @@ tests these bits and calls `MungeTexture` for the requested level.
 
 ### 5.3 `vp_ambientlight` — the light floor, and a full-cache invalidation
 
-`confirmed`. `DAT_006b61d0` is not a constant: it is the **`vp_ambientlight` console variable**,
+`confirmed`. `DAT_006b61d0` is not a constant: it is set by the **`vp_ambientlight` console command**
+— **corrected:** it is a registered command handler, *not* a registered cvar, so it does not appear
+in the config archive and has no `RegisterCvar` entry.
 default `0x20` (32), assigned at `0x483c10+…` (L114884) and clamped to `[0, 255]` by its handler
 `FUN_004852d0` `0x4852d0`:
 
@@ -306,8 +315,13 @@ DAT_006b5d50 = DAT_006afc00 * face->lightmapHeight;     /* face+0x3c */
 ```
 
 **The surface size is `16 × lightmap dims`, not the texture dims.** Since mip scale is
-`0x10 >> mip`, mip 0 gives `16·lightmapW × 16·lightmapH`. The lightmap is therefore a
-**1/16-scale grid of the texture** and the surface is rebuilt at the lightmap's resolution
+`0x10 >> mip`, mip 0 gives `16·lightmapW × 16·lightmapH`.
+
+> **Corrected — "the lightmap is a 1/16-scale grid of the texture" is FALSE**
+> (`verification/textures-audit.md`). Measured across **206,990 faces**, only **1.88 %** match on both
+> axes, with observed ratios from **0.19× to 106×**. The `sar …,4` / `· 0.0625` sites are a default
+> path, not a law. **Surface size must be taken per face from `face+0x3a` / `face+0x3c`** and never
+> derived from the texture dimensions — a port that derives it will mis-size almost every surface.
 divided down by mip. This is why `face+0x3a/+0x3c` are lightmap dimensions — `formats/tex.md` §3
 calling them "width/height" of the texture is a conflation (see §12).
 
@@ -405,10 +419,15 @@ the blitters' row-major walk.
 
 ### 6.6 Scroll offset and staging
 
+> **Corrected — the scroll offsets are deterministic, not random** (`verification/textures-audit.md`,
+> reinstating renderer-audit correction #12, which this draft had regressed). There is no `qrand()` here.
+> The x offset is `((int)(W · face[0x40]) + 64000) % W`, a per-face phase derived from the face's own
+> scroll field, and the y offset follows the same deterministic form.
+
 ```c
 uVar10 = DAT_006afc40;                       /* source width  = texW >> mip */
-local_24 = ftol(qrand()) % DAT_006afc40;    /* x scroll offset */
-local_28 = ftol(qrand()) % DAT_006b5c60;    /* y scroll offset */
+local_24 = ((int)(uVar10 * face->scrollU) + 64000) % DAT_006afc40;  /* x scroll offset */
+local_28 = /* same deterministic form */;    /* y scroll offset */
 flags    = DAT_006b61c8[face->textureId * 0x20];
 blit     = PTR_FUN_0051b4e8[mip];
 if ((flags & 3) == 0) { /* plain path */ }
@@ -421,7 +440,7 @@ deterministic scroll rate (the audit's correction on this is upheld).
 Guard: `"MungeTexture:  Invalid texture size (%d, %d)\n"` (`0x51b52c`) fires when
 `lightmapH · (mipScale + texW) > 0x16900` on the plain path.
 
-When `flags & 3 != 0` (clamp/scroll texture), `FUN_004a0a20` `0x4a0a20` runs first and pads the
+When `flags & 3 != 0` (clamp/scroll texture), `FUN_004a0a20` `0x4a0a20` runs first and pads the (+0x20 per axis, corrected)
 staging buffer by `0x10` per axis (`+0x20` total, `0x4a0a35..0x4a0a4a`) — this is the "flag bit 0
 adds bytes per row, not rows" behaviour the renderer audit established. Staging buffer is the
 static `DAT_00699300` (`DAT_006992e8` = end) when the size fits, otherwise a larger allocation.
@@ -499,7 +518,7 @@ The difference from world faces is structural:
 | pixel source | `.TEX` mip, selected by distance | `.SFD` frame, selected by animation |
 | mip chain | 4 levels, sampled | none |
 | lighting | per-texel lightmap → colormap row | one scalar → one colormap row for the whole sprite |
-| tint | `face+0x2d` `.TBL` table | same `DAT_006b61ec` slot, set per sprite |
+| tint | `actor+0x2d` `.TBL` table (index 0 = NULL) | same `DAT_006b61ec` slot, set per sprite |
 | cache | persistent `surfcache` surface | rebuilt every frame |
 
 ### 8.2 Sprite shading row
@@ -529,16 +548,16 @@ glyph advance from the frame header `width`. Unchanged from `formats/sfd.md`.
 | `0x493b80` | `VP_BuildTextureCache` | 885 | 2 | upload mip 0–2 to hardware, build liquid/sky textures | confirmed |
 | `0x4a05e0` | `MungeTexture` | 1076 | 1 | face → surface-cache mip (lightmap, jitter, lights, colormap) | confirmed |
 | `0x4a0570` | `VP_InitSurfaceCache` | — | — | reserve the `surfcache` zone | confirmed |
-| `0x484ab0` | `VP_GetFaceMipPixels` | 45 | — | `blob + mipOfs[mip]`, or generated buffer | confirmed |
-| `0x484af0` | `VP_SetSourceMipDims` | 66 | — | `DAT_006afc40/006b5c60 = w/h >> mip` | confirmed |
+| `0x484ab0` | `VP_GetFaceMipPixels` | 62 | — | `blob + mipOfs[mip]`, or generated buffer | confirmed |
+| `0x484af0` | `VP_SetSourceMipDims` | 100 | — | `DAT_006afc40/006b5c60 = w/h >> mip` | confirmed |
 | `0x4a0d50` | `VP_RasterizeFaceLights` | 914 | 1 | dynamic-light mask → lightmap scratch, rounded-diamond falloff | confirmed |
-| `0x4a10f0` | `VP_InvalidateFaceSurface` | 10 | — | `face->flags \|= 0xf0000000` | confirmed |
-| `0x4a0a20` | `VP_PadStagingBuffer` | — | — | clamp/scroll padding, `+0x10` per axis | probable |
+| `0x4a10f0` | `VP_InvalidateFaceSurface` | 12 | — | `face->flags \|= 0xf0000000` | confirmed |
+| `0x4a0a20` | `VP_PadStagingBuffer` | — | — | clamp/scroll padding, **`+0x20` per axis** (corrected from `+0x10`) | probable |
 | `0x4a13f0` | `MungeBlitMip0` | 492 | table | mip-0 colormap blit, 32-bit packed | probable |
 | `0x4a15dc` | `MungeBlitMip1` | 372 | table | mip-1 blit | probable |
 | `0x4a1750` | `MungeBlitMip2` | 314 | table | mip-2 blit | probable |
 | `0x4a188a` | `MungeBlitMip3` | — | table | mip-3 blit | probable |
-| `0x483c10` | `VP_InitColorTables` | 2156 | 1 | load colormap/transtbl/tbl/lflare, parse liquid.txt | confirmed |
+| `0x483c10` | `R_InitMaterials` *(name owned by `names/map.csv`; this draft's `VP_InitColorTables` withdrawn per textures-audit 5.1)* | 2156 | 1 | load colormap/transtbl/tbl/lflare, parse liquid.txt | confirmed |
 | `0x481c80` | `VID_InitPalette` | 562 | 1 | `vampire.pal`, gammatable, GAMMA/BRIGHTNESS/CONTRAST, SetMode | confirmed |
 | `0x4852d0` | `VP_AmbientLight_f` | 130 | 0 (cmd) | `vp_ambientlight` get/set + invalidate all faces | confirmed |
 | `0x4862e0` | `InitClampTextures` | 401 | 1 | `clamp.txt` → clampresids/clampflags | confirmed (pre-named) |
@@ -546,7 +565,7 @@ glyph advance from the frame header `width`. Unchanged from `formats/sfd.md`.
 | `0x4a4610` | `VID_UploadTexture` | — | — | guard → renderer vtable | probable |
 | `0x403c00` | `VID_VtableThunk` | 51 | — | renderer vtable trampoline, **not** a `.TEX` parser | confirmed |
 | `0x43e510` | `ftol` | 18 | 399 | FPU→int rounding helper, **not** a RNG | confirmed |
-| `0x470090` | `RES_LoadIntoSlot` | — | — | load named resource into a pinned pointer slot | confirmed |
+| `0x470090` | `RES_FindGame` *(name owned by `names/resource.csv`; this draft's `RES_LoadIntoSlot` withdrawn per textures-audit 5.1)* | — | — | load named resource into a pinned pointer slot | confirmed |
 | `0x491000` | `VP_RenderSpriteQuad` | 2522 | 2 | sprite/face quad draw, tint + colormap row selection | confirmed |
 
 ## 10. Corrections to earlier notes
@@ -560,7 +579,8 @@ glyph advance from the frame header `width`. Unchanged from `formats/sfd.md`.
 3. **`types/texture.md` OQ1** — resolved: `+0x10` is `mipOfs[3]`, read by `VP_GetFaceMipPixels`.
 4. **`types/texture.md` OQ2** — resolved: `flags` bit 0 = clamp U, bit 1 = clamp V (`clamp.txt`).
 5. **`types/texture.md` OQ4** — resolved: `PTR_FUN_0051b4e8` = `{0x4a13f0, 0x4a15dc, 0x4a1750, 0x4a188a}`.
-6. **`types/texture.md` OQ5** — resolved: `DAT_006b61d0` is the `vp_ambientlight` cvar, default 32.
+6. **`types/texture.md` OQ5** — resolved: `DAT_006b61d0` is set by the `vp_ambientlight` console
+   **command** (not a cvar), default 32.
 7. **`types/texture.md` `+0x68` caveat** — resolved: `+0x68` (dimmer count) and `+0x6c` (dimmer /
    noise-descriptor array) are one coherent pair, not an overload conflict.
 8. **`types/texture.md` `+0x74`/`+0x78`** — upgrade `probable` → `confirmed`: dynamic-light mask
@@ -577,8 +597,8 @@ glyph advance from the frame header `width`. Unchanged from `formats/sfd.md`.
 | Texture identity is the filename via the VBM name table | confirmed | `ParseVBMFile` L123840–L123912 |
 | One shared 768-byte palette, no per-texture palette | confirmed | `vampire.pal` load; 0 palette bytes in any `.TEX` |
 | Colormap = 64 addressable rows, row = `(0xff − light) >> 2` | confirmed | three independent sites with identical arithmetic |
-| Lightmap is 1/16-scale of the texture | confirmed | `0x10 >> mip` scale, `sar …,4` in the blitter, `· 0.0625` in the light rasteriser |
-| Surface size = `16·lightmapW × 16·lightmapH` at mip 0 | confirmed | `0x4a05e0` setup block |
+| ~~Lightmap is 1/16-scale of the texture~~ | **refuted** | 206,990 faces: only 1.88 % match both axes; ratios 0.19×–106×. Size per face from `+0x3a/+0x3c`. |
+| Surface size = `16·lightmapW × 16·lightmapH` at mip 0 | confirmed **as a formula for the surface**, but `lightmapW/H` are per-face fields, not texture/16 | `0x4a05e0` setup block |
 | Per-mip dirty bits at `face+0x04` bits 28–31; `0xf0000000` = invalidate all | confirmed | clear in `MungeTexture`, set in `FUN_004a10f0` |
 | Surfaces are lazily allocated in the `surfcache` zone, tag 13, freed only by tag | confirmed | `MM_TagMallocFromZone`, no individual frees |
 | `vp_ambientlight` is the light floor and invalidates every face | confirmed | `FUN_004852d0` |

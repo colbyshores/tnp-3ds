@@ -77,7 +77,7 @@ Verified in **650/650** files: `frameOffset[0] == 4 + 4·frameCount` (first fram
 ### 1.4 Pixel semantics
 
 - 8-bit palette index per pixel; index **0 = transparent** (`TRANSPARENT_COLOR 0`, `SPRCLIP.POC:16`).
-- Blitters skip index 0: opaque `FUN_00434510` `if (*px != 0) dst = px;`; translucent `FUN_00435ac0` `if (*px != 0) dst = colormap[dst·0x100 + px]` (blend via the `COLORMAP.LMP` table at `DAT_006b7e50`).
+- Blitters skip index 0: opaque `FUN_00434510` `if (*px != 0) dst = px;`; translucent `FUN_00435ac0` `if (*px != 0) dst = transtbl[dst·0x100 + px]` (blend via **`TRANSTBL.LMP`** at `DAT_006b7e50`, loaded by `FUN_00483c10`; `colormap.lmp` is a different table at `DAT_006b8460` — corrected per `verification/textures-audit.md` C8c).
 - Destination mapping: pixel `(col,row)` of frame *i* lands at screen `(drawX − originX + col, drawY − originY + row)`.
 
 ---
@@ -184,7 +184,7 @@ count=1       off[0]=8       w=1 h=1 ox=-4 oy=-3       px[0]=0 (transparent)
 
 1. **Frame→animation semantics.** How the engine maps `(sprite, view, action, frame)` to a `.SFD` frame index is not in the file. Recover the sprite/actor animation tables (the `SPRITETYPE`/`anim` layer, `dr_draw.c` callers and the `.RPC` script services) to document the view/action indexing.
    > **2026-11-29 — RESOLVED as to *where*; narrowed, not closed.** The indexing is **external to `.SFD`** and is driven by the SEQ layer: `VP_RenderActor` (`0x4907a0`) → actor model handle (`actor+9`) → `SEQ_ModelFromHandle` (`FUN_00475850`, `seq_man.c`) → SEQ current frame. `SetupRenderSprite` (`0x004909f0`) only handles orientation/`spritetype`, so it is not the frame selector. Evidence: `loader-validation.md` §4.2. **Still open:** the per-frame selection arithmetic *inside* the SEQ interpreter (how a SEQ frame number is derived from view/action/state) was not traced — that is `.SEQ`-format territory, not `.SFD`.
-2. **Palette binding.** Confirm exactly which palette is active when a given SFD is drawn (single global `VAMPIRE.PAL` vs per-context remap / the `blackandwhite` toggle seen in strings). Trace the palette pointer used by the blitters (`DAT_006b7e50` colormap / the palette table).
+2. **Palette binding.** Confirm exactly which palette is active when a given SFD is drawn (single global `VAMPIRE.PAL` vs per-context remap / the `blackandwhite` toggle seen in strings). Trace the palette pointer used by the blitters (`DAT_006b7e50` is `transtbl.lmp`, the translucency LUT — not a palette; the colormap ramp is `DAT_006b8460`).
 3. **Negative-origin authoring.** `SPRCLIP.POC` never emits negative origins; identify the other producer (in-game sprite editor / `VampEd`) that sets signed anchors, to confirm the full value semantics.
 4. **`width==0`/`height==0` degenerate frames.** None observed (min dimension ≥1), but the blitter's behavior for zero-size frames is untested.
 5. **`frameCount` sign.** Treated as signed `int32` (matches `SPRCLIP.POC` `int`); all observed values are small positives — no evidence of a signed/unsigned distinction being exercised.

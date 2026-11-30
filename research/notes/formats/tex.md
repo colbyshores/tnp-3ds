@@ -34,8 +34,8 @@ Written by `MIPGEN.POC`: `fwrite(&MIPTexture, sizeof(miptex_t), 1, fp)` then `fw
 
 | Off | Size | Type | Field | Evidence |
 |----:|-----:|------|-------|----------|
-| 0 | 2 | `int16` | `width` — mip 0 width in pixels (power of two) | `MIPGEN.POC:317` `MIPTexture.width = width`; power-of-2 enforced `:290-301`; consumer `MungeTexture` reads width at runtime record `+0x3a` (`tnp_decompiled.c:126912`) |
-| 2 | 2 | `int16` | `height` — mip 0 height in pixels (power of two) | `MIPGEN.POC:318`; power-of-2 enforced `:303-314`; consumer `+0x3c` (`:126913`) |
+| 0 | 2 | `int16` | `width` — mip 0 width in pixels (power of two) | `MIPGEN.POC:317` `MIPTexture.width = width`; power-of-2 enforced `:290-301`. **Corrected:** the runtime record's `+0x3a` is *not* this field — runtime `+0x3a/+0x3c` are the per-face **lightmap** dimensions (see `analysis/textures.md`), and `tnp_decompiled.c:126912` is `InitializePolyobjData`, not `MungeTexture`. |
+| 2 | 2 | `int16` | `height` — mip 0 height in pixels (power of two) | `MIPGEN.POC:318`; power-of-2 enforced `:303-314`. Same correction as above: runtime `+0x3c` is the lightmap height, not this field. |
 | 4 | 4 | `int32` | `texOfs[0]` — byte offset to mip 0 (always `20`) | `MIPGEN.POC:319` `textureOffsets[0] = sizeof(miptex_t)`; observed `20` in 1033/1033 |
 | 8 | 4 | `int32` | `texOfs[1]` — offset to mip 1 = `texOfs[0] + w·h` | `MIPGEN.POC:320-321` `+normalSize` |
 | 12 | 4 | `int32` | `texOfs[2]` — offset to mip 2 = `texOfs[1] + (w·h)/4` | `MIPGEN.POC:322-323` `+(normalSize>>2)` |
@@ -60,7 +60,7 @@ Verified in **1033/1033** retail and **247/247** demo files: `texOfs[0]==20`, `t
 
 - 8-bit palette index per pixel; index **0 = transparent** (`TRANSPARENT_COLOR 0`, `MIPGEN.POC:17`; `Scale` avoids producing 0 for non-empty blocks, `:411-414`).
 - Colors resolve through the shared `VAMPIRE.PAL`; no per-texture palette.
-- The runtime `MungeTexture` (`0x004a05e0`) converts the raw mip into a render-format surface (decompresses a per-mip RLE sub-encoding and applies the active tint/colormap), so the on-disk mip bytes are the *source* form, not the final render form.
+- The runtime `MungeTexture` (`0x004a05e0`) converts the raw mip into a render-format surface and applies the active tint/colormap. **Corrected by `verification/textures-audit.md`: there is no per-mip RLE sub-encoding** — `.TEX` mips are raw once the VPK layer is decoded, and the byte-run codec decodes **VBM lightmaps at `face+0x54`**, not texture mips. The on-disk mip bytes are the source form and are read directly.
 
 ---
 
@@ -80,7 +80,7 @@ Verified in **1033/1033** retail and **247/247** demo files: `texOfs[0]==20`, `t
 |---|---|---|
 | `0x00515f40` | `"textures\%s.tex"` name template | built by the texture precache/loaders (`0x00453dc0`, `0x004a05e0` callers) |
 | `0x0046f6f0` | resource lookup by name | returns resource id for the `.tex` blob |
-| `0x004a05e0` `MungeTexture` | runtime texture → render surface | reads width `+0x3a`, height `+0x3c`, mip-offset table `+0x54`, mip cache `+0x58`; applies tint (`DAT_006b61ec`) and colormap |
+| `0x004a05e0` `MungeTexture` | runtime texture → render surface | reads the mip-offset table at `+0x54` and the mip cache at `+0x58`; applies tint (`DAT_006b61ec`) and colormap. **Corrected:** `+0x3a/+0x3c` are per-face lightmap dims, not texture width/height, and there is no per-mip RLE pass here |
 | `0x004862e0` `InitClampTextures` | reads `CLAMP.TXT` | marks textures U/V-clamped (see `minor-formats.md`) |
 
 The raw `miptex_t` → runtime-struct parse happens in the resource→surfcache path upstream of `MungeTexture`; the producer source + 1033/1033 tiling + demo/retail byte-identity are the decisive confirmations.
@@ -140,7 +140,7 @@ Cross-build identity: demo `default.tex` (5,460 B, uncompressed) sha256 `ef3c87b
 
 ## 7. Open questions
 
-1. **Runtime mip sub-encoding.** `MungeTexture` (`0x004a05e0`) decodes each on-disk mip through a byte-run sub-encoding (`if (b&0x80) run = pb[1] else literal`, `:126924-12640`) into a `surfcache` surface. The on-disk mip is therefore the *authored* form; the exact runtime surface format (and whether the game ever re-RLEs mips) is out of scope here.
+1. **Runtime mip sub-encoding — RESOLVED (refuted).** An earlier draft claimed `MungeTexture` decodes each on-disk mip through a byte-run sub-encoding. `verification/textures-audit.md` refutes this: **`.TEX` mips are raw** once the VPK layer is decoded, and the byte-run codec belongs to **VBM lightmap decoding at `face+0x54`**. The game never re-RLEs mips.
 2. **Texture flags / surface properties.** The file has no flags, but the engine clearly distinguishes clamped (`CLAMP.TXT`), liquid (`LIQUID.TXT`), and animated (`TEX.TXT`/`TEXTURES\X`) textures via sidecar text lists, not in-file bits. Documenting that sidecar→texture binding is a separate task.
-3. **Non-square mip floor.** For very small textures (e.g. 16×16) mip 3 = 2×2; no 1×1 floor was observed. Behavior for `w<8`/`h<8` (where `w/8==0`) is untested — none shipped.
+3. **Non-square mip floor — RESOLVED.** `TEXTURES\RED.TEX` is **8×8**, so mip 3 is **1×1**: the 1×1 floor *is* exercised in shipped data. The `w/8==0` case still never ships, so the shift chain needs no clamp for retail content.
 4. **`.tex` vs `.sfd` consumption boundary.** `.tex` = mip-mapped world/polyobj texture; `.sfd` = non-mipped sprite/anim frames (`sfd.md`). Confirm no `.tex` is ever fed to the sprite blitters and vice-versa.

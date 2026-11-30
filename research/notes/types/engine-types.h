@@ -120,7 +120,10 @@ typedef struct rface_t {
     char  *dimColors;          /* +0x70  dimCount*vertexCount*3 bytes, else 0 */
     short  mungePending;       /* +0x74  tested/cleared by MungeTexture */
     short  unknown_76;         /* +0x76 */
-    void  *owner;              /* +0x78  compared with DAT_006bc5d0 */
+    int    lightStamp;         /* +0x78  int32, compared with DAT_006bc5d0 frame
+                                        * counter. Was typed void* and named
+                                        * owner; textures-audit corrected the
+                                        * width and the reading. */
     char   unknown_7c;         /* +0x7c */
     char   expandedCount;      /* +0x7d  fan-triangle count, written as (char)n+2 */
     char   unknown_7e[2];      /* +0x7e */
@@ -232,8 +235,10 @@ typedef struct zone_block_t {
 typedef struct rmiptex_t {
     short  width;              /* +0x00 */
     short  height;             /* +0x02 */
-    int    mipOfs[4];          /* +0x04  byte offsets to mip levels; only
-                                        * mipOfs[0..2] are ever read */
+    int    mipOfs[4];          /* +0x04  byte offsets to mip levels. All four
+                                        * are live: FUN_00484ab0 reads
+                                        * mipOfs[DAT_006afc38] and the selector
+                                        * takes 0..3 (textures-audit). */
 } rmiptex_t;                   /* 20 bytes (format size, not an allocation) */
 
 /* texture_runtime_t is the SAME record as rface_t seen through MungeTexture's
@@ -258,7 +263,8 @@ typedef struct texture_runtime_t {
     void  *dims;               /* +0x6c  VbmDimRef[dimCount] (was pad6c) */
     short  mungePending;       /* +0x74  tested then cleared by MungeTexture */
     short  pad76;              /* +0x76 */
-    void  *owner;              /* +0x78  compared with DAT_006bc5d0 (was
+    int    lightStamp;         /* +0x78  int32, compared with DAT_006bc5d0 frame
+                                        * counter (was void* owner /
                                         * colormapOverride) */
 } texture_runtime_t;
 
