@@ -19,7 +19,8 @@ call graph, control flow and arithmetic. `confirmed` / `probable` / `hypothesis`
 
 ## 0. Headline findings
 
-1. **There is no menu data file.** The entire menu system is **compiled into the executable** as 17 static
+1. **There is no menu *structure* file — but there IS a menu *text* file.** Corrected by
+   `verification/menu-audit.md`: the draft's headline overreached. Menu **structure** is compiled in (17 static
    `menu_t` records at `0x4F1C30 … 0x5119B0`, each `0x1FD8` bytes. No `.MNU` file ships in the game tree
    and no code path in `tnp.exe` reads one (§3). This is the single most load-bearing negative result in
    the subsystem: a port needs a menu *compiler/loader* only if it wants the shipped `.mtx` sources; to
@@ -56,8 +57,10 @@ by expanding outward from them along four independent axes and requiring **at le
 | caller population | who is allowed to call it | the 14 one-line overlay setters have 1–18 callers, all init/teardown code |
 
 The overlay cluster is `0x44cba0 … 0x44d540` (contiguous, 21 functions). The menu cluster is
-`0x440ba0 … 0x4450ff` (menu init, drawers, responder, per-menu refresh callbacks) plus the 17 static
-records in `.data`.
+`0x440ba0 … 0x4457cd`, plus the `0x4457e0–0x445ca0` bind-conflict callback block, plus the 17 static
+records in `.data`. **Corrected by the audit:** the draft cut the cluster at `0x4450ff`, but `0x445510`
+(Host Options item logic, already named in `menu.csv`) and the `0x4457e0–0x445ca0` callbacks that call
+`0x443aa0`/`0x43b0d0` are plainly `mnu_man.c`. `0x445150` belongs to the console, not here.
 
 ### 1.2 The error mode this method has, and where it bit
 
@@ -91,7 +94,8 @@ against the observed item stride `0xE8` gives `N = 35` exactly, with no remainde
 
 ```
 menu_t   : 0x20 header + 35 items × 0xE8 = 0x1FD8   (MAXITEMS = 35)
-total    : 17 × 0x1FD8 = 138,584 bytes, contiguous, 0x4F1C30 .. 0x513C08
+total    : 17 × 0x1FD8 = 138,584 bytes, contiguous, 0x4F1C30 .. 0x513988
+           (audit correction: the draft's end was 0x513C08, which overshoots by 0x280)
 ```
 
 The earlier hypothesis in this pass — that the `0x1FD8` spacing was an alignment artifact and the real
@@ -170,8 +174,14 @@ Take No Prisoners            0x4F1C30  7 items  cb 0x443420  ovl 0x528738
 │  └─ Video                  0x50DA00  6        cb 0x444820
 │     └─ Choose Mode         0x50F9D8  0        cb 0x443FC0 (= VID_EnumModes, renderer.csv)
 └─ Credits                   0x5119B0  0        flags 0x4, page-scroll only
-   (Choose Protocol          0x4F9B90  0        cb 0x443DA0 — reachable from the netcode path, not the main tree)
+   (Choose Protocol          0x4F9B90  0        cb 0x443DA0)
 ```
+
+> **Corrected by `verification/menu-audit.md` — the tree above is wrong in two places.** Main menu item 1
+> (Multiplayer) has `submenu = 0x4F9B90`, i.e. **Choose Protocol is the first hop of the static chain**
+> (Main → Choose Protocol → Multiplayer), not a side path outside the main tree. And `0x4FBB68` has **3**
+> items, not 2: item 2 is **Dedicated Server** (`id 26`, submenu `0x4FDB40`, cb `0x4442d0`), which the draft
+> omitted entirely. `0x443DA0` writes `item+0x7c = &DAT_004FBB68` for the runtime protocol rows.
 
 Video Options items bind `GAMMA`, `BRIGHTNESS`, `CONTRAST` as sliders and `Blit Overlays` as a choice.
 
@@ -180,7 +190,7 @@ Video Options items bind `GAMMA`, `BRIGHTNESS`, `CONTRAST` as sliders and `Blit 
 `0x480300` (`SC_LoadStringTables`, called from `VP_Init`) opens `text\menu.txt`, `text\credits.txt`,
 `text\pdd.txt`, `text\pddarmor.txt`, `text\pddenemy.txt`, `text\pdditem.txt`, `text\pddlink.txt`,
 `text\pddweap.txt`. `0x480970` (`SC_GetString(table, id)`) returns the label and errors
-`bad string id requested: file:%d id:%d`. `unpacked/TNP/TEXT/MENU.TXT` contains 136 entries, max id 138;
+`bad string id requested: file:%d id:%d`. `unpacked/TNP/TEXT/MENU.TXT` contains **138** entries (audit correction), max id 138;
 every `label_string_id` and `title_string_id` in the 17 records resolves against it. The PDD tables are
 the statbar's dossier text, which is why they are loaded by the same call.
 
@@ -261,8 +271,8 @@ On **key-down** it runs a first-consumer-wins chain and returns on the first non
 
 ```
 0x41EDD0   chat / say capture
-0x415C10   (menu-adjacent pre-filter; touches DAT_006d8df8)
-0x445200   (menu-adjacent pre-filter; touches DAT_006d8df8, calls OVL_SetFlags)
+0x415C10   scripted-camera / cutscene dispatcher over DAT_00525214/0x525218 — returns 0 when a menu is up
+0x445200   help-screen handler (sprites\help%d.sfd, DAT_00528824, OVL_*Flags on 0x528640)
 0x42DB80   CON_KeyboardInput      ← console owns the keyboard while open
 0x441220   MNU_Responder          ← menu
 0x41DAD0   CL/player input (3831 B)
@@ -271,9 +281,12 @@ On **key-down** it runs a first-consumer-wins chain and returns on the first non
 On **key-up** it takes the bound name, rewrites the leading `+` to `-`, and `CON_StuffCmd`s it — the
 standard Quake-lineage `+forward` / `-forward` press/release pair.
 
-**Capture semantics.** The menu does not grab the device. It returns `1` from `MNU_Responder` for every
-key it recognises while `DAT_006d8DF8 != 0`, which prevents the player-input handler from seeing it;
-unrecognised keys fall through to the player. Two modal sub-modes widen that: text-entry mode
+**Capture semantics — corrected by the audit: the menu is a near-total keyboard grab.** The draft said
+unrecognised keys fall through to the player. They do not. In `MNU_Responder`, **every path returns 1**
+(`default` tail `switchD_00441817_caseD_e: return 1;`) except two: `menu == 0`, and key `0x7e` (`~`,
+decoded `1.76564e-43`), which alone returns 0. So while a menu is up the player sees **only the tilde**.
+Relatedly, "behind the console" is only lexical: `0x42dc30` **explicitly returns 0 when a menu is up**
+(`0x42e213 xor al,al`), so the console yields to the menu rather than losing a race with it. Two modal sub-modes widen that: text-entry mode
 (`DAT_00528830`) swallows all printable keys plus backspace/Enter, and bind-capture mode
 (`DAT_00528820`) swallows the next key unconditionally so a bind can be rebound to anything. Escape is
 consumed by the menu whenever a menu is up, so the console cannot be opened over a menu.
@@ -291,10 +304,11 @@ touch it.
 
 | Off | Field | Writer |
 |---|---|---|
-| `+0x00` / `+0x04` | current x / y | `0x44D2F0` SetPos, `0x44D280` MoveTo, `0x44CD10` Service |
+| `+0x00` / `+0x04` | current x / y | `0x44D2F0` SetPos, `0x44CD10` Service |
+| `+0x20` / `+0x24` | **signed slide-rate x / y, consumed as `±ftol(rate)` — not timestamps** (audit correction; this is what `sb_speed` writes) | `0x44D460` MoveTo, `0x44CD10` Service |
 | `+0x08` / `+0x0C` | width / height (graphic frame size) | `0x44CBA0` Create, `0x44D4A0`, `0x44D4B0` |
 | `+0x10` / `+0x14` | content size (clip extent) | `0x44CBA0`, `0x44D520` SetContentSize (also sets flag `0x40`) |
-| `+0x18` / `+0x1C` | base (target) x / y | Create, MoveTo, SetPos |
+| `+0x18` / `+0x1C` | base (target) x / y | Create, **MoveTo writes these, not current x/y**, SetPos |
 | `+0x20` / `+0x24` | two floats — scale/rate | `0x44D480` SetScale (§11) |
 | `+0x28` / `+0x2C` | time x / y last changed | `0x44D280`; read by `0x44D460` HasMoved |
 | `+0x30` | **sort key (z-order)** | `0x44D510` SetSortKey → re-sort |
@@ -313,12 +327,21 @@ rect; `0x80` = disabled/not drawn.
 entries, then insertion-sorts ascending by `+0x30`. It is called from Create, Destroy and SetSortKey, so
 the list is always sorted and draw order equals z-order.
 
+> **Audit ruling on the cap:** the unchecked `local_c8[50]` copy is real, but the cap is **unreachable with
+> shipped content** — only **34 distinct overlays** exist across all menus, statbar and help. It is a latent
+> defect to fix in a port, not a live crash.
+
 **Draw.** `0x44D030` (`OVL_DrawList`) walks the list, skips `0x80`, culls against the screen (or the
 fixed 320×200 space under flag `0x08`), blits the frame through the flag-selected blitter, then calls
 `+0x44`. **This is the function renderer.csv calls `OVL_ConsoleBegin`** — see §11.
 
-**Animation.** `0x44CD10` (`OVL_Service`) eases current x/y toward base x/y one pixel per tick. This is
-the whole menu slide-on/slide-off effect; there is no easing curve, it is a linear 1 px step.
+**Animation — corrected by the audit: this is not a 1 px step.** `0x44CD10` (`OVL_Service`) moves at
+**speed × dt**: `0x44cd3f` does `fildl +0x28; fmuls DAT_006bc684 (frame dt); call __ftol`, clamped to ±1.
+With bit `0x10` clear — which is every menu overlay, they use flags `0x08` — `0x44ce12` applies a **power
+curve ease-out**: `fldl 0.4/0.5; fildl elapsed; fdivs +0x38; call pow; fildl +0x28; fmulp; fmuls dt`,
+i.e. `pow(elapsed/duration, 0.4) × speed × dt`. At rest with flag bit 1 set it also **jitters via CRT
+`rand` (`0x4aed40`)**, which the draft omitted. A port that reimplements this as a linear step will not
+reproduce the feel.
 
 **Clip.** `0x44D310` (`OVL_SetClipRects`) installs a clip rect per overlay with flag `0x40`, mapping
 through `1/320` and `1/200` under flag `0x08`. Called once, from `R_RenderFrame`.
@@ -405,8 +428,8 @@ reopen it.
 | Addr | Role | Evidence |
 |---|---|---|
 | `0x480970` | string-id → `char *` (`SC_GetString`) | 23 callers, overwhelmingly menu and statbar drawers |
-| `0x43E4C0` | string pixel width (`DR_StringWidth`) | 4 callers, all menu drawers + `MNU_FormatItemLabel`; used for title centring and value right-alignment |
-| `0x439AC0` | clipped/attributed string draw (`DR_DrawStringClipped`) | 3 callers: `CON_BlinkCursor`, `MNU_Draw`, `MNU_DrawRemap`; carries the `DR_DrawFont: NULL string` and `Invalid anim index` diagnostics and resolves the frame via `DR_PtrFromAnimIndex` |
+| `0x439AC0` | **the real string-width measurer** (`DR_StringWidth`) | **Roles were swapped in the draft.** `FUN_00439ac0` loops the characters, looks up glyph advances and returns the accumulated width; it does **no blit**. Callers are exactly the three text-width users: `CON_BlinkCursor`, `MNU_Draw`, `MNU_DrawRemap`. Its diagnostics also appear in `0x438ee0`, so they were never a unique anchor. |
+| `0x43E4C0` | **frame / blink selector — NOT a width function** | `FUN_0043e4c0(a, period, count)` returns `clamp(int(math(a)/period), 0, count-1)`. `MNU_Draw` uses it to pick the `gunspin.sfd` frame (`0x10` frames) and the text-cursor blink; `MNU_DrawRemap`/`MNU_FormatItemLabel` use it for the cursor blink; `0x421520` uses it for the loading-screen blip. **It never reads a string.** |
 | `0x437F70` | draw-colour / palette select | 9 callers, all statbar and menu drawers |
 | `0x4368B0` | run-level glyph emitter | called by `DR_DrawFont` and directly by `MNU_Draw` |
 
@@ -415,9 +438,12 @@ Menu fonts are resolved once in `MNU_Init`: `fonts\menufont.sfd` → `DAT_006D8E
 switch to `DAT_006D8DF0` when item flag bit 0 is set. `fonts\undrline.sfd` supplies the selection
 underline, `fonts\tnplogo.sfd` the title art, `sprites\help.sfd` the help strip.
 
-Layout pipeline per drawer call: resolve title id → `SC_GetString` → `DR_StringWidth` → centre at
-`width/2`; for each visible item `MNU_FormatItemLabel` (id → label buffer, append live cvar value) →
-`DR_StringWidth` → draw at the item row; value/choice/slider decoration via `0x445510` and `0x443050`;
+Layout pipeline per drawer call: resolve title id → `SC_GetString` → centre at **the overlay's own
+width** (`local_194 = (param_3[8]>>1)+param_1`) — **not** a measured string width, corrected by the audit;
+for each visible item `MNU_FormatItemLabel` (id → label buffer, append live cvar value) →
+`0x439ac0` (width) → draw at the item row; value/choice/slider decoration via `0x443050` (validates min/max and sets colour — it does **not** render
+a bar, per the audit); `0x445510` is **Host Options item logic, not a value formatter** (audit: refuted as
+`MNU_FormatValue`) and does not belong in this pipeline;
 selection bar via `menu+0x08` and `menu+0x1C`.
 
 The statbar uses a different font set entirely (`fonts\pdfntgrn.sfd`, `fonts\pdfntred.sfd`, loaded by
@@ -429,9 +455,9 @@ The statbar uses a different font set entirely (`fonts\pdfntgrn.sfd`, `fonts\pdf
 
 The in-level HUD is **not** part of `mnu_man.c`. It is a set of overlays plus a dedicated render pass.
 
-- `0x41C1E0` (`SB_Init`, 1691 B, 2 callers) — allocates `notebuffer` (0x640) and `talkbuffer` (0x60E)
+- `0x41C1E0` (`SB_Init`, **1621 B, 1 caller** — audit correction) — allocates `notebuffer` (0x640) and `talkbuffer` (0x60E)
   via `MM_Malloc`, then creates **nine** statbar overlays via `OVL_Create`, each with a `.sfd` graphic and
-  z-order 0x65–0x6C plus one flag-only overlay at z 0x41:
+  z-order **0x64–0x6C** plus one flag-only overlay at **x `0x41`, z `0x63`** (audit corrections):
   `pddmid.sfd`, `pddleft.sfd`, `pddright.sfd`, `weapcur.sfd` (×2), `weaplist.sfd`, `itemcur.sfd` (×2),
   `itemlist.sfd`. All get flag `0x08` (virtual coordinates) and a per-panel content size via
   `OVL_SetContentSize` (e.g. `pddmid` 0xCC×0x87, `pddleft` 0x40×0x84, `pddright` 0x3C×0x7B,
@@ -464,7 +490,8 @@ Overlay drawing runs under the default FPU control word (§7.1), so no rounding 
 1. **Static allocation with fixed maxima.** 17 menus × 35 items, and a hard 50-overlay cap that only
    *prints* `Over max overlays` and then keeps going (the sort routine copies into a fixed 50-entry
    stack array `local_c8[50]` — that is a **stack overflow** if the cap is ever exceeded, not a graceful
-   failure). A port should make both dynamic and treat the cap as an assertion.
+   failure). **The audit found it unreachable in practice: 34 distinct overlays ship.** A port should still
+   make both dynamic and treat the cap as an assertion.
 2. **Overloaded `command[100]`.** Command-line vs cvar-name depending on item type. Any reimplementation
    must keep the type tag to disambiguate; a schema that separates the two will not round-trip the shipped
    records without a type-aware conversion.
@@ -473,8 +500,8 @@ Overlay drawing runs under the default FPU control word (§7.1), so no rounding 
    `Choose Protocol`, `Choose Mode`) are *only* their callbacks — the data alone does not reproduce them.
    A port needs to reimplement those six callbacks by behaviour, not translate them.
 4. **The parent-chain stack with off-screen parking.** Push hides the parent by moving it to `x = -width`.
-   That is observable behaviour (the slide animation) and interacts with `OVL_Service`'s 1 px-per-tick
-   easing; a port that "hides" menus properly will change the feel and will also break the `HasMoved`
+   That is observable behaviour (the slide animation) and interacts with `OVL_Service`'s
+   speed×dt pow-curve easing (§7); a port that "hides" menus properly will change the feel and will also break the `HasMoved`
    change-stamps that `OVL_HasMoved` gates on.
 5. **Key codes passed through a float slot.** Harmless on x86, a real hazard on any port that touches the
    calling convention. Fix the signature early.
@@ -564,10 +591,11 @@ superseded, but that is renderer.csv's owner's call, not mine to edit.
    and `Choose Protocol` need netcode-side confirmation of where their item lists come from.
 5. **Overlay flag `0x10`'s gate `0x4AF5C0`.** Determines whether an overlay's slide animation is
    suppressed; not identified.
-6. **`0x44D540`** (`ovl_man.c`, 133 B, 0 direct callers) is the one anchored overlay function left
-   unnamed — presumably a shutdown/clear-all. Needs a pointer-xref pass.
+6. **Resolved: `0x44D540` is `OVL_RecalcSize`, not a shutdown/clear-all.** Corrected by the audit. It is the
+   third `ovl_man.c`-anchored function and now has a name.
 7. **Does any `.mtx` source survive anywhere?** If the original sources exist, the `MnuGen` grammar becomes
    worth reconstructing; if not, the static records are the only menu truth and §3 closes.
-8. **The `0x415C10` / `0x445200` pre-filters** in the input chain both touch `DAT_006D8DF8` and sit *ahead*
-   of the console. Their exact role (mouse? overlay hit-testing?) is unresolved and they could change the
-   capture-order claim if they turn out to be menu-owned.
+8. **Resolved: neither `0x415C10` nor `0x445200` is menu-owned.** `0x415C10` is a scripted-camera/cutscene
+   dispatcher over `DAT_00525214/0x525218` that merely *tests* `DAT_006d8df8 != 0` and returns 0; `0x445200`
+   is the help-screen handler (`sprites\help%d.sfd`) and never reads `DAT_006D8DF8` at all. The capture-order
+   claim stands, but for the reason in §6: the console yields and the menu grabs everything but `~`.

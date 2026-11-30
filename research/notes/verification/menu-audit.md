@@ -35,7 +35,7 @@ The draft's two biggest structural results survive — **the 17 static `menu_t` 
 | C1 | Exactly five `__FILE__` anchors: `0x4423a0`, `0x442cb0` (`mnu_man.c`), `0x44cba0`, `0x44d030`, `0x44d540` (`ovl_man.c`) | **U** | `strings.txt`: `mnu_man.c` @ `0x513b38`, `ovl_man.c` @ `0x5150ac`; grep of `tnp_decompiled.c` shows those five functions only. |
 | C2 | The 2-of-4-axis clustering is used, with examples for each axis | **P** | Method is described honestly, but it produced a demonstrably wrong menu boundary (C4) and missed `+0x20/+0x24` consumers inside the overlay cluster (C71). A heuristic, as the draft says. |
 | C3 | Overlay cluster `0x44cba0–0x44d540` is "21 functions" | **P** | `functions.csv` has **22** functions in the inclusive range; `menu.csv` has 21 OVL rows because `0x44d540` is unnamed. The count is "21 named", not 21 functions. |
-| C4 | Menu cluster is `0x440ba0–0x4450ff` | **R** | The block continues: `0x445200` (help), `0x445510` (Host Options logic), `0x4457e0–0x445b30` (bind-conflict callbacks calling `0x443aa0`/`0x43b0d0`) are menu-owned. `menu.csv` itself names `0x445510`; the draft's §5 calls `0x445200` menu-adjacent. The range should be at least `0x440ba0–0x4457cd` plus the `0x4457e0–0x445b30` callback block (with `0x445150` belonging to console). |
+| C4 | Menu cluster is `0x440ba0–0x4450ff` | **R** | The block continues: `0x445510` (Host Options item logic, certainly `mnu_man.c`) and `0x4457e0–0x445ca0` (bind-conflict callbacks calling `0x443aa0`/`0x43b0d0`); `0x445200` is the help handler (shell, not a pre-filter). `menu.csv` itself names `0x445510`; the draft's §5 calls `0x445200` menu-adjacent. The range should be at least `0x440ba0–0x4457cd` plus the `0x4457e0–0x445ca0` callback block (with `0x445150` belonging to console). |
 | C5 | `DAT_0052b418` touched by exactly 7 functions, all in the overlay range | **U** | Decompiled scan finds exactly `0x44cca0`, `0x44cd10`, `0x44d030`, `0x44d190`, `0x44d250`, `0x44d310`, `0x44cba0`. |
 | C6 | "14 one-line setters, 1–18 callers" | **P** | Broadly right; `OVL_MoveTo` has 18 callers. The exact set depends on whether `OVL_Create`/`Destroy` count. No port consequence. |
 | C7 | `0x441100` installs `0x4423a0` for 16 of 17 menus | **P** | `0x441100` installs it on **all 17** (`FUN_0044d4f0(puVar2,FUN_004423a0)` inside the 17-call loop). `MNU_Init` `0x440ba0` later overrides the Remap overlay `0x5285f0` with `0x442cb0`. The *final* 16/1 split is right; the installer attribution is one call site off. |
@@ -118,7 +118,7 @@ The draft's two biggest structural results survive — **the 17 static `menu_t` 
 
 | ID | Claim | Verdict | Evidence |
 |---|---|---|---|
-| C52 | `0x43E4C0` is `DR_StringWidth`, returns pixel extent, used for centring/right-alignment | **R** | `FUN_0043e4c0(a, period, count)` returns `clamp(int(math(a)/period), 0, count-1)`; callers use it for **blink/animation frame indices** (`MNU_Draw` line 132, `MNU_DrawRemap` line 56559, loading screen `0x421520`). It never reads a string. |
+| C52 | `0x43E4C0` is `DR_StringWidth`, returns pixel extent, used for centring/right-alignment | **R** | `FUN_0043e4c0(a, period, count)` returns `clamp(int(math(a)/period), 0, count-1)`; `MNU_Draw` uses it to pick the `gunspin.sfd` frame (`0x10` frames) and the text-cursor blink, `MNU_DrawRemap`/`MNU_FormatItemLabel` use it for the cursor blink, and `0x421520` uses it for the loading-screen blip. It never reads a string. |
 | C53 | `0x439AC0` is `DR_DrawStringClipped`, draws/clips text, carries diagnostics | **R** | `FUN_00439ac0` **measures** a string: loops chars, looks up glyph advances, returns accumulated width. It does no blit. Callers are exactly the three text-width users: `CON_BlinkCursor`, `MNU_Draw`, `MNU_DrawRemap`. The diagnostics are in its body but also in `0x438ee0`, so not unique. This is the real string-width function. |
 | C54 | `0x480970 SC_GetString` returns label and errors on bad id | **U** | `FUN_00480970`; table 1 = menu; id range 1..500; error at decomp line 112139. |
 | C55 | `0x437F70` is draw-colour/palette select, 9 callers all statbar/menu | **P** | Role plausible; caller set includes the loading screen `0x421520`, not only statbar/menu. |
@@ -171,9 +171,9 @@ The draft's two biggest structural results survive — **the 17 static `menu_t` 
 * the inclusive range contains **22 functions**, not 21 (`0x44d540` included);
 * `0x44d540` is **not** a shutdown/clear-all. It reads the graphic's frame table (`ovl_man.c:699`, `:0x2c0`) and recomputes `+0x08/+0x0c` (frame bounds) and `+0x10/+0x14` (content size) from the max frame extents. It is `OVL_RecalcSize` / `OVL_FitToGraphic`.
 * the menu range `0x440ba0–0x4450ff` is too tight. Independently reassigned to `mnu_man.c`:
-  * `0x445200` — help-screen handler (`sprites\help%d.sfd`, `DAT_00528824`, `OVL_*Flags`), not a pre-filter and not touched by `DAT_006d8df8`;
+  * `0x445200` — help-screen handler (`sprites\help%d.sfd`, `DAT_00528824`, `OVL_*Flags`), not a pre-filter and not touched by `DAT_006d8df8`; whether it is `mnu_man.c` or a separate help file is not provable from the five anchors, but it is outside the draft's range;
   * `0x445510` — Host Options item-availability/level-list updater (clears bit 0 of Host Options item flags, calls `0x444ad0`, writes `DAT_004ffb20`), called by `MNU_Draw` and `MNU_RefreshHostOptions`; **not** a value formatter;
-  * `0x4457e0–0x445b30` — bind-conflict y/n callbacks (`FUN_00445880`, `0x4459b0`, etc.) calling `0x443aa0`/`0x43b0d0`;
+  * `0x4457e0–0x445ca0` — bind-conflict y/n callbacks (`FUN_00445880`, `0x4459b0`, etc.) calling `0x443aa0`/`0x43b0d0`;
   * `0x445150` **stays console-owned** (`CON_InstallDefaultBinds`), so the region is mixed, not a clean module boundary.
 * Reassigned away from the draft: none of the overlay functions. `0x44cb00` is correctly excluded (network: `ResetEvent`, `DAT_006c1a6c`).
 
@@ -302,11 +302,67 @@ No regression against the settled findings. The new errors are internal to menu/
 
 Legend: `U` name/behaviour/numbers all stand; `P` behaviour stands but a number/comment/grade needs repair; `R` the described behaviour or role is wrong.
 
+| # | addr | name | size / callers (functions.csv) | verdict | note |
+|---:|---|---|---:|---|---|
+| 1 | `00440ba0` | `MNU_Init` | 1341 / 1 | U |  |
+| 2 | `00441100` | `MNU_InitMenu` | 280 / 1 | P | 17 call sites, 1 caller |
+| 3 | `00441220` | `MNU_Responder` | 3460 / 1 | U |  |
+| 4 | `004423a0` | `MNU_Draw` | 1783 / 0 | P | V; final 16/17 via override |
+| 5 | `00442ab0` | `MNU_FormatItemLabel` | 497 / 1 | P | does not emit String too long; reads label field |
+| 6 | `00442cb0` | `MNU_DrawRemap` | 697 / 0 | U |  |
+| 7 | `00442f70` | `MNU_Push` | 224 / 2 | U |  |
+| 8 | `00442360` | `MNU_ClearBackdrop` | 59 / 0 | U |  |
+| 9 | `00443110` | `MNU_StartMenuCmd` | 23 / 0 | U |  |
+| 10 | `00443130` | `MNU_KillMenuCmd` | 108 / 0 | U |  |
+| 11 | `00443050` | `MNU_DrawSlider` | 185 / 1 | P | range check + colour, no bar |
+| 12 | `00445510` | `MNU_FormatValue` | 701 / 2 | R | Host Options logic, not formatter |
+| 13 | `004432e0` | `MNU_OpenSelectSkill` | 16 / 0 | U |  |
+| 14 | `004432f0` | `MNU_OpenMultiplayer` | 298 / 0 | U |  |
+| 15 | `00443420` | `MNU_OpenMainMenu` | 21 / 0 | U |  |
+| 16 | `00443440` | `MNU_RefreshSaveGame` | 263 / 1 | U |  |
+| 17 | `00443740` | `MNU_RefreshLoadGame` | 250 / 0 | U |  |
+| 18 | `00443840` | `MNU_RefreshChooseSession` | 263 / 0 | U |  |
+| 19 | `00443950` | `MNU_RefreshHostOptions` | 300 / 0 | U |  |
+| 20 | `00443aa0` | `MNU_RefreshRemapControls` | 758 / 8 | U |  |
+| 21 | `00443da0` | `MNU_RefreshChooseProtocol` | 368 / 0 | U |  |
+| 22 | `00444820` | `MNU_RefreshVideoOptions` | 369 / 0 | U |  |
+| 23 | `0044cba0` | `OVL_Create` | 246 / 9 | P | V on bare ovl_man.c assert |
+| 24 | `0044cca0` | `OVL_Destroy` | 76 / 9 | U |  |
+| 25 | `0044ccf0` | `OVL_SetGraphic` | 25 / 1 | U |  |
+| 26 | `0044cd10` | `OVL_Service` | 787 / 1 | R | speed*dt + pow, not 1 px |
+| 27 | `0044d030` | `OVL_DrawList` | 343 / 2 | P | V on bare ovl_man.c assert |
+| 28 | `0044d190` | `OVL_SortList` | 178 / 3 | P | V; literal not a self-name |
+| 29 | `0044d250` | `OVL_IsRegistered` | 34 / 5 | U |  |
+| 30 | `0044d280` | `OVL_MoveTo` | 108 / 18 | R | writes base/speed/distance, not current/time |
+| 31 | `0044d2f0` | `OVL_SetPos` | 32 / 9 | U |  |
+| 32 | `0044d310` | `OVL_SetClipRects` | 326 / 1 | U |  |
+| 33 | `0044d460` | `OVL_HasMoved` | 27 / 2 | P | fields are step rates |
+| 34 | `0044d480` | `OVL_SetScale` | 19 / 3 | P | caller 0x441100; +0x20 speed |
+| 35 | `0044d4a0` | `OVL_SetWidth` | 12 / 8 | U |  |
+| 36 | `0044d4b0` | `OVL_SetHeight` | 12 / 8 | U |  |
+| 37 | `0044d4c0` | `OVL_SetFlags` | 12 / 9 | U |  |
+| 38 | `0044d4d0` | `OVL_ClearFlags` | 14 / 5 | U |  |
+| 39 | `0044d4e0` | `OVL_GetFlags` | 8 / 0 | U |  |
+| 40 | `0044d4f0` | `OVL_SetDrawFunc` | 12 / 12 | U |  |
+| 41 | `0044d500` | `OVL_SetContext` | 12 / 1 | U |  |
+| 42 | `0044d510` | `OVL_SetSortKey` | 16 / 0 | U |  |
+| 43 | `0044d520` | `OVL_SetContentSize` | 28 / 2 | U |  |
+| 44 | `00480970` | `SC_GetString` | 121 / 23 | U |  |
+| 45 | `00480300` | `SC_LoadStringTables` | 1409 / 1 | U |  |
+| 46 | `00439ac0` | `DR_DrawStringClipped` | 312 / 3 | R | string-width measurer, not draw |
+| 47 | `0043e4c0` | `DR_StringWidth` | 58 / 4 | R | animation-frame index, not width |
+| 48 | `004368b0` | `DR_DrawGlyphRun` | 600 / 2 | P | generic clipped blit |
+| 49 | `00437f70` | `DR_SetDrawColor` | 308 / 9 | P | includes loading-screen caller |
+| 50 | `0041c1e0` | `SB_Init` | 1621 / 1 | P | 1621 B/1 caller; z 0x64-0x6C |
+| 51 | `0041bfb0` | `SB_LoadGraphics` | 549 / 1 | P | also registers sb_speed |
+| 52 | `0041cae0` | `SB_SetScrollSpeed` | 217 / 0 | U |  |
+
+
 **U (34):** `00440ba0`, `00441220`, `00442cb0`, `00442f70`, `00442360`, `00443110`, `00443130`, `004432e0`, `004432f0`, `00443420`, `00443440`, `00443740`, `00443840`, `00443950`, `00443aa0`, `00443da0`, `00444820`, `0044cca0`, `0044ccf0`, `0044d250`, `0044d2f0`, `0044d310`, `0044d4a0`, `0044d4b0`, `0044d4c0`, `0044d4d0`, `0044d4e0`, `0044d4f0`, `0044d500`, `0044d510`, `0044d520`, `00480970`, `00480300`, `0041cae0`.
 
 **P (13):** `00441100` (17 call *sites*, 1 caller), `004423a0` (V grade, final-16 attribution), `00442ab0` (does not emit `String too long`; it reads item`+0x18` into a caller buffer), `00443050` (validates min/max and sets colour; does **not** render a bar), `0044cba0` (V grade), `0044d030` (V grade; behaviour right), `0044d190` (V grade), `0044d460` (fields are step rates, not timestamps), `0044d480` (caller is `0x441100`; `+0x20/+0x24` are speed and `OVL_Create` also writes `100.0`), `004368b0` (generic clipped blit; underline use), `00437f70` (caller set includes loading screen), `0041c1e0` (1621 B/1 caller; z `0x64–0x6C`; flag-only z `0x63` x `0x41`; hard-coded scales not `sb_speed`), `0041bfb0` (also registers `sb_speed`).
 
-**R (5):** `0043e4c0` (not string width — clamped blink/frame index), `00439ac0` (not a draw — string-width measurer), `00445510` (not a value formatter — Host Options item-availability/level-list updater; second caller `0x443950`, not `MNU_DrawRemap`), `0044cd10` (speed×dt + pow easing + rand jitter, not 1 px), `0044d280` (writes base x/y and ±speed/distance fields, not current x/y or "time last changed").
+**R (5):** `0043e4c0` (not string width — clamped animation-frame index, e.g. `gunspin.sfd` 0..15), `00439ac0` (not a draw — string-width measurer), `00445510` (not a value formatter — Host Options item-availability/level-list updater; second caller `0x443950`, not `MNU_DrawRemap`), `0044cd10` (speed×dt + pow easing + rand jitter, not 1 px), `0044d280` (writes base x/y and ±speed/distance fields, not current x/y or "time last changed").
 
 ### 8.2 The six `V` rows
 
