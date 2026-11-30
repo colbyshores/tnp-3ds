@@ -29,11 +29,14 @@ carries physics output onto the wire), `analysis/scripting.md` (`FUN_00459ba0` =
    `map-geometry.md` §0.2. World faces use `DAT_006b5d84` (counts) / `DAT_006b5dac` (Z-sorted record arrays)
    over `DAT_006b5d54` × `DAT_006b5d98` cells of 256 world units with origin `DAT_006b5dc0/dc4`; actors use
    `DAT_005245d4`; polyobjs use `DAT_005245d8`. All three are walked with the same cell-range helpers.
-4. **The subsystem is bounded by hand at 74 functions — but the audit found the boundary OVER-NARROW.**
+4. **The subsystem is bounded by hand at 82 functions — widened after the audit found it OVER-NARROW.**
    The arithmetic was right (and the group census actually sums to **46,355 B**, not the 43,823 stated),
    yet live collision code was left out: **`0x4615e0`, `0x45f6c0`, `0x4652e0`, `0x467430`** (1,251 B), and
-   `functions.csv` itself is missing **`0x45e3f0`, `0x45e420`, `0x464f80`, `0x464ff0`** — so the true
-   boundary is larger than the note claims and the export is incomplete. A call-graph reachability cut from
+   `functions.csv` itself is missing **`0x45e3f0`, `0x45e420`, `0x464f80`, `0x464ff0`** — not missing from
+   the binary but from the export, i.e. **Ghidra function-boundary defects**: `0x452160`-style cases where
+   Ghidra's start is wrong or a neighbouring body over-runs the boundary. All eight are now in
+   `names/physics.csv` (74 → 82 rows), so the boundary is actually reconciled rather than merely
+   acknowledged. The four table holes are still flagged for re-analysis. A call-graph reachability cut from
    the physics roots over-converges (the tracker measured 569 functions / 170 KB, pulling in `PC_Interpret`
    and the renderer) because physics both *calls* shared math and *is called by* the pcode prims. §2 gives
    the inclusion rule and the explicit exclusions.

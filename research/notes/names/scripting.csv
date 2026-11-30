@@ -2,19 +2,19 @@ addr,name,confidence,comment
 00455a40,PC_Interpret,V,"Pcode interpreter. 138-case switch on a byte opcode (cmp $0x89, jump table at 0x458e30). Registers: ebp = code pointer, esi = value-stack block, ebx = scratch type tag. Common continue epilogue at 0x457e9d, prim-call epilogue at 0x45881c. Jump-table targets align 1:1 with the I_* enum in research/sources/rtsource/rcc-freeze/rccobj.h for indices 0..137; enum value 138 (I_CALLDAS) is not implemented."
 004546c0,PC_LoadObject,V,"Parses an .RPC object image. Verified byte-exact on SCRIPTS.RPC (369781 B) and DEFAULT.RPC (150929 B): both parse to exactly EOF. Header 0x14 bytes (magic, u32 verMajor@8, verMinor@0xc, infoOffset@0x10) then tables: services[], routines[], prims[], nats[], u32 entsize, u32 globalCount, u32 stringCount, u32 stringOffset[]."
 00459980,PC_RegisterPrim,V,"Registers a pcode primitive: allocates a 12-byte record from the 'PC_PrimCmds' arena (DAT_0052e61c free-bytes counter, 0x4b0-page bump allocator), stores {name@0, fnptr@4, next@8} and prepends it to the global list DAT_0052e5d8. 356 call sites, 216 distinct names."
-00459910,PC_PrimExists,G,"Returns a char used as an 'already registered' predicate by every PC_RegisterPrim call site; the else branch prints 'Duplicate Primary! (%s)\n'."
+00459910,PC_PrimExists,G,Returns a char used as an 'already registered' predicate by every PC_RegisterPrim call site; the else branch prints 'Duplicate Primary! (%s)\n'.
 00450e20,PC_RegisterCorePrims,V,"3784-byte init routine (1 caller) that registers the VM's own console commands (pc_stats, pc_listServices, pc_top, pc_Dump, pc_runService, pc_lookupIP, pc_PostToAll, pc_PostTo) and the first inline prim block (clearMessages, dprint[1-3], pcprint[1-3], sin, cos, setAnim, ...)."
-00454520,PC_Con_Stats,V,"Registered as console command 'pc_stats' by PC_RegisterCorePrims."
+00454520,PC_Con_Stats,V,Registered as console command 'pc_stats' by PC_RegisterCorePrims.
 00454dc0,PC_Con_ListServices,V,"Registered as console command 'pc_listServices'. Dumps the loaded prim table with FUN_0042f020('%d) %s(%d)\n', name, argc)."
-00454f20,PC_Con_Top,V,"Registered as console command 'pc_top'."
-00455380,PC_Con_Dump,V,"Registered as console command 'pc_Dump'."
-00459130,PC_Con_RunService,V,"Registered as console command 'pc_runService'."
-00455070,PC_Con_LookupIP,V,"Registered as console command 'pc_lookupIP'."
-00455150,PC_Con_PostToAll,V,"Registered as console command 'pc_PostToAll'."
-00455260,PC_Con_PostTo,V,"Registered as console command 'pc_PostTo'."
-00459b30,PC_EntityMsgQueueHead,G,"Returns the head of an entity's pending-message list; called in a drain loop from Actor_Destroy (0x402660) with the entity pointer."
+00454f20,PC_Con_Top,V,Registered as console command 'pc_top'.
+00455380,PC_Con_Dump,V,Registered as console command 'pc_Dump'.
+00459130,PC_Con_RunService,V,Registered as console command 'pc_runService'.
+00455070,PC_Con_LookupIP,V,Registered as console command 'pc_lookupIP'.
+00455150,PC_Con_PostToAll,V,Registered as console command 'pc_PostToAll'.
+00455260,PC_Con_PostTo,V,Registered as console command 'pc_PostTo'.
+00459b30,PC_EntityMsgQueueHead,G,Returns the head of an entity's pending-message list; called in a drain loop from Actor_Destroy (0x402660) with the entity pointer.
 0042f020,SUPERSEDED_CON_DPrintf,G,"Address 0042f020 belongs to renderer. formats into a 512 B buffer via FUN_004af0c0 (vsprintf) then writes into the console ring with 63-col wrap and a line counter; no developer-level gate, so it is Con_Printf, not CON_DPrintf"
-004aed40,SUPERSEDED_Math_IntToFloat,G,"Address 004aed40 belongs to CRT/library. DAT_0051c150 = DAT_0051c150*0x343fd + 0x269ec3; return (DAT_0051c150>>0x10)&0x7fff -- the MSVC CRT rand() constants exactly. Neither qrand (Quake uses a different LCG) nor Math_IntToFloat: classify as CRT rand and drop both rows"
+004aed40,SUPERSEDED_Math_IntToFloat,G,Address 004aed40 belongs to CRT/library. DAT_0051c150 = DAT_0051c150*0x343fd + 0x269ec3; return (DAT_0051c150>>0x10)&0x7fff -- the MSVC CRT rand() constants exactly. Neither qrand (Quake uses a different LCG) nor Math_IntToFloat: classify as CRT rand and drop both rows
 0045d020,PC_Prim_AssassinGraphCheck,V,"Pcode primitive 'AssassinGraphCheck' (0 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045cee0,PC_Prim_AssassinGraphLink,V,"Pcode primitive 'AssassinGraphLink' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045d4f0,PC_Prim_AssassinGraphRemove,V,"Pcode primitive 'AssassinGraphRemove' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -23,7 +23,7 @@ addr,name,confidence,comment
 0046c0d0,PC_Prim_addNormalizedAngles,V,"Pcode primitive 'addNormalizedAngles' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 00469440,PC_Prim_alignActorSpriteToFloor,V,"Pcode primitive 'alignActorSpriteToFloor' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045a1f0,PC_Prim_angleSubactor,V,"Pcode primitive 'angleSubactor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-0046cc60,PC_Prim_angleToActor,V,"angleToActor binding (2 args)."
+0046cc60,PC_Prim_angleToActor,V,angleToActor binding (2 args).
 0045aa90,PC_Prim_angleToLowestPositive,V,"Pcode primitive 'angleToLowestPositive' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0046cfb0,PC_Prim_angleToXY,V,"Pcode primitive 'angleToXY' (3 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045c890,PC_Prim_anglesToActor,V,"Pcode primitive 'anglesToActor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -31,7 +31,7 @@ addr,name,confidence,comment
 0045bfc0,PC_Prim_asin,V,"Pcode primitive 'asin' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045c000,PC_Prim_atan,V,"Pcode primitive 'atan' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045c040,PC_Prim_atan2,V,"Pcode primitive 'atan2' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-0046a900,PC_Prim_attemptMoveActor,V,"attemptMoveActor binding (4 args)."
+0046a900,PC_Prim_attemptMoveActor,V,attemptMoveActor binding (4 args).
 0046ce90,PC_Prim_cameraAngleAdjust,V,"Pcode primitive 'cameraAngleAdjust' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0046cf20,PC_Prim_cameraAngleAdjust2,V,"Pcode primitive 'cameraAngleAdjust2' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045a240,PC_Prim_cameraTarget,V,"Pcode primitive 'cameraTarget' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -109,7 +109,7 @@ addr,name,confidence,comment
 0044fea0,PC_Prim_findVisibleActorsInRange,V,"Pcode primitive 'findVisibleActorsInRange' (8 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 004503f0,PC_Prim_findVisibleNoActorActorsInRange,V,"Pcode primitive 'findVisibleNoActorActorsInRange' (8 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045aba0,PC_Prim_floor,V,"Pcode primitive 'floor' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-004523c0,PC_Prim_forceAnim,V,"forceAnim binding (2 args)."
+004523c0,PC_Prim_forceAnim,V,forceAnim binding (2 args).
 00451ef0,PC_Prim_forceSound,V,"Pcode primitive 'forceSound' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 00451e30,PC_Prim_frand,V,"Pcode primitive 'frand' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045dd80,PC_Prim_gamePrint,V,"Pcode primitive 'gamePrint' (3 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -124,7 +124,7 @@ addr,name,confidence,comment
 0045ce00,PC_Prim_getAssassinTarget,V,"Pcode primitive 'getAssassinTarget' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045ce70,PC_Prim_getAssassinTargeter,V,"Pcode primitive 'getAssassinTargeter' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045b2f0,PC_Prim_getCameras,V,"Pcode primitive 'getCameras' (0 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-00469300,PC_Prim_getFaceBelow,V,"getFaceBelow binding (1 arg)."
+00469300,PC_Prim_getFaceBelow,V,getFaceBelow binding (1 arg).
 004693a0,PC_Prim_getFaceBelowTop,V,"Pcode primitive 'getFaceBelowTop' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045db60,PC_Prim_getKeyValue,V,"Pcode primitive 'getKeyValue' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045db60,SUPERSEDED_PC_Prim_getKeyValueTo,G,"Address 0045db60 carries 2 pcode-prim names in scripting.csv; only PC_Prim_getKeyValue is applied. Aliases: PC_Prim_getKeyValue, PC_Prim_getKeyValueTo. Needs address re-derivation."
@@ -161,12 +161,12 @@ addr,name,confidence,comment
 00453dc0,PC_Prim_keyValueTexture,V,"Pcode primitive 'keyValueTexture' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045c2f0,PC_Prim_leadTarget,V,"Pcode primitive 'leadTarget' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045c4b0,PC_Prim_leadTargetShotGun,V,"Pcode primitive 'leadTargetShotGun' (7 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-0045ab20,PC_Prim_linkActor,V,"linkActor binding -> Actor_GridLink."
+0045ab20,PC_Prim_linkActor,V,linkActor binding -> Actor_GridLink.
 0045a0b0,PC_Prim_linkPoly,V,"Pcode primitive 'linkPoly' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045a050,PC_Prim_linkSubactor,V,"Pcode primitive 'linkSubactor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 004536d0,PC_Prim_manyKeyStringsFor,V,"Pcode primitive 'manyKeyStringsFor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 004535b0,PC_Prim_manyKeyValuesFor,V,"Pcode primitive 'manyKeyValuesFor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-0046a890,PC_Prim_moveActor,V,"moveActor binding (4 args)."
+0046a890,PC_Prim_moveActor,V,moveActor binding (4 args).
 00452f20,PC_Prim_moveToward,V,"Pcode primitive 'moveToward' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045bee0,PC_Prim_normalize,V,"Pcode primitive 'normalize' (3 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0046c060,PC_Prim_normalizeAngle,V,"Pcode primitive 'normalizeAngle' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -185,7 +185,7 @@ addr,name,confidence,comment
 00452040,SUPERSEDED_PC_Prim_pcprint2,G,"Address 00452040 carries 3 pcode-prim names in scripting.csv; only PC_Prim_pcprint is applied. Aliases: PC_Prim_pcprint, PC_Prim_pcprint2, PC_Prim_pcprint3. Needs address re-derivation."
 00452040,SUPERSEDED_PC_Prim_pcprint3,G,"Address 00452040 carries 3 pcode-prim names in scripting.csv; only PC_Prim_pcprint is applied. Aliases: PC_Prim_pcprint, PC_Prim_pcprint2, PC_Prim_pcprint3. Needs address re-derivation."
 0046b970,PC_Prim_perfectInelasticCollision,V,"Pcode primitive 'perfectInelasticCollision' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-00459e90,PC_Prim_performDamage,V,"performDamage binding (2 args)."
+00459e90,PC_Prim_performDamage,V,performDamage binding (2 args).
 0045ac20,PC_Prim_pitchToActor,V,"Pcode primitive 'pitchToActor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045ae00,PC_Prim_pitchToActorFireOffset,V,"Pcode primitive 'pitchToActorFireOffset' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045d600,PC_Prim_playFlicSequence,V,"Pcode primitive 'playFlicSequence' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -199,7 +199,7 @@ addr,name,confidence,comment
 00453150,PC_Prim_postMsg4,V,"Pcode primitive 'postMsg4' (6 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 00453200,PC_Prim_postToType,V,"Pcode primitive 'postToType' (7 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045a6d0,PC_Prim_pow,V,"Pcode primitive 'pow' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-0044ed10,PC_Prim_remove,V,"remove binding (1 arg) -> Actor_Destroy."
+0044ed10,PC_Prim_remove,V,remove binding (1 arg) -> Actor_Destroy.
 0046aa00,PC_Prim_respawnPlayer,V,"Pcode primitive 'respawnPlayer' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0044eaf0,PC_Prim_runService,V,"Pcode primitive 'runService' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045bd10,PC_Prim_scoreArsenalMegaPoints,V,"Pcode primitive 'scoreArsenalMegaPoints' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -207,7 +207,7 @@ addr,name,confidence,comment
 0045b990,PC_Prim_scorePoints,V,"Pcode primitive 'scorePoints' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045bbb0,PC_Prim_scoreTeamPoints,V,"Pcode primitive 'scoreTeamPoints' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 004545a0,PC_Prim_sendLiteral,V,"Pcode primitive 'sendLiteral' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-00452410,PC_Prim_setAnim,V,"setAnim binding (2 args) -> SEQ_SetNextState."
+00452410,PC_Prim_setAnim,V,setAnim binding (2 args) -> SEQ_SetNextState.
 0045b940,PC_Prim_setAnimMatch,V,"Pcode primitive 'setAnimMatch' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045cd90,PC_Prim_setAssassinTarget,V,"Pcode primitive 'setAssassinTarget' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045c200,PC_Prim_setIntensityColor,V,"Pcode primitive 'setIntensityColor' (5 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -215,7 +215,7 @@ addr,name,confidence,comment
 0045ba40,PC_Prim_setPlayerScore,V,"Pcode primitive 'setPlayerScore' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045a4f0,PC_Prim_setPower,V,"Pcode primitive 'setPower' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 00469520,PC_Prim_setVelParallelToFloor,V,"Pcode primitive 'setVelParallelToFloor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-00469580,PC_Prim_setVelToActor,V,"setVelToActor binding (2 args) -> FUN_0046e340."
+00469580,PC_Prim_setVelToActor,V,setVelToActor binding (2 args) -> FUN_0046e340.
 004695e0,PC_Prim_setVelZToActor,V,"Pcode primitive 'setVelZToActor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0046cd40,PC_Prim_setVertical,V,"Pcode primitive 'setVertical' (4 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0044e200,PC_Prim_shootAt,V,"Pcode primitive 'shootAt' (3 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -226,7 +226,7 @@ addr,name,confidence,comment
 0044e320,PC_Prim_spawn,V,"spawn binding (1 arg): Actor_Create at self origin+yaw, sets spawned+0x24 = spawner index and +0x64 = DAT_006bc64c, pushes index (type 1) or -1."
 0044e940,PC_Prim_spawnClass,V,"Pcode primitive 'spawnClass' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045db20,PC_Prim_spawnLevel,V,"Pcode primitive 'spawnLevel' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-0044e410,PC_Prim_spawnXYZ,V,"spawnXYZ binding (4 args)."
+0044e410,PC_Prim_spawnXYZ,V,spawnXYZ binding (4 args).
 0045a640,PC_Prim_sqrt,V,"Pcode primitive 'sqrt' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 00451fc0,PC_Prim_stopSound,V,"Pcode primitive 'stopSound' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 004541a0,PC_Prim_stuffCmd,V,"Pcode primitive 'stuffCmd' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
@@ -244,7 +244,7 @@ addr,name,confidence,comment
 0045d9a0,PC_Prim_transition,V,"Pcode primitive 'transition' (6 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 00452de0,PC_Prim_unSetPlayerFlags,V,"Pcode primitive 'unSetPlayerFlags' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045a590,PC_Prim_unSetPower,V,"Pcode primitive 'unSetPower' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
-0045ab60,PC_Prim_unlinkActor,V,"unlinkActor binding -> Actor_GridUnlink."
+0045ab60,PC_Prim_unlinkActor,V,unlinkActor binding -> Actor_GridUnlink.
 0045a110,PC_Prim_unlinkSubactor,V,"Pcode primitive 'unlinkSubactor' (2 args), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045daa0,PC_Prim_validLevel,V,"Pcode primitive 'validLevel' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."
 0045dcf0,PC_Prim_warpToKeyedLevel,V,"Pcode primitive 'warpToKeyedLevel' (1 arg), registered by PC_RegisterPrim and bound lazily by name in PC_Interpret's prim-call path."

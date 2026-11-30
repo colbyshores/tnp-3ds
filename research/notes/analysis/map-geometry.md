@@ -355,12 +355,16 @@ Dimmer record: stride `0x30` at `DAT_006b5db0`, count `DAT_006b5dcc`.
 | `0x08` | `FUN_004a1100` scans names at `+0x08`, stride `0x30` | name (**0x20-byte field**, `+0x08..+0x27`) |
 | `0x28` | `piVar4[10] = param_2` in `VP_DimmerSetIntensity` | intensity |
 
-- `VP_DimmerSetIntensity` @ `0x4a1260` — anchored by its assert
-  `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"`. Note that this assert string is **shared with
-  siblings** `0x4a1170`/`0x4a11b0`/`0x4a11f0`, so it is a family anchor rather than a unique one
-  (audit §4.1); the body (writes intensity, dirties faces) is what pins the identity. Sets intensity
-  and ORs `0xf0000000` into `face->flags` for every face in the dimmer's range, i.e. marks the
-  affected lightmaps dirty.
+- `VP_DimmerSetIntensityByName` @ `0x4a1260` — **dead code: 0 callers, 0 references.** It takes a
+  `byte *` dimmer name and string-compares it, but nothing calls it. **Corrected by
+  `verification/coordinator-review.md` 2:** an earlier pass put the clean `VP_DimmerSetIntensity` name here
+  on the assumption that the name-taking signature meant pcode native, which is backwards. The registered
+  native `PC_Prim_dimmerSetIntensity` (`0x454040`) passes an **int index** to `0x4a11f0`, so `0x4a11f0` is
+  the live setter and keeps the clean name. The assert
+  `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"` is shared across the family
+  (`0x4a1170`/`0x4a11b0`/`0x4a11f0`/`0x4a1320`) and was never a valid per-function anchor. The dead pair
+  still documents the name-based API shape: sets intensity and ORs `0xf0000000` into `face->flags` for every
+  face in the dimmer's range, i.e. marks the affected lightmaps dirty.
 - `FUN_004a1100` → `DIM_DimmerIndexForName` — hand-rolled byte-wise `strcmp` **linear scan** over the
   dimmer name field. (An earlier draft called this a binary search; it is not — audit §5 item 5.)
 - `DIM_InitLightStyles` @ `0x484480` (434 B, called from `VP_LoadMap`) resolves **12** light-style
@@ -493,8 +497,9 @@ Already-named functions re-confirmed: `ParseVBMFile`, `BuildFaceCellGrid`, `Init
 | `0x498200` | `InitializePolyobjData` | V | 3067 | — |
 | `0x498e00` | `InitializeServerPolyobjData` | V | — | — |
 | `0x4a1100` | `DIM_DimmerIndexForName` | G | 106 | 3 |
-| `0x4a1260` | `VP_DimmerSetIntensity` | **G** (demoted: family-shared assert) | 181 | 0 (pcode nat) |
-| `0x4a1360` | `VP_DimmerGetIntensity` | G | — | 0 (pcode nat) |
+| `0x4a1260` | `VP_DimmerSetIntensityByName` | **G — DEAD** (0 callers, 0 refs) | 181 | 0 |
+| `0x4a1360` | `VP_DimmerGetIntensityByName` | **G — DEAD** (0 callers, 0 refs) | — | 0 |
+| `0x4a1320` | `VP_DimmerGetIntensity` | **V** (pcode registration site `0x454090`) | — | 1 (`PC_Prim_dimmerGetIntensity`) |
 | `0x461700` | `PH_TraceHull` | G | 4255 | 2 |
 | `0x462920` | `PH_PhysicsStep` | G | 2003 | 1 |
 | `0x460430` | `PH_SweepWorldFaces` | G | 1002 | 1 |

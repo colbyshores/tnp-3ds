@@ -1,37 +1,37 @@
 addr,name,confidence,comment
 0042b680,MSG_Init,V,"`MSG_Init(sizebuf*, int bytes)` — MM_Mallocs the buffer and sets base/data/maxsize, cursize=0. Defines the sizebuf layout: +0x00 base, +0x04 data, +0x08 maxsize, +0x0c cursize. 3 callers."
-0042b6c0,MSG_Clear,V,"`MSG_Clear(sizebuf*)` sets cursize=0. 71 callers — the most-used function in the subsystem; every message build starts with it."
-0042b7f0,MSG_WB,V,"Writes 1 raw byte; guards with `MSG_WC: Buffer Overflow\n`. 55 callers. Ghidra left unnamed because the overflow string is shared with the other byte writers."
-0042b830,MSG_WS,V,"Writes int16 little-endian; `MSG_WS: Buffer Overflow\n`. 9 callers."
-0042b870,MSG_WL,V,"Writes int32 little-endian; `MSG_WL: Buffer Overflow\n`. 33 callers."
-0042b8b0,MSG_WF,V,"Writes a raw IEEE-754 float bit pattern (4 bytes). 6 callers. Confirms floats go on the wire unquantised when no narrower form applies."
-0042b8f0,MSG_WSTR,V,"Writes a NUL-terminated string; `MSG_WSTR: Buffer Overflow\n`. 27 callers."
-0042b970,MSG_WBUF,V,"Writes a raw byte block (dword loop + byte tail); `MSG_WBUF: Buffer Overflow\n`. 7 callers. Used for the entity delta payload and the reliable framing copy."
+0042b6c0,MSG_Clear,V,`MSG_Clear(sizebuf*)` sets cursize=0. 71 callers — the most-used function in the subsystem; every message build starts with it.
+0042b7f0,MSG_WB,G,"Writes 1 raw byte; guards with `MSG_WC: Buffer Overflow\n`. 55 callers. Ghidra left unnamed because the overflow string is shared with the other byte writers. Demoted V->G by verification/coordinator-review.md 7: ""MSG_WC: Buffer Overflow"" is shared by the whole MSG_W* writer family (10 refs)."
+0042b830,MSG_WS,V,Writes int16 little-endian; `MSG_WS: Buffer Overflow\n`. 9 callers.
+0042b870,MSG_WL,V,Writes int32 little-endian; `MSG_WL: Buffer Overflow\n`. 33 callers.
+0042b8b0,MSG_WF,V,Writes a raw IEEE-754 float bit pattern (4 bytes). 6 callers. Confirms floats go on the wire unquantised when no narrower form applies.
+0042b8f0,MSG_WSTR,V,Writes a NUL-terminated string; `MSG_WSTR: Buffer Overflow\n`. 27 callers.
+0042b970,MSG_WBUF,V,Writes a raw byte block (dword loop + byte tail); `MSG_WBUF: Buffer Overflow\n`. 7 callers. Used for the entity delta payload and the reliable framing copy.
 0042b9c0,MSG_WB_dup,G,"Second, byte-identical 1-byte writer with only 2 callers, both inside the entity delta writer (flag bytes and the packed frame byte). Duplicate of MSG_WB in the shipped source; kept separate to preserve call-site identity."
 0042b6e0,MSG_WA,V,"Angle writer: encodes `(angle + pi) * 255/(2*pi)` truncated to one byte. Reader MSG_RA is the exact inverse. 1 caller (entity yaw/pitch/roll, low precision)."
 0042b730,MSG_WA16,V,"High-precision angle writer, 2 bytes: `v = (angle + pi) * 40.58451` (40.58451 = 255/2pi); byte0 = trunc(v), byte1 = trunc((v - trunc(v)) * 256). Used when actor flag +0x11c bit 0x8000 (polyobj) is set."
-0042baa0,MSG_WI8,V,"Writes trunc(f) as one signed byte — integer part only. 1 caller (entity radius/height when both <= 255)."
+0042baa0,MSG_WI8,V,Writes trunc(f) as one signed byte — integer part only. 1 caller (entity radius/height when both <= 255).
 0042baf0,MSG_WFrac8,V,"Writes trunc(f * 255) as one signed byte. 2 callers (entity +0xe4 in [0,1], and the entity-update message's fractional frame time)."
 0042bb40,MSG_WRatio8,V,"Writes trunc(f / scale) as one signed byte. 1 caller: entity +0x14c with scale 16.0f (0x41800000), i.e. a 1/16-unit quantised counter."
 0042ba00,MSG_WF16,V,"Two-byte fixed-point float: byte0 = trunc(f), byte1 = trunc((f - trunc(f)) * 256). 1 caller (entity scale x/y at actor +0x124/+0x128)."
 0042bb90,MSG_StartRead,V,"Resets the read cursor to the start of the buffer. 5 callers, one per receive loop iteration in both dispatchers."
-0042bba0,MSG_Shuffle,G,"Compacts data onto base and re-points data to base. Decompiled with unrecovered stack parameters; semantics inferred from the two copy loops. 1 caller."
-0042bd30,MSG_RC,V,"Reads 1 byte; `MSG_RC: Read past buffer`. 6 callers — includes both dispatchers' type-byte read."
-0042bd70,MSG_RS,V,"Reads int16; `MSG_RS: Read past buffer`. 7 callers."
-0042bdc0,MSG_RL,V,"Reads int32; `MSG_RL: Read past buffer`. 14 callers."
-0042be10,MSG_RF,V,"Reads a raw float; `MSG_RF: Read past buffer`. 4 callers."
-0042be60,MSG_RSTR,V,"Reads a NUL-terminated string and returns char*. 7 callers."
-0042bee0,MSG_RB,V,"Reads a byte block into a caller buffer; `MSG_RB: Read past buffer`. 4 callers."
+0042bba0,MSG_Shuffle,G,Compacts data onto base and re-points data to base. Decompiled with unrecovered stack parameters; semantics inferred from the two copy loops. 1 caller.
+0042bd30,MSG_RC,G,"Reads 1 byte; `MSG_RC: Read past buffer`. 6 callers — includes both dispatchers' type-byte read. Demoted V->G by verification/coordinator-review.md 7: ""MSG_RC: Read past buffer"" is shared by the whole MSG_R* reader family (10 refs)."
+0042bd70,MSG_RS,V,Reads int16; `MSG_RS: Read past buffer`. 7 callers.
+0042bdc0,MSG_RL,V,Reads int32; `MSG_RL: Read past buffer`. 14 callers.
+0042be10,MSG_RF,V,Reads a raw float; `MSG_RF: Read past buffer`. 4 callers.
+0042be60,MSG_RSTR,V,Reads a NUL-terminated string and returns char*. 7 callers.
+0042bee0,MSG_RB,V,Reads a byte block into a caller buffer; `MSG_RB: Read past buffer`. 4 callers.
 0042bf40,MSG_RC_dup,G,"Second byte reader, 2 callers, both in the entity delta reader (flag bytes and packed frame byte). Duplicate of MSG_RC in the shipped source."
-0042bc00,MSG_RA,V,"Angle reader: decodes one byte to `byte * 2pi/255 - pi`. Exact inverse of MSG_WA."
+0042bc00,MSG_RA,V,Angle reader: decodes one byte to `byte * 2pi/255 - pi`. Exact inverse of MSG_WA.
 0042bc70,MSG_RA16,V,"High-precision angle reader, 2 bytes; exact inverse of MSG_WA16."
-0042c030,MSG_RI8,V,"Integer-part byte reader; exact inverse of MSG_WI8."
-0042c0a0,MSG_RFrac8,V,"Fraction byte reader (byte/255); exact inverse of MSG_WFrac8."
+0042c030,MSG_RI8,V,Integer-part byte reader; exact inverse of MSG_WI8.
+0042c0a0,MSG_RFrac8,V,Fraction byte reader (byte/255); exact inverse of MSG_WFrac8.
 0042c100,MSG_RRatio8,V,"`MSG_RRatio8(sizebuf*, float scale)`; exact inverse of MSG_WRatio8. Called with scale 16.0f by the entity delta reader."
-0042bf80,MSG_RF16,V,"Two-byte fixed-point float reader; exact inverse of MSG_WF16."
+0042bf80,MSG_RF16,V,Two-byte fixed-point float reader; exact inverse of MSG_WF16.
 0042c200,MSG_Discard,G,"Drops the remaining bytes of the current message. Called from the SV_HandleMsgs unknown-type arm, so 'discard and continue' is its observable role."
 0042c160,MSG_unused_1,G,"Reader in the MSG block with 0 callers — dead code in the shipped binary. Named only to mark it as analysed, not to be used."
-0042c1a0,MSG_unused_2,G,"Reader in the MSG block with 0 callers — dead code in the shipped binary."
+0042c1a0,MSG_unused_2,G,Reader in the MSG block with 0 callers — dead code in the shipped binary.
 0042c260,ClampInt,V,"`ClampInt(v, lo, hi)` — three-way clamp, 11 callers. Used for netgame_maxPlayers/team clamping and for the transport's max-message-size and timeout clamps."
 0042c280,NET_BitSet,V,"Sets or clears bit N at byte offset N/8 using the MSB-first mask table at DAT_004efd78. Only 2 callers, both in NET_Encode. This is the ONLY bit-addressable writer in the engine."
 0042c2f0,NET_BitTest,V,"Tests bit N using the same MSB-first mask table. 3 callers, all in the Huffman decoder (NET_Decode and the inlined copy in NETDP_Receive)."
@@ -40,67 +40,67 @@ addr,name,confidence,comment
 00445ee0,NET_Decode,V,"Huffman decoder. `NET_Decode(in, out, inLen, &outLen)`. in[0]==0xFF means stored: memcpy(out, in+1, inLen-1). Otherwise totalBits = inLen*8 - in[0] - 8 and the stream is walked bit-by-bit down the tree at DAT_005290ec, emitting leaf values."
 00445f80,NET_Encode,V,"Huffman encoder. `NET_Encode(in, out, inLen, &outLen)`. Emits each byte's code LSB-of-code first into out+1 via NET_BitSet (which fills bytes MSB-first), sets out[0] to the padding-bit count, and falls back to a stored packet (out[0]=0xFF, raw copy) when compression would grow the message."
 004460e0,NETDP_Init,V,"DirectPlay driver slot 0. Tears down any existing session (removes player ids DAT_0052b33c/DAT_0052b338, closes session, Destroy's IDirectPlay at DAT_0052908c), zeroes the driver state block, assembles the game's DirectPlay application GUID at DAT_00529094..0x5290a0, and lazily builds the shared Huffman tree via NET_HuffBuild(&DAT_00513ee0)."
-00446220,NETDP_Close,G,"DirectPlay driver slot 1 — releases the IDirectPlay interface and clears driver state."
+00446220,NETDP_Close,G,DirectPlay driver slot 1 — releases the IDirectPlay interface and clears driver state.
 00446cf0,NETDP_Send,V,"DirectPlay driver slot 2: `Send(from, to, data, len, reliable)`. Runs NET_Encode into a 2048-byte stack buffer, brackets the call with the process critical section (FUN_004a4920/FUN_004a4910), calls IDirectPlay vtable +0x68, and maps a small set of DPERR HRESULTs to a false return, routing the rest to NET_DPErrString."
 00446dc0,NETDP_Receive,V,"DirectPlay driver slot 3: `Receive(&from, &data, &len)` returning 0=empty, 1=data message, 2=system message consumed. Calls IDirectPlay vtable +0x64, Huffman-decodes (inlined tree walk over DAT_005290ec) when the first byte is not 0xFF, and handles DP system messages 0x3 (data), 0x21 (player added -> SV_RegisterPlayer), 0x5 (session destroyed) and 0x103 (player/group rename)."
 00446c90,NETDP_CanSend,V,"DirectPlay driver slot 4 — returns `DAT_005290b8 & 0x40`, a protocol capability bit reported by the service provider."
-00446ca0,NETDP_IsConnected,V,"DirectPlay driver slot 5 — returns `DAT_00529090 != 0` (session handle present)."
+00446ca0,NETDP_IsConnected,V,DirectPlay driver slot 5 — returns `DAT_00529090 != 0` (session handle present).
 00446cb0,NETDP_GetMaxMessageSize,V,"DirectPlay driver slot 6 — `ClampInt(DAT_005290bc, 0x100, 0x400)`. Establishes the hard 256..1024 byte wire ceiling for all game messages."
 00446cd0,NETDP_GetTimeoutMs,V,"DirectPlay driver slot 7 — `ClampInt(DAT_005290d8, 10, 5000) + 50` ms. Cached into _DAT_006d856c by NET_SelectProtocolById and used as the reliable-resend timeout."
-004462f0,NETDP_GetProtocolCount,V,"DirectPlay driver slot 8 — returns the count of protocols enumerated by DirectPlayEnumerate (DAT_006d7940)."
-004463e0,NETDP_OpenProtocol,V,"DirectPlay driver slot 9 — DirectPlayCreate for the protocol at the given enumeration index; stores the returned interface and its GUID into the protocol table entry."
-004466c0,NETDP_CloseProtocol,G,"DirectPlay driver slot 10."
-004466e0,NETDP_GetSessionName,G,"DirectPlay driver slot 11 — returns the current/nearest session name. The VCR counterpart writes the literal 'demo session'."
-00446880,NETDP_CreateSession,G,"DirectPlay driver slot 12 — hosts a session (DPJOIN_CREATE path)."
-004469c0,NETDP_JoinSession,G,"DirectPlay driver slot 13 — joins a named session."
-00446b20,NETDP_LeaveSession,G,"DirectPlay driver slot 14."
-00446b70,NETDP_AddPlayer,G,"DirectPlay driver slot 15 — registers the local player or server player id from a DP add-player event."
-00446bf0,NETDP_FlushOutgoing,G,"DirectPlay driver slot 16."
-00446c20,NETDP_ResetPlayers,G,"DirectPlay driver slot 17."
+004462f0,NETDP_GetProtocolCount,V,DirectPlay driver slot 8 — returns the count of protocols enumerated by DirectPlayEnumerate (DAT_006d7940).
+004463e0,NETDP_OpenProtocol,V,DirectPlay driver slot 9 — DirectPlayCreate for the protocol at the given enumeration index; stores the returned interface and its GUID into the protocol table entry.
+004466c0,NETDP_CloseProtocol,G,DirectPlay driver slot 10.
+004466e0,NETDP_GetSessionName,G,DirectPlay driver slot 11 — returns the current/nearest session name. The VCR counterpart writes the literal 'demo session'.
+00446880,NETDP_CreateSession,G,DirectPlay driver slot 12 — hosts a session (DPJOIN_CREATE path).
+004469c0,NETDP_JoinSession,G,DirectPlay driver slot 13 — joins a named session.
+00446b20,NETDP_LeaveSession,G,DirectPlay driver slot 14.
+00446b70,NETDP_AddPlayer,G,DirectPlay driver slot 15 — registers the local player or server player id from a DP add-player event.
+00446bf0,NETDP_FlushOutgoing,G,DirectPlay driver slot 16.
+00446c20,NETDP_ResetPlayers,G,DirectPlay driver slot 17.
 00446310,NETDP_EnumCallback,G,"DirectPlayEnumerate callback — appends {name[0x68], vtable, GUID} entries of stride 0x7c into the protocol table at DAT_006d7944 and bumps the count at DAT_006d7940."
 00447760,NET_DPErrString,V,"Maps a DirectPlay HRESULT to a human string ('Generic (undocumented)', 'Unsupported', 'Invalid Parameters', 'Out of memory', 'Access denied', 'Already Initialized', 'Buffer too small', 'Active Players', ...). 1429 bytes, 8 callers, all in the DirectPlay driver."
 004486a0,SV_RegisterPlayer,V,"Registers or updates a player-table entry (base DAT_006d4c00, stride 0x130, 33 slots) from a DirectPlay add-player event. Called by NETDP_Receive for DP message 0x21 and by both VCR player slots."
 004487e0,NET_SelectProtocolById,V,"`NET_SelectProtocolById(int index)` — closes the current driver, calls slot 9 (OpenProtocol) for the protocol table entry, installs its vtable as DAT_0052b34c, and caches slot 7's timeout into _DAT_006d856c. Index 999 selects the VCR driver when DAT_0068e69c is set."
-004488b0,NET_SelectProtocolByName,V,"Name-based variant of NET_SelectProtocolById; __strcmpi against the protocol table names then identical install path."
+004488b0,NET_SelectProtocolByName,V,Name-based variant of NET_SelectProtocolById; __strcmpi against the protocol table names then identical install path.
 004490f0,NET_Broadcast,V,"`NET_Broadcast(sizebuf*, int reliable)` — calls NET_SendMsg for every player slot with active set and not blocked. 18 callers."
 00449140,NET_SendToLocal,V,"`NET_SendToLocal(sizebuf*, int reliable)` — sends to the first local player slot. 16 callers."
 004490b0,NET_SendGroup,V,"`NET_SendGroup(sizebuf*, reliable, from)` — sends to every slot with the is-local flag set."
-004490a0,NET_GetMaxMessageSizeThunk,G,"Single indirect call of transport slot 0x18 (GetMaxMessageSize) with an unrecovered prologue; a thin wrapper."
+004490a0,NET_GetMaxMessageSizeThunk,G,Single indirect call of transport slot 0x18 (GetMaxMessageSize) with an unrecovered prologue; a thin wrapper.
 00449190,NET_SendMsg,V,"Reliable/unreliable send. Asserts size <= GetMaxMessageSize()-10 ('%d byte message too long\n'), suppresses from==to, sends direct when reliable or when the driver can send, otherwise frames the payload as {class byte 1, u32 seq, u16 len, payload}, allocates a resend copy with MM_Malloc('timeoutmes'), increments the per-(from,to) sequence counter in the 33x33 matrix at DAT_00529110 and inserts a timed resend record via NET_ResendInsert. 25 callers."
 0044c010,NET_ResendInsert,V,"Inserts a reliable-resend record {expiry = now + timeout, from, to, seq, copy, len} into the resend queue. Called only from NET_SendMsg."
-0044c930,NETVCR_Init,V,"VCR/demo driver slot 0 — allocates a 2048-byte message buffer via MSG_Init."
-0044c950,NETVCR_Close,V,"VCR/demo driver slot 1 — no-op."
+0044c930,NETVCR_Init,V,VCR/demo driver slot 0 — allocates a 2048-byte message buffer via MSG_Init.
+0044c950,NETVCR_Close,V,VCR/demo driver slot 1 — no-op.
 0044caf0,NETVCR_Send,V,"VCR/demo driver slot 2 — always returns 1 (recorded, not transmitted)."
 0044cb00,NETVCR_Receive,V,"VCR/demo driver slot 3 — replays a recorded message, rate-limited against the demo clock; sets *from = 9999999 (the demo pseudo-player) and copies the stored buffer. Clears the play flag when the buffer is drained."
-0044cab0,NETVCR_CanSend,V,"VCR/demo driver slot 4 — returns 1."
-0044cac0,NETVCR_IsConnected,V,"VCR/demo driver slot 5 — returns 1."
+0044cab0,NETVCR_CanSend,V,VCR/demo driver slot 4 — returns 1.
+0044cac0,NETVCR_IsConnected,V,VCR/demo driver slot 5 — returns 1.
 0044cad0,NETVCR_GetMaxMessageSize,V,"VCR/demo driver slot 6 — returns 0x800 (2048), twice the DirectPlay ceiling."
-0044cae0,NETVCR_GetTimeoutMs,V,"VCR/demo driver slot 7 — returns 1000 ms."
-0044c960,NETVCR_GetProtocolCount,V,"VCR/demo driver slot 8."
-0044c970,NETVCR_OpenProtocol,V,"VCR/demo driver slot 9 — always succeeds."
-0044c980,NETVCR_CloseProtocol,G,"VCR/demo driver slot 10 — no-op."
-0044c990,NETVCR_GetSessionName,V,"VCR/demo driver slot 11 — writes the literal 'demo session' and sets the in-session flag."
-0044c9d0,NETVCR_CreateSession,V,"VCR/demo driver slot 12 — returns 0 (cannot host a demo)."
-0044c9e0,NETVCR_JoinSession,V,"VCR/demo driver slot 13 — returns 1."
-0044c9f0,NETVCR_LeaveSession,V,"VCR/demo driver slot 14 — no-op."
-0044ca00,NETVCR_AddPlayer,V,"VCR/demo driver slot 15 — Sys_Error('VCR can't create a server player') when asked for a server player; otherwise registers 'client' and 'server' pseudo-players and resets the playback event."
-0044ca60,NETVCR_FlushOutgoing,G,"VCR/demo driver slot 16 — no-op."
-0044ca70,NETVCR_ResetPlayers,V,"VCR/demo driver slot 17 — re-registers the client and server pseudo-players."
+0044cae0,NETVCR_GetTimeoutMs,V,VCR/demo driver slot 7 — returns 1000 ms.
+0044c960,NETVCR_GetProtocolCount,V,VCR/demo driver slot 8.
+0044c970,NETVCR_OpenProtocol,V,VCR/demo driver slot 9 — always succeeds.
+0044c980,NETVCR_CloseProtocol,G,VCR/demo driver slot 10 — no-op.
+0044c990,NETVCR_GetSessionName,V,VCR/demo driver slot 11 — writes the literal 'demo session' and sets the in-session flag.
+0044c9d0,NETVCR_CreateSession,V,VCR/demo driver slot 12 — returns 0 (cannot host a demo).
+0044c9e0,NETVCR_JoinSession,V,VCR/demo driver slot 13 — returns 1.
+0044c9f0,NETVCR_LeaveSession,V,VCR/demo driver slot 14 — no-op.
+0044ca00,NETVCR_AddPlayer,V,VCR/demo driver slot 15 — Sys_Error('VCR can't create a server player') when asked for a server player; otherwise registers 'client' and 'server' pseudo-players and resets the playback event.
+0044ca60,NETVCR_FlushOutgoing,G,VCR/demo driver slot 16 — no-op.
+0044ca70,NETVCR_ResetPlayers,G,"VCR/demo driver slot 17 — re-registers the client and server pseudo-players. Demoted V->G by verification/coordinator-review.md 7: ""client""/""server"" are shared by 4 NETVCR_* functions; the rationale is call-graph/slot behaviour, not a self-naming string."
 00419f80,CL_HandleMsgs,V,"Client receive loop. Logs 'CL: HandleMsgs', pulls packets via the transport Receive slot, copies them into the DAT_006d8c40 scratch sizebuf, reads the type byte and dispatches 26 cases whose names come from the self-documenting 'CL: <NAME> message from %u' log strings. The default arm is Sys_Error('CL: %d bytes left in buffer with message type of %d') — so the Ghidra case 0x43 label is the default arm, not a message type."
 0047c510,SV_HandleMsgs,V,"Server receive loop, mirror of CL_HandleMsgs with 'SV: <NAME> message from %u' strings. Handles PNAME, illegal HNAME, 0x40 (unnamed), REMOTE, JOINREQ, INFOREQ, LEAVEREQ, PAUSEREQ, MESSAGE, IMPULSE, TEAMUPDATE, TRANS_RESPONSE, BANDWIDTH, LEFT, MESSAGETO, DONELOADING; default is Sys_Error('SV: Unknown message type: %d (flags=%d)')."
 0047a0c0,SV_SendEntityUpdates,V,"Builds the per-client 0x2d ENTITY message: writes class byte 0, type 0x2d, the (seq<<2)|flags byte, a placeholder entity count patched after the loop, the fractional frame time via MSG_WFrac8, then per entity the mask, int16 index and payload produced by SV_WriteEntityDelta. Skips slots that are not active or not in game."
 0047abb0,SV_WriteEntityDelta,V,"Per-client entity delta writer (1977 bytes). Returns 0 with mask=1 when actor +0x11c bit31 is clear. Compares the actor against a per-client float[31] baseline and emits 21 conditionally-present fields in a fixed order, OR-ing the corresponding mask bits. Sets 0x80000000 when the 16-bit angle form is used, 0x400000/0x800000 when a value overflows its narrow form, and 0x200 when the entity is the client's own or owned by it. Clears actor flag bit 27 after sending flag byte 3."
 0041b750,CL_EntityUpdateMsg,G,"Client handler for message 0x2d — parses the frame header (sequence/flags byte, entity count, fractional time) and calls CL_ReadEntityDelta per entity. [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
 0041b8d0,CL_ReadEntityDelta,V,"Client entity delta reader (1699 bytes). Reads the 32-bit mask and int16 entity index, then applies the fields in the writer's order into the client entity record at DAT_005253cc + index*0xb0, with local prediction state at DAT_005253d0 + index*0x5c. Mask bit 1 zeroes the record and applies defaults (scale 2,2; +0x10=0.5; +0xe=+0xf=1; +0x62=-1). Consumes mask bits 0x10 (3 int16 velocity) and 0x8000 (discarded dword) that no writer in the image emits. Snaps position and zeroes velocity for new/teleported entities, otherwise drives CL_InterpUpdate."
-00416ca0,CL_InterpUpdate,V,"Advances the client entity's interpolated origin toward the last received origin using the message's fractional time. Called from CL_ReadEntityDelta and from the delta writer's baseline refresh path."
-00416bd0,CL_InterpReset,V,"Seeds the interpolation state for an entity from a supplied origin vector. Called from CL_ReadEntityDelta on the snap path."
+00416ca0,CL_InterpUpdate,V,Advances the client entity's interpolated origin toward the last received origin using the message's fractional time. Called from CL_ReadEntityDelta and from the delta writer's baseline refresh path.
+00416bd0,CL_InterpReset,V,Seeds the interpolation state for an entity from a supplied origin vector. Called from CL_ReadEntityDelta on the snap path.
 00416f60,CL_EntityNotVisible,G,"Called by SV_WriteEntityDelta when the actor's in-use bit is clear, to mark the entity as not-sent-to-this-client and force mask=1. 1 caller. [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
 00497ae0,SV_CheckModeAllowed,V,"Game-mode gate. Cross-checks the netgame_NoAllowDM/Coop/Ass/Yaht/CTC/BBall/Sin cvars against key/value pairs on the level control actor (NODEATHMATCH, NOCOOPERATIVE, NOASSASSIN, NOYAHTZEE, NOCTC, NOBBALL, NOSINGLE) so a map can veto modes independently of server cvars. Consulted from the JOINREQ path."
 00447d60,NET_DebugLog,G,"Netcode-only debug print, used by every dispatcher case. Distinct from the console print (FUN_0042f020) and from Sys_Error (FUN_0047f210)."
 004493d0,NET_FrameMark,G,"Called once at the top of each receive loop with a stage label ('CL: HandleMsgs', 'SV: HandleMsgs'); a frame/timing marker for the net profiler."
-0044dc00,SV_PlayerCount,V,"Returns the number of active player slots. Called repeatedly in the JOINREQ admission path for the maxPlayers checks."
-0044de00,SV_PlayerSlotIndex,G,"Maps a player id to its slot index; used by NET_SendMsg to index the 33x33 sequence matrix at DAT_00529110 with `slot(from) + slot(to)*0x21`."
-0047c450,SV_ReadPlayerName,G,"Called from the SV_HandleMsgs PNAME arm before SV_PlayerName; parses the name field out of the incoming sizebuf along with the sender handle."
+0044dc00,SV_PlayerCount,V,Returns the number of active player slots. Called repeatedly in the JOINREQ admission path for the maxPlayers checks.
+0044de00,SV_PlayerSlotIndex,G,Maps a player id to its slot index; used by NET_SendMsg to index the 33x33 sequence matrix at DAT_00529110 with `slot(from) + slot(to)*0x21`.
+0047c450,SV_ReadPlayerName,G,Called from the SV_HandleMsgs PNAME arm before SV_PlayerName; parses the name field out of the incoming sizebuf along with the sender handle.
 0047cfe0,SV_PlayerName,G,"Applies a client's player-name message. Called from the SV PNAME dispatcher arm. [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
 0041ad90,CL_PlayerName,G,"Applies a server PNAME message (type 0x01). Called from the CL dispatcher arm with the same three arguments as SV_PlayerName. [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
 0047d3e0,SV_UnknownMsg40,G,"Handler for server message type 0x40 — the only case in SV_HandleMsgs with no log string, so its name is unresolved. Takes the sender slot, sender id, sizebuf and an extra handle."
@@ -113,6 +113,6 @@ addr,name,confidence,comment
 0041b6b0,CL_ActivePulse,G,"Handler for server message 0x36 ACTIVEPULSE. [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
 0041ae80,CL_Pause,G,"Handler for server message 0x23 PAUSE. [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
 00417e60,CL_EndTransition,G,"Sets or clears the client transition state; called with 0 by KICK, CANCELTRANS and NEWLEVEL and with 1 by TRANSITION. [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
-00416fa0,CL_LoadMap,G,"Loads the map named in a NEWLEVEL message; the caller prints 'CL: Unable to load map: %s' on failure."
+00416fa0,CL_LoadMap,G,Loads the map named in a NEWLEVEL message; the caller prints 'CL: Unable to load map: %s' on failure.
 0047de10,SV_GetNetgameCvar,G,"Reads a netgame_* cvar with a fallback, used throughout the JOINREQ admission path (netgame_isMultiplayer, netgame_maxPlayers, netgame_clampteam, netgame_welcome). [DEMOTED V->G by verification/netcode-audit.md: anchor is a dispatcher-owned or family-shared string, or the role is wrong.]"
 00479380,SV_RejectClient,G,"Sends a rejection reason string to a joining client; called with 'Can't join single play', 'Player limit reached', 'Version Mismatch', 'In transition, try again'."

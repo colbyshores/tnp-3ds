@@ -3,24 +3,24 @@ addr,name,confidence,comment
 00401460,Actor_Create,V,"Called by the `spawn` primitive as Actor_Create(origin.x, origin.y, origin.z, yaw, 0, 0); returns a new entity index (negative on failure)."
 00402660,Actor_Destroy,V,"Recursive entity teardown, 10 callers. Clears +0x1b0 (PCsav) when +0x120 bit0 is set, drains the entity message queue via PC_EntityMsgQueueHead, then walks and recursively destroys the +0x140 weapon-inventory and +0x138 item-inventory index chains, emitting 'weapon inv: inactive item\n' and 'item inv: inactive item\n' when a chained entity has +0x11c bit31 clear."
 00402980,Actor_GridLink,V,"Inserts an entity into the per-cell actor list. Cell = ((y - _DAT_006b5dc4)/256) * DAT_006b5d54 + ((x - _DAT_006b5dc0)/256), head array DAT_005245d4, intrusive doubly-linked list through +0x1a4 (prev) and +0x1a8 (next). Sets +0x11c bit 0x4000. Skips entities whose +0x11c has 0x14000 set."
-00402a60,Actor_GridUnlink,V,"Inverse of Actor_GridLink; clears +0x11c bit 0x4000 and unlinks from the +0x1a4/+0x1a8 chain."
-0045ab20,SUPERSEDED_Actor_PrimLink,G,"Prefix owner is scripting; scripting.csv name PC_Prim_linkActor wins over Actor_PrimLink at 0045ab20"
-0045ab60,SUPERSEDED_Actor_PrimUnlink,G,"Prefix owner is scripting; scripting.csv name PC_Prim_unlinkActor wins over Actor_PrimUnlink at 0045ab60"
-0044ed10,SUPERSEDED_Actor_PrimRemove,G,"Prefix owner is scripting; scripting.csv name PC_Prim_remove wins over Actor_PrimRemove at 0044ed10"
-0044e320,SUPERSEDED_Actor_PrimSpawn,G,"Prefix owner is scripting; scripting.csv name PC_Prim_spawn wins over Actor_PrimSpawn at 0044e320"
-0044e410,SUPERSEDED_Actor_PrimSpawnXYZ,G,"Prefix owner is scripting; scripting.csv name PC_Prim_spawnXYZ wins over Actor_PrimSpawnXYZ at 0044e410"
-0044ef10,SUPERSEDED_Actor_PrimCountActors,G,"Prefix owner is scripting; scripting.csv name PC_Prim_countActors wins over Actor_PrimCountActors at 0044ef10"
-0046ca20,SUPERSEDED_Actor_PrimDistBetween,G,"Prefix owner is scripting; scripting.csv name PC_Prim_distBetweenActors wins over Actor_PrimDistBetween at 0046ca20"
-00469580,SUPERSEDED_Actor_PrimSetVelToActor,G,"Prefix owner is scripting; scripting.csv name PC_Prim_setVelToActor wins over Actor_PrimSetVelToActor at 00469580"
-0046a890,SUPERSEDED_Actor_PrimMoveActor,G,"Prefix owner is scripting; scripting.csv name PC_Prim_moveActor wins over Actor_PrimMoveActor at 0046a890"
-0046a900,SUPERSEDED_Actor_PrimAttemptMoveActor,G,"Prefix owner is scripting; scripting.csv name PC_Prim_attemptMoveActor wins over Actor_PrimAttemptMoveActor at 0046a900"
-00469830,SUPERSEDED_Actor_PrimExpandActor,G,"Prefix owner is scripting; scripting.csv name PC_Prim_expandActor wins over Actor_PrimExpandActor at 00469830"
-00459e90,SUPERSEDED_Actor_PrimPerformDamage,G,"Prefix owner is scripting; scripting.csv name PC_Prim_performDamage wins over Actor_PrimPerformDamage at 00459e90"
-00452410,SUPERSEDED_Actor_PrimSetAnim,G,"Prefix owner is scripting; scripting.csv name PC_Prim_setAnim wins over Actor_PrimSetAnim at 00452410"
-004523c0,SUPERSEDED_Actor_PrimForceAnim,G,"Prefix owner is scripting; scripting.csv name PC_Prim_forceAnim wins over Actor_PrimForceAnim at 004523c0"
-00451cf0,SUPERSEDED_Actor_PrimJump,G,"Prefix owner is scripting; scripting.csv name PC_Prim_jump wins over Actor_PrimJump at 00451cf0"
-00452460,SUPERSEDED_Actor_PrimThrust,G,"Prefix owner is scripting; scripting.csv name PC_Prim_thrust wins over Actor_PrimThrust at 00452460"
-0044efc0,SUPERSEDED_Actor_PrimFindActor,G,"Prefix owner is scripting; scripting.csv name PC_Prim_findActor wins over Actor_PrimFindActor at 0044efc0"
-0046e340,Actor_SetVelocityToTarget,G,"Sole callee of the setVelToActor primitive."
-00401000,Actor_BuildGrids,G,"Per map-geometry.md this builds both actor grids (a_actorgrid / a_polygrid); cross-checked against Actor_GridLink's cell arithmetic."
-00459b30,PC_EntityMsgQueueHead,G,"Returns the head pointer of an entity's pending message list; drain loop in Actor_Destroy."
+00402a60,Actor_GridUnlink,V,Inverse of Actor_GridLink; clears +0x11c bit 0x4000 and unlinks from the +0x1a4/+0x1a8 chain.
+0045ab20,SUPERSEDED_Actor_PrimLink,G,Prefix owner is scripting; scripting.csv name PC_Prim_linkActor wins over Actor_PrimLink at 0045ab20
+0045ab60,SUPERSEDED_Actor_PrimUnlink,G,Prefix owner is scripting; scripting.csv name PC_Prim_unlinkActor wins over Actor_PrimUnlink at 0045ab60
+0044ed10,SUPERSEDED_Actor_PrimRemove,G,Prefix owner is scripting; scripting.csv name PC_Prim_remove wins over Actor_PrimRemove at 0044ed10
+0044e320,SUPERSEDED_Actor_PrimSpawn,G,Prefix owner is scripting; scripting.csv name PC_Prim_spawn wins over Actor_PrimSpawn at 0044e320
+0044e410,SUPERSEDED_Actor_PrimSpawnXYZ,G,Prefix owner is scripting; scripting.csv name PC_Prim_spawnXYZ wins over Actor_PrimSpawnXYZ at 0044e410
+0044ef10,SUPERSEDED_Actor_PrimCountActors,G,Prefix owner is scripting; scripting.csv name PC_Prim_countActors wins over Actor_PrimCountActors at 0044ef10
+0046ca20,SUPERSEDED_Actor_PrimDistBetween,G,Prefix owner is scripting; scripting.csv name PC_Prim_distBetweenActors wins over Actor_PrimDistBetween at 0046ca20
+00469580,SUPERSEDED_Actor_PrimSetVelToActor,G,Prefix owner is scripting; scripting.csv name PC_Prim_setVelToActor wins over Actor_PrimSetVelToActor at 00469580
+0046a890,SUPERSEDED_Actor_PrimMoveActor,G,Prefix owner is scripting; scripting.csv name PC_Prim_moveActor wins over Actor_PrimMoveActor at 0046a890
+0046a900,SUPERSEDED_Actor_PrimAttemptMoveActor,G,Prefix owner is scripting; scripting.csv name PC_Prim_attemptMoveActor wins over Actor_PrimAttemptMoveActor at 0046a900
+00469830,SUPERSEDED_Actor_PrimExpandActor,G,Prefix owner is scripting; scripting.csv name PC_Prim_expandActor wins over Actor_PrimExpandActor at 00469830
+00459e90,SUPERSEDED_Actor_PrimPerformDamage,G,Prefix owner is scripting; scripting.csv name PC_Prim_performDamage wins over Actor_PrimPerformDamage at 00459e90
+00452410,SUPERSEDED_Actor_PrimSetAnim,G,Prefix owner is scripting; scripting.csv name PC_Prim_setAnim wins over Actor_PrimSetAnim at 00452410
+004523c0,SUPERSEDED_Actor_PrimForceAnim,G,Prefix owner is scripting; scripting.csv name PC_Prim_forceAnim wins over Actor_PrimForceAnim at 004523c0
+00451cf0,SUPERSEDED_Actor_PrimJump,G,Prefix owner is scripting; scripting.csv name PC_Prim_jump wins over Actor_PrimJump at 00451cf0
+00452460,SUPERSEDED_Actor_PrimThrust,G,Prefix owner is scripting; scripting.csv name PC_Prim_thrust wins over Actor_PrimThrust at 00452460
+0044efc0,SUPERSEDED_Actor_PrimFindActor,G,Prefix owner is scripting; scripting.csv name PC_Prim_findActor wins over Actor_PrimFindActor at 0044efc0
+0046e340,Actor_SetVelocityToTarget,G,Sole callee of the setVelToActor primitive.
+00401000,Actor_BuildGrids,G,Per map-geometry.md this builds both actor grids (a_actorgrid / a_polygrid); cross-checked against Actor_GridLink's cell arithmetic.
+00459b30,SUPERSEDED_PC_EntityMsgQueueHead,G,Cross-subsystem duplicate: scripting.csv owns this address under the owner-subsystem rule and carries the live row with the identical name. Kept here so this file still records why it claimed the function. Original rationale: Returns the head pointer of an entity's pending message list; drain loop in Actor_Destroy.

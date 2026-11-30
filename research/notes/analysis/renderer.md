@@ -282,7 +282,7 @@ when the per-frame face cap (`_DAT_006b842c`) or the span budget (`DAT_006b5cac 
 ```
 FUN_00486670   R_RenderFrame
  ├─ frame counter DAT_006bc5d0++
- ├─ light-style animation loop -> VP_DimmerSetIntensityByIndex (0x4a11f0)   [§8]
+ ├─ light-style animation loop -> VP_DimmerSetIntensity (0x4a11f0)   [§8]
  ├─ FUN_0047e360  FPU -> 24-bit / chop
  ├─ rebuild DAT_00691560 row table; clear framebuffer if no new view
  ├─ FUN_0043e720  view matrix; FUN_00484640 view constants
@@ -464,11 +464,15 @@ consumption contract:
    size, `puVar5[height]` is the end offset, and the payload between them is **RLE** — a byte with bit7
    clear is one literal sample, a byte with bit7 set is followed by a run-length count
    (`map-geometry.md` §8 documents the producer; the RLE form is confirmed here on the consumer side).
-2. **Dimmers / light styles.** `VP_DimmerSetIntensityByIndex` @ `0x4a11f0` — **renamed and demoted
-   `V`→`G`**: the string `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"` is referenced by **six** functions
-   (`0x4a1170`, `0x4a11b0`, `0x4a11f0`, `0x4a1260`, `0x4a1320`, `0x4a1360`), so it names the dimmer family and
-   not this function. The `ByIndex` suffix distinguishes it from the name-taking pcode native at `0x4a1260`: this
-   one takes an int index, that one takes a `byte *` dimmer name and string-compares it:
+2. **Dimmers / light styles.** `VP_DimmerSetIntensity` @ `0x4a11f0` (`V`). **The anchor is the pcode
+   registration site, not the assert string.** `PC_RegisterCorePrims` registers `PC_Prim_dimmerSetIntensity`
+   (`0x454040`), whose body passes an **int index** (`*param_2`) straight to this function, and
+   `R_RenderFrame` calls it for the light-style animation loop — so this is the live setter. The string
+   `"VP_DimmerSetIntensity:  Invalid dimmer #%d\n"` is shared across the dimmer family and is *not* the
+   anchor; an earlier ruling here wrongly put the clean name on `0x4a1260` because that one takes a
+   `byte *` name, but `0x4a1260` and `0x4a1360` have **zero callers and zero references** and are dead
+   (`verification/coordinator-review.md` 2). The live getter is `0x4a1320`, registered as
+   `PC_Prim_dimmerGetIntensity` (`0x454090`):
    ```
    rec = DAT_006b5db0 + dimmer * 0x30          ; rec[0]=faceStart, rec[1]=faceCount, rec[10]=intensity
    rec[10] = value
@@ -488,7 +492,7 @@ implement **random flicker**: `FUN_004aed40()` (the MSVC LCG) feeds a value like
 periods — i.e. torch/candle flicker. Confidence `G`.
 
 **The dirty-bit protocol, resolved.** `0x10000000 << mip` in `face->flags` means "mip `mip` is stale".
-`VP_DimmerSetIntensityByIndex` sets all four with `|= 0xf0000000`; `MungeTexture` clears exactly one with
+`VP_DimmerSetIntensity` sets all four with `|= 0xf0000000`; `MungeTexture` clears exactly one with
 `&= ~(0x10000000 << mip)`; `FUN_00499780` tests `flags & (0x10000000 << mip)` and re-munges lazily, one
 mip at a time, only when that mip is actually drawn. So a light change dirties everything but only pays
 for what is visible. This confirms and sharpens the note in `types/texture.md`.
@@ -747,7 +751,7 @@ Ordered by how much work they cost:
 | `0x4a05e0` | 1076 | `MungeTexture` | V | already named; lightmap bake |
 | `0x4a0a20` | 802 | `R_BuildScrollAtlas` | G | animated-texture staging build |
 | `0x4a0d50` | 914 | `R_RebuildFaceLight` | G | per-face light rebuild on stamp change |
-| `0x4a11f0` | 49 | `VP_DimmerSetIntensityByIndex` | G | light-style → face dirty bits; family-shared assert |
+| `0x4a11f0` | 49 | `VP_DimmerSetIntensity` | V | live setter; anchored on the pcode registration site, not the shared assert |
 | `0x47e360` | 28 | `VID_BeginFrame` | G | FPU → 24-bit / chop |
 | `0x47e380` | 28 | `VID_EndFrame` | G | FPU → 53-bit / nearest |
 | `0x47e660` | — | `VID_SetMode` | G | mode switch + row table rebuild |

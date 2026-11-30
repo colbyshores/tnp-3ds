@@ -1,8 +1,9 @@
 # Name-collision resolution (pre-apply deduplication)
 
-**Status: complete - 0 addresses carry more than one live name.** Refreshed 2026-11-30 after all 13
-subsystems were drafted and audited: **811 live name rows across 796 unique addresses; 64 rows retained as
-`SUPERSEDED_*`** so the losing reasoning is not lost. All 13 CSVs parse at exactly four columns.
+**Status: complete - the ledger is a clean 1:1 bijection.** Refreshed 2026-11-30 after
+`verification/coordinator-review.md`: **805 live rows, 805 distinct addresses, 805 distinct names, 80
+`SUPERSEDED_*` rows**, all 13 CSVs parsing at exactly four columns. Three validator rules must all pass
+before any apply: address→many-names, name→many-addresses, and duplicate `(addr,name)` pairs.
 
 ## Refreshed ledger (2026-11-30, post-audit)
 
@@ -33,10 +34,19 @@ has demoted in every single audit.
 | Name | Addresses | Ruling |
 |---|---|---|
 | `SC_GetString` | `0x475050` (console) vs `0x480970` (menu) | Console keeps it: `0x475050` is the zero-argument script-token getter (clears the keep-quotes flag, calls `SC_GetToken`), which is what `SC_GetString` means in the Quake/Vampire script lineage and what the `SC_` prefix denotes. Menu's takes `(table, id)` and returns a string-table entry — a different operation wearing the same name. Renamed **`SC_GetTableString`**. |
-| `VP_DimmerSetIntensity` | `0x4a11f0` (renderer) vs `0x4a1260` (map) | The assert `"VP_DimmerSetIntensity:  Invalid dimmer #%d"` is referenced by **six** functions (`0x4a1170`, `0x4a11b0`, `0x4a11f0`, `0x4a1260`, `0x4a1320`, `0x4a1360`), so it names the family, not a function. Both CSVs had graded it `V`. `0x4a1260` keeps the clean name as the name-taking pcode native (`byte *` dimmer name); `0x4a11f0` is the int-index internal setter, renamed **`VP_DimmerSetIntensityByIndex`**. `VP_DimmerGetIntensity` (`0x4a1360`) demoted on the same grounds — `map.csv`'s own rationale already conceded the assert was "shared within the dimmer family". |
+| `VP_DimmerSetIntensity` | `0x4a11f0` (renderer) vs `0x4a1260` (map) | **First ruling was backwards and has been reversed.** The assert `"VP_DimmerSetIntensity:  Invalid dimmer #%d"` is referenced by six functions, so it names the family and cannot decide the collision. The tiebreak is the **pcode registration table**: `PC_RegisterCorePrims` registers `PC_Prim_dimmerSetIntensity` (`0x454040`), whose body passes an **int index** to **`0x4a11f0`** — so `0x4a11f0` is the live setter and keeps the clean name. `0x4a1260` takes a `byte *` name but has **zero callers and zero references**: dead code, renamed `VP_DimmerSetIntensityByName`. Same story on the getter side — `PC_Prim_dimmerGetIntensity` (`0x454090`) calls **`0x4a1320`**, which is now `VP_DimmerGetIntensity`, while `0x4a1360` is dead (`VP_DimmerGetIntensityByName`). **Lesson: a signature that looks like a native is not evidence that it is reachable; check the registration site and the caller count.** |
 
-**Both demoted `V`→`G`.** The validator is now bidirectional: it rejects an address carrying two live names
-*and* a name carried by two live addresses.
+Only the `SC_GetString` half is a signature collision — **the commit message that called both collisions
+"family-shared assert strings" was wrong about that pair**, which had no assert string involved at all.
+The dimmer pair was the shared-string case, and its first ruling was also wrong (above).
+
+A third defect the original pass could not see: **16 identical `(addr,name)` rows were written into two CSVs
+each** (12 `PH_*` in map+physics, `Grid_CellRangeForSphere`, `MM_ChangeTag` in map+zone,
+`PC_EntityMsgQueueHead` in actor+scripting, `VP_BuildScrollAtlas` in renderer+textures). A duplicated
+identical pair fails both bidirectional checks, so the validator was blind to it and the apply pass renamed
+the same function twice while reporting 812 rows where 796 distinct names existed. Each duplicate now keeps
+one live row in the owning subsystem and a `SUPERSEDED_*` cross-reference in the other, so the second file
+still records why it claimed the function.
 
 ### Conflicts resolved since the original pass
 
@@ -80,7 +90,14 @@ This pass is a **prerequisite** for writing names into the Ghidra DTM: the apply
 
 ## Class D - pcode prims with several names for one address
 
-These 11 addresses each carry 2-4 `PC_Prim_*` names inside `scripting.csv`. One address cannot have four names, so the **base name is applied** and the others are kept as `SUPERSEDED_*` aliases. This is the one class that is a *known open defect* rather than a settled ruling: the prim-to-address mapping needs re-derivation from the `PC_RegisterPrim` table rather than from the prim-name strings.
+These 11 addresses each carry 2-4 `PC_Prim_*` names inside `scripting.csv`. **This is no longer an open
+defect.** `verification/coordinator-review.md` 6 resolved it from the registration table itself:
+`PC_RegisterCorePrims` deliberately registers one implementation under several script-visible names —
+`PC_RegisterPrim("stuffCmd", PC_Prim_stuffCmd)`, `("stuffCmd2", PC_Prim_stuffCmd)`,
+`("stuffCmd3", PC_Prim_stuffCmd)`, and the same for `dprint`/`dprint2`/`dprint3`,
+`sysprint`/`sysprint2`/`sysprint3`, `crashGame`/`crashGame2`/`crashGame3` (`0x45b340`). The address sharing
+is intentional aliasing, provable from the binary, not a name-resolution bug. What remains open is only
+whether the numbered variants differ in *script-compiler* argument handling; the runtime function does not.
 
 - `00452040` - scripting: PC_Prim_pcprint, PC_Prim_pcprint2, PC_Prim_pcprint3
 - `00452160` - scripting: PC_Prim_sysprint, PC_Prim_sysprint3, PC_Prim_sysprint2
