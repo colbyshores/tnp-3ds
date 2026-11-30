@@ -1,5 +1,9 @@
 # Phase 2 Tracker — Decompilation and Structural Reconstruction
 
+> **PHASE 2 COMPLETE (2026-11-30).** Exit criteria met. The consolidated findings a
+> Phase 3 engineer should read first are in [`PHASE2-FINDINGS.md`](PHASE2-FINDINGS.md).
+
+
 **Branch:** `retrokit` (notes land on `main` until Phase 2 work is committed to its branch).
 **Spec:** `docs/PROJECT-SPEC.md` §Phase 2.
 **Started:** 2026-11-30.
