@@ -24,7 +24,9 @@ Names in `names/netcode.csv` are **proposals only** and are not applied to the G
    `NET_Encode` @ `0x445f80`, decoder `NET_Decode` @ `0x445ee0`. Wire framing is a **1-byte header**:
    `0xFF` = stored/raw, otherwise the number of *padding bits* appended to the packed stream (§3).
 3. **Transport is an 18-slot C++ vtable with three interchangeable drivers** — DirectPlay (`PTR_NETDP_VTBL`
-   @ `0x5142e0`), the demo/VCR recorder (`PTR_NETVCR_VTBL` @ `0x515030`), and a null driver. Slot map in
+   @ `0x5142e0`), the demo/VCR recorder (`PTR_NETVCR_VTBL` @ `0x515030`), and a **loopback** driver
+   (`0x514e98`, string `"LOOPBACK"`, registered in the enumeration, two `0x1fa0` queues) — not a null
+   driver, as first drafted. Slot map in
    §4. This is the port seam: a 3DS driver implements the same 18 slots and nothing above it changes.
 4. **Max wire payload is `clamp(protocolMax, 256, 1024)` bytes** (`NETDP_GetMaxMessageSize` @ `0x446cb0`),
    i.e. **≤1024 bytes per message after Huffman compression**, before the reliable framing header (§5).
@@ -38,7 +40,7 @@ Names in `names/netcode.csv` are **proposals only** and are not applied to the G
    (`0x10`, `0x8000`) that the writer never emits (§6.4).
 7. **Both dispatchers are self-documenting.** Every case logs `"CL: <NAME> message from %u\n"` /
    `"SV: <NAME> message from %u\n"`, which gives decisive names for the whole message taxonomy (§7).
-   `0x43` in the client switch is the **default/error arm**, not a message type.
+   `0x43` in the client switch is a **real, distinct empty case**, not the default arm.
 8. **Game-mode gating is cvar-driven and enforced at join time.** `SV_CheckModeAllowed` @ `0x497ae0` maps
    `netgame_NoAllowDM/Coop/Ass/Yaht/CTC/BBall/Sin` onto actor key/value pairs `NODEATHMATCH`,
    `NOCOOPERATIVE`, `NOASSASSIN`, `NOYAHTZEE`, `NOCTC`, `NOBBALL`, `NOSINGLE`.
@@ -80,8 +82,12 @@ Four dwords, from `MSG_Init`/`MSG_Clear`/the writers:
 | `+0x08` | `maxsize` | capacity in bytes |
 | `+0x0c` | `cursize` | write cursor / byte count. On the read side Ghidra models the remaining count here |
 
-Every writer guards `cursize + n <= maxsize` and otherwise calls `Sys_Error` (`FUN_0047f210`) with
-`"MSG_W*: Buffer Overflow\n"`. Every reader guards and calls `Sys_Error` with `"MSG_R*: Read past buffer"`.
+**Error taxonomy — corrected by `verification/netcode-audit.md`; the draft had this inverted.** Every
+writer guards `cursize + n <= maxsize` and every reader guards against under-read, but **neither calls a
+fatal handler**: `FUN_0047f210` only prints, and the buffer guards use the non-fatal sinks — buffer
+overflow **drops the byte**, under-read **returns 0**. The only genuinely fatal path in the layer is the
+message-size ceiling breach, which goes `FUN_0047f190` → `MessageBoxA("Fatal Error… Shutting down")` →
+`ExitProcess(1)`. Sink map: `0x47f190` = fatal exit, `0x47f210` = print, `0x42f020` = console.
 **These are fatal errors, not recoverable ones** — a port must preserve that, because the game treats a
 malformed packet as a hard abort.
 
@@ -142,7 +148,10 @@ inverse of its writer's encode formula, and each pair is used together in the en
 ### 2.3 Bit primitives
 
 `NET_BitSet(buf, bitpos, value)` @ `0x42c280` and `NET_BitTest(buf, bitpos)` @ `0x42c2f0`, both indexing a
-MSB-first mask table at `DAT_004efd78` = `{0x80,0x40,0x20,0x10,0x08,0x04,0x02,0x01}`. Only 2 + 3 callers,
+**Bit order — corrected by `verification/netcode-audit.md`; the original draft was non-interoperable.**
+`DAT_004efd78` is an **LSB-first** mask table `{0x01,0x02,0x04,0x08,0x10,0x20,0x40,0x80}` — no MSB-first
+table exists anywhere in the image. The real wire order is **codeword MSB-first in stream order, packed
+LSB-first per byte**. Only 2 + 3 callers,
 all inside the entropy coder. **Do not expose these as a general-purpose bitstream** — the game never uses
 one.
 
@@ -174,7 +183,7 @@ Node = 16 bytes from `MM_Malloc`-family `FUN_004ae680(0x10)`:
    reproduced bit-for-bit or every packet mis-decodes.
 3. The merged node replaces the second-smallest's array slot; the smallest's slot is zeroed.
 4. After 255 merges the last allocated node is the root → `DAT_005290ec`.
-5. `NET_HuffAssign` @ `0x445d30` walks the tree recursively, left = bit `0`, right = bit `1`, **MSB-first**,
+5. `NET_HuffAssign` @ `0x445d30` walks the tree recursively, left = bit `0`, right = bit `1`, **codeword bits emitted MSB-first into the stream** (but packed LSB-first per byte — see the bit-order note above),
    and fills `NET_huffEncTable[b] = { uint32 code; int32 nbits }` at `DAT_00528888` (stride 8: code at
    `+0`, nbits at `+4`).
 
@@ -195,7 +204,8 @@ if (inLen + 1) <= outLen:                              # compression made it big
 ```
 
 Note the code bits are emitted **LSB-of-code first** (`code & 1`, then `code >>= 1`) while each byte is
-filled **MSB-first** (`NET_BitSet` mask table). That combination is the exact wire bit order.
+filled **codeword MSB-first in stream order, packed LSB-first per byte** (`NET_BitSet` mask table is
+`{0x01,0x02,…,0x80}`). That combination is the exact wire bit order.
 
 ### 3.4 Decoder — `NET_Decode(in, out, inLen, &outLen)` @ `0x445ee0` (`V`)
 
@@ -314,6 +324,12 @@ ResendQueue_Insert({now + timeout, from, to, seq, copy, len})   # FUN_0044c010
 * Player record offsets observed: `+0x00` is-local, `+0x04` active, `+0x20` in-game, `+0x34`/`+0x3c`/`+0x40`
   state, `+0x44` name (up to 236 bytes), `+0x90`/`+0x94`/`+0x9c` client entity pointers, `+0xa4` roll.
 * `DAT_0052b338` = local player id, `DAT_0052b33c` = host/server player id.
+
+**Network tick and retransmit — added by `verification/netcode-audit.md`; the draft omitted this entirely.**
+`FUN_004493d0` (filed in the draft as "NET_FrameMark") is the **network tick**: it pumps receives, walks the
+expiry tree to resend unacked messages, enforces a **25-retry cap**, and on exhaustion **drops the player
+and purges their queue**. A port that implements the send path without this loop never resends and never
+disconnects a dead peer.
 
 **Message class byte.** Every message begins with a class byte written by the *caller*
 (`MSG_WB(sb, 0)` then `MSG_WB(sb, type)`), consumed by the transport layer before the game dispatcher
@@ -467,8 +483,9 @@ Both dispatchers read the type byte with `MSG_RC` after `MSG_StartRead`, and bot
 | `0x42` | `JOINREQ` | client-side arm just clears the buffer — the client never legitimately receives this |
 | default | — | `Sys_Error("CL: %d bytes left in buffer with message type of %d\n")` |
 
-**`0x43` is not a message type.** It is the C `default:` arm that Ghidra rendered as a case label; the
-server side uses `0x43` for `INFOREQ`, so the client switch simply falls through to the error log.
+**`0x43` IS a real, distinct empty case** — corrected by `verification/netcode-audit.md`. The CL byte-table
+entry routes to `0x41a06d` (after `MSG_Clear`); the actual `default:` arm is `0x41a060`, and `0x42` is a
+third distinct target. The server side uses `0x43` for `INFOREQ`.
 
 ### 7.2 Client → server — `SV_HandleMsgs` @ `0x47c510`
 
