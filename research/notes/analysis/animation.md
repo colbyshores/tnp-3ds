@@ -28,9 +28,10 @@ Names in `names/animation.csv` are **proposals only** and are not applied to the
    int32 sfdFrameIndex; int32 soundIndex; int32 nextFrame; float duration; uint16 flags; int16 sprtype}`
    (§4). `sfdNameIndex == -1` means `default.sfd`; `soundIndex == -1` means silent; `nextFrame == -1` ends
    the chain.
-3. **Animations are singly-linked frame chains, not ranges.** 999 animations partition all 3922 frames;
-   793 terminate (`next < 1`), 206 loop, 3 self-loop at their start frame (including the `-NIL-` placeholder
-   at frame 0). Chains from different animations may share frames (§6, §12).
+3. **Animations are singly-linked frame chains, not ranges.** The 999 animation chains **partition** all
+   3922 frames exactly: every frame is reachable from exactly one animation start (zero orphans, zero
+   sharing, verified by full traversal). 793 chains terminate (`next < 1`), 206 loop, 3 self-loop at their
+   start frame (including the `-NIL-` placeholder at frame 0).
 4. **Timing is absolute-deadline, per-frame, and jittered.** `SEQ_SetState` schedules
    `deadline = duration(startFrame) * entity.speed + now - rand()/32767 * 0.127`; the driver accumulates
    `deadline += speed * duration(frame)` per frame and catches up across multiple frames in one tick (§6).
@@ -446,6 +447,8 @@ the `SEQ_Set*` functions only complain.** This supersedes the claim that `SEQ_Se
 | frames with `sfdNameIndex == -1` | 1 (frame 0 → `default.sfd`) |
 | distinct durations | 33, range 0.0 … 4.0 s (19 zeros) |
 | animations | 999, all with distinct start frames |
+| frames reachable from >1 animation | 0 (chains partition the frame table exactly) |
+| orphan frames (no start, no `next` reference) | 0 |
 | chains terminating / looping | 793 / 206 |
 | self-loop at start | 3 |
 | frames with a live `sprtype` event | 206 |

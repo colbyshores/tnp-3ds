@@ -1,0 +1,54 @@
+# Name-collision resolution (pre-apply deduplication)
+
+**Status: complete - 0 addresses carry more than one live name.** 566 live name rows across 564 unique addresses; 61 rows retained as `SUPERSEDED_*` so the losing reasoning is not lost.
+
+This pass is a **prerequisite** for writing names into the Ghidra DTM: the apply step is serial and single-writer, and a duplicate address with two live names would silently overwrite. Nothing here mutates Ghidra.
+
+## Ruling classes
+
+| Class | Count | Rule |
+|---|---|---|
+| A | 3 | Row already marked `SUPERSEDED_*` by an earlier audit (textures-audit 5.1). |
+| B | 2 | A `V` (verified) name beats a `G` (guessed) name for the same address. |
+| C | 23 | **Owner-subsystem rule**: the subsystem that owns a prefix names the function (`MM_` to zone, `PC_`/`PC_Prim_` to scripting, `RES_`/`DISK_`/`VPK_` to resource, `MSG_`/`NET_`/`CL_`/`SV_` to netcode, `DS_`/`MID_`/`CD_` to audio). |
+| D | 11 | Same CSV proposed **several names for one address** (pcode prims). Base name applied, aliases recorded in the losing rows for re-derivation. |
+| E | 6 | Resolved by **direct disassembly evidence** (below). |
+
+## Class E - resolved from the decompiled bodies
+
+| Address | Winner | Evidence |
+|---|---|---|
+| `0x42f020` | `Con_Printf` (renderer) | formats via `FUN_004af0c0` (vsprintf) into a 512 B buffer, then writes into the console ring with 63-column wrap and a line counter. No developer-level gate, so it is not `CON_DPrintf`. |
+| `0x47f190` | `Sys_Error` (resource) | sets `DAT_006bc648=1`, defaults to "No description given", calls `FUN_00481be0`, then `MessageBoxA(..., "Fatal Error...Shutting down", 0x50030)`, then `FUN_004ad930(1)`. A fatal-exit handler with no file/line/assert expression - not an assert. |
+| `0x47f210` | `Sys_Log` (resource) | formats into `DAT_0068ed30`, then fans out to `WriteConsoleA` (bit 2), `OutputDebugStringA` or a file write (bit 1), and a second log file (bit 4). A multi-sink logger. |
+| `0x4aed40` | CRT `rand` - both rows dropped | `DAT_0051c150 = DAT_0051c150*0x343fd + 0x269ec3; return (DAT_0051c150>>0x10)&0x7fff` - the MSVC CRT `rand()` constants exactly. Quake qrand is a different LCG, and it is certainly not an int-to-float helper. |
+| `0x49ea40` | `R_DrawSpans_FullLight` (renderer) | computes one uniform byte (`*DAT_006afc34`, or `(DAT_006b5ca8-DAT_006b5d5c)` divided by `0x88`) and dword-fills `[param_1,param_2)` of `DAT_00691560[param_3]`. A span fill with a single light value, not a map-loader lightmap rect. |
+| `0x4a05c0` | `VP_FreeSurfaceCache` (zone) | one line: `FUN_004405c0(DAT_006920c8, 0xd, 0xd)` - frees tag 13 in the surface-cache zone. Names the effect rather than the mechanism. |
+
+## Class D - pcode prims with several names for one address
+
+These 11 addresses each carry 2-4 `PC_Prim_*` names inside `scripting.csv`. One address cannot have four names, so the **base name is applied** and the others are kept as `SUPERSEDED_*` aliases. This is the one class that is a *known open defect* rather than a settled ruling: the prim-to-address mapping needs re-derivation from the `PC_RegisterPrim` table rather than from the prim-name strings.
+
+- `00452040` - scripting: PC_Prim_pcprint, PC_Prim_pcprint2, PC_Prim_pcprint3
+- `00452160` - scripting: PC_Prim_sysprint, PC_Prim_sysprint3, PC_Prim_sysprint2
+- `00452280` - scripting: PC_Prim_dprint, PC_Prim_dprint3, PC_Prim_dprint2
+- `004541a0` - scripting: PC_Prim_stuffCmd3, PC_Prim_stuffCmd2, PC_Prim_stuffCmd
+- `0045bdb0` - scripting: PC_Prim_crashGame3, PC_Prim_crashGame2, PC_Prim_crashGame
+- `0045d630` - scripting: PC_Prim_notePrint4, PC_Prim_notePrint, PC_Prim_notePrint3, PC_Prim_notePrint2
+- `0045db60` - scripting: PC_Prim_getKeyValueTo, PC_Prim_getKeyValue
+- `0045dd80` - scripting: PC_Prim_gamePrint, PC_Prim_gamePrint4, PC_Prim_gamePrint2, PC_Prim_gamePrint3
+- `0045def0` - scripting: PC_Prim_gamePrintPlayer2, PC_Prim_gamePrintPlayer3, PC_Prim_gamePrintPlayer4, PC_Prim_gamePrintPlayer
+- `0045e0c0` - scripting: PC_Prim_infoPrint3, PC_Prim_infoPrint, PC_Prim_infoPrint2, PC_Prim_infoPrint4
+- `0045e230` - scripting: PC_Prim_infoPrintPlayer2, PC_Prim_infoPrintPlayer, PC_Prim_infoPrintPlayer3, PC_Prim_infoPrintPlayer4
+
+## Note on `0x43e510` and `0x4aed40`
+
+Both are **MSVC CRT** (`__ftol`, 399 callers; and `rand`). They were removed from the engine name CSVs and belong to the CRT/library classification, which also removes them from the ~2020-function engine denominator.
+
+## Apply-pass contract
+
+1. Read every `names/*.csv`, **skip** any row whose name starts with `SUPERSEDED_`.
+2. Assert uniqueness by address (currently 0 live duplicates) before writing.
+3. Apply serially in one single-writer session against the live workspace; never concurrently.
+4. Re-export and diff against `~/tools/ws/tnp_snapshot_v2/decomp/` to confirm only intended renames landed.
+
