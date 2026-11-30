@@ -31,25 +31,34 @@ Where this note contradicts an earlier one, §12 lists the correction.
    **together** by `CON_FindCommandOrVariable` `0x42fdf0`. A bare word typed at the console is a
    command if it matches a command record, otherwise a cvar. Command and cvar names therefore
    cannot collide, and `help` prints both lists.
-2. **Cvar writes go through exactly one funnel.** `CON_SetVariableValue` `0x42fbb0` /
-   `CON_SetVariableString` `0x42fc70` are the only paths that apply min/max clamping and invoke the
-   change callback. There are **17** callback registrations in the whole binary (§5.1) — the engine's
+2. **There is no single cvar write funnel — corrected by `verification/console-audit.md`.**
+   `CON_SetVariableValue` `0x42fbb0` / `CON_SetVariableString` `0x42fc70` apply min/max clamping and invoke
+   the change callback, but **`CON_ExecuteCommand` writes `+0x0c` and `+0x08` directly and calls the
+   callback itself**. The generic `on`/`off`/`tog` toggle, the `+` / `+%%var` increment forms, and the
+   user-read-only gate all live in the dispatcher, not in the funnel. A port that routes every write through
+   the two setters will silently lose the dispatcher's behaviour. There are **17** callback registrations in the whole binary (§5.1) — the engine's
    entire "cvar with a side effect" surface is 17 functions, and 12 of them are audio or video.
 3. **`wait` is a frame barrier, and it is the deferral mechanism for level-change commands.**
    `CON_StuffCmd` `0x42ed10` splits on `;`, and when it meets the token `wait` it copies the
    remainder into a **128-slot ring** at `DAT_00527bc0`. `CON_RunFrameCommands` `0x4302e0` drains
    the ring in the safe phase and sets `DAT_00527bb8 = 1`. Commands registered with flag bit 0
-   (`map`, `serve`, `listen`, `join`, `restart`, `forcedisconnect`, `screenshot`) **only execute
-   while that flag is set** — so `map` typed at the console is silently re-queued to the next frame
-   rather than run inside the renderer.
+   **only execute while that flag is set** — so `map` typed at the console is silently re-queued to the
+   next frame rather than run inside the renderer. **Corrected by `verification/console-audit.md`: there are
+   25 bit-0 commands, not 7.** The draft's list is the boot-registered subset; the full set also includes
+   `edict_disconnect`, `WARPTO`, `reload`, `quicksave`, `quickload`, the `snd_*` family, `blackandwhite`,
+   `flushcache` and the `vp_*` commands. A port that defers only seven commands re-enters the renderer on
+   eighteen others.
 4. **The console is a 256 × 64 character ring, not a line list.** `CON_Init` `0x42c360`
    `MM_Malloc(0x4000,"conoutput")` = 16384 B = 256 rows × 64 columns, with a separate 32 × 256 B
    input-history ring. Wrap is at 63 columns (`0x3f`), and control bytes `<= 0x1f` are dropped on
    write. Line width in characters is derived from screen width at runtime (`DAT_004eff14`).
-5. **The script scanner is a Quake-derived `script.c`.** Four error strings are verbatim Quake:
-   `"SC_ call before SC_Open()."`, `"SC_GetNumber: Bad numeric constant \"%s\".\nScript %s, Line %d"`,
-   `"SC_GetFloat: Bad numeric constant\n"`, `"Script error, \"%s\" line %d: %s"`. That makes the
-   `SC_` API names **`V`** rather than inferred. It is a **file/script tokeniser** and is a completely
+5. **The script scanner is Quake-lineage, but the "verbatim Quake `script.c`" claim is refuted** —
+   **Quake 1 has no `script.c`**, so the derivation as stated cannot be checked out. The four strings are
+   real, but **three of the four are family-shared** across 2–5 functions (`"Script error, …"` is used by
+   `SC_ExpectString/ExpectToken/ExpectInteger/ExpectFloat`; `"SC_ call before SC_Open()."` by
+   `SC_GetToken/SC_GetFloat/SC_ExpectFloat`; `"SC_GetFloat: …"` by both `SC_GetFloat` and
+   `SC_ExpectFloat`). A shared string names at most one function, so only **`SC_GetNumber` and
+   `SC_GetFloat`** earn `V`; the rest of the family is `G`. It is a **file/script tokeniser** and is a completely
    separate mechanism from the console command parser (§7 vs §2).
 6. **`SC_` and `PC_` are unrelated.** `SC_` tokenises text files (`*.cfg`, `*.txt`, `*.vbm` text
    sections). `PC_` is the pcode **VM** (`PC_Interpret` `0x455a40`) and owns `PC_Strings`, which is
@@ -58,6 +67,12 @@ Where this note contradicts an earlier one, §12 lists the correction.
 7. **Config load order is three steps and one of them is conditional.** `exec tnp.cfg` →
    `userdef.cfg` **only if it exists** → command-line `+command` arguments. If `userdef.cfg` is
    absent, the engine installs a hard-coded default bind table instead (§6.4).
+   **Corrected by the audit: configs are literal-path disk files, not the VPK mount chain.** `exec` calls
+   `DISK_AllocLoad(…, 0)`, which **skips `VPK_LookupFile`**, and `userdef.cfg` is a raw `fopen`. The draft's
+   claim that all config reads go through `PushScript` → `DISK_AllocLoad` and therefore share the asset
+   search path is wrong — a port that mounts configs through the VPK layer will not find them.
+   Related: `DAT_00527fc8` (the user-read-only gate) has **three** writers — console Enter, command-line
+   `+cmd`, **and config `exec`** — so config files are also subject to the user-read-only restriction.
 8. **`vp_ambientlight` is a command, not a cvar** — confirming `textures-audit.md` C6b with the
    registration-site evidence, and adding the query-output string `"vp_ambientlight = %d\n"` that
    the earlier note did not record (§5.2).
@@ -107,8 +122,8 @@ lengths mismatch a command. There is no explicit type field.
 | `0x42f9d0` | `CON_SetVariableCallback` | `(cvar*, cb)` → `+0x1c` | 10 |
 | `0x42fd70` | `CON_SetVariableFlags` | OR into `+0x18` | 4 |
 | `0x42fd80` | `CON_ClearVariableFlags` | AND-NOT into `+0x18` | 0 |
-| `0x42fd90` | `CON_OrVariableValueBits` | OR into `+0x0c` (float bits) | 2 |
-| `0x42fda0` | `CON_AndNotVariableValueBits` | AND-NOT into `+0x0c` | 0 |
+| `0x42fd90` | `CON_OrCommandFlags` — **corrected: this ORs command flags at `+0xc` of a *command* record, not float bits of a cvar** | OR into command `+0x0c` | 2 |
+| `0x42fda0` | `CON_AndNotCommandFlags` — **corrected, same as above** | AND-NOT command `+0x0c` | 0 |
 | `0x42fae0` | `CON_DestroyVariable` | unlink + `MM_Free(strValue)` | 1 |
 | `0x42fdf0` | `CON_FindCommandOrVariable` | commands list first, then cvars | 1 |
 | `0x42fb60` | `CON_FindVariable` | cvars list only, returns `+0x08` | 6 |
@@ -137,7 +152,9 @@ for the seven deferred commands.
 | 0 (1) | clamp `+0x0c` to `[+0x10, +0x14]` on write | `if ((*(byte *)(puVar3 + 6) & 1) != 0) { … }` in `CON_SetVariableValue` |
 | 1 (2) | **archived** — written to `userdef.cfg` by `CON_WriteConfig` | `param_1[6] = 2` when the 4th arg to `CON_AddVariable`/`CON_AddStringVariable` is non-zero; `& 2` filter in `CON_WriteConfig` `L40658` |
 | 2 (4) | **user read-only** — rejected when written from the console keyboard or the command line | `if ((DAT_00527fc8 != '\0') && ((*(byte *)(puVar4 + 6) & 4) != 0))` → `"%s is user read-only.\n"` |
-| 3 (8) | engine-written (set together with bit 2) | `CON_SetVariableFlags(&CurrentTime, 0xc)` and the same for `FrameTime` in `FUN_004812e0` `L112743` |
+| 3 (8) | engine-written (set together with bit 2) | `CON_SetVariableFlags(&CurrentTime, 0xc)` and the same for `FrameTime` in `FUN_004812e0` `L112743`. **Corrected: bit 3 is set on 6 cvars, not 2.** |
+| 4 (`0x10`) | **hidden** — omitted from `help` and tab completion — **missing from the draft's table** | tested at `0x42cb30` (`help`) and `0x42db80` (completion) |
+| 5 (`0x20`) | **dynamic convar** — required by `destroyvar`, set by `createvar` (`0x42d5a0:37845 puVar4[6] = 0x20`) — **missing from the draft's table** | tested in `destroyvar` `0x42d740` |
 
 Bit 3 is never tested anywhere in the binary; it is only ever set as `4|8` on the two engine-clock
 cvars. Recorded as an open question (§13).
@@ -187,9 +204,10 @@ The dispatcher. Order of operations, all from the body at `L39036`:
 
 1. **Length guard** — over-long line → `"string too LONG!\n%s\n"`.
 2. **Argument split** into a `char *argv[]` local (`local_3d4`), quote-aware (`cVar2 == '\"'`).
-3. **`$variable` substitution** — a token beginning with `$` is resolved against the cvar list;
-   numeric cvars are formatted with `"%.3f"`, string cvars copied directly; miss →
-   `"Unknown variable \"%s\"\n"`. This is why `exec` scripts can parameterise commands.
+3. **`%%name` substitution** — **corrected by the audit: the sigil is `%%`, not `$`** (disassembly
+   `0x42e6e8`/`0x42e6ed` compare against `0x25`, i.e. `'%'`). A token beginning with `%%` is resolved
+   against the cvar list; numeric cvars are formatted with `"%.3f"`, string cvars copied directly; miss
+   → `"Unknown variable \"%s\"\n"`. This is why `exec` scripts can parameterise commands.
 4. **Deferred-command gate** (§1.3 bit 0).
 5. **Command hit** → `handler(argc, argv)`.
 6. **Cvar hit**, in this order:
@@ -230,7 +248,8 @@ pass and the whole remainder lands in the ring.
 | chars per drawn line | `DAT_004eff14` | `CON_ComputeLineWidth` `0x42ca10`: `(screenWidth + …)/8 - 1` |
 | echo file | `DAT_00525b28` | `fopen("conout.txt","wt+")` only when `-conecho` is on the command line; failure is **fatal**: `"CON_Init:  Unable to open console echo file.\n"` |
 
-`CON_Printf` `0x42f020` (197 callers) vsprintf-formats into a 512-byte buffer then calls
+`CON_Printf` `0x42f020` (197 callers) — **renamed from `Con_Printf` per the console audit; see
+`names/DEDUP.md`** — vsprintf-formats into a 512-byte buffer then calls
 `CON_PrintRaw`. `CON_PrintRaw` `0x42ef50` (16 callers) is the raw variant and is also the one that
 mirrors to the echo file (`FUN_004aead0` + `FUN_004aef70`). **Both drop every byte `<= 0x1f` except
 `\n`**, which is why colour/control escapes never reach the scrollback.
@@ -476,8 +495,10 @@ gate.
 Writes `<gamedir>\userdef.cfg` (`"Unable to save userdefs: %s\n"` on failure). Contents, in order:
 
 1. Every cvar with flag bit 1. Numeric cvars as `"%s %g\n"`; string cvars as `"%s \"%s\"\n"` or
-   `"%s %s\n"` depending on a comparison against the literal `"name"` (`DAT_004f0590`) — the
-   `name` cvar is the one string cvar written unquoted. `hostname` (`DAT_004f0584`) is adjacent.
+   `"%s %s\n"` depending on a comparison against the literal `"name"` (`DAT_004f0590`).
+   **Corrected by the audit — the draft had this inverted:** `name` **and** `hostname` are the two quoted
+   string cvars, and **all other string cvars are written unquoted**.
+   **Write order is binds → mouse/joy/pov → vid → cvars → hostname**, not cvars-first as listed here.
 2. Key binds: `"bind %c %s\n"` (character keys) and `"bind %s %s\n"` (named keys).
 3. `"mouse%d %s\n"`, `"joy%d %s\n"`, `"pov%d %s\n"` (0x4f0534/0x4f0540/0x4f054c).
 4. `"vid_setmodebydesc \"%s\"\n"` (0x4f051c) — the video mode is persisted here, not as a cvar.

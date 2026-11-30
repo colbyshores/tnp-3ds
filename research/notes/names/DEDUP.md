@@ -18,7 +18,7 @@ This pass is a **prerequisite** for writing names into the Ghidra DTM: the apply
 
 | Address | Winner | Evidence |
 |---|---|---|
-| `0x42f020` | `Con_Printf` (renderer) | formats via `FUN_004af0c0` (vsprintf) into a 512 B buffer, then writes into the console ring with 63-column wrap and a line counter. No developer-level gate, so it is not `CON_DPrintf`. |
+| `0x42f020` | `CON_Printf` (renderer row, console-owned name) — **revisited 2026-11-30 per `verification/console-audit.md`: the name is `CON_Printf`, matching the console module's prefix convention. The Class E evidence stands; only the spelling changes.** | formats via `FUN_004af0c0` (vsprintf) into a 512 B buffer, then writes into the console ring with 63-column wrap and a line counter. No developer-level gate, so it is not `CON_DPrintf`. |
 | `0x47f190` | `Sys_Error` (resource) | sets `DAT_006bc648=1`, defaults to "No description given", calls `FUN_00481be0`, then `MessageBoxA(..., "Fatal Error...Shutting down", 0x50030)`, then `FUN_004ad930(1)`. A fatal-exit handler with no file/line/assert expression - not an assert. |
 | `0x47f210` | `Sys_Log` (resource) | formats into `DAT_0068ed30`, then fans out to `WriteConsoleA` (bit 2), `OutputDebugStringA` or a file write (bit 1), and a second log file (bit 4). A multi-sink logger. |
 | `0x4aed40` | CRT `rand` - both rows dropped | `DAT_0051c150 = DAT_0051c150*0x343fd + 0x269ec3; return (DAT_0051c150>>0x10)&0x7fff` - the MSVC CRT `rand()` constants exactly. Quake qrand is a different LCG, and it is certainly not an int-to-float helper. |

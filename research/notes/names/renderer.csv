@@ -65,7 +65,7 @@ addr,name,confidence,comment
 004aed40,SUPERSEDED_qrand,G,"Address 004aed40 belongs to CRT/library. DAT_0051c150 = DAT_0051c150*0x343fd + 0x269ec3; return (DAT_0051c150>>0x10)&0x7fff -- the MSVC CRT rand() constants exactly. Neither qrand (Quake uses a different LCG) nor Math_IntToFloat: classify as CRT rand and drop both rows"
 004493d0,SUPERSEDED_Con_ProfileMarker,G,"Prefix owner is netcode; netcode.csv name NET_FrameMark wins over Con_ProfileMarker at 004493d0"
 0047eca0,PROF_Zone,G,"(zone, enter) - named timing bucket bracket used throughout the frame loop. Zone 0 = render, 1 = video/console, 3/4/5/6 = other phases."
-0042f020,Con_Printf,G,"Non-fatal console/log output. Source of 'Warning:  MAX_TRANSLUCENT_FACES exceeded.' and the fps stat line."
+0042f020,CON_Printf,G,"Renamed from Con_Printf by verification/console-audit.md: the console module owns this function and its prefix convention is CON_. Non-fatal console/log output. Source of 'Warning:  MAX_TRANSLUCENT_FACES exceeded.' and the fps stat line."
 0047f190,SUPERSEDED_VP_Assert,G,"Address 0047f190 belongs to resource. sets DAT_006bc648=1, defaults to No description given, calls FUN_00481be0 then MessageBoxA(...,Fatal Error...Shutting down,0x50030) then FUN_004ad930(1). A fatal-exit handler with no file/line/assert expression: Sys_Error, not an assert"
 0047f210,SUPERSEDED_VID_Error,G,"Address 0047f210 belongs to resource. formats into DAT_0068ed30 then fans out to WriteConsoleA (bit 2), OutputDebugStringA or a file write (bit 1), and a second log file (bit 4). A multi-sink logger: Sys_Log, not VID_Error"
 00439c00,SUPERSEDED_RES_FindTraced,G,"Verified (V) name DR_PtrFromAnimIndex beats guessed RES_FindTraced at 00439c00"
