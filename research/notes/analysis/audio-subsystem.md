@@ -83,9 +83,9 @@ the observed argument counts.
 animation / gameplay / demo / pcode
         │
         ├─ SEQ_PlaySounds(entityIdx, soundListIdx)      0x475b60   §8  (animation-owned)
-        ├─ SEQ frame walker FUN_00475c70 ──► FUN_00459ba0(entity, kind, …)  event queue
+        ├─ SEQ frame walker FUN_00475c70 ──► PC_QueueEntityMessage 0x459ba0   event queue
         ├─ pcode prim playSoundsOnSeq 0x45dca0 ──► SEQ_PlaySounds
-        ├─ pcode prim soundIdForName  0x45dc70 ──► SND_SoundIdForName 0x475f30
+        ├─ pcode prim soundIdForName  0x45dc70 ──► SEQ_SoundIndexFromName 0x475f30
         │
         ▼
 SND_  mixer      SND_Play 0x4766e0 · SND_AllocChannel 0x476600 · SND_Update 0x476390
@@ -321,10 +321,11 @@ raw bytes to `DS_LoadSound`. So the WAV bytes come from the ordinary resource zo
 purgable) and are **copied into a DirectSound buffer**; nothing keeps the resource alive afterwards.
 That is precisely why `DSERR_BUFFERLOST` is reachable and why the `Restore` path exists.
 
-`SND_SoundIdForName(name)` (`0x475f30`) is a linear `__strcmpi` over the `soundHdr` table
+`SEQ_SoundIndexFromName` (`0x475f30`; named in `names/animation.csv`, not in `names/audio.csv`,
+because the table it reads is animation-owned) is a linear `__strcmpi` over the `soundHdr` table
 (`DAT_0068e594`, stride 8, count `SeqHeader.soundCount @ DAT_006c9cc0+0x0c`), returning `0` on
 miss and printing `"Too Late!\n"` if the table has not been built yet. Exposed to scripts as the
-`soundIdForName` prim.
+`soundIdForName` prim (`0x45dc70`).
 
 **Zone tags touched by audio** (cross-checked against `zone-allocator.md`'s census):
 
@@ -351,23 +352,24 @@ Two distinct handoffs, both terminating in the same event appender:
    audio API.
 2. **Per-frame trigger.** The `SEQ` frame walker `FUN_00475c70` (492 B, 1 caller) advances the
    frame linked list and, for each frame crossed, emits events through
-   `FUN_00459ba0(entity, kind, a3, a4, a5, a6)`:
+   `PC_QueueEntityMessage(entity, kind, a3, a4, a5, a6)`:
    - `kind = 1` with `a3 = sound index` from frame record `+0x08` when that field is `≥ 0`;
    - `kind = frame+0x16` (sprite/event type) when non-zero;
    - `kind = 7` when the animation runs off the end of its chain.
 
-`FUN_00459ba0` (`0x459ba0`, 193 B, **18 callers**) appends a fixed-size record
-`(kind, id, a3, a4, a5, a6)` to a global queue at `DAT_0052b5d8` — a 0x200-entry × 0x18 table that
-is also `fread`/`fwrite`d by the savegame code (`FUN_004acf90` / `FUN_004ad130`), i.e. **pending
-sound events are serialised into savegames**. Besides `SEQ_PlaySounds`, its callers are the
-animation walkers `FUN_00461700` (9 sites) and `FUN_00467c20` (5 sites),
-`SendCollisionMessages` (6), `FUN_0046f1b0` (6), and `FUN_0043dba0` (4).
+`PC_QueueEntityMessage` (`0x459ba0`, 193 B, **18 callers**; named in `names/animation.csv`, not in
+`names/audio.csv`, because it is a generic entity-message queue rather than an audio function)
+appends a fixed-size record `(kind, id, a3, a4, a5, a6)` to a global queue at `DAT_0052b5d8` — a
+0x200-entry × 0x18 table that is also `fread`/`fwrite`d by the savegame code (`FUN_004acf90` /
+`FUN_004ad130`), i.e. **pending sound events are serialised into savegames**. Besides
+`SEQ_PlaySounds`, its callers are the animation walkers `FUN_00461700` (9 sites) and
+`FUN_00467c20` (5 sites), `SendCollisionMessages` (6), `FUN_0046f1b0` (6), and `FUN_0043dba0` (4).
 
-**The boundary is `FUN_00459ba0`, not `SND_Play`.** Animation never calls `SND_Play` directly; it
-enqueues, and the queue is drained elsewhere. The drainer is `FUN_00459510` / `FUN_0044ec30`, which
-walk `DAT_0052b5d8`; the exact `kind → SND_Play` dispatch and the meaning of the three trailing
-floats (`a4` volume-ish, `a5`/`a6` passed as `0xbf800000` = `-1.0` by the frame walker) are **not
-yet confirmed** — see §14.
+**The boundary is `PC_QueueEntityMessage`, not `SND_Play`.** Animation never calls `SND_Play`
+directly; it enqueues, and the queue is drained elsewhere. The drainer is `FUN_00459510` /
+`FUN_0044ec30`, which walk `DAT_0052b5d8`; the exact `kind → SND_Play` dispatch and the meaning of
+the three trailing floats (`a4` volume-ish, `a5`/`a6` passed as `0xbf800000` = `-1.0` by the frame
+walker) are **not yet confirmed** — see §14.
 
 ---
 
