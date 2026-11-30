@@ -189,7 +189,7 @@ Video Options items bind `GAMMA`, `BRIGHTNESS`, `CONTRAST` as sliders and `Blit 
 
 `0x480300` (`SC_LoadStringTables`, called from `VP_Init`) opens `text\menu.txt`, `text\credits.txt`,
 `text\pdd.txt`, `text\pddarmor.txt`, `text\pddenemy.txt`, `text\pdditem.txt`, `text\pddlink.txt`,
-`text\pddweap.txt`. `0x480970` (`SC_GetString(table, id)`) returns the label and errors
+`text\pddweap.txt`. `0x480970` (`SC_GetTableString(table, id)`) returns the label and errors
 `bad string id requested: file:%d id:%d`. `unpacked/TNP/TEXT/MENU.TXT` contains **138** entries (audit correction), max id 138;
 every `label_string_id` and `title_string_id` in the 17 records resolves against it. The PDD tables are
 the statbar's dossier text, which is why they are loaded by the same call.
@@ -427,7 +427,7 @@ reopen it.
 
 | Addr | Role | Evidence |
 |---|---|---|
-| `0x480970` | string-id → `char *` (`SC_GetString`) | 23 callers, overwhelmingly menu and statbar drawers |
+| `0x480970` | string-id → `char *` (`SC_GetTableString`) — **renamed from `SC_GetString`**, which belongs to the zero-arg script-token getter at `0x475050` (console) | 23 callers, overwhelmingly menu and statbar drawers |
 | `0x439AC0` | **the real string-width measurer** (`DR_StringWidth`) | **Roles were swapped in the draft.** `FUN_00439ac0` loops the characters, looks up glyph advances and returns the accumulated width; it does **no blit**. Callers are exactly the three text-width users: `CON_BlinkCursor`, `MNU_Draw`, `MNU_DrawRemap`. Its diagnostics also appear in `0x438ee0`, so they were never a unique anchor. |
 | `0x43E4C0` | **frame / blink selector — NOT a width function** | `FUN_0043e4c0(a, period, count)` returns `clamp(int(math(a)/period), 0, count-1)`. `MNU_Draw` uses it to pick the `gunspin.sfd` frame (`0x10` frames) and the text-cursor blink; `MNU_DrawRemap`/`MNU_FormatItemLabel` use it for the cursor blink; `0x421520` uses it for the loading-screen blip. **It never reads a string.** |
 | `0x437F70` | draw-colour / palette select | 9 callers, all statbar and menu drawers |
@@ -438,7 +438,7 @@ Menu fonts are resolved once in `MNU_Init`: `fonts\menufont.sfd` → `DAT_006D8E
 switch to `DAT_006D8DF0` when item flag bit 0 is set. `fonts\undrline.sfd` supplies the selection
 underline, `fonts\tnplogo.sfd` the title art, `sprites\help.sfd` the help strip.
 
-Layout pipeline per drawer call: resolve title id → `SC_GetString` → centre at **the overlay's own
+Layout pipeline per drawer call: resolve title id → `SC_GetTableString` → centre at **the overlay's own
 width** (`local_194 = (param_3[8]>>1)+param_1`) — **not** a measured string width, corrected by the audit;
 for each visible item `MNU_FormatItemLabel` (id → label buffer, append live cvar value) →
 `0x439ac0` (width) → draw at the item row; value/choice/slider decoration via `0x443050` (validates min/max and sets colour — it does **not** render
@@ -510,7 +510,7 @@ Overlay drawing runs under the default FPU control word (§7.1), so no rounding 
    `VP_Frame`, `CON_KeyboardInput` and the drawers. They need to become one explicit state object.
 
 **What the port needs first, in order.** (a) A dumper that emits the 17 records with the §2.3 layout —
-that is a day of work and gives a golden reference for everything after. (b) The `SC_GetString` table and
+that is a day of work and gives a golden reference for everything after. (b) The `SC_GetTableString` table and
 `MENU.TXT`. (c) `ovl_man` as a standalone module with the §6 record, since both the menu and the statbar
 sit on it. (d) The six runtime-populated menu callbacks, reverse-engineered by behaviour. (e) Only then
 the drawers, which are pure presentation.

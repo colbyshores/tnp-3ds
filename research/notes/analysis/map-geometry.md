@@ -493,7 +493,7 @@ Already-named functions re-confirmed: `ParseVBMFile`, `BuildFaceCellGrid`, `Init
 | `0x498200` | `InitializePolyobjData` | V | 3067 | — |
 | `0x498e00` | `InitializeServerPolyobjData` | V | — | — |
 | `0x4a1100` | `DIM_DimmerIndexForName` | G | 106 | 3 |
-| `0x4a1260` | `VP_DimmerSetIntensity` | V | 181 | 0 (pcode nat) |
+| `0x4a1260` | `VP_DimmerSetIntensity` | **G** (demoted: family-shared assert) | 181 | 0 (pcode nat) |
 | `0x4a1360` | `VP_DimmerGetIntensity` | G | — | 0 (pcode nat) |
 | `0x461700` | `PH_TraceHull` | G | 4255 | 2 |
 | `0x462920` | `PH_PhysicsStep` | G | 2003 | 1 |

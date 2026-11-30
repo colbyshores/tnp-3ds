@@ -22,6 +22,22 @@ subsystems were drafted and audited: **811 live name rows across 796 unique addr
 | `animation.csv` | 18 | 2 | |
 | `textures.csv` | 14 | 3 | |
 
+### The class the original pass could not see: one name, two addresses
+
+The original pass checked **address → many names** and nothing else, so a name proposed for two *different*
+functions passed silently. It only surfaced when Ghidra applied the set: `ApplyNames.java` suffixes a name
+already used elsewhere with `_<addr>`, and two rows came back as `SC_GetString_00480970` and
+`VP_DimmerSetIntensity_004a11f0`. **Both were family-shared assert strings** — the anchor class this project
+has demoted in every single audit.
+
+| Name | Addresses | Ruling |
+|---|---|---|
+| `SC_GetString` | `0x475050` (console) vs `0x480970` (menu) | Console keeps it: `0x475050` is the zero-argument script-token getter (clears the keep-quotes flag, calls `SC_GetToken`), which is what `SC_GetString` means in the Quake/Vampire script lineage and what the `SC_` prefix denotes. Menu's takes `(table, id)` and returns a string-table entry — a different operation wearing the same name. Renamed **`SC_GetTableString`**. |
+| `VP_DimmerSetIntensity` | `0x4a11f0` (renderer) vs `0x4a1260` (map) | The assert `"VP_DimmerSetIntensity:  Invalid dimmer #%d"` is referenced by **six** functions (`0x4a1170`, `0x4a11b0`, `0x4a11f0`, `0x4a1260`, `0x4a1320`, `0x4a1360`), so it names the family, not a function. Both CSVs had graded it `V`. `0x4a1260` keeps the clean name as the name-taking pcode native (`byte *` dimmer name); `0x4a11f0` is the int-index internal setter, renamed **`VP_DimmerSetIntensityByIndex`**. `VP_DimmerGetIntensity` (`0x4a1360`) demoted on the same grounds — `map.csv`'s own rationale already conceded the assert was "shared within the dimmer family". |
+
+**Both demoted `V`→`G`.** The validator is now bidirectional: it rejects an address carrying two live names
+*and* a name carried by two live addresses.
+
 ### Conflicts resolved since the original pass
 
 | Address | Winner | Loser | Rule |
