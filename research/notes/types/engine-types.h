@@ -98,10 +98,13 @@ typedef struct rface_t {
     int    unknown_00;         /* +0x00  zeroed, never written by the loader */
     int    flags;              /* +0x04  0x08 liquid, 0x20 reverse winding,
                                         * 0x40000 no-lightmap */
-    int    unknown_08[6];      /* +0x08  bbox mins[3]/maxs[3] floats; read by
-                                        * Grid_InsertFace/BuildFaceCellGrid
-                                        * (0x496ad0/0x496cd0); zeroed by loader,
-                                        * filled by the post-load BSP pass */
+    int    unknown_08[6];      /* +0x08  bbox: only 4 of 6 floats proven
+                                        * (x/y bounds at +0x08/+0x0c/+0x14/+0x18);
+                                        * +0x10/+0x1c UNPROVEN. Grid_InsertFace
+                                        * reads it; zeroed by loader, filled by the
+                                        * post-load BSP pass. (corrections-audit:
+                                        * the draft's 0x496cd0/line-128245 cite is a
+                                        * ParseVBMFile line, not BuildFaceCellGrid) */
     void  *plane;              /* +0x20  planes + idx*6 dwords */
     short  vertexCount;        /* +0x24 */
     short  unknown_26;         /* +0x26  upper half of the +0x24 dword */
@@ -125,7 +128,8 @@ typedef struct rface_t {
     short  unknown_76;         /* +0x76 */
     int    lightStamp;         /* +0x78  int32 light-generation stamp; written =
                                         * DAT_006bc5d0 frame counter by the renderer
-                                        * light-style pass, compared by MungeTexture.
+                                        * light-style pass. NOT compared by
+                                        * MungeTexture (it never touches +0x78).
                                         * Was typed void* and named owner;
                                         * textures-audit corrected the reading. */
     char   unknown_7c;         /* +0x7c */
@@ -267,9 +271,10 @@ typedef struct texture_runtime_t {
     void  *dims;               /* +0x6c  VbmDimRef[dimCount] (was pad6c) */
     short  mungePending;       /* +0x74  tested then cleared by MungeTexture */
     short  pad76;              /* +0x76 */
-    int    lightStamp;         /* +0x78  int32, compared with DAT_006bc5d0 frame
-                                        * counter (was void* owner /
-                                        * colormapOverride) */
+    int    lightStamp;         /* +0x78  int32 light-generation stamp; renderer
+                                        * writes the DAT_006bc5d0 frame counter
+                                        * here. The comparing reader is not yet
+                                        * pinned (was void* owner). */
 } texture_runtime_t;
 
 /* ---- Sprite / animation (.SFD / .SEQ) ----------------------------------

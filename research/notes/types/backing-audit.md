@@ -7,6 +7,24 @@ Drafter: Lane C (type library). Date 2026-11-30. This file is the backing table 
 per-field proofs. It is a DRAFT for adversarial verification; nothing here is applied to
 the Ghidra program.
 
+## Verification outcome (independent pass, `verification/type-backing-audit.md`)
+
+**Ruling: tick-with-caveat.** The criterion passes only the "≥1 named loader/writer per struct" reading.
+
+Refuted or weakened by the independent pass (coordinator re-verified the starred ones directly):
+
+- **`VbmFace +0x08..+0x1c`** — only **4 of 6** floats are backed (`+0x08/+0x0c/+0x14/+0x18`); `+0x10/+0x1c` are unproven. *\*And the draft's citation was wrong:* line 128245 and the `0x496cd0` reader point into **`ParseVBMFile`**, not `BuildFaceCellGrid` — the same citation failure class as the `Entity` line number. "6 bbox floats / resolved" is rejected.
+- **`rface_t +0x78`** — the int32 reading is right, but **`MungeTexture` never touches `+0x78`**; the "compared by MungeTexture" attribution is false. *\*Confirmed by direct body scan.*
+- **`Entity +0x74/78/7c` velocity** — the "delta writer" backing is false; netcode establishes these as **reader-only** values cached in `baseline[6..8]`.
+- **`Entity +0x68/6c/70` origin** — the three floats and their delta pairing are confirmed, but the writer alone does not prove *origin* over velocity/angles. Origin survives via `Actor_GridLink`'s world→cell math and `netcode.md §6.3`, not the writer alone.
+- **Positive control upheld:** `Entity +0x11c` flags (bit31 gate, bit27 one-shot clear) is genuinely proven in the writer.
+
+**Tally correction:** the §2 table actually grades roughly **16 FULL / 22 PARTIAL / 2 SIZE-ONLY**; the draft's "12/24/2" sums to 38, not 40. The two SIZE-ONLY structs (`VbmPolyObj`, `DAT_006b8384`) have no proven field name.
+
+**Scope gap:** the type library contains no netcode message structs at all. The independent pass counts **≥6 concrete netcode structs + 2 wire headers + a transport vtable** recovered in `netcode.md` but absent here. This does not breach the criterion as scoped (the library was never a netcode type library), but it blocks a faithful multiplayer port and would need adding before Phase 3 netcode work.
+
+**`Entity +0xa4/a8/ac` axis dispute:** both notes agree `+0xa8 = pitch`; the notes cannot settle `+0xa4/+0xac`. Settling it needs the writer's offset↔delta-mask pairing plus one axis-unambiguous consumer. Carry to Phase 3.
+
 ## 0. Scope, method, and what "backed" means here
 
 **The type library is the seven markdown notes in this directory** (`vbm.md`, `vpk.md`,
