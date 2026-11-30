@@ -29,19 +29,32 @@ carries physics output onto the wire), `analysis/scripting.md` (`FUN_00459ba0` =
    `map-geometry.md` §0.2. World faces use `DAT_006b5d84` (counts) / `DAT_006b5dac` (Z-sorted record arrays)
    over `DAT_006b5d54` × `DAT_006b5d98` cells of 256 world units with origin `DAT_006b5dc0/dc4`; actors use
    `DAT_005245d4`; polyobjs use `DAT_005245d8`. All three are walked with the same cell-range helpers.
-4. **The subsystem is bounded by hand at 74 functions / 43,823 bytes.** A call-graph reachability cut from
+4. **The subsystem is bounded by hand at 74 functions — but the audit found the boundary OVER-NARROW.**
+   The arithmetic was right (and the group census actually sums to **46,355 B**, not the 43,823 stated),
+   yet live collision code was left out: **`0x4615e0`, `0x45f6c0`, `0x4652e0`, `0x467430`** (1,251 B), and
+   `functions.csv` itself is missing **`0x45e3f0`, `0x45e420`, `0x464f80`, `0x464ff0`** — so the true
+   boundary is larger than the note claims and the export is incomplete. A call-graph reachability cut from
    the physics roots over-converges (the tracker measured 569 functions / 170 KB, pulling in `PC_Interpret`
    and the renderer) because physics both *calls* shared math and *is called by* the pcode prims. §2 gives
    the inclusion rule and the explicit exclusions.
 5. **Three fixed-capacity pools degrade badly under pressure, and one of them corrupts the heap.**
    `PH_FixedStackPush` logs `"fixedStack: Stack overflow"` and then **writes the record anyway at
-   index == capacity**, running past the 0x3800-byte allocation and incrementing the count regardless (§7.1).
+   index == capacity** and increments the count regardless (§7.1). **Corrected by the audit: the bug is real
+   but unreachable.** The stack is cleared on every `0x461700` iteration and on mode-2 moves, so the worst
+   observed case is about **14 pushes against a 256 capacity**. The stray write also lands *at*
+   `base + 0x3800`, not 0x3800 bytes past the end. It is a latent defect worth fixing in a port, not a live
+   hazard. **The genuine hazard in this subsystem is the collision-record ring's silent 256-deep
+   exhaustion**, which drops collisions with no diagnostic at all.
    The actor hull face pool wraps its cursor to 0 on overflow and recycles records that may still be live
    (§6.4). The collision-record ring silently returns 0 and the collision is dropped with no log at all
    (§7.2). These are the highest-value port hazards in the subsystem (§11).
 6. **`ph_playerbreak` is a dead cvar.** It is registered and clamped in `PH_InitPhysics` but no function in
    the binary reads its value. `a_momentummax` is likewise registered and never read.
-7. **The tracker's string anchor was half right, and this note's original correction was itself wrong.** `PH_SL_Alloc` **does exist** — it is at **`0x516de0`** in the string table, sitting directly among the collision strings between `Key not found\n` (`0x516dd0`) and `SendCollisionMessages: Invalid event type\n` (`0x516dec`). It simply has **no cross-reference in the decompiled C**, which is why a decompile-only search missed it. So the anchor is real but unreferenced — consistent with a compiled-out allocator or a string retained for an assert whose call site was inlined away.
+7. **The tracker's string anchor was right, and this note's two corrections were both wrong.** `PH_SL_Alloc`
+   exists at **`0x516de0`** among the collision strings, and it **is referenced**: it is an **`MM_Malloc` tag
+   in the allocator at `0x45e3f0`** — a function `functions.csv` itself missed, which is why a decompile-only
+   search found no xref. So the anchor is fully real and does name a specific function. The lesson is about
+   the evidence base, not the string: an absent xref in the export is not proof of absence in the binary.
    The only `PH_`-prefixed runtime string is `"PH_CollisionFace - null face\n"`, present in exactly four
    functions (`0x45ea00`, `0x460eb0`, `0x4612c0`, `0x461700`). The `PH_` prefix is therefore weakly anchored
    and every role below is call-graph/arithmetic derived, except the two `V` rows in `names/physics.csv`.
@@ -59,6 +72,7 @@ carries physics output onto the wire), `analysis/scripting.md` (`FUN_00459ba0` =
 | `"Warning: AllocActorPoolFace: Out of faces\n"` | `0x463410`, `0x463690`, `0x463800` | the actor hull face pool family |
 | `"GFFC: A\n"` | `0x463ac0` | `GetFaceFromCell` bisect — links physics to the map face-cell records |
 | `MM_Malloc(0x3800,"fixedstack")` | `0x4631f0` | the 256 × 56 B collision event stack |
+| collision-record ring | `0x4631f0` | **exactly 256 records and 256 pointer slots** (`0x6cee80..0x6d3e80`; ring `0x6d4300..0x6d46ff`), so `& 0xff` is correct — the draft's "512 allocated, 256 unreachable" claim is **refuted** |
 | `MM_Malloc(0x8800,"ph actorpoolface")` + `MM_Malloc(0x1000,"ph actorpoolface vlist")` | `0x463b50` | 256 × 0x88 B actor hull face records + their vertex-pointer vectors |
 | `CON_RegisterVariable("ph_friction"/"ph_slopeslide"/"ph_playerbreak")` | `0x4631f0` | the module's own console namespace |
 | `CON_RegisterVariable("a_friction"/"a_gravity"/"a_lowgravity"/"a_momentummin"/…)` | `0x401170` | the actor-movement cvars consumed by physics (§8) |
@@ -69,7 +83,8 @@ cvars. That makes it the unambiguous root even though it carries no string of it
 
 **Correction to the tracker note (2026-11-30, subsystem 13 entry; itself corrected the same day — see §0.7):** the entry lists `PH_SL_Alloc` as a co-anchor alongside `PH_CollisionFace`. That string **is** present, at `0x516de0`, but is **not referenced from the decompiled code**, so it anchors the module's name without anchoring any specific function. The entry also lists
 `FUN_0048bd30` as a physics function inherited from the animation bucket; that function is
-`HUD_ComposeFrame` (already named `V` in `names/renderer.csv`, sole caller `VP_Frame`, runs before
+**`FUN_0048bd30` is a particle/FX updater, NOT `HUD_ComposeFrame`** — corrected by the audit; and
+`names/renderer.csv` grades it `G`, not `V`. Sole caller `VP_Frame`, runs before
 `R_RenderFrame`, composes the 2-D HUD layer and consumes `DAT_006bc684` frametime plus `FUN_004aed40`
 `rand`). It is **excluded** from this subsystem.
 
@@ -105,7 +120,7 @@ Largest members: `PH_MovePolyobj` 5,578 B · `PH_TraceHull` 4,255 B · `PH_ClipT
 
 | excluded | reason |
 |---|---|
-| `FUN_0048bd30` `HUD_ComposeFrame` | renderer/HUD, already named in `names/renderer.csv`; listed in the tracker by mistake (§1) |
+| `FUN_0048bd30` | **particle/FX updater** (audit correction; the draft called it `HUD_ComposeFrame`). Excluded either way, but for the right reason now. Listed in the tracker by mistake (§1) |
 | `FUN_0043edb0` (1,541 B) | pure euler→orthonormal-basis builder (roll/pitch/yaw → three basis vectors), 0 callees, 1 caller (`PH_MovePolyobj`). Shared-math bucket per `subsystem-inventory.md` §5; it has no collision semantics. Listed here because the tracker named it as a physics root. |
 | `FUN_0043e6e0` (vector length), `0x43e720` (normalise), `0x43e790` (negate plane), `0x43e820`, `0x43e510`, `0x43f3c0`, `0x43fc10`, `0x4ad270` | shared vector/plane math; `0x43e6e0` alone has 13 owned callers and callers outside the subsystem |
 | `FUN_00402980` / `FUN_00402a60` (actor grid link/unlink), `FUN_00401310` `EntityFromIndex`, `FUN_00401330`, `FUN_00484b60` `VP_GetPolyFromActor` | actor-entity / map-geometry ownership; physics is a caller |
@@ -118,7 +133,7 @@ Largest members: `PH_MovePolyobj` 5,578 B · `PH_TraceHull` 4,255 B · `PH_ClipT
 
 ## 3. The move block
 
-Every physics entry point marshals its inputs into a **412-byte (0x1a4) stack record** before doing any
+Every physics entry point marshals its inputs into a **420-byte (`0x1a4`) stack record** before doing any
 work. `PH_BuildMoveBlock` `0x46d150` builds it from an entity; `PH_BuildMoveBlockFromDelta` `0x46d380`
 builds it from a caller-supplied delta; `PH_WriteBackMoveBlock` `0x46d470` writes it back. The 0x1a4 size
 is independently confirmed by the pcode prims, which all declare `local_1a4[13]` as the block.
@@ -152,14 +167,19 @@ is independently confirmed by the pcode prims, which all declare `local_1a4[13]`
 | off | meaning |
 |---:|---|
 | `+0x00` | hit flag (byte). Cleared before each sweep, set on hit. This is the branch every caller tests |
-| `+0x01` | hit type: `0` = none, `1` = face, `2` = actor |
-| `+0x02` | sub-type / side flag |
+| `+0x01` | sub-type / side flag |
+| `+0x02` | **hit type: `0` = none, `1` = face, `2` = actor** — **corrected by the audit; the draft had the type and sub-type swapped** |
 | `+0x03` | secondary hit flag |
 | `+0x1c` | `fraction` — parametric hit distance along the delta |
 | `+0x20` | hit face pointer |
 | `+0x24..+0x2f` | hit plane (normal xyz, dist) |
-| `+0x30..+0x3b` | end position xyz + one scalar |
+| `+0x30` | **plane distance** — **corrected by the audit; the draft called this end position** |
 | `+0x3c` | owning polyobj / other actor pointer |
+| `+0x40` | **spawner / owner index** — **added by the audit; absent from the draft** |
+
+**Audit caveat:** the trace slots are 80 bytes, but `PH_RecordCollision` copies only a **`0x40`-byte payload**,
+so everything past `+0x40` is never transferred between slots and the draft's field list beyond that point is
+unconfirmed.
 
 **Sweep mask bits** (`block+0x4c`), derived in `PH_BuildMoveBlock`: `0x1` = world faces, `0x2` = actors,
 `0x4` = polyobjs, `0x800` = **suppress collision messages** (checked in `PH_RecordCollision`,
@@ -258,10 +278,21 @@ for iteration in 0..N:
     if !(mask & 0x800):                 # messages enabled
         PH_PushFace(hit face); PH_SendStepEvent(block, hit face); queue PHC_* record; PH_PopFace
     slide = delta
-    f = (block+0x80 remaining) / |slide|
+    f = (block+0x80 hit distance) / |slide|
     if block+0x80 < 0: zero slide, return
-    slide = slide projected onto the hit plane, scaled by f * 0.95 * ph_friction
+    origin += delta * f * 0.95          # advance to just before the hit
+    slide = (1 - f) * horizontalProjection(delta onto plane) * ph_friction
+    delta.z = 0                          # the step's vertical component is dropped
 ```
+
+> **Corrected by `verification/physics-audit.md` — the draft's slide model was wrong in four ways.**
+> `block+0x80` is the **hit distance**, not "remaining"; the origin advances by **`delta * f * 0.95`** (the
+> draft omitted this advance step entirely); the slide remainder is **`(1 − f)`** times the horizontal
+> projection scaled by `ph_friction`, not `f * 0.95 * ph_friction`; and **`delta.z` is forced to 0**, which
+> is what makes a slide stay horizontal. The iteration loop is **capped at 2**, not open-ended.
+>
+> The draft also **omitted two constants a port needs**: the **slope limit is `0.707`** (≈ cos 45°) and the
+> **step-up heights are `1.0` and `0.25`**. Without those, step and slope behaviour cannot be reproduced.
 
 The `0.99` and `0.95` constants are hard-coded anti-jitter shrink factors and appear in mode 0, mode 1 and
 `PH_SlopeSlide`. `ph_friction` (default 0.9) is the **slide retention** factor — it is *not* ground
@@ -341,6 +372,12 @@ still be referenced by an in-flight trace.
 
 ### 7.1 The event stack
 
+**Refuted by the audit:** the collision-record ring does **not** allocate 512 records and index mod 256.
+`0x4631f0` initialises **exactly 256 records and 256 pointer slots** (`0x6cee80..0x6d3e80`, ring
+`0x6d4300..0x6d46ff`), so `& 0xff` is the correct mask and **no half is unreachable**. What survives is
+narrower and worse in practice: at 256-deep the ring **exhaustes silently and drops collisions**, and
+`DAT_0052e624` is **write-only** — nothing reads the counter that would report it.
+
 `DAT_006d3eb0` is a fixed stack of **256 records × 56 bytes** (`MM_Malloc(0x3800,"fixedstack")`). Five
 constructors push typed records onto it:
 
@@ -360,7 +397,7 @@ move functions without going through the stack.
 
 **Overflow behaviour — a heap overrun, not a wrap.** `PH_FixedStackPush` `0x463360` tests
 `capacity <= count`, logs `"fixedStack: Stack overflow"`, and then **falls through and writes the record
-anyway** at `count * stride`, i.e. 0x3800 bytes past the end of the `MM_Malloc(0x3800,"fixedstack")`
+anyway** at `count * stride`, i.e. starting *at* `base + 0x3800` of the `MM_Malloc(0x3800,"fixedstack")`
 buffer, and still increments `count`. Every subsequent push runs further off the end. The stack is a
 shared global, so a single frame with more than 256 queued collision events corrupts whatever the zone
 allocator placed after that block. The port must make this a hard failure.
@@ -501,6 +538,11 @@ Consequences for the port:
    `frametime`-scaled increments. The LUT is bit-exact reproducible, but the x87 80-bit intermediates are
    not reproduced by SSE codegen. Any lockstep or replay requirement needs the same rounding discipline the
    renderer audit already settled.
+10. **Velocity is not on the wire — corrected by the audit.** The draft treated `block+0x10` velocity as
+    networked state. It is **reader-only with no writer**, so divergence between peers cannot come from an
+    int16 velocity encoding. The real divergence sources are **`frametime`, `rand()`, x87 rounding, and the
+    insertion order of the cell grids** — which is a harder problem than a wire-format mismatch, because
+    none of it is visible in the protocol.
 
 ---
 
