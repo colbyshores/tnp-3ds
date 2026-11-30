@@ -276,6 +276,30 @@ This is the hard constraint on the whole phase, and it is not yet resolved:
 
 **Required decision before Phase 3 code is merged:** either (a) clean-room discipline — one lane produces the Phase 2 specification, a separate lane writes code only from that specification, with the provenance recorded per file — or (b) accept a GPL/derivative posture and document it. Do not start Phase 3 without choosing.
 
+### 3.1.1 DECISION (2026-11-30): GPL / derivative posture
+
+**Chosen: option (b).** The reconstruction accepts a **GPL v2 derivative posture** and this is that
+documentation.
+
+What this means, concretely:
+
+- The project may consult `hexen2` (Raven's GPL v2 release) and the recovered Raven lineage sources
+  (`rtosurce`, `vpacksrc`, `mtools`) for behaviour and inherited naming, rather than treating them as
+  reference-only.
+- The reimplementation **as a whole is GPL v2**. There is no clean-room provenance separation to maintain,
+  so the per-file "spec-derived vs clean-room vs GPL-derived" provenance requirement in §3.4 is satisfied by
+  recording **GPL-derived** per file where it applies.
+- Decompiled `tnp.exe` bodies remain **specification only** — GPL does not license copying the original
+  binary's code, which is still the publisher's copyright. This distinction is unchanged by the posture.
+- Game assets are still **not redistributable**: the engine ships asset-less and consumes a user-supplied
+  copy. GPL covers the code this project writes, not the publisher's data files.
+
+**Consequence accepted:** the port cannot later be relicensed permissively, and any distribution must
+carry GPL v2 source. This was weighed and accepted on 2026-11-30.
+
+**Gating note:** the decision is made, but **Phase 3 is still not started**. Phase 2 exit criteria are
+unmet (see the tracker); the current sprint closes them first.
+
 ### 3.2 Work
 
 1. **Platform abstraction layer** covering exactly what the original touches and nothing more: framebuffer blit, PCM mixing + MIDI synthesis, file I/O, timing, input, sockets. The original's real dependencies are DirectDraw (framebuffer only), DirectSound (2D only — 3D audio is vestigial), WinMM MIDI, MCI `cdaudio`, Winsock/DirectPlay, and AVI playback for cutscenes.
