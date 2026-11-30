@@ -1,0 +1,63 @@
+# Phase 3 tracker — portable engine reimplementation
+
+**Branch:** `reconstruction`. **Licensing:** GPL v2 derivative posture (`PROJECT-SPEC.md §3.1.1`).
+**Started:** 2026-11-30. Read `PHASE2-FINDINGS.md` first — it is the specification this phase is written from.
+
+---
+
+## Slice 1 — foundations (complete 2026-11-30)
+
+Three parallel deliverables, each drafted by a `qwen` agent, audited by `deepseek-v4.1-flash`
+(`research/notes/verification/phase3-slice1-audit.md`), then fixed and re-verified by the coordinator.
+
+| Deliverable | Path | State | Verified |
+|---|---|---|---|
+| Platform abstraction layer | `src/pal/` | ✅ complete | `libpal.a` builds `-Wall -Wextra` clean; self-test: FPU begin `0x0C7F` / end `0x037F`, FS write round-trip |
+| Differential parity harness | `tools/parity/` | ✅ complete | selftest 7/7; asset suite 22 PASS / 4 WARN / 0 FAIL |
+| Asset tooling (VPK) | `tools/assets/` | ✅ complete | 167 unit checks / 0 fail; TNP.VPK 1686/1686, MAPS.VPK 23/23; repack byte-identical |
+
+### What the audit caught (and the fixes)
+
+The audit graded all three **usable-with-fixes**, not rework. Real defects found and corrected:
+
+- **PAL FPU bracket was a no-op** — `(saved & ~0x30300) | 0x20300` truncated to `0x037F`, the same
+  64-bit/nearest it started in. Now `0x0C7F` (24-bit/chop) on begin, `0x037F` on end, observed via
+  `fnstcw`. This matters for pixel-exact parity.
+- **`PAL_FS_Write` unreachable** — only an `O_RDONLY` open existed. Added `PAL_FS_OpenMode(..., PAL_FS_WRITE)`.
+- **`0x27F` mislabelled "64-bit"** in the trace schema — it is **53-bit**; `0x37F` is 64-bit. Now the trace
+  records the raw word and decodes PC/RC from bits 8-11.
+- **`.RPC` "unpinned tail" warning was false** — the harness parser stopped early. With the full layout it
+  lands on EOF, delta 0, matching Phase 2's two independent parses. Short walk is now a hard FAIL.
+- **`.SEQ` partition** — the validator now proves it by traversal: all 3,922 frames visited exactly once
+  across 999 chains (0 orphans, 0 shared), 206 loops / 793 one-shots.
+- **Repack fidelity** — verified with `cmp` against both real archives: byte-identical.
+
+### Locked decisions
+
+- **GPL v2 posture** in force; lineage sources consultable, `tnp.exe` bodies remain specification-only, assets
+  never bundled.
+- **Asset-less by construction**: every tool takes the asset path as an argument; `TC/` and `unpacked/` are
+  gitignored.
+- **The trace format omits roll/pitch/yaw** until the `Entity +0xa4/+0xac` axis dispute is settled — capturing
+  them under a guess would bake a wrong axis into every golden trace.
+- **Floats compare in float32 ULPs**, not epsilon, because the divergence is x87-80-bit-vs-SSE.
+- **Velocity is captured only from engine state**, never from a `.DEM`, because it is not on the wire.
+
+---
+
+## Next slices
+
+1. **Netcode types** — add the ≥6 message structs + 2 wire headers + transport vtable to the type library
+   (currently only in `netcode.md`). Needed before any netcode reimplementation.
+2. **`Entity +0xa4/+0xac` axis** — settle with the writer's offset↔delta-mask pairing plus one
+   axis-unambiguous consumer; unblocks capturing full orientation in traces.
+3. **Engine core** — reimplement subsystems in §2.2 dependency order against the PAL, validated by replay.
+
+---
+
+## Log
+
+- 2026-11-30 — Slice 1 complete. PAL, parity harness, asset tooling drafted → audited (deepseek) → fixed →
+  re-verified. All three green; committed on `reconstruction` (`b79fa7b`..`cfa6184`).
+- 2026-11-30 — Banking: Phase 2 findings consolidated in `PHASE2-FINDINGS.md` and mirrored to the Obsidian
+  vault (`10-projects/take-no-prisoners/`).
