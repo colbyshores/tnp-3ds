@@ -13,7 +13,7 @@ the Ghidra program.
 
 Refuted or weakened by the independent pass (coordinator re-verified the starred ones directly):
 
-- **`VbmFace +0x08..+0x1c`** — only **4 of 6** floats are backed (`+0x08/+0x0c/+0x14/+0x18`); `+0x10/+0x1c` are unproven. *\*And the draft's citation was wrong:* line 128245 and the `0x496cd0` reader point into **`ParseVBMFile`**, not `BuildFaceCellGrid` — the same citation failure class as the `Entity` line number. "6 bbox floats / resolved" is rejected.
+- **`VbmFace +0x08..+0x1c`** — only **4 of 6** floats are backed (`+0x08/+0x0c/+0x14/+0x18`); `+0x10/+0x1c` are unproven. *Audit note: the draft's citation was wrong:* line 128245 and the `0x496cd0` reader point into **`ParseVBMFile`**, not `BuildFaceCellGrid` — the same citation failure class as the `Entity` line number. "6 bbox floats / resolved" is rejected.
 - **`rface_t +0x78`** — the int32 reading is right, but **`MungeTexture` never touches `+0x78`**; the "compared by MungeTexture" attribution is false. *\*Confirmed by direct body scan.*
 - **`Entity +0x74/78/7c` velocity** — the "delta writer" backing is false; netcode establishes these as **reader-only** values cached in `baseline[6..8]`.
 - **`Entity +0x68/6c/70` origin** — the three floats and their delta pairing are confirmed, but the writer alone does not prove *origin* over velocity/angles. Origin survives via `Actor_GridLink`'s world→cell math and `netcode.md §6.3`, not the writer alone.
