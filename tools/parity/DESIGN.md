@@ -130,8 +130,8 @@ the same pinned conditions rather than reporting a meaningless diff.
 | 76 | 32 | map name | `BAMC`, `DEMO`, … |
 | 108 | 4 | `frametime` (f32) | determinism control 1 (§6.1) |
 | 112 | 4 | RNG seed (u32) | determinism control 2 (§6.2) |
-| 116 | 4 | x87 FPU control word (i32) | determinism control 3 (§6.3); `0x27F` = 64-bit/nearest |
-| 120 | 4 | entity stride (i32) | `444` = `0x1bc`, asserted by `PC_LoadObject` |
+| 116 | 4 | x87 FPU control word (i32) | determinism control 3 (§6.3); **raw** x87 word — PC is bits 8-9, RC bits 10-11. `0x037F` = 64-bit/nearest, `0x027F` = 53-bit/nearest, `0x0C7F` = 24-bit/chop. The reader decodes the label from the word; it does not assume one. |
+| 120 | 4 | entity stride (i32) | `444` = `0x1bc`. `PC_LoadObject` **logs** the file's `entsize` against this and always strides by 444; it does not assert. |
 | 124 | 4 | grid cell size (f32) | `256.0` world units, all three collision grids |
 | 128 | 4 | tick count | |
 | 132 | 4 | record count | reader verifies the body actually contains this many |
@@ -164,24 +164,34 @@ observed them in.
 | `rng_value` | i32 | last `rand()` return this tick, `0` if none |
 | `collisions` | i32 | collision records produced this tick |
 
-`rng_calls` is the single most diagnostic field in the format. The only `rand()`
-consumer Phase 2 found is the `.SEQ` state-start jitter
+`rng_calls` is the single most diagnostic field in the format. Phase 2 found **two**
+native consumers of `FUN_004aed40` (MSVC `rand`): the `.SEQ` state-start jitter
 (`deadline = duration(start)·speed + now + rand()/32767·0.127`, `animation.md` §0.4,
-sign corrected by the audit). So a *count* difference means a code path fired a
-different number of times — a logic divergence, not a rounding one.
+sign corrected by the audit) and `PH_SendStepEvent` (`0x460d80`,
+`physics-collision.md:603`), which also calls `FUN_004aed40`. So a *count* difference
+means one of those paths fired a different number of times — a logic divergence, not a
+rounding one — and it cannot be attributed to animation alone.
 
 **`ENTITY` (0x02) — 50 B — one per live entity per tick.**
 
 | field | type | engine source | note |
 |---|---|---|---|
 | `ent` | i32 | entity index | |
-| `model` | u16 | `actor+0x08` | delta mask `0x100` |
-| `health` | i32 | gameplay field | **not networked** — state-only oracle |
+| `model` | u16 | **unresolved** | delta mask `0x100` reads `actor+0x08`, but `+0x08` is the **frame/class union** (polyobj index vs animation-sequence index, gated by flag `0x8000`, `actor-entity.md`), not a model index. No confirmed model field; do not sample `+0x08` as `model`. |
+| `health` | i32 | `actor+0xec` | **not networked** — state-only oracle (`actor-entity.md:97`) |
 | `flags` | u32 | `actor+0x11c` | delta mask `0x01000000..0x08000000` |
-| `frame` | i32 | `actor+0x130` | delta mask `0x2000`; `.SEQ` has **no interpolation**, so a 1-frame slip is a real divergence |
+| `frame` | i32 | **contested** | delta mask `0x2000`. `netcode.md:378,411` reads `actor+0x130` for the wire frame, but `animation.md:252` documents `+0x130` as **actor kind** (the tick advances animation only when `< 5`) and `+0x08` as the current frame. The two Phase 2 notes conflict; the source is **not settled** and must not be asserted. `.SEQ` has **no interpolation**, so a 1-frame slip is a real divergence. |
 | `x,y,z` | f32×3 | `actor+0x68/6c/70` | delta mask `0x2/0x4/0x8` |
 | `vx,vy,vz` | f32×3 | `actor+0x74/78/7c` | **not on the wire** (§1) |
 | `scale_x,scale_y` | f32×2 | `actor+0x124/128` | delta mask `0x1000` |
+
+The `0x100` and `0x2000` wire masks are real fields; the defect is their **source**, not
+the mask. Sampling `+0x08` and calling it `model`, or `+0x130` and calling it `frame`,
+would let a trace compare equal while the true model/frame diverges — exactly the
+field-source error a determinism oracle cannot tolerate. Until the `+0x130`
+(`animation.md` kind vs `netcode.md` frame) contradiction is resolved with new
+evidence, the dumper must leave `model` and `frame` unresolved rather than pick a winner
+by assertion.
 
 `flags` bit `0x0001` (`FLAG_SNAP`) marks a tick where the client snapped position and
 zeroed velocity — `netcode.md` §6.5. The comparator uses it to reset drift budgets
@@ -290,10 +300,6 @@ lying:
   transport stream, but neither the block header nor the per-tick framing is
   documented in `netcode.md`. Until it is, `.DEM` files cannot be replayed and the
   harness says so per file rather than guessing.
-- **`.RPC` info-table tail.** The Services record shape (`name\0` + i32 addr + i16
-  field) is pinned at the loader; the record shapes of the remaining five sub-tables
-  (Routines, Prims, Nats, Globals, Strings) are not. The walk-to-EOF assertion is
-  therefore a WARN reporting the residual byte count, not a FAIL.
 - **`Entity +0xa4 / +0xa8 / +0xac` axis assignment.** `actor-entity.md` and
   `netcode.md` §6.2 agree `+0xa8 = pitch`; the yaw/roll assignment of `+0xa4`/`+0xac`
   is an open Phase 2 item. The trace format deliberately **does not carry roll,
@@ -329,8 +335,8 @@ scanned" otherwise looks identical to success.
 | `rle` | every `compresstype==1` blob decodes to its declared size and the next byte is `0x97` | `validation.md` §1.4 — 1184/1184 | **yes** |
 | `tex` | `rmiptex_t`: `texOfs[0]==20`, `texOfs[i+1]==texOfs[i]+size_i`, mip3 ends at EOF | `validation.md` §5.1, `tex.md` — 1033/1033 retail, 247/247 demo | **yes** |
 | `sfd` | `offsets[0]==4+4n`, `offsets[i+1]==offsets[i]+8+w·h`, last frame ends at EOF | `sfd.md`, `demo-samples.md` §1 — 379/379 demo | **yes** |
-| `seq` | `.seq` v4; all four tables tile to the next table's offset and the anim table lands on EOF; 999 ascending starts tile all 3922 frames; all chains terminate | `seq.md` — retail 397/464/999/3922 | **yes** |
-| `rpc` | `RCC-OBJ\0`; major **must** be 2 (hard error in engine); minor 17 exact, else warn; `infoTableOffset` in range; Services walk parses | `rcc-pcode.md`, `loader-validation.md` §6.2 | **yes** (tail = WARN) |
+| `seq` | `.seq` v4; all four tables tile to the next table's offset and the anim table lands on EOF; 999 ascending starts tile all 3922 frames; **every frame visited exactly once across the 999 chains (partition)**; runtime 206 loops / 793 one-shots | `seq.md` — retail 397/464/999/3922 | **yes** |
+| `rpc` | `RCC-OBJ\0`; major **must** be 2 (hard error in engine); minor 17 exact, else warn; `infoTableOffset` in range; **full six-sub-table + tail walk lands exactly on EOF (FAIL on a short walk)** | `rcc-pcode.md`, `scripting.md` §2.2 | **yes** |
 | `vbm` | `"VBM "` magic, v10.5, header `fileSize == actual`, `collDataOffset == -1` | `validation.md` §2.1 — 23/23 | **yes** (header only) |
 | `dem` | `VAMPDEMO` header, plausible duration, constant tag | §2.1 above | **header only**; body pending |
 
@@ -345,14 +351,20 @@ Both are recorded because they change how the shipped data must be read.
    length — it produced 213 bogus `.TEX` tiling failures before the source was
    re-read. Any port that reimplements `CCompressor_Decompress` must reproduce the
    output-driven loop and the post-loop terminator test.
-2. **`.SEQ` animation chains are not disjoint, and a frame whose `next` equals its
-   own index is a singleton sentinel, not a cycle.** The frame record's next-link is
-   at `+12` (`+20` is render flags). The sense in which "the 999 animations partition
-   the 3922 frames" (`seq.md` §0) is true is that the **ascending start indices tile
-   the frame table** as half-open intervals `[start_i, start_{i+1})` — verified exact
-   on retail `ANIMS.SEQ`. Chains themselves run past the next animation's start, and
-   retail contains 3 self-linking sentinel frames (0, 1582, 3316). A validator that
-   treats chains as disjoint, or self-links as cycles, fails on good data.
+2. **`.SEQ` animation chains partition the frames exactly, and a frame whose `next`
+   equals its own index is a self-link, not a cycle.** The frame record's next-link is
+   at `+12` (`+20` is render flags). Full traversal from each of the 999 starts — using
+   the engine's own termination test `next < 1` (`animation.md:285`, so both `-1` and
+   `0` stop) and stopping when a chain returns to its own start — visits each of the
+   3922 frames **exactly once**: zero orphans, zero sharing. The chains are therefore
+   **disjoint and covering**, i.e. a partition. The earlier claim that "chains run past
+   the next animation's start / are not disjoint" is **false**: a chain that ran past
+   the next start would visit that start frame twice, contradicting the exact-once
+   traversal. Runtime classification is **206 loops / 793 one-shots**; the structural
+   self-link count is 207 (frames 0, 1582, 3316), but the engine treats frame 0's
+   self-link as termination (`next < 1`), so it is a one-shot at runtime. A validator
+   that treats chains as overlapping, or that counts frame 0's self-link as a loop,
+   misreports the data.
 
 ### 5.2 Deliberate negative behaviour
 
@@ -404,13 +416,20 @@ divergence, the latter a generator divergence.
 The original is MSVC 5.0: floating point is x87, intermediates keep 80-bit
 precision, and the FPU control word matters. Phase 2 established that the 24-bit/chop
 bracket inside `FUN_00486670` covers BSP→entity→sprite→translucent→player-overlay
-only, and **restores `0` = 64-bit mantissa / round-to-nearest** — so menu and overlay
+only, and **restores 64-bit mantissa / round-to-nearest** — so menu and overlay
 drawing, which happens outside the bracket, runs 64-bit/nearest.
 
+The control word is the **raw** x87 word: precision control is bits 8-9 and rounding
+control is bits 10-11. The relevant raw values are `0x037F` = 64-bit/nearest (the
+outside-bracket mode), `0x027F` = **53-bit**/nearest (a common mislabel — it is *not*
+64-bit), and `0x0C7F` = 24-bit/chop (the bracket's mode). The MSVC `_control87`
+abstract masks (`_MCW_PC = 0x30000`, `_PC_24 = 0x20000`, `_MCW_RC = 0x300`,
+`_RC_CHOP = 0x300`) are a different number space and must not be handed to `fldcw`.
+
 **Control:**
-- pin the control word to `0x27F` (64-bit mantissa, round-to-nearest, all exceptions
-  masked) outside the bracket, and reproduce the bracket's 24-bit/chop setting inside
-  it;
+- pin the control word to `0x037F` (64-bit mantissa, round-to-nearest, all exceptions
+  masked) outside the bracket, and reproduce the bracket's 24-bit/chop setting
+  (`0x0C7F`, i.e. `(saved & ~0x0F00) | 0x0C00`) inside it;
 - compile the port with x87, not SSE, for any code path that must be bit-comparable
   (`-mfpmath=387`, or the platform's equivalent). On a target with no x87 (3DS) exact
   parity with the original is **not achievable** and the tolerance policy is what
@@ -518,8 +537,9 @@ It does **not** prove anything about the engine, and is not presented as doing s
 - `vbm` validates the header only. Full 13-section tiling (the decisive test of the
   variable-length face record, `validation.md` §2.2) is not reimplemented here; the
   asset lane owns the VBM loader and this check should be extended once it lands.
-- `rpc` validates the header and the Services sub-table. The other five sub-tables
-  are unpinned (§4.4).
+- `rpc` validates the header and walks all six sub-tables plus the
+  `entsize`/globals/strings tail to EOF (`scripting.md` §2.2); a short walk is a FAIL.
+  The `globalCount` field is a count, not a separately stored record table.
 - No `.WAV` / `.MDS` / `.PAL` / `.LMP` / `.TBL` checks. They are trivially sized or
   RIFF-tagged and lower value than the ones implemented; adding them is mechanical.
 - The ULP and drift budgets are reasoned, not measured. They must be recalibrated

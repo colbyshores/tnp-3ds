@@ -27,7 +27,7 @@ from enum import Enum
 from .report import bad, ok, warn
 from .trace_format import (
     FLAG_SNAP, REC_DAMAGE, REC_ENTITY, REC_GRID, REC_META, REC_SCRIPT, REC_WIRE,
-    REC_NAMES,
+    REC_NAMES, fpu_cw_label,
 )
 
 
@@ -262,9 +262,12 @@ class Comparator:
                            observed=str(cp.rng_seed), expected=str(gp.rng_seed)))
         if gp.fpu_cw != cp.fpu_cw:
             report.add(bad("header", "fpu_cw",
-                           "determinism control not pinned: x87 control word differs "
-                           "(0x27F = 64-bit mantissa, round-to-nearest, the value the "
-                           "original restores outside the 24-bit bracket)",
+                           "determinism control not pinned: x87 control word differs. "
+                           "PC/RC are decoded from bits 8-11 of the raw word (golden "
+                           f"{fpu_cw_label(gp.fpu_cw)}, candidate "
+                           f"{fpu_cw_label(cp.fpu_cw)}); the original restores "
+                           "64-bit/nearest (0x037F) outside the 24-bit/chop (0x0C7F) "
+                           "render bracket.",
                            observed=f"{cp.fpu_cw:#06x}", expected=f"{gp.fpu_cw:#06x}"))
         if gp.grid_cell != cp.grid_cell:
             report.add(bad("header", "grid_cell",
@@ -278,7 +281,7 @@ class Comparator:
                             "trace was captured from"))
         report.add(ok("header", "determinism controls agree",
                       f"frametime={gp.frametime} seed={gp.rng_seed} "
-                      f"cw={gp.fpu_cw:#06x} cell={gp.grid_cell}"))
+                      f"cw={fpu_cw_label(gp.fpu_cw)} cell={gp.grid_cell}"))
 
     # -- per record -----------------------------------------------------------
 
@@ -293,10 +296,11 @@ class Comparator:
             if g.rng_calls != c.rng_calls:
                 diffs.append(bad("rng", f"tick {tick}",
                                  f"rand() call count differs: golden {g.rng_calls}, "
-                                 f"candidate {c.rng_calls}. The engine's only rand() "
-                                 "consumer found in Phase 2 is the SEQ jitter term, so "
-                                 "a count difference means a code path fired a different "
-                                 "number of times.",
+                                 f"candidate {c.rng_calls}. Phase 2 found two native "
+                                 "consumers of `FUN_004aed40` (MSVC `rand`): the `.SEQ` "
+                                 "state-start jitter and `PH_SendStepEvent` (0x460d80), "
+                                 "so a count difference can come from either path "
+                                 "firing a different number of times.",
                                  observed=str(c.rng_calls), expected=str(g.rng_calls)))
             if self.policy.strict_rng and g.rng_value != c.rng_value:
                 diffs.append(bad("rng", f"tick {tick}",

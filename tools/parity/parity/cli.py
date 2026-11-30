@@ -137,7 +137,7 @@ def _cmd_trace_selftest(argv: list[str]) -> int:
     def write(path: str, dx: float, hp: int, rng: int, script: int) -> None:
         w = TraceWriter(path, TraceHeader(
             oracle_build_sha256="0" * 64, map_name="SELFTEST",
-            frametime=0.05, rng_seed=0, fpu_cw=0x027F,
+            frametime=0.05, rng_seed=0, fpu_cw=0x037F,
             entity_stride=444, grid_cell=256.0,
             meta={"selftest": "1"},
         ))

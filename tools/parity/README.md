@@ -109,8 +109,8 @@ make clean
 | `CCompressor` RLE decode of every compressed blob | **runs** — 1184 blobs |
 | `.TEX` `rmiptex_t` 4-mip tiling | **runs** — 1033/1033 retail, 247/247 demo |
 | `.SFD` frame-offset tiling | **runs** — 605 retail, 379 demo |
-| `.SEQ` four-table closure + animation partition + chain termination | **runs** — 397/464/999/3922 |
-| `.RPC` magic, version gate, Services table | **runs** (info-table tail is WARN) |
+| `.SEQ` four-table closure + animation partition (visitation) + runtime loop/one-shot split | **runs** — 397/464/999/3922, 206 loops / 793 one-shots |
+| `.RPC` magic, version gate, full six-sub-table + tail walk to EOF | **runs** — both images land on EOF (delta 0) |
 | `.VBM` header, self-declared size, collision offset | **runs** — 23/23 (header only) |
 | `.DEM` header | **runs** — body framing unpinned |
 | `.tnptrace` reader/writer + tolerance policy | **runs** on synthetic data |
@@ -126,6 +126,6 @@ pass. A check that scanned zero files reports `SKIP`, not `PASS` — a wrong `--
 path must not look like success.
 
 A WARN means the harness could not pin something, not that the data is wrong. The
-three you will see on shipped data are: `.DEM` body framing unpinned, `DEFAULT.RPC`
-minor 1 (the engine warns too), and the `.RPC` info-table tail whose record shapes
-Phase 2 did not pin.
+two you will see on shipped data are: `.DEM` body framing unpinned, and `DEFAULT.RPC`
+minor 1 (the engine warns too). The `.RPC` info-table tail is now fully parsed to EOF,
+so a short walk is a FAIL, not a WARN.

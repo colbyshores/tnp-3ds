@@ -129,8 +129,16 @@ def check_seq(source) -> list[Result]:
 
     Oracle: formats/seq.md (confirmed) — retail `ANIMS.SEQ` 397/464/999/3922,
     demo `Anims.seq` 198/291/715/2541, both v4. Table walks land on the next
-    table's offset and the animation walk lands on EOF; the 999 ascending
-    animation starts tile all 3922 frames exactly.
+    table's offset and the animation walk lands on EOF.
+
+    "The 999 chains partition the 3922 frames" is proved two independent ways:
+    (a) the ascending start indices tile the frame table as half-open intervals
+    `[start_i, start_{i+1})`; and (b) traversing every chain from its start with the
+    engine's own termination test (`next < 1`, animation.md:285) visits each frame
+    **exactly once** — zero orphans, zero sharing. (b) is the partition proof; (a) is
+    a weaker corroboration. Runtime classification is 206 loops / 793 one-shots on
+    retail (structural self-link count is 207, including the frame-0 case that the
+    engine treats as termination).
     """
     assets = source.by_extension("SEQ")
     if not assets:
@@ -219,19 +227,24 @@ def check_seq(source) -> list[Result]:
 
         # Chain and partition checks.
         #
-        # The frame record is 24 B; the next-frame link is at +12 (-1 = end of
-        # chain), per seq.md §4 (confirmed via FUN_00475ae0 /
-        # SEQ_SetStateAtEquivFrame). +20 is render flags, not a link.
+        # The frame record is 24 B; the next-frame link is at +12, per seq.md §4
+        # (confirmed via FUN_00475ae0 / SEQ_SetStateAtEquivFrame). +20 is render
+        # flags, not a link. The engine terminates a chain on `next < 1`
+        # (animation.md:285), so both -1 and 0 stop it; a chain that returns to its
+        # own start is a loop.
         #
         # Two structural facts, both re-derived here rather than taken on trust:
         #   (a) The 999 animation start frames are strictly ascending and tile the
         #       frame table exactly: [start_i, start_i+1) is that animation's frame
-        #       range, and the union covers all 3922 frames with no overlap. This is
-        #       the sense in which "the chains partition the frames".
-        #   (b) Chains themselves are NOT disjoint — a chain may run past the next
-        #       animation's start. A frame whose `next` equals its own index is a
-        #       singleton sentinel (frames 0, 1582 and 3316 in retail ANIMS.SEQ),
-        #       not a cycle.
+        #       range, and the union covers all 3922 frames with no overlap.
+        #   (b) Traversing every chain from its start visits each of the 3922 frames
+        #       **exactly once** — the chains are disjoint and cover the table, i.e.
+        #       they partition it. A chain that ran past the next animation's start
+        #       would visit that start frame twice, so the exact-once traversal also
+        #       disproves the earlier "chains are not disjoint" claim. Frames whose
+        #       `next` equals their own index (0, 1582, 3316 in retail) are
+        #       self-links; the engine treats frame 0's self-link as termination
+        #       (`next < 1`) and 1582/3316 as genuine loops.
         if starts and pc_count:
             nexts: list[int] = []
             for i in range(pc_count):
@@ -264,49 +277,95 @@ def check_seq(source) -> list[Result]:
                                   f"{anim_count} ascending starts tile all {pc_count} "
                                   "frames exactly (0 orphans, 0 overlaps)", count=pc_count))
 
-            sentinels = [i for i, nx in enumerate(nexts) if nx == i]
+            # Visitation partition: traverse every chain from its start using the
+            # engine's termination test (`next < 1`) and stop when a chain returns to
+            # its own start (a loop). Count each frame visit. The partition property
+            # the note relies on is that each frame is visited exactly once.
+            visits = [0] * pc_count
+            loops = 0
+            one_shots = 0
             runaway = 0
             for st in starts:
                 cur, steps = st, 0
-                seen: set[int] = set()
-                while cur != -1 and 0 <= cur < pc_count and cur not in seen:
-                    if nexts[cur] == cur:
+                is_loop = False
+                while 0 <= cur < pc_count:
+                    visits[cur] += 1
+                    nx = nexts[cur]
+                    if nx < 1:            # -1 or 0: engine stops here
                         break
-                    seen.add(cur)
-                    cur = nexts[cur]
+                    if nx == st:          # ring back to this chain's own start
+                        is_loop = True
+                        break
+                    cur = nx
                     steps += 1
                     if steps > pc_count:
                         runaway += 1
                         break
+                if is_loop:
+                    loops += 1
+                else:
+                    one_shots += 1
+            total_visits = sum(visits)
+            orphans = sum(1 for v in visits if v == 0)
+            shared = sum(1 for v in visits if v > 1)
+            self_links = [i for i, nx in enumerate(nexts) if nx == i]
             if runaway:
                 out.append(bad("seq", a.origin,
-                               f"{runaway} animation chains do not terminate",
-                               observed=str(runaway), expected="0"))
+                               f"{runaway} animation chains do not terminate within "
+                               f"{pc_count} steps", observed=str(runaway), expected="0"))
+            elif total_visits != pc_count or orphans or shared:
+                out.append(bad("seq", a.origin,
+                               f"chains do not partition the frames: {total_visits} visits "
+                               f"over {pc_count} frames, {orphans} orphan(s), {shared} "
+                               f"shared frame(s)", observed=str(total_visits),
+                               expected=str(pc_count), count=pc_count))
             else:
                 out.append(ok("seq", a.origin,
-                              f"all {anim_count} chains terminate (next == -1 or a "
-                              f"singleton self-link); {len(sentinels)} singleton "
-                              f"sentinel frame(s) at {sentinels}", count=anim_count))
+                              f"all {pc_count} frames visited exactly once across the "
+                              f"{anim_count} chains (0 orphans, 0 shared): the chains "
+                              f"partition the frame table", count=pc_count))
+                out.append(ok("seq", a.origin,
+                              f"runtime classification: {loops} loops / {one_shots} "
+                              f"one-shots (engine test `next < 1`); {len(self_links)} "
+                              f"structural self-link(s) at {self_links}", count=anim_count))
     return out
 
 
 # --------------------------------------------------------------------------- .RPC
 
-RPC_SUBTABLES = ("Services", "Routines", "Prims", "Nats", "Globals", "Strings")
+def _rpc_read_u32(data: bytes, p: int, size: int) -> tuple[int, int]:
+    if p + 4 > size:
+        raise IndexError("count dword runs past EOF")
+    return struct.unpack_from("<i", data, p)[0], p + 4
+
+
+def _rpc_skip_names(data: bytes, p: int, size: int, count: int, extra: int) -> int:
+    """Consume `count` records of `name\\0` + `extra` fixed bytes, advancing strlen+1+extra."""
+    for _ in range(count):
+        end = data.find(b"\x00", p)
+        if end < 0 or end + 1 + extra > size:
+            raise IndexError("name record runs past EOF")
+        p = end + 1 + extra
+    return p
 
 
 def check_rpc(source) -> list[Result]:
-    """`.RPC` pcode object: magic, version gate, and info-table walk.
+    """`.RPC` pcode object: magic, version gate, and the full info-table walk to EOF.
 
-    Oracle: formats/rcc-pcode.md + analysis/loader-validation.md §6.2
-    (`PC_LoadObject` FUN_004546c0). Magic `RCC-OBJ\\0`; major **must** be 2 (hard
-    error otherwise); minor 17 preferred, other values warn only — which is why
-    `DEFAULT.RPC` (2.1) loads and `SCRIPTS.RPC` (2.17) is exact.
+    Oracle: formats/rcc-pcode.md + analysis/scripting.md §2.2 (`PC_LoadObject`
+    FUN_004546c0). Magic `RCC-OBJ\\0`; major **must** be 2 (hard error otherwise);
+    minor 17 preferred, other values warn only — which is why `DEFAULT.RPC` (2.1)
+    loads and `SCRIPTS.RPC` (2.17) is exact.
 
-    The info table begins at `obj+0x10` and holds six name-keyed sub-tables. The
-    service/routine record shape (`name\\0` + int32 addr + int16 field) is pinned;
-    the record shape of the later sub-tables is **not** fully pinned by Phase 2, so
-    the walk-to-EOF assertion is reported as WARN, not FAIL. See DESIGN.md §5.4.
+    The info table begins at `obj+0x10` and holds six name-keyed sub-tables read
+    sequentially (scripting.md §2.2): services and routines (`name\\0` + u32 addr +
+    u16 field, advance strlen+7), prims (`name\\0` + u16 primId + u8 argCount,
+    advance strlen+4), nats (`name\\0` + u8 type, advance strlen+2), then the tail
+    `entsize` (u32) / `globalCount` (u32) / `stringCount` (u32) followed by a
+    `4 * stringCount` string-offset table. `globalCount` is a count, not a stored
+    record table. Both shipped images parse to **exactly** EOF, so a short walk is a
+    hard FAIL: a parser that stopped early on a corrupt table would otherwise still
+    look healthy. See DESIGN.md §4.4 and §5.
     """
     assets = source.by_extension("RPC")
     if not assets:
@@ -318,12 +377,12 @@ def check_rpc(source) -> list[Result]:
         except Exception as exc:  # noqa: BLE001
             out.append(bad("rpc", a.origin, f"unreadable: {exc}"))
             continue
-        if len(data) < 20 or data[0:8] != b"RCC-OBJ\x00":
+        size = len(data)
+        if size < 20 or data[0:8] != b"RCC-OBJ\x00":
             out.append(bad("rpc", a.origin,
                            f"magic {data[0:8]!r}, expected b'RCC-OBJ\\x00'"))
             continue
         major, minor, info_off = struct.unpack_from("<3i", data, 8)
-        size = len(data)
         if major != 2:
             out.append(bad("rpc", a.origin,
                            f'major {major}: engine errors "Old object file (x.y) != (2,17)"',
@@ -342,43 +401,56 @@ def check_rpc(source) -> list[Result]:
         out.append(ok("rpc", a.origin,
                       f"infoTableOffset {info_off} inside {size} B"))
 
-        # Walk the Services sub-table: count, then name\0 + int32 addr + int16 field.
-        p = info_off
+        # Sequential walk of all six sub-tables + tail (scripting.md §2.2). Every
+        # sub-table count is validated before use so a corrupt count cannot make the
+        # cursor run backwards or silently skip a table.
         try:
-            count = struct.unpack_from("<i", data, p)[0]
-            p += 4
-        except struct.error:
-            out.append(bad("rpc", a.origin, "no count dword at infoTableOffset"))
-            continue
-        if count < 0 or count > 100000:
-            out.append(bad("rpc", a.origin, f"implausible service count {count}",
-                           observed=str(count), expected="0..100000"))
-            continue
-        names: list[str] = []
-        malformed = False
-        for _ in range(count):
-            end = data.find(b"\x00", p)
-            if end < 0 or end + 7 > size:
-                malformed = True
-                break
-            names.append(data[p:end].decode("latin1"))
-            p = end + 1 + 4 + 2
-        if malformed:
+            p = info_off
+            svc_count, p = _rpc_read_u32(data, p, size)
+            p = _rpc_skip_names(data, p, size, svc_count, 6)
+            after_svc = p
+            rt_count, p = _rpc_read_u32(data, p, size)
+            p = _rpc_skip_names(data, p, size, rt_count, 6)
+            after_rt = p
+            prim_count, p = _rpc_read_u32(data, p, size)
+            p = _rpc_skip_names(data, p, size, prim_count, 3)
+            after_pr = p
+            nat_count, p = _rpc_read_u32(data, p, size)
+            p = _rpc_skip_names(data, p, size, nat_count, 1)
+            after_nat = p
+            entsize, p = _rpc_read_u32(data, p, size)
+            global_count, p = _rpc_read_u32(data, p, size)
+            string_count, p = _rpc_read_u32(data, p, size)
+            counts = (svc_count, rt_count, prim_count, nat_count, string_count)
+            if any(c < 0 or c > 1_000_000 for c in counts):
+                out.append(bad("rpc", a.origin,
+                               f"implausible sub-table count(s): services={svc_count} "
+                               f"routines={rt_count} prims={prim_count} nats={nat_count} "
+                               f"strings={string_count}"))
+                continue
+            p += 4 * string_count
+        except IndexError as exc:
             out.append(bad("rpc", a.origin,
-                           f"service table record {len(names)+1} runs past EOF "
-                           f"(count claimed {count})"))
+                           f"info-table walk ran past EOF before the string-offset table "
+                           f"({exc}); a sub-table count is corrupt"))
             continue
-        out.append(ok("rpc", a.origin,
-                      f"{count} services parsed (name\\0 + int32 addr + int16 field), "
-                      f"info table reached byte {p} of {size}", count=count))
-        residual = size - p
-        if residual != 0:
-            out.append(warn(
+
+        if p != size:
+            out.append(bad(
                 "rpc", a.origin,
-                f"service walk stops {residual} B short of EOF. Expected: the remaining "
-                f"sub-tables ({', '.join(RPC_SUBTABLES[1:])}) occupy the tail, and their "
-                "record shapes are not pinned by Phase 2. Not a failure.",
-                observed=str(residual), expected="unpinned tail"))
+                f"full info-table walk ends at {p}, filesize is {size} (delta "
+                f"{p - size:+d} B). services={svc_count} routines={rt_count} "
+                f"prims={prim_count} nats={nat_count} entsize={entsize} "
+                f"globals={global_count} strings={string_count}",
+                observed=str(p), expected=str(size)))
+        else:
+            out.append(ok(
+                "rpc", a.origin,
+                f"full info-table walk lands exactly on EOF ({size} B, delta 0): "
+                f"services={svc_count}@{after_svc} routines={rt_count}@{after_rt} "
+                f"prims={prim_count}@{after_pr} nats={nat_count}@{after_nat}, tail "
+                f"entsize={entsize} globals={global_count} strings={string_count} "
+                f"(+{4 * string_count} B offset table)", count=svc_count))
     return out
 
 

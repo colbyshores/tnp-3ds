@@ -58,6 +58,32 @@ FLAG_TELEPORT = 0x0002
 FLAG_POLYOBJ = 0x0004     # actor flag 0x8000: angles travel in the 16-bit form
 FLAG_NEW = 0x0008         # flag word bit31 clear on arrival -> "new or teleported"
 
+# x87 control-word decode. The trace stores the **raw** 16-bit control word, not an
+# MSVC `_control87` abstract constant. Precision is bits 8-9 and rounding is bits
+# 10-11 of that raw word, so the label must be decoded from the word, never asserted
+# from a fixed value. (The abstract `_MCW_PC`/`_MCW_RC` masks are a different number
+# space and must not be applied to `fldcw`.)
+FPU_PC_LABELS = {0b00: "24-bit", 0b01: "reserved", 0b10: "53-bit", 0b11: "64-bit"}
+FPU_RC_LABELS = {0b00: "round-to-nearest", 0b01: "round-down",
+                 0b10: "round-up", 0b11: "chop"}
+
+
+def decode_fpu_cw(cw: int) -> tuple[str, str]:
+    """Return (precision, rounding) labels decoded from a raw x87 control word.
+
+    Precision is bits 8-9, rounding is bits 10-11. `0x037F` -> 64-bit/nearest,
+    `0x027F` -> 53-bit/nearest, `0x0C7F` -> 24-bit/chop.
+    """
+    pc = (cw >> 8) & 0x3
+    rc = (cw >> 10) & 0x3
+    return FPU_PC_LABELS.get(pc, f"pc={pc}"), FPU_RC_LABELS.get(rc, f"rc={rc}")
+
+
+def fpu_cw_label(cw: int) -> str:
+    pc, rc = decode_fpu_cw(cw)
+    return f"{cw:#06x} ({pc}, {rc})"
+
+
 # Record payload layouts. Written out field-by-field with no repeat counts: a
 # repeat count in a struct format is exactly the kind of shorthand that invites an
 # off-by-one when the layout is being cross-checked against a C struct, and the
@@ -95,7 +121,10 @@ class TraceHeader:
     map_name: str = ""
     frametime: float = 0.0
     rng_seed: int = 0
-    fpu_cw: int = 0x027F
+    # Raw x87 control word the run was captured under. 0x037F = 64-bit mantissa,
+    # round-to-nearest — the mode the original restores outside the 24-bit/chop
+    # render bracket (0x0C7F). Decode PC/RC from bits 8-11; do not assume a label.
+    fpu_cw: int = 0x037F
     entity_stride: int = 444
     grid_cell: float = 256.0
     tick_count: int = 0
@@ -356,7 +385,7 @@ class TraceReader:
             "map": h.map_name,
             "frametime": h.frametime,
             "rng_seed": h.rng_seed,
-            "fpu_cw": f"{h.fpu_cw:#06x}",
+            "fpu_cw": fpu_cw_label(h.fpu_cw),
             "entity_stride": h.entity_stride,
             "grid_cell": h.grid_cell,
             "tick_count": h.tick_count,
