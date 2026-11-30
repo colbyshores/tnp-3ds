@@ -19,14 +19,22 @@
 
 /* ---- VBM map header (runtime read = 104 bytes) --------------------------
  * Proven by ParseVBMFile @ 0x493f00 (loader-validation.md 1.1). Confidence:
- * confirmed. The loader freads 0x68=104 bytes; collDataOffset(+104) is never
- * read; lightMapOffset(+48) is read but never used (lightmaps are reached via
- * the per-face back-patched lightmapFileOffset). majorVersion must be 10. */
+ * confirmed. The loader reads the whole header with one fread of 0x68 = 104
+ * bytes into a contiguous buffer (FUN_004ad130(&local_710, 0x68, 1, f)) and
+ * then references only the fields that have a named local. The dwords at
+ * +0x08 and +0x30 fall in unread gaps - Ghidra declares no local for either,
+ * because nothing in ParseVBMFile ever loads them. Lightmaps are reached via
+ * each face's per-face (back-patched) lightmapFileOffset, not via a header
+ * field. Nothing at or beyond +0x68 is read: 0x68 is simply the first byte
+ * past the 104-byte record, so there is no collDataOffset access and none may
+ * be described as a header field. majorVersion (+0x04) must be 10. */
 typedef struct vbm_header_t {
     char   nameId[4];          /* +0x00  "VBM " magic */
     short  majorVersion;       /* +0x04  must == 10 */
     short  minorVersion;       /* +0x06  not validated by loader */
-    int    fileSize;           /* +0x08  not referenced */
+    int    fileSize;           /* +0x08  not read: in the unread gap between
+                                        * version@+0x04 and textureCount@+0x0c;
+                                        * no local is bound to it */
     int    textureCount;       /* +0x0c  alloc *32 */
     int    textureNameOffset;  /* +0x10 */
     int    kvCount;            /* +0x14  alloc *64 */
@@ -36,13 +44,17 @@ typedef struct vbm_header_t {
     int    planeCount;         /* +0x24  alloc *24 */
     int    planeOffset;        /* +0x28 */
     int    faceCount;          /* +0x2c  alloc *0x88 */
-    int    lightMapOffset;     /* +0x30  read but unused */
+    int    lightMapOffset;     /* +0x30  not read at all: no local is bound to
+                                        * this offset; the 104-byte fread covers
+                                        * it but nothing consumes it */
     int    faceOffset;         /* +0x34 */
     int    textureSystemCount; /* +0x38  alloc *28 */
     int    textureSystemOffset;/* +0x3c */
     int    bspCount;           /* +0x40  alloc *0x5c */
     int    bspOffset;          /* +0x44 */
-    int    actorCount;         /* +0x48  alloc *0x1c */
+    int    actorCount;         /* +0x48  carve check count*0x1c; the allocation
+                                        * itself is a fixed 200000-byte
+                                        * "vbm_wactors" arena (see actor_t) */
     int    actorOffset;        /* +0x4c */
     int    polyCount;          /* +0x50  alloc *0xec */
     int    polyOffset;         /* +0x54 */
@@ -57,11 +69,18 @@ typedef struct vbm_header_t {
  * stores pointers where the on-disk record stored indices. Confidence:
  * confirmed for sizes; field offsets confirmed where noted. */
 
-/* rplane_t — runtime 24 (0x18). On-disk 16 = normal[3]+dist. */
+/* rplane_t - runtime 24 (0x18). On-disk 16 = normal[3]+dist; the runtime tail
+ * is NOT file data and the plane array is never zeroed, so +0x10..+0x17 hold
+ * uninitialised memory. The loader's only in-place fixup is
+ * `*(byte*)(plane+0x14) = *(byte*)(plane+0x14) & 0xfe` (asm 0x494559:
+ * `mov 0xc(%edi),%cl; and $0xfe,%cl` with edi = DAT_006b5dbc+8), i.e. bit 0 of
+ * +0x14 is force-cleared at load. Confidence: confirmed (mask)/probable (name). */
 typedef struct rplane_t {
     float  normal[3];          /* +0x00 */
     float  dist;               /* +0x0c */
-    int    reserved[2];        /* +0x10  runtime tail (size proven, fields not) */
+    int    uninit_10;          /* +0x10  never written (uninitialised) */
+    char   flag14;             /* +0x14  bit 0 cleared by the loader; rest uninit */
+    char   uninit_15[3];       /* +0x15  never written */
 } rplane_t;                    /* 24 bytes */
 
 /* texture_system_t — runtime 28 (0x1c). On-disk 24 = 6 floats. */
@@ -70,32 +89,43 @@ typedef struct texture_system_t {
     int    reserved;           /* +0x18  runtime tail */
 } texture_system_t;            /* 28 bytes */
 
-/* rface_t — runtime 136 (0x88). Field offsets confirmed
- * (loader-validation.md 1.2). On-disk record = 42 + 5*nV + 3*nV*nD. */
+/* rface_t - runtime 136 (0x88), allocated zeroed:
+ * MM_TagMalloc(faceCount*0x88, 5, 0, "Faces"). Field offsets confirmed field by
+ * field in ParseVBMFile (loader-validation.md 1.2; types/vbm.md `VbmFace`).
+ * This is also the record MungeTexture (0x4a05e0) receives in param_1.
+ * On-disk record = 42 + 5*nV + 3*nV*nD. */
 typedef struct rface_t {
-    int    pad00;              /* +0x00 */
-    int    flags;              /* +0x04 */
-    int    pad08[6];           /* +0x08 */
-    void  *plane;              /* +0x20  planes + idx*6 */
-    short  nVertices;          /* +0x24 */
-    short  pad26;              /* +0x26 */
-    void  *vertices;           /* +0x28  vertex-ptr array */
-    void  *colors;             /* +0x2c  per-vertex colorrgb */
-    int    pad30;              /* +0x30 */
-    void  *texsys;             /* +0x34  texsys + idx*7 */
-    short  lightmapTexture;    /* +0x38  lightmap.texture (< textureCount) */
-    short  samplesU;           /* +0x3a */
-    short  samplesV;           /* +0x3c */
-    short  pad3e;              /* +0x3e */
-    float  originU;            /* +0x40 */
-    float  originV;            /* +0x44 */
-    float  surfaceOrigin[3];   /* +0x48  x,y,z */
-    int    pad54[5];           /* +0x54 */
-    short  nDimmers;           /* +0x68  (negated at load if <0) */
-    short  pad6a;              /* +0x6a */
-    int    pad6c;              /* +0x6c */
-    void  *dimColors;          /* +0x70  per-dimmer colorrgb */
-    int    reserved[5];        /* +0x74  tail to 0x88 */
+    int    unknown_00;         /* +0x00  zeroed, never written by the loader */
+    int    flags;              /* +0x04  0x08 liquid, 0x20 reverse winding,
+                                        * 0x40000 no-lightmap */
+    int    unknown_08[6];      /* +0x08  zeroed, never written by the loader */
+    void  *plane;              /* +0x20  planes + idx*6 dwords */
+    short  vertexCount;        /* +0x24 */
+    short  unknown_26;         /* +0x26  upper half of the +0x24 dword */
+    void  *vertices;           /* +0x28  vertex-ptr array, vertexCount dwords */
+    char  *vertexColors;       /* +0x2c  3 bytes/vertex, stored backwards */
+    char  *triangleIndices;    /* +0x30  3 bytes/(vertexCount-2), fan order */
+    void  *texSys;             /* +0x34  texsys + idx*7 dwords */
+    short  textureId;          /* +0x38  bounds-checked < textureCount */
+    short  width;              /* +0x3a  lightmap width */
+    short  height;             /* +0x3c  lightmap height */
+    short  unknown_3e;         /* +0x3e */
+    float  uv[4];              /* +0x40 */
+    float  f50;                /* +0x50 */
+    void  *lightmap;           /* +0x54  LightmapBlob, RLE in place */
+    void  *mipCache[4];        /* +0x58  surfcache pointers per mip (tag 0xd) */
+    short  dimCount;           /* +0x68  abs() of a possibly negative file value */
+    short  unknown_6a;         /* +0x6a  upper half of the +0x68 dword */
+    void  *dims;               /* +0x6c  VbmDimRef[dimCount], 8 bytes each */
+    char  *dimColors;          /* +0x70  dimCount*vertexCount*3 bytes, else 0 */
+    short  mungePending;       /* +0x74  tested/cleared by MungeTexture */
+    short  unknown_76;         /* +0x76 */
+    void  *owner;              /* +0x78  compared with DAT_006bc5d0 */
+    char   unknown_7c;         /* +0x7c */
+    char   expandedCount;      /* +0x7d  fan-triangle count, written as (char)n+2 */
+    char   unknown_7e[2];      /* +0x7e */
+    char  *expandedIndices;    /* +0x80  expandedCount bytes, fan order */
+    int    zeroed_84;          /* +0x84  written 0 by the loader */
 } rface_t;                     /* 136 bytes */
 
 /* bsp_node_t — runtime 92 (0x5c). On-disk 44 = 12 shorts + 10 short-as-float.
@@ -120,10 +150,13 @@ typedef struct bsp_node_t {
     int    reserved[7];        /* +0x40  computed tail to 0x5c */
 } bsp_node_t;                  /* 92 bytes */
 
-/* actor_t — runtime 28 (0x1c). On-disk 20 + 4*kv. Fields not resolved. */
+/* actor_t - runtime STRIDE 28 (0x1c). NOT a count*0x1c allocation: the loader
+ * MM_TagMallocs a fixed 200000-byte "vbm_wactors" arena and carves
+ * actorCount*0x1c out of it (cursor += 7 dwords). On-disk 20 + 4*kv.
+ * Fields not resolved. */
 typedef struct actor_t {
-    int    data[7];            /* +0x00  runtime actor record (size proven) */
-} actor_t;                     /* 28 bytes */
+    int    data[7];            /* +0x00  runtime actor record (stride proven) */
+} actor_t;                     /* 28 bytes (arena stride, not an allocation) */
 
 /* polyentity_t — runtime 236 (0xec). On-disk 4. Fields not resolved. */
 typedef struct polyentity_t {
@@ -145,25 +178,27 @@ typedef struct vpk_packdesc_t {
     void  *file;               /* +0x3c  FILE* */
 } vpk_packdesc_t;              /* 64 bytes */
 
-/* in-memory VPK index record — stride 0x4c (76). The on-disk packindex_t is
+/* in-memory VPK index record - stride 0x4c (76). The on-disk packindex_t is
  * 64 B (name[55], compresstype@55, filepos@56, filelen@60); the loader expands
- * it to 76 B adding the owning-pack index and a hash-slot id. */
+ * it to 76 B adding the owning-pack index and a dense directory id. The list is
+ * a chained page list, NOT a hash table: dirId == page<<10 | slot, dense. */
 typedef struct vpk_indexrec_t {
     char   name[56];           /* +0x00 */
     int    packIdx;            /* +0x38  index into pack-descriptor array */
     int    compresstype;       /* +0x3c  0 = stored, else RLE-compressed */
     int    filepos;            /* +0x40 */
     int    filelen;            /* +0x44 */
-    int    hashId;             /* +0x48  hash-slot id */
+    int    dirId;              /* +0x48  dense dir id (page<<10 | slot) */
 } vpk_indexrec_t;              /* 76 bytes */
 
-/* resource-id record — stride 0x50 (80). DAT_006c9fb8. */
+/* resource-id record - stride 0x50 (80). DAT_006c9fb8. */
 typedef struct res_idrec_t {
     char   name[56];           /* +0x00 */
     void  *dataPtr;            /* +0x38  loaded pointer (NULL if not resident) */
-    int    pad3c[2];           /* +0x3c */
-    int    indexHashId;        /* +0x44 */
-    int    resId;              /* +0x48 */
+    int    refCount;           /* +0x3c  ++ on acquire, -- on release */
+    int    state;              /* +0x40  0 = purgeable, 2 = pinned */
+    int    dirId;              /* +0x44  directory-list id; -1 for synthetic */
+    int    resId;              /* +0x48  dense res id (page<<10 | slot) */
     int    loadedSize;         /* +0x4c */
 } res_idrec_t;                 /* 80 bytes */
 
@@ -184,38 +219,50 @@ typedef struct zone_block_t {
 
 /* ---- Texture (.TEX) -----------------------------------------------------
  * rmiptex_t proven by VP_BuildTextureCache (FUN_00493b80)
- * (loader-validation.md 3.1). Confidence: confirmed. */
+ * (loader-validation.md 3.1). Confidence: confirmed for +0x00..+0x0c.
+ * NOTE: size 20 is a FILE-FORMAT tiling size (the .TEX mip directory), not a
+ * runtime allocation - the engine reads only +0x00..+0x0f and never +0x10. */
 
 typedef struct rmiptex_t {
     short  width;              /* +0x00 */
     short  height;             /* +0x02 */
-    int    mipOfs[4];          /* +0x04  byte offsets to 4 mip levels */
-} rmiptex_t;                   /* 20 bytes */
+    int    mipOfs[4];          /* +0x04  byte offsets to mip levels; only
+                                        * mipOfs[0..2] are ever read */
+} rmiptex_t;                   /* 20 bytes (format size, not an allocation) */
 
-/* runtime texture struct (MungeTexture param_1) — partial, offsets confirmed
- * (loader-validation.md 3.2). Confidence: confirmed for listed fields. */
+/* texture_runtime_t is the SAME record as rface_t seen through MungeTexture's
+ * param_1 (proof: types/texture.md "MungeTexture" section - the single call
+ * site passes DAT_006b5ca8, a pointer into the "Faces" array, and the offsets
+ * below are rface_t offsets). Kept as a separate alias because the renderer
+ * names differ; do not treat as a distinct 120-byte object. */
 typedef struct texture_runtime_t {
-    int    pad00[14];          /* +0x00 */
+    int    pad00[14];          /* +0x00  rface_t unknown_00/flags/unknown_08 */
     short  textureId;          /* +0x38  index into DAT_006b61c8 (stride 0x20) */
     short  width;              /* +0x3a */
     short  height;             /* +0x3c */
     short  pad3e;              /* +0x3e */
-    int    pad40[5];           /* +0x40 */
-    void  *srcPixels;          /* +0x54  source mip pixel data */
+    int    pad40[5];           /* +0x40  rface_t uv[4] + f50 */
+    void  *lightmap;           /* +0x54  LightmapBlob row-offset table (was
+                                        * mis-named srcPixels) */
     void  *mipCache[4];        /* +0x58  surface-cache pointers per mip */
-    short  frameCount;         /* +0x68  animated-texture frame count */
+    short  dimCount;           /* +0x68  loader: dimmer count; MungeTexture uses the
+                                        * same offset as a noise loop count - see the
+                                        * overload caveat in types/texture.md */
     short  pad6a;              /* +0x6a */
-    int    pad6c;              /* +0x6c */
-    short  flag74;             /* +0x74 */
+    void  *dims;               /* +0x6c  VbmDimRef[dimCount] (was pad6c) */
+    short  mungePending;       /* +0x74  tested then cleared by MungeTexture */
     short  pad76;              /* +0x76 */
-    void  *colormapOverride;   /* +0x78 */
+    void  *owner;              /* +0x78  compared with DAT_006bc5d0 (was
+                                        * colormapOverride) */
 } texture_runtime_t;
 
 /* ---- Sprite / animation (.SFD / .SEQ) ----------------------------------
  * .SFD frame header proven by DR_DrawFont (FUN_00438f10) and the blitters
  * (loader-validation.md 4.1). .SEQ frame record proven by seq.md 1.4. */
 
-/* .SFD frame record (pixels follow at +8). */
+/* .SFD frame record (pixels follow at +8). Size 8 is the on-disk header width
+ * implied by file tiling and by the reads at +0x00..+0x06 in DR_DrawFont and
+ * the blitters - it is a format fact, not a runtime allocation proof. */
 typedef struct sfd_frame_t {
     short  width;              /* +0x00  also glyph advance for fonts */
     short  height;             /* +0x02 */

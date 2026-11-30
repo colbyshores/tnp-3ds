@@ -11,9 +11,11 @@ audio) for music.
 ## `SoundRecord` — 0x48, table at `DAT_006c1aa0`
 
 `SND_Register(slot, resId, p0, instances, p2, name)` fills one entry. The caller in
-`FUN_004754d0` (the SEQ precache build) supplies `p0` from the sound entry's `+0x04`
-(which is always the name terminator, i.e. `0`), `instances` from `+0x05`, and `p2` from
-`+0x06`. See [`sprite-seq.md`](sprite-seq.md#seqsoundentry--runtime-0x8).
+`FUN_004754d0` (the SEQ precache build) supplies `p0` from the sound entry's `+0x04`,
+`instances` from `+0x05`, and `p2` from `+0x06`. Those three bytes are the three
+**parameter bytes that follow the name's NUL terminator** in the `.SEQ` blob — they are
+real data, not the terminator (see
+[`sprite-seq.md`](sprite-seq.md#seqsoundentry--runtime-0x8)).
 
 | offset | size | type | name | evidence address | confidence |
 | --- | --- | --- | --- | --- | --- |
@@ -27,7 +29,7 @@ audio) for music.
 ```c
 typedef struct SoundRecord {   /* 0x48, stride 0x48, table DAT_006c1aa0 */
     int32_t resourceId;        /* +0x00  the .WAV resource */
-    byte    flags04;           /* +0x04  always 0 from the SEQ path */
+    byte    flags04;           /* +0x04  first SEQ parameter byte (meaning open) */
     byte    instances;         /* +0x05  polyphony, max 10 */
     byte    loaded;            /* +0x06  set to 1 by SND_Register */
     byte    flags07;           /* +0x07 */
@@ -39,23 +41,29 @@ typedef struct SoundRecord {   /* 0x48, stride 0x48, table DAT_006c1aa0 */
 records the entry, and logs `"SND_Register: error loading %s (#%d)\n"` when `DS_LoadSound`
 returns `0`.
 
-## `DsSlot` — 0xc, table at `DAT_00693180`
+## `DsSlot` — 0x30, table at `DAT_00693180`
 
-One slot per sound index, parallel to `SoundRecord`.
+One slot per sound index, parallel to `SoundRecord`. **Stride is `0x30`, not
+`0xc`**: `DS_LoadSound` computes the slot address with
+`lea edi,[eax+eax*2]; shl edi,0x4` (`0x4a67c5`–`0x4a67cd`) ⇒ `slot * 48`, then
+`mov eax,[edi+0x693180]`. The earlier `0xc` came from reading Ghidra's
+`&DAT_00693180 + slot*0xc` as a byte stride when it is a **dword** index.
 
 | offset | size | type | name | evidence address | confidence |
 | --- | --- | --- | --- | --- | --- |
-| `+0x00` | 4 | `IDirectSoundBuffer*` | `original` | `ppIVar3 = (IDirectSoundBuffer**)(&DAT_00693180 + slot*0xc)`; `"DS_LoadSound: original filled"` if already non-null; passed to `DuplicateSoundBuffer` | confirmed |
-| `+0x04` | 4 | `IDirectSoundBuffer*` | `instances` | `&DAT_00693184 + slot*0xc` (`== DAT_00693180 + 4`) is the destination array for the duplicates | confirmed |
-| `+0x08` | 4 | `int32` | `instanceCount` | `(&DAT_006931ac)[slot*0xc] = param_4` (`== DAT_00693180 + 8`); `> 10` ⇒ `"DS_LoadSound: too many instances"` | confirmed |
+| `+0x00` | 4 | `IDirectSoundBuffer*` | `original` | `mov eax,[edi+0x693180]` (`0x4a67d4`); `"DS_LoadSound: original filled"` if already non-null; source of every `DuplicateSoundBuffer` call | confirmed |
+| `+0x04` | 40 | `IDirectSoundBuffer*[10]` | `instances` | `lea ebp,[edi+0x693184]` (`0x4a6b5f`) is the destination of `DuplicateSoundBuffer`; the loop tail `add ebp,4; dec esi; jne` (`0x4a6c52`) walks 4-byte slots `instanceCount` times | confirmed |
+| `+0x2c` | 4 | `int32` | `instanceCount` | `mov [edi+0x6931ac],esi` (`0x4a6b53`); `cmp esi,0xa` / `jle` (`0x4a6b3a`) guards it, `"DS_LoadSound: too many instances"` | confirmed |
 
 ```c
-typedef struct DsSlot {              /* 0xc, stride 0xc, table DAT_00693180 */
-    IDirectSoundBuffer *original;    /* +0x00 */
-    IDirectSoundBuffer *instances;   /* +0x04  array of `instanceCount` */
-    int32_t             instanceCount;/* +0x08  <= 10 */
+typedef struct DsSlot {                 /* 0x30, stride 0x30, table DAT_00693180 */
+    IDirectSoundBuffer *original;       /* +0x00 */
+    IDirectSoundBuffer *instances[10];  /* +0x04  duplicates, instanceCount used */
+    int32_t             instanceCount;  /* +0x2c  <= 10 */
 } DsSlot;
 ```
+
+`4 + 40 + 4 = 0x30`, which is exactly the stride the address arithmetic produces.
 
 `PTR_006985e4` is the `IDirectSound*`. Polyphony is implemented with
 `IDirectSound::DuplicateSoundBuffer`, not by creating independent buffers.
@@ -212,8 +220,9 @@ playback while a level load is in progress.
 
 ## Open questions
 
-1. `SoundRecord.+0x04` and `+0x07` — both written, never observed being read. The SEQ
-   path always stores `0` in `+0x04`, so a second registration path may exist.
+1. `SoundRecord.+0x04` and `+0x07` — both written from the SEQ parameter bytes, never
+   observed being read. Their values come straight from the `.SEQ` blob (first and third
+   parameter byte after the name), so a `.SEQ` sample dump is what would name them.
 2. `DSBUFFERDESC.dwFlags = 0xe2` — reported raw. The bit decomposition was not verified
    against a DirectX header in this snapshot.
 3. `MdsBlock.+0x00` — present in the stream, never read. Its role as a stream selector is

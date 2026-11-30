@@ -134,11 +134,18 @@ See [`texture.md`](texture.md) for the `.TEX` blob these point into.
 | `+0x04` | 4 | `float` | `normal.y` | ″ | confirmed |
 | `+0x08` | 4 | `float` | `normal.z` | ″ | confirmed |
 | `+0x0c` | 4 | `float` | `dist` | 4th `SafeReadFloat` | confirmed |
-| `+0x10` | 1 | `byte` | `type` | `*(byte *)(puVar16 + 3) = (byte)puVar16[3] & 0xfe` — low bit force-cleared | confirmed (mask) / probable (name) |
-| `+0x11` | 7 | — | — | never written after the `& 0xfe` fixup | open |
+| `+0x10` | 4 | — | — | never written (uninitialised — the plane array is not zeroed) | open |
+| `+0x14` | 1 | `byte` | `type` | `*(byte *)(puVar16 + 3) = (byte)puVar16[3] & 0xfe` with `puVar16 = DAT_006b5dbc + 2` ⇒ byte `+0x14`; asm `0x494559` `mov 0xc(%edi),%cl; and $0xfe,%cl; mov %cl,0xc(%edi)` with `edi = DAT_006b5dbc+8` (`lea edi,[ebp+0x8]` at `0x4944d0`) ⇒ byte `+0x14`. Low bit force-cleared. | confirmed (mask/offset) / probable (name) |
+| `+0x15` | 3 | — | — | never written after the `& 0xfe` fixup | open |
 
-The `& 0xfe` is the only in-place fixup applied to a plane, so `+0x10` bit 0 is a
-loader-owned flag, not file data.
+**On-disk vs runtime:** only 16 bytes per plane are read from the file (four
+`SafeReadFloat` calls into `+0x00..+0x0f`); the record is then padded to the
+`0x18` stride. The plane array is **not** zeroed after `MM_TagMalloc` (unlike
+`Faces` and `TextureSystems`), so `+0x10..+0x17` is uninitialised memory — the
+`& 0xfe` at `+0x14` reads and rewrites garbage with bit 0 cleared. The `+0x14`
+byte is therefore **not file data**; it is a runtime-only byte whose bit 0 the
+loader owns. (The earlier placement of this flag at `+0x10` came from reading
+`puVar16 + 3` as if `puVar16` were the plane base; it is `base + 8`.)
 
 ## `VbmTextureSystem` — 0x1c
 
@@ -300,7 +307,12 @@ Runtime array zeroed first (`DAT_006b5d80 * 0x17` dwords). `puVar24` = node base
 `local_788..local_79c` and **discarded**. The six bounding-box shorts are widened to
 floats. Any VBM writer must therefore emit 22 shorts per node even though 8 are ignored.
 
-## `VbmWorldActor` — 0x1c (28 bytes)
+## `VbmWorldActor` — stride 0x1c (28 bytes), arena-carved
+
+`0x1c` is a **stride inside the fixed 200000-byte `"vbm_wactors"` arena**, not a
+`count*0x1c` allocation: `MM_TagMalloc(200000, 5, 0, "vbm_wactors")` is issued
+when the arena has no room for `actorCount * 0x1c`, and the cursor advances
+7 dwords per actor (`0x493f00`, `local_7ac += actorCount * -0x1c`).
 
 | offset | size | type | name | evidence address | confidence |
 | --- | --- | --- | --- | --- | --- |
@@ -346,10 +358,14 @@ first entry whose first dword is `0` and claims it.
 
 ## `VbmDimRef` — 0x8 (element of `VbmFace.dims`)
 
+Both dwords are written by the dim-map loop in `ParseVBMFile`; the loop first
+scans the face's `dims` array for the first entry whose `+0x00` is `0`
+(`if (*piVar21 == 0) local_798 = dims + iVar11*2`) and fills that slot.
+
 | offset | size | type | name | evidence address | confidence |
 | --- | --- | --- | --- | --- | --- |
-| `+0x00` | 4 | `int32` | `inUse` | zeroed at load; the dim-map loop treats `0` as "free slot" | probable |
-| `+0x04` | 4 | `int32` | `dimmerIndex` | never read in the code extracted | open |
+| `+0x00` | 4 | `VbmDimmer*` | `dimmer` | `*local_798 = (uint)(DAT_006b5db0 + (short)local_77c * 0xc)` — a pointer into the `"vbm_dimmers"` array (stride `0xc` dwords = `0x30`). `0` before the slot is claimed = "free slot" | confirmed |
+| `+0x04` | 4 | `void*` | `staticMap` | `local_798[1] = puVar24` where `puVar24 = MM_TagMalloc(width*height, 5, 0, "vbm_dimStaticMap")`, immediately `fread` with the per-dimmer lightmap blob | confirmed |
 
 ## Open questions
 
@@ -365,4 +381,8 @@ first entry whose first dword is `0` and claims it.
    `*(short*)(face + 0x68)` as a loop count for per-texel noise injection. Either the
    field is genuinely overloaded, or `MungeTexture` is reading a field the loader does
    not own. Needs a third consumer to disambiguate.
-6. `VbmDimRef.+0x04` — never observed being read.
+6. `VbmDimRef` — both fields are now evidenced as pointers written by the dim-map
+   loop; what remains open is who *reads* them at render time (no consumer of
+   `face->dims` has been extracted yet).
+7. `VbmPlane.+0x14` — the loader only clears bit 0 of an uninitialised byte. Which
+   later pass (if any) sets or reads the other bits of `+0x14..+0x17`?

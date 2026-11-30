@@ -27,6 +27,7 @@ code address behind every field.
 | Function index | `~/tools/ws/tnp_snapshot_v1/decomp/functions.csv` | Size / caller / callee counts. |
 | Name seeds | `research/notes/names/` | Provenance for recovered names (`[V]` / `[G]` annotations). |
 | Loader validation | `research/notes/analysis/loader-validation.md` | Independent confirmation of loader behaviour. |
+| Independent audit | `research/notes/verification/type-library-audit.md` | Adversarial re-verification of 172 sampled rows; the corrections it produced are recorded in `research/notes/verification/corrections-applied.md`. |
 | Format notes | `research/notes/formats/` | Container framing that these records live in. |
 
 All addresses were read from the **read-only snapshot**. No write-capable retrokit command
@@ -74,30 +75,42 @@ was run while producing these notes.
 
 ## Tally
 
-Counts were produced by parsing the field tables mechanically, not by hand.
+Counts are produced by parsing the field tables mechanically: a **field row** is
+one row of a markdown table whose header contains `offset`, `name` and
+`confidence` columns. Tables that document something other than a struct (the
+`VbmFace.flags` bit list, the `DSBUFFERDESC`/`WAVEFORMATEX` value list, the raw
+`.WAV` blob) are excluded, and so is `VbmDimMapFace`, which is an array of
+`VbmFace*` rather than a struct.
 
-| Note | Structures | Field rows | confirmed | probable | hypothesis | open | dual-labelled |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| `vbm.md` | 13 | 124 | 103 | 3 | 0 | 18 | 20 |
-| `vpk.md` | 4 | 19 | 17 | 1 | 0 | 0 | 2 |
-| `zone.md` | 3 | 21 | 19 | 0 | 0 | 2 | 3 |
-| `texture.md` | 4 | 26 | 21 | 3 | 0 | 2 | 1 |
-| `sprite-seq.md` | 6 | 41 | 30 | 0 | 0 | 11 | 8 |
-| `pcode.md` | 5 | 17 | 15 | 0 | 0 | 2 | 6 |
-| `audio.md` | 5 | 31 | 29 | 0 | 0 | 2 | 5 |
-| **Total** | **40** | **279** | **234** | **7** | **0** | **37** | **45** |
+| Note | Structures | Field rows | confirmed | probable | hypothesis | open | n/a | dual-labelled | dual w/ `hypothesis (name)` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `vbm.md` | 13 | 125 | 105 | 2 | 0 | 18 | 0 | 20 | 1 |
+| `vpk.md` | 4 | 19 | 17 | 1 | 0 | 0 | 1 | 2 | 0 |
+| `zone.md` | 2 | 22 | 20 | 0 | 0 | 2 | 0 | 3 | 0 |
+| `texture.md` | 4 | 26 | 21 | 3 | 0 | 2 | 0 | 1 | 1 |
+| `sprite-seq.md` | 6 | 41 | 30 | 0 | 0 | 11 | 0 | 9 | 1 |
+| `pcode.md` | 5 | 17 | 15 | 0 | 0 | 2 | 0 | 6 | 0 |
+| `audio.md` | 6 | 31 | 29 | 0 | 0 | 2 | 0 | 5 | 1 |
+| **Total** | **40** | **281** | **237** | **6** | **0** | **37** | **1** | **46** | **4** |
 
 Definitions:
 
 * **Field rows** — every row of a field table, including rows whose only purpose is to
-  mark a byte range as `open`.
+  mark a byte range as `open`. The `n/a` row is `VpkDirEntry.+0x4c`, which exists only
+  to state that the stride is exactly `0x4c`.
 * **dual-labelled** — rows of the form `confirmed (presence) / open (meaning)`. They are
-  counted once, under their first label, so `confirmed` includes 45 rows where the
-  *offset and width* are proven but the *name* is not.
-* **hypothesis = 0** is deliberate: every position we could not prove was left as `open`
-  rather than guessed. The two places where a name is a genuine guess are called out
-  inline (`VbmWorldActor.polyObjIndex`, `MdsBlock.streamId`) and labelled in their own
-  tables.
+  counted once, under their **first** label, so `confirmed` includes 46 rows where the
+  *offset and width* are proven but the *name* or *meaning* is not.
+* **hypothesis = 0** means no row's *first* label is `hypothesis`: every position we
+  could not prove was left as `open` rather than guessed. It does **not** mean no name is
+  a guess. Four rows carry `hypothesis (name)` as their second label —
+  `VbmWorldActor.polyObjIndex`, `Entity.linkedEntityIndex`,
+  `DAT_006b8384.clampType`, `MdsBlock.streamId` — and the whole `MidiBlockHdr`
+  WinMM field naming is declared a hypothesis in `audio.md`. Treat those five
+  namings as guesses; the offsets and widths are not.
+* Structure counts differ from the pre-audit tally in two places: `zone.md` has two
+  struct tables (not three) and `audio.md` has six (`MdsBlock` is counted separately,
+  the `.WAV` blob table is not a struct).
 
 ## Biggest remaining gaps
 
@@ -113,7 +126,7 @@ Definitions:
    extracted.
 4. **`VbmTextureSystem` — six unnamed floats.** Stride and zeroed tail are proven; the
    only observed consumer reads `+0x0c`.
-5. **`ZoneDescriptor.+0x1c..+0x28`** — twelve bytes no `MM_*` function writes.
+5. **`ZoneDescriptor.+0x1c..+0x2b`** — sixteen bytes no `MM_*` function writes.
 6. **`rmiptex_t` beyond `+0x10`** — pixel format and palette are never read by
    `VP_BuildTextureCache`; the actual decode is inside `FUN_00403c00`, not yet extracted.
 7. **`DAT_006b8384` generated-texture records** — 72 of 80 bytes unaccounted for.

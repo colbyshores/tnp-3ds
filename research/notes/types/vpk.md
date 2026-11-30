@@ -157,5 +157,8 @@ Return value `0` ⇒ `"RES_MAN: Error in compressed file '%s'."`
 3. `VpkPack.fileHandle` type: `FUN_00433600` / `FUN_00433620` / `FUN_004335f0` /
    `FUN_00433550` are the file layer; not yet extracted, so the handle's real type is
    `probable` only.
-4. Page growth: `FUN_00471220` chains a new page when a page fills, but the exact
-   allocation size of subsequent pages was not captured.
+4. ~~Page growth~~ **closed.** `FUN_00471220` chains a new page when
+   `(DAT_005356c8 & 0x3ff) == 0`, allocating exactly the same pair as the first page:
+   `MM_Malloc(8,"directory list")` + `MM_Malloc(0x13000,"directory array")`, linked with
+   `*newNode = array; newNode[1] = 0` (snapshot lines 99958–99960). Growth is therefore
+   one full 1024-record page at a time, with no size variation.

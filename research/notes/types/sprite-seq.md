@@ -61,18 +61,26 @@ That is why the frame record is documented as both on-disk and runtime.
 
 ## `SeqSoundEntry` — runtime 0x8
 
+Let `L = strlen(name)`. The three runtime parameter bytes are read from
+`name[L+1]`, `name[L+2]`, `name[L+3]` — the bytes **after** the terminator, not the
+terminator itself.
+
 | offset | size | type | name | evidence address | confidence |
 | --- | --- | --- | --- | --- | --- |
 | `+0x00` | 4 | `char*` | `name` | `DAT_0068e594[iVar8*2] = (uint)pcVar11` | confirmed |
-| `+0x04` | 1 | `byte` | `zero` | copied from `name[strlen]`, i.e. the terminator | confirmed |
-| `+0x05` | 1 | `byte` | `instances` | copied from `name[strlen+1]`; passed as `param_4` to `SND_Register`, which forwards it to `DS_LoadSound` as the `DuplicateSoundBuffer` count | confirmed |
-| `+0x06` | 1 | `byte` | `flags06` | copied from `name[strlen+2]`; `SND_Register` `param_5` → sound record `+0x07` | confirmed (presence) / open (meaning) |
+| `+0x04` | 1 | `byte` | `param04` | asm `0x4755ea` `mov 0x1(%esi,%ecx,1),%al` with `ecx = L` ⇒ `name[L+1]`, stored by `mov %al,0x4(%ecx,%ebx,8)` (`0x4755fa`). In the decompiler the scan variable is `strlen+1`, so `pcVar11[uVar5]` *is* `name[L+1]`. Forwarded to `SND_Register` `param_3` → `SoundRecord.+0x04` | confirmed (offset) / open (meaning) |
+| `+0x05` | 1 | `byte` | `instances` | `mov -0x1(%esi),%dl` after two `inc %esi` (`0x475603`) ⇒ `name[L+2]`; passed as `param_4` to `SND_Register`, which forwards it to `DS_LoadSound` as the `DuplicateSoundBuffer` count | confirmed |
+| `+0x06` | 1 | `byte` | `flags06` | `mov -0x1(%esi),%cl` (`0x475611`) ⇒ `name[L+3]`; `SND_Register` `param_5` → sound record `+0x07` | confirmed (offset) / open (meaning) |
 | `+0x07` | 1 | — | — | | open |
 
 **On-disk encoding is variable-length and self-delimiting:**
-`char name[]; u8 nul; u8 instances; u8 flags06;` — the cursor advances by
-`strlen(name) + 3`. The three parameter bytes are read *through* the terminator, which is
-why the runtime record's `+0x04` is always `0`.
+`char name[]; u8 nul; u8 param04; u8 instances; u8 flags06;` — the cursor advances by
+`strlen(name) + 4` (`0x4755f8`–`0x475606`: `lea esi,[esi+ecx+1]` then three `inc esi`,
+i.e. `name + L + 4`; the decompiler renders the same as `pcVar11 + uVar5 + 3` where
+`uVar5 = L + 1`). The three parameter bytes sit *after* the terminator, which is why the
+record has no separate terminator field. (The earlier claim that `+0x04` was the
+terminator and therefore "always 0" came from reading the decompiler's `uVar5` as
+`strlen`; it is `strlen + 1`.)
 
 The resource name is built as `"sounds\<name>.wav"` (`FUN_004ae2d0(local_40, "sounds\\%s.wav", name)`)
 and resolved with `RES_FindResource`.
@@ -92,11 +100,13 @@ survive, copied into the frame table.
 | offset | size | type | name | evidence address | confidence |
 | --- | --- | --- | --- | --- | --- |
 | `+0x00` | 4 | `char*` | `name` | `DAT_0068e590[iVar8*2] = (uint)puVar13`; compared case-insensitively by `FUN_004757d0` (`__strcmpi`) | confirmed |
-| `+0x04` | 4 | `int32` | `startFrame` | `DAT_0068e590[iVar8*2+1] = *puVar9` (dword at `name + strlen`); used as a frame index by `SEQ_SetState` (`piVar1[2] = *(DAT_0068e590 + 4 + state*8)`) | confirmed |
+| `+0x04` | 4 | `int32` | `startFrame` | `DAT_0068e590[iVar8*2+1] = *puVar9` — dword at `name + strlen + 1` (asm `0x4756d9` `lea 0x1(%edx,%ecx,1),%edx; mov (%edx),%ecx`); used as a frame index by `SEQ_SetState` (`piVar1[2] = *(DAT_0068e590 + 4 + state*8)`) | confirmed |
 
-**On-disk encoding:** `char name[]; u8 nul; u8 b1; u8 b2; u8 b3;` — cursor advances by
-`strlen + 4`. Only the dword as a whole is ever read, and only as a frame index, so the
-individual bytes `b1..b3` are not separable from the code. Marked `open`.
+**On-disk encoding:** `char name[]; u8 nul; u8 b0; u8 b1; u8 b2; u8 b3;` — the dword is
+read from the four bytes immediately after the terminator and the cursor advances by
+`strlen + 5` (`0x4756d9`–`0x4756df`: `lea 0x1(%edx,%ecx,1),%edx` then `add 0x4,%edx`).
+Only the dword as a whole is ever read, and only as a frame index, so the individual
+bytes `b0..b3` are not separable from the code. Marked `open`.
 
 `FUN_004757d0(name)` returns the anim index by case-insensitive linear scan, `-1` if
 absent.

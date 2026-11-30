@@ -36,7 +36,7 @@ path and the main init) plus `MM_Reserve`.
 | `+0x10` | 4 | `MemBlock*` | `firstBlock` | `param_1[4] = param_1 + 0xc` (i.e. `zone + 0x30`); `MM_DumpHeap` starts at `DAT_00528194[4]`; `MM_TagMallocCore` starts at `DAT_00528194[4]` | confirmed |
 | `+0x14` | 4 | `MemBlock*` | `initialFreeHead` | `param_1[5] = zone + 0x30` | confirmed (value) / probable (name) |
 | `+0x18` | 4 | `ZoneDescriptor*` | `self` | `param_1[6] = param_1` | confirmed |
-| `+0x1c` | 12 | — | — | never written by any `MM_*` function | open |
+| `+0x1c` | 16 | — | — | `+0x1c..+0x2b` — never written by any `MM_*` function (`FUN_0043fd60` writes `+0x00..+0x18` and `+0x2c`, then jumps to the first block at `+0x30`) | open |
 | `+0x2c` | 4 | `MemBlock*` | `freeHead` | `param_1[0xb] = zone + 0x30`; `MM_TagMallocCore` starts its first-fit scan at `*(DAT_00528194 + 0x2c)`; `MM_Free`/`MM_Shrink` update it when the freed block *was* the free head | confirmed |
 | `+0x30` | — | `MemBlock` | `firstBlock` header | see below | confirmed |
 
@@ -49,11 +49,16 @@ typedef struct ZoneDescriptor {   /* 0x30 header */
     MemBlock *firstBlock;    /* +0x10  == zone + 0x30 */
     MemBlock *initialFree;   /* +0x14  == zone + 0x30 */
     ZoneDescriptor *self;    /* +0x18 */
-    byte      unknown_1c[12];/* +0x1c */
-    MemBlock *freeHead;      /* +0x2c */
+    byte      unknown_1c[16];/* +0x1c  16 bytes: +0x1c..+0x2b, never written */
+    MemBlock *freeHead;      /* +0x2c  param_1[0xb] */
     /* MemBlock firstBlock at +0x30 */
 } ZoneDescriptor;
 ```
+
+> The gap is **16 bytes**, not 12. Declaring `unknown_1c[12]` puts `freeHead` at
+> `+0x28` and silently mis-types every free-list access. The init function writes
+> `param_1[0..6]` and `param_1[0xb]` inside the header and nothing in between,
+> then continues at `param_1[0xc]` (the first block header).
 
 The block list is **terminated**, not circular: the last block's `next` and the first
 block's `prev` both point at `zone + 0x04`. That sentinel dword is `0`, which is exactly
@@ -136,8 +141,10 @@ writes the new zone's size at the top of the carved region, and returns the zone
 
 ## Open questions
 
-1. `ZoneDescriptor.+0x1c..+0x28` — twelve bytes never written by any `MM_*` function we
-   read. Possibly high-water statistics or a zone name pointer.
+1. `ZoneDescriptor.+0x1c..+0x2b` — sixteen bytes never written by any `MM_*`
+   function we read. Possibly high-water statistics or a zone name pointer.
+   (`FUN_0043fd60` writes `param_1[0]`..`[6]` and `param_1[0xb]`, then
+   `param_1[0xc]`..`[0x11]`, which are the first block's own header fields.)
 2. `MemBlock.name` beyond the first two bytes: `strncpy(..., 0xf)` writes 15 bytes, so
    the field is at least 16 bytes, but nothing proves the declared size.
 3. Whether `DAT_005281a0` (the `ClearMainZone` flag) has a writer we have not extracted.

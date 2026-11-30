@@ -46,6 +46,10 @@ extracted and passed as the 4th and 5th arguments of `FUN_004a4610`.
 
 Read by `VP_BuildTextureCache` from `RES_GetData(record->resourceId)`.
 
+> **Size caveat.** The `20`-byte size is a **file-format** fact (the mip directory
+> implied by `.TEX` tiling), not a runtime allocation: the engine reads only
+> `+0x00..+0x0f` and never `+0x10`. Do not cite it as an allocation proof.
+
 | offset | size | type | name | evidence address | confidence |
 | --- | --- | --- | --- | --- | --- |
 | `+0x00` | 2 | `int16` | `width` | `iVar12 = (short)*piVar1` | confirmed |
@@ -138,7 +142,10 @@ texture-system pointer, which only makes sense for a face.
    from a function table.
 
 Guard: `"MungeTexture: Invalid texture size (%d, %d)\n"` when
-`width * (width + height) > 0x16900` on the non-flagged path.
+`height * (mipScale + width) > 0x16900` on the non-flagged path — code is
+`0x16900 < (int)(uVar14 * (uVar7 + uVar10))` (`0x4a05e0`, snapshot line 131783) with
+`uVar10 = DAT_006afc40` (source width), `uVar14 = DAT_006b5c60` (source height),
+`uVar7 = 0x10 >> (DAT_006afc38 & 0x1f)` (mip scale).
 
 ## `VbmFace.lightmap` — `LightmapBlob`
 
