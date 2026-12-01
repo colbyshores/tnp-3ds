@@ -505,3 +505,14 @@ mask bit or a signature alone (AGENTS pre-apply gate).
 - `0x10000000` delta mask bit: set by neither writer nor reader — recorded unused.
 - The two `net_resend_rec_t` tail dwords, `net_seq_cell_t.unused04`, and the ten
   `net_player_t` observation offsets: unchanged (negative claims / observation-only).
+
+### Coordinator provenance refinement on the mask-bit count
+
+An independent OR-site scan of `SV_WriteEntityDelta` (`0x47abb0`, decomp line 111089, ends
+111362) finds **23** distinct literal mask bits OR'd **inside that function**. The other bits in
+the 29 total are set in the **adjacent per-player writer** (`SV_WritePlayersToClient`, decomp
+111583+): the four flag-byte bits `0x01000000`/`0x02000000`/`0x04000000`/`0x08000000`,
+`0x10000000`, and the `0x1` remove/reset early-out. So **29 is the total writer-emitted field
+count, but the citation should read "the entity-delta writer path", not "`0x47abb0` alone"**:
+23 of 29 are in `SV_WriteEntityDelta`, 6 in the adjacent writer. `0x80000000` is the precision
+flag, not a field bit. This does not change the count; it corrects where each bit is proven.
