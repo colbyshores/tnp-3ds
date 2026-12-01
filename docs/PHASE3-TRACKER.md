@@ -45,7 +45,26 @@ The audit graded all three **usable-with-fixes**, not rework. Real defects found
 
 ---
 
+## Slice 3 — RES + MM subsystems (complete 2026-12-01)
+
+| Deliverable | Path | Verified |
+|---|---|---|
+| Shared asset codec | `src/asset/` (`libasset.a`) | 104 checks; I/O-agnostic (no stdio) |
+| Resource subsystem | `src/engine/resource/` | **5/5 TNP.VPK + 1/1 MAPS.VPK entries byte-identical to `vpktool`**, stored + RLE |
+| Zone allocator | `src/engine/zone/` | 178 checks; ILP32 and LP64 layout asserts; PAL-only |
+| Netcode types | `research/notes/types/netcode-types.h` | 5 open items resolved |
+
+The `deepseek` review graded both subsystems **usable-with-fixes** and found real defects the 172-check
+suite had missed, all now fixed and regression-tested: size-overflow corruptions in reserve/alloc/shrink
+(`zone_size_fits` guard), an inline-purge hang where coalescing invalidated the cached wrap pointer (scan
+now bounded by block count), a zero-length-compressed error-code mix-up, and a harness arg-parse bug.
+
+**Not yet wired:** `Resource_Init(path)` and `Zone_Create(size)` need a config layer (asset path, zone
+size), so the subsystem table still calls honest stubs. That integration is the next slice, with MAP
+loading on top of it.
+
 ## Next slices
+
 
 1. ~~**Netcode types**~~ — **done** (`research/notes/types/netcode-types.h`, 14 structs, 118 fields). Baseline 176 B confirmed; yaw/roll transposition fixed. A few items remain OPEN in the audit (0x8000 conflation, writer-bit 30 vs 29, incomplete baseline map) — a dedicated pass before netcode reimplementation.
 2. ~~**`Entity +0xa4/+0xac` axis**~~ — **done.** `{yaw=+0xa4, pitch=+0xa8, roll=+0xac}` settled by
