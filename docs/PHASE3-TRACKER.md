@@ -47,8 +47,7 @@ The audit graded all three **usable-with-fixes**, not rework. Real defects found
 
 ## Next slices
 
-1. **Netcode types** — add the ≥6 message structs + 2 wire headers + transport vtable to the type library
-   (currently only in `netcode.md`). Needed before any netcode reimplementation.
+1. ~~**Netcode types**~~ — **done** (`research/notes/types/netcode-types.h`, 14 structs, 118 fields). Baseline 176 B confirmed; yaw/roll transposition fixed. A few items remain OPEN in the audit (0x8000 conflation, writer-bit 30 vs 29, incomplete baseline map) — a dedicated pass before netcode reimplementation.
 2. ~~**`Entity +0xa4/+0xac` axis**~~ — **done.** `{yaw=+0xa4, pitch=+0xa8, roll=+0xac}` settled by
    `PC_Prim_thrustPitch`'s forward vector; `netcode.md` corrected; the ENTITY trace record now carries
    `yaw/pitch/roll` (62 B payload).
@@ -58,6 +57,7 @@ The audit graded all three **usable-with-fixes**, not rework. Real defects found
 
 ## Log
 
+- 2026-12-01 — **Slice 2 complete: engine skeleton + netcode types.** Skeleton proves the PAL boundary (`make boundary` checks engine objects, `nm -u` shows only Engine_*/PAL_*, `__stack_chk_fail`) and runs `--frames N` headless; subsystem order is literal §2.2 with three documented deviations. Netcode types: 14 structs, 118 fields (98 proven / 3 reader-only / 17 open). Two reviews caught: a cross-lane yaw/roll race in the types file (fixed), a false Makefile boundary recipe (fixed), and a set of netcode items left OPEN rather than guessed.
 - 2026-12-01 — **Entity axis settled.** `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}` from `PC_Prim_thrustPitch`'s forward vector `(cos a4·cos a8, sin a4·cos a8, sin a8)`; writer mask↔offset pairing corroborates. `netcode.md` had yaw/roll transposed (names only; masks unchanged) and is corrected; the parity ENTITY record now carries orientation (selftest 7/7).
 - 2026-11-30 — Slice 1 complete. PAL, parity harness, asset tooling drafted → audited (deepseek) → fixed →
   re-verified. All three green; committed on `reconstruction` (`b79fa7b`..`cfa6184`).
