@@ -33,6 +33,18 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* ------------------------------------------------------------------------
+ * Memory — the raw heap the engine's zone allocator is built on.
+ *
+ * The original's zone allocator gets backing memory from the OS
+ * (MM_CreateMainZone 0x43fdc0). Under the PAL-only rule the engine core may
+ * not call malloc/VirtualAlloc directly, so it asks the PAL for raw storage
+ * here. Allocations are zero-filled. PAL_Mem_Free(NULL) is a no-op.
+ * ---------------------------------------------------------------------- */
+void *PAL_Mem_Alloc(size_t bytes);
+void *PAL_Mem_Realloc(void *p, size_t bytes);
+void  PAL_Mem_Free(void *p);
+
 #ifdef __cplusplus
 extern "C" {
 #endif
