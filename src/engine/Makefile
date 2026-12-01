@@ -33,7 +33,8 @@ SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
 MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
-SRCS := engine_main.c engine_subsystems.c engine_frame.c
+SRCS := $(wildcard *.c) $(wildcard */*.c)
+INCS := -I. -Iresource -Izone -I../asset
 OBJS := $(SRCS:.c=.o)
 BIN  := tnp_engine
 
@@ -41,17 +42,16 @@ BIN  := tnp_engine
 
 all: $(BIN)
 
-$(BIN): $(OBJS) $(PAL_LIB)
-	$(CC) $(CPPFLAGS) $(OBJS) $(PAL_LIB) $(LDLIBS) -o $@
+ASSET_LIB := $(wildcard ../asset/libasset.a)
 
-engine_main.o: engine_main.c engine.h engine_frame.h engine_subsystems.h ../pal/pal.h
-	$(CC) $(CPPFLAGS) -c $< -o $@
+$(BIN): $(OBJS) $(PAL_LIB) $(ASSET_LIB)
+	$(CC) $(CPPFLAGS) $(INCS) $(OBJS) $(PAL_LIB) $(ASSET_LIB) $(LDLIBS) -o $@
 
-engine_subsystems.o: engine_subsystems.c engine.h engine_subsystems.h
-	$(CC) $(CPPFLAGS) -c $< -o $@
+%.o: %.c
+	$(CC) $(CPPFLAGS) $(INCS) -c $< -o $@
 
-engine_frame.o: engine_frame.c engine_frame.h ../pal/pal.h
-	$(CC) $(CPPFLAGS) -c $< -o $@
+
+
 
 run: $(BIN)
 	./$(BIN) --frames 3
