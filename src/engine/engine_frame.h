@@ -1,0 +1,27 @@
+/*
+ * engine_frame.h — one frame of the engine (VP_Frame 0x480a10 analogue).
+ *
+ * The original frame loop is FUN_00480a10 ("VP_Frame", anchored by the
+ * embedded "Vampire.c" module string at 0x519f04, sole caller WinMain
+ * FUN_0047f7a0) — research/notes/analysis/renderer.md §2. This slice
+ * reproduces its PHASE STRUCTURE with empty phase stubs and real PAL timing;
+ * no phase has behaviour yet.
+ */
+#ifndef TNP_ENGINE_FRAME_H
+#define TNP_ENGINE_FRAME_H
+
+/* Run exactly one frame: time bookkeeping, then the VP_Frame phase sequence
+ * (demo -> tic -> input -> CL_Update -> SV_Update -> VID service -> HUD ->
+ * render -> stats -> present). Calls only PAL functions for platform
+ * effects (PAL_Time_Seconds, PAL_Input_Pump, PAL_Video_Update, PAL_Log). */
+void Engine_Frame(void);
+
+/* Frame clocks, mirroring the original globals:
+ * DAT_006bc684 = frametime, DAT_006bc64c = total time (renderer.md §2). */
+double Engine_FrameTime(void);
+double Engine_TotalTime(void);
+
+/* Frames executed so far (Engine_Frame increments before returning). */
+long Engine_FrameCount(void);
+
+#endif /* TNP_ENGINE_FRAME_H */

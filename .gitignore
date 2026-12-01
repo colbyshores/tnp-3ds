@@ -55,3 +55,4 @@ Take No Prisioners.bat
 *.a
 *.so
 src/pal/tests/selftest
+src/engine/tnp_engine

@@ -1,0 +1,57 @@
+# Take No Prisoners — engine core (Phase 3 slice 2 skeleton)
+#
+# Builds tnp_engine: the engine-core skeleton linked against the slice-1 PAL
+# static library (../pal/libpal.a). The binary runs a bounded number of no-op
+# frames through the PAL and exits 0 (headless-safe).
+#
+# The engine core objects reference ONLY pal_* symbols for platform effects.
+# The final link still needs SDL2 / SDL2_mixer because libpal.a's desktop
+# backend wraps them (nm -u ../pal/libpal.a shows the undefined SDL_* /
+# Mix_* symbols) — that is the PAL backend's dependency, not the engine's.
+# Verify the boundary:  nm tnp_engine | grep ' U SDL'   ->  empty.
+#
+# Usage:
+#   make            # build tnp_engine
+#   make run        # build, then ./tnp_engine --frames 3
+#   make clean
+
+CC      ?= cc
+CSTD    := -std=c11
+WARN    := -Wall -Wextra -Wno-unused-parameter
+CPPFLAGS := $(CSTD) $(WARN) -I. -I../pal
+
+PKGCONFIG ?= pkg-config
+PAL_LIB   := ../pal/libpal.a
+
+# Mirror src/pal/Makefile's detection: add the SDL link flags only when
+# pkg-config finds them (same condition under which libpal.a was built with
+# PAL_HAVE_SDL2 / PAL_HAVE_SDL2_MIXER).
+SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
+MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
+LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
+
+SRCS := engine_main.c engine_subsystems.c engine_frame.c
+OBJS := $(SRCS:.c=.o)
+BIN  := tnp_engine
+
+.PHONY: all run clean
+
+all: $(BIN)
+
+$(BIN): $(OBJS) $(PAL_LIB)
+	$(CC) $(CPPFLAGS) $(OBJS) $(PAL_LIB) $(LDLIBS) -o $@
+
+engine_main.o: engine_main.c engine.h engine_frame.h engine_subsystems.h ../pal/pal.h
+	$(CC) $(CPPFLAGS) -c $< -o $@
+
+engine_subsystems.o: engine_subsystems.c engine.h engine_subsystems.h
+	$(CC) $(CPPFLAGS) -c $< -o $@
+
+engine_frame.o: engine_frame.c engine_frame.h ../pal/pal.h
+	$(CC) $(CPPFLAGS) -c $< -o $@
+
+run: $(BIN)
+	./$(BIN) --frames 3
+
+clean:
+	rm -f $(OBJS) $(BIN)

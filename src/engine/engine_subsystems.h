@@ -1,0 +1,83 @@
+/*
+ * engine_subsystems.h — subsystem bring-up/teardown surface (Phase 3 slice 2).
+ *
+ * One Init/Shutdown pair per PROJECT-SPEC §2.2 subsystem, driven in §2.2
+ * order by Engine_InitSubsystems / Engine_ShutdownSubsystems. All twelve are
+ * honest stubs in this slice: no behaviour, no platform calls, no assets. The
+ * deliverable is the ORDER and the mapping, both recorded in
+ * engine_subsystems.c and src/engine/README.md.
+ */
+#ifndef TNP_ENGINE_SUBSYSTEMS_H
+#define TNP_ENGINE_SUBSYSTEMS_H
+
+#include "engine.h"
+
+/* 1. Resource / VPK layer — DISK_Load 0x433660, VPK_LookupFile FUN_00470370,
+ *    RES_Init (boot position inside VP_Init 0x4812e0, cited as FUN_00470c00 in
+ *    research/notes/verification/console-audit.md). */
+int  RES_Init(void);
+void RES_Shutdown(void);
+
+/* 2. Zone allocator — MM_CreateMainZone 0x43fdc0, MM_MallocFromZone 0x440140
+ *    (research/notes/analysis/foundation.md). */
+int  MM_Init(void);
+void MM_Shutdown(void);
+
+/* 3. Map loading and geometry — ParseVBMFile 0x493f00, BuildFaceCellGrid
+ *    0x496cd0, InitializePolyobjData 0x498200
+ *    (research/notes/analysis/map-geometry.md). */
+int  MAP_Init(void);
+void MAP_Shutdown(void);
+
+/* 4. Software renderer — R_RenderFrame 0x486670, VP_RenderActor 0x4907a0,
+ *    SetupRenderSprite 0x4909f0 (research/notes/analysis/renderer.md). */
+int  R_Init(void);
+void R_Shutdown(void);
+
+/* 5. Textures and colour — VP_InitSurfaceCache 0x4a0570, MungeTexture
+ *    0x4a05e0, colormap/TBL binding (research/notes/analysis/textures.md). */
+int  TEX_Init(void);
+void TEX_Shutdown(void);
+
+/* 6. Animation — SEQ_ModelFromHandle FUN_00475850, .SEQ -> .SFD link
+ *    (research/notes/analysis/animation.md). */
+int  SEQ_Init(void);
+void SEQ_Shutdown(void);
+
+/* 7. Actor / entity model — 512 x 444-byte entities, RCC "establish entity"
+ *    (research/notes/analysis/actor-entity.md). */
+int  ENT_Init(void);
+void ENT_Shutdown(void);
+
+/* 8. Scripting VM — PC_Interpret FUN_00455a40, PC_LoadObject FUN_004546c0,
+ *    138-opcode pcode table (research/notes/analysis/scripting.md). */
+int  PC_Init(void);
+void PC_Shutdown(void);
+
+/* 9. Netcode — MSG_RA/MSG_WA cluster 0x42b6e0-0x42c100, 18-slot transport
+ *    vtable, Huffman framing (research/notes/analysis/netcode.md). */
+int  NET_Init(void);
+void NET_Shutdown(void);
+
+/* 10. Audio — DS_Init 0x4a5700, MID_Init 0x4a7b30, CD_Init 0x4a19a0
+ *    (research/notes/analysis/audio-subsystem.md). */
+int  AUD_Init(void);
+void AUD_Shutdown(void);
+
+/* 11. Console, config, parsers — CON_* / KV_ / SC_ / PC_ text layer
+ *    (research/notes/analysis/console-config.md). */
+int  CON_Init(void);
+void CON_Shutdown(void);
+
+/* 12. Menu / UI — MNU_Init 0x440ba0, 17 static menu_t records, overlays
+ *    (research/notes/analysis/menu-ui.md). */
+int  MNU_Init(void);
+void MNU_Shutdown(void);
+
+/* Drive the twelve pairs in §2.2 order (init) and reverse order (shutdown).
+ * On a failed Init, the already-initialised subsystems are shut down in
+ * reverse before returning ENGINE_ERROR. */
+engine_result Engine_InitSubsystems(void);
+void          Engine_ShutdownSubsystems(void);
+
+#endif /* TNP_ENGINE_SUBSYSTEMS_H */
