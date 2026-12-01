@@ -8,7 +8,10 @@
 # The final link still needs SDL2 / SDL2_mixer because libpal.a's desktop
 # backend wraps them (nm -u ../pal/libpal.a shows the undefined SDL_* /
 # Mix_* symbols) — that is the PAL backend's dependency, not the engine's.
-# Verify the boundary:  nm tnp_engine | grep ' U SDL'   ->  empty.
+# Verify the boundary on the ENGINE OBJECTS, not the linked binary -- the
+# binary legitimately shows SDL_* because libpal.a's backend needs them:
+#   make boundary   ->  prints the undefined symbols of the engine objects and
+#                       fails if any is not Engine_*/PAL_*/a compiler intrinsic.
 #
 # Usage:
 #   make            # build tnp_engine
@@ -52,6 +55,13 @@ engine_frame.o: engine_frame.c engine_frame.h ../pal/pal.h
 
 run: $(BIN)
 	./$(BIN) --frames 3
+
+boundary: $(OBJS)
+	@echo "engine-object undefined symbols:"; \
+	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|PAL_|__stack_chk|_GLOBAL_OFFSET)' || true; \
+	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|PAL_|__stack_chk|_GLOBAL_OFFSET)' || true); \
+	 test -z "$$bad" || { echo "VIOLATION: platform symbols in engine objects: $$bad"; exit 1; }; \
+	 echo "PAL boundary OK"
 
 clean:
 	rm -f $(OBJS) $(BIN)

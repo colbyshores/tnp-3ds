@@ -16,6 +16,7 @@
  * PAL_Input_Init / PAL_Video_Init, so the loop is headless-safe today.
  */
 #include "engine_frame.h"
+#include "engine_subsystems.h"
 
 #include "pal.h"
 
@@ -169,6 +170,7 @@ void Engine_Frame(void)
     phase_input();
     phase_client_update();
     phase_server_update();
+    Engine_UpdateSubsystems();
     phase_vid_service();
     phase_before_render();
     reset_frame_counters();

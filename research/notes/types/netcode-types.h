@@ -108,9 +108,9 @@ typedef struct huff_enc_t {
  * silently bypasses the check. */
 typedef struct net_reliable_frame_t {
     unsigned char class;       /* +0x00  always 1 on this path (app-reliable); caller writes 0 for ordinary */
-    unsigned int  seq;         /* +0x04  ++seqMatrix[from][to] (per-direction counter) */
-    unsigned short len;         /* +0x06  payload length, truncated & 0xffff */
-    /* +0x08  payload (len bytes) */
+    unsigned int  seq;         /* wire +0x01 ++seqMatrix[from][to] (per-direction counter) */
+    unsigned short len;        /* wire +0x05 payload length, truncated & 0xffff */
+    /* wire +0x07  payload (len bytes); C offsets are padded -- see the WIRE note */
 } net_reliable_frame_t;        /* 7-byte header; payload follows */
 
 /* Per-(from,to) sequence counter cell, 8 bytes, matrix DAT_00529110, index
@@ -238,9 +238,9 @@ typedef struct net_player_t {
  *   0x00000004 origin.y  actor +0x6c  MSG_WF
  *   0x00000008 origin.z  actor +0x70  MSG_WF
  *   0x00000010 velocity  READER-ONLY (3 x MSG_RS -> baseline[6..8]); NEVER written
- *   0x00000020 yaw       actor +0xac  MSG_WA / MSG_WA16
+ *   0x00000020 roll      actor +0xac  MSG_WA / MSG_WA16
  *   0x00000040 pitch     actor +0xa8  MSG_WA / MSG_WA16
- *   0x00000080 roll      actor +0xa4  MSG_WA / MSG_WA16
+ *   0x00000080 yaw       actor +0xa4  MSG_WA / MSG_WA16
  *   0x00000100 model     actor +0x08 int16  MSG_WS
  *   0x00000200 ownership marker (no payload; reader stores bits 0x00000004)
  *   0x00000400 radius+height actor +0xdc/+0xe0  2 x MSG_WI8 (or 2 x MSG_WF with 0x400000)
@@ -271,9 +271,9 @@ typedef struct net_entity_delta_t {
      *   flag bytes 0..3    1 byte each  (actor +0x11c bytes 0..3)
      *   origin x/y/z       4 bytes each (actor +0x68/+0x6c/+0x70)
      *   velocity           6 bytes      READER-ONLY (3 x MSG_RS) — never written
-     *   yaw                1 or 2 bytes (actor +0xac; 2 bytes when 0x80000000 set)
+     *   roll               1 or 2 bytes (actor +0xac; 2 bytes when 0x80000000 set)
      *   pitch              1 or 2 bytes (actor +0xa8)
-     *   roll               1 or 2 bytes (actor +0xa4)
+     *   yaw                1 or 2 bytes (actor +0xa4)
      *   model              2 bytes      (actor +0x08 int16)
      *   reader-only 0x8000 4 bytes      (MSG_RL, discarded) — never written
      *   radius+height      2 bytes (2 x MSG_WI8) or 8 bytes (2 x MSG_WF with 0x400000)
@@ -325,9 +325,9 @@ typedef struct net_entity_update_hdr_t {
  *
  * Index map (float index -> actor offset -> mask bit):
  *   [0x00..0x02] +0x68/+0x6c/+0x70 origin xyz        0x2/0x4/0x8
- *   [0x03]       +0xa4 roll                          0x80
+ *   [0x03]       +0xa4 yaw                           0x80
  *   [0x04]       +0xa8 pitch                         0x40
- *   [0x05]       +0xac yaw                           0x20
+ *   [0x05]       +0xac roll                          0x20
  *   [0x06..0x08] velocity xyz (int16)                0x10  READER-ONLY (never written)
  *   [0x09]       +0x08 model/class index (int16)     0x100
  *   [0x0a]       +0x11c entity flag word (float-pun) 0x1000000..0x08000000

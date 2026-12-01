@@ -373,3 +373,33 @@ These are the wire-visible facts. Get any one wrong and peers silently diverge.
   calls out (velocity is not on the wire).
 - Interop-must list: §5 (13 items), headed by the Huffman tie-break, LSB-first
   packing, and the reader-only velocity arms.
+
+---
+
+## Independent review outcome (`verification/phase3-netcode-types-audit.md`)
+
+Verdict: **usable-with-fixes.** Baseline size **176 B is confirmed** — the 52-byte
+open region is real and in-record (`DAT_005253cc + idx*0xb0` is the baseline itself;
+0xb0−0x7c = 52; interpolation state at indices 0x1f..0x24 falls in it). The 124-B
+reading was wrong.
+
+**Fixed in this pass (coordinator, verified against the disassembly mapping):**
+- **yaw↔roll transposition** — the mask table had `0x20=yaw@+0xac`, `0x80=roll@+0xa4`
+  (inherited from `netcode.md` *before* its correction; a cross-lane read race).
+  Correct: `0x20 = roll @ +0xac`, `0x80 = yaw @ +0xa4`. Six lines corrected.
+- **`net_reliable_frame_t` wire offsets** — comments cited padded C offsets
+  (`+0x04`/`+0x06`). Wire is class `+0x00`, seq `+0x01`, len `+0x05` (7 B). Corrected.
+
+**Open / contested — flagged, NOT guessed:**
+- **`0x8000` conflation.** The delta-mask `0x8000` (a removed field, read-and-discard)
+  and the actor `+0x11c & 0x8000` *polyobj flag* (which selects the 16-bit angle form)
+  are distinct; the slice may conflate them. Needs a dedicated pass.
+- **Writer-bit count 30 vs 29.** Phase 2's audit headline says 30; this review's count
+  is 29 (+2 reader-only +1 unused = 32). Contested — do not change until re-enumerated.
+- **Baseline index map incomplete.** `+0x2d` (frame sub-index, mask `0x2000`) and
+  `+0x62`/`+0x1b8` int16 are in-record bytes per `netcode.md`; the map omits them and
+  reads `+0x2d` as an actor offset.
+- **Two "proven" rows rest on out-of-slice citations** — baseline `[0x19]` and
+  `[0x1c..0x1e]`; re-grade to OPEN until a writer/offset is shown.
+- **Interop list:** item 4 (`0x8000`) is wrong; missing frame-source cvar, remove/reset
+  defaults, two-threshold origin semantics, and flag-byte-3 one-shot clear.

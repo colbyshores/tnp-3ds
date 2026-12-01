@@ -134,21 +134,22 @@ typedef struct {
     const char *name;
     int  (*init)(void);
     void (*shutdown)(void);
+    void (*update)(void);   /* per-frame tick; NULL until a subsystem has behaviour */
 } engine_subsystem_t;
 
 static const engine_subsystem_t g_subsystems[] = {
-    { "resource",  RES_Init, RES_Shutdown },  /* §2.2 #1  */
-    { "zone",      MM_Init,  MM_Shutdown  },  /* §2.2 #2  */
-    { "map",       MAP_Init, MAP_Shutdown },  /* §2.2 #3  */
-    { "renderer",  R_Init,   R_Shutdown   },  /* §2.2 #4  */
-    { "textures",  TEX_Init, TEX_Shutdown },  /* §2.2 #5  */
-    { "animation", SEQ_Init, SEQ_Shutdown },  /* §2.2 #6  */
-    { "entity",    ENT_Init, ENT_Shutdown },  /* §2.2 #7  */
-    { "scripting", PC_Init,  PC_Shutdown  },  /* §2.2 #8  */
-    { "netcode",   NET_Init, NET_Shutdown },  /* §2.2 #9  */
-    { "audio",     AUD_Init, AUD_Shutdown },  /* §2.2 #10 */
-    { "console",   CON_Init, CON_Shutdown },  /* §2.2 #11 */
-    { "menu",      MNU_Init, MNU_Shutdown }   /* §2.2 #12 */
+    { "resource",  RES_Init, RES_Shutdown, 0 },  /* §2.2 #1  */
+    { "zone",      MM_Init,  MM_Shutdown, 0 },  /* §2.2 #2  */
+    { "map",       MAP_Init, MAP_Shutdown, 0 },  /* §2.2 #3  */
+    { "renderer",  R_Init,   R_Shutdown,   0 },  /* §2.2 #4  */
+    { "textures",  TEX_Init, TEX_Shutdown, 0 },  /* §2.2 #5  */
+    { "animation", SEQ_Init, SEQ_Shutdown, 0 },  /* §2.2 #6  */
+    { "entity",    ENT_Init, ENT_Shutdown, 0 },  /* §2.2 #7  */
+    { "scripting", PC_Init,  PC_Shutdown, 0 },  /* §2.2 #8  */
+    { "netcode",   NET_Init, NET_Shutdown, 0 },  /* §2.2 #9  */
+    { "audio",     AUD_Init, AUD_Shutdown, 0 },  /* §2.2 #10 */
+    { "console",   CON_Init, CON_Shutdown, 0 },  /* §2.2 #11 */
+    { "menu",      MNU_Init, MNU_Shutdown, 0 }   /* §2.2 #12 */
 };
 
 #define ENGINE_SUBSYSTEM_COUNT \
@@ -174,4 +175,15 @@ void Engine_ShutdownSubsystems(void)
     int i;
     for (i = ENGINE_SUBSYSTEM_COUNT - 1; i >= 0; i--)
         g_subsystems[i].shutdown();
+}
+
+/* Per-frame dispatch point: each subsystem's tick, in §2.2 order. Every
+ * update is NULL in this slice (honest stub); Engine_Frame calls this once
+ * per frame so behaviour has a single place to attach as subsystems land. */
+void Engine_UpdateSubsystems(void)
+{
+    int i;
+    for (i = 0; i < ENGINE_SUBSYSTEM_COUNT; i++)
+        if (g_subsystems[i].update != 0)
+            g_subsystems[i].update();
 }

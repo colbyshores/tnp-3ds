@@ -79,5 +79,6 @@ void MNU_Shutdown(void);
  * reverse before returning ENGINE_ERROR. */
 engine_result Engine_InitSubsystems(void);
 void          Engine_ShutdownSubsystems(void);
+void          Engine_UpdateSubsystems(void);
 
 #endif /* TNP_ENGINE_SUBSYSTEMS_H */
