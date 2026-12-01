@@ -46,7 +46,7 @@ meaning (padding / size-only / unpinned).
 | 10 | `net_entity_delta_t` | wire | mask + conditional | `SV_WriteEntityDelta 0x47abb0` / `CL_ReadEntityDelta 0x41b8d0` |
 | 11 | `net_entity_delta_block_t` | wire | 6-byte header | `SV_SendEntityUpdates 0x47a0c0` / `CL_ReadEntityDelta 0x41b8d0` |
 | 12 | `net_entity_update_hdr_t` | wire | 6-byte header | `SV_SendEntityUpdates 0x47a0c0` / `CL_EntityUpdateMsg 0x41b750` |
-| 13 | `entity_baseline_t` | memory | 176 (0xb0); 31 floats mapped + 52 B OPEN | `SV_WriteEntityDelta 0x47abb0` baseline reads; client `DAT_005253cc` |
+| 13 | `entity_baseline_t` | memory | 176 (0xb0) = 44 floats (0x00..0x2b) | `SV_WriteEntityDelta 0x47abb0` baseline reads; client `DAT_005253cc`; reader zeroes 44 floats (25242-25245) |
 | 14 | `net_entity_pred_t` | memory | 92 (0x5c) | stride `DAT_005253d0 + idx*0x5c` (size-only) |
 
 Wire structs are laid out field-by-field by the `MSG_*` writers/readers (LE,
@@ -165,18 +165,25 @@ loopback table `0x514e98` is a complete third driver (audit 3.2).
 
 Writer `SV_WriteEntityDelta 0x47abb0` (only mask producer, 1 caller); reader
 `CL_ReadEntityDelta 0x41b8d0`. Wire order for live fields matches writer↔reader
-(audit 5). 29 writer-settable bits, 2 reader-only, 1 unused.
+(audit 5). **29 writer-settable bits, 2 reader-only, 1 unused.**
+
+Writer-settable bits (re-enumerated from the decompile, every `uVar17|=`/`uVar18|=`
+OR-site plus the early-out `*param_5 = 1` and the flag-byte loop):
+`0x1, 0x2, 0x4, 0x8, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000, 0x2000,
+0x4000, 0x10000, 0x20000, 0x40000, 0x80000, 0x100000, 0x200000, 0x400000, 0x800000,
+0x1000000, 0x2000000, 0x4000000, 0x8000000, 0x20000000, 0x40000000, 0x80000000` = **29**.
+Reader-only: `0x10`, `0x8000`. Unused (set by neither, tested by neither): `0x10000000`.
 
 | mask bit | field (actor off) | wire enc | proof (fn @ addr) | status |
 |---------:|-------------------|----------|-------------------|--------|
-| `0x00000001` | remove/reset (no payload) | — | writer early-out; reader zeroes 0xb0 + defaults | proven |
+| `0x00000001` | remove/reset (no payload) | — | writer early-out (`*param_5=1`, decomp line 111122); reader zeroes 44 floats + defaults (lines 25242-25251) | proven |
 | `0x00000002` | origin.x (+0x68) | `MSG_WF` | writer/reader | proven |
 | `0x00000004` | origin.y (+0x6c) | `MSG_WF` | writer/reader | proven |
 | `0x00000008` | origin.z (+0x70) | `MSG_WF` | writer/reader | proven |
-| `0x00000010` | velocity xyz | 3 × `MSG_RS` → `baseline[6..8]` | reader only; **no writer** (audit 25) | **reader-only** |
-| `0x00000020` | yaw (+0xac) | `MSG_WA`/`MSG_WA16` | writer/reader | proven |
+| `0x00000010` | velocity xyz | 3 × `MSG_RS` → `baseline[6..8]` | reader only (line 25071); **no writer** (audit 25) | **reader-only** |
+| `0x00000020` | roll (+0xac) | `MSG_WA`/`MSG_WA16` | writer/reader | proven |
 | `0x00000040` | pitch (+0xa8) | `MSG_WA`/`MSG_WA16` | writer/reader | proven |
-| `0x00000080` | roll (+0xa4) | `MSG_WA`/`MSG_WA16` | writer/reader | proven |
+| `0x00000080` | yaw (+0xa4) | `MSG_WA`/`MSG_WA16` | writer/reader | proven |
 | `0x00000100` | model (+0x08 int16) | `MSG_WS` | writer/reader | proven |
 | `0x00000200` | ownership marker (no payload) | reader stores bits `0x00000004` | writer sets bit; reader stores (audit 26) | proven |
 | `0x00000400` | radius+height (+0xdc/+0xe0) | 2 × `MSG_WI8` (or 2 × `MSG_WF` w/ `0x400000`) | writer/reader | proven |
@@ -184,7 +191,7 @@ Writer `SV_WriteEntityDelta 0x47abb0` (only mask producer, 1 caller); reader
 | `0x00001000` | scale x+y (+0x124/+0x128) | 2 × `MSG_WF16` | writer/reader | proven |
 | `0x00002000` | frame+sub-index (+0x130/+0x170) | 1 byte `(sub<<3)|(frame&7)` | writer/reader | proven |
 | `0x00004000` | +0x14c | `MSG_WRatio8(f,16)` | writer/reader (rounds back) | proven |
-| `0x00008000` | (discarded) | `MSG_RL` then discarded | reader only; **no writer** (audit 25) | **reader-only** |
+| `0x00008000` | (discarded) | `MSG_RL` then discarded | reader only (line 25189); **no writer** (audit 25). DISTINCT from the actor polyobj flag `+0x11c & 0x8000` (see note below) | **reader-only** |
 | `0x00010000` | +0x178 | `MSG_WF` | writer/reader | proven |
 | `0x00020000` | +0x17c | `MSG_WF` | writer/reader | proven |
 | `0x00040000` | +0x180 | `MSG_WF` | writer/reader | proven |
@@ -197,14 +204,27 @@ Writer `SV_WriteEntityDelta 0x47abb0` (only mask producer, 1 caller); reader
 | `0x02000000` | flag byte 1 (+0x11c b1) | `MSG_WB` | writer/reader | proven |
 | `0x04000000` | flag byte 2 (+0x11c b2) | `MSG_WB` | writer/reader | proven |
 | `0x08000000` | flag byte 3 (+0x11c b3) | `MSG_WB` (writer clears bit 27) | writer/reader | proven |
-| `0x10000000` | (never used) | — | neither writer nor reader | open |
+| `0x10000000` | (never used) | — | neither writer nor reader (reader never tests it) | open |
 | `0x20000000` | +0x1b8 int16 | `MSG_WS` | writer/reader | proven |
 | `0x40000000` | +0x18c int16 | `MSG_WS` | writer/reader | proven |
-| `0x80000000` | precision flag (no payload) | selects `MSG_RA16` for all 3 angles | writer sets from polyobj flag; reader branches on mask | proven |
+| `0x80000000` | precision flag (no payload) | selects `MSG_RA16` for all 3 angles | writer sets from actor polyobj flag `+0x11c & 0x8000` (lines 111189/111204/111221); reader branches on mask | proven |
 
-Count note: the audit §5.1 headline says the writer sets **30** bits, but its own
-enumeration lists **29** (the discrepancy is the audit's, recorded here per the
-"read the file, not the report" rule). 29 writer + 2 reader-only + 1 unused = 32.
+Count ruling (resolves the 30-vs-29 dispute): the writer emits **29** bits, not 30.
+The Phase-2 audit §5.1 headline "30" is an off-by-one — its OWN enumeration (audit
+verdict 25) lists exactly these 29. 29 writer + 2 reader-only (`0x10`, `0x8000`) + 1
+unused (`0x10000000`) = 32.
+
+**Two different `0x8000`s (the conflation the review flagged — now separated):**
+- **Delta-mask bit `0x00008000`** — a real reader-only wire slot. `CL_ReadEntityDelta
+  0x41b8d0` tests `mask & 0x8000` (decomp line 25189) and calls `MSG_RL`, discarding
+  the dword. `SV_WriteEntityDelta` never ORs it. Keep the reader arm; never emit.
+- **Actor polyobj flag `*(uint*)(actor+0x11c) & 0x8000`** — NOT a mask bit. The writer
+  tests it three times (lines 111189/111204/111221) to choose the 16-bit angle form
+  (`MSG_WA16`) and, in that branch, ORs mask bit `0x80000000`. It is the trigger for
+  the precision flag, not a field of its own. The review's D2 (which had only the
+  netcode.md §6.2–6.4 slice) could not see the reader arm and so doubted the mask bit;
+  the decompile confirms both `0x8000`s exist and are distinct.
+
 
 ### 2.11 `net_entity_delta_block_t` (wire, 6-byte header)
 
@@ -223,21 +243,23 @@ enumeration lists **29** (the discrepancy is the audit's, recorded here per the
 | `entityCount` | +0x03 | 2 | writer `MSG_WS(0)` patched in place after loop | proven |
 | `frac` | +0x05 | 1 | writer `MSG_WFrac8(frac)` | proven |
 
-### 2.13 `entity_baseline_t` (memory, 176 B stride = 0xb0; 31 float indices mapped (124 B), 52 B OPEN)
+### 2.13 `entity_baseline_t` (memory, 176 B stride = 0xb0 = 44 floats; indices 0x00..0x2b)
 
-Size proven (`0xb0` stride, client `DAT_005253cc + idx*0xb0`). Index meanings from
-netcode.md 6.2 cross-checked against the writer's baseline reads.
+Size proven (`0xb0` stride, client `DAT_005253cc + idx*0xb0`; the reader zeroes
+`0x2c` = 44 floats at lines 25242-25245, so indices run 0x00..0x2b). Index meanings
+from netcode.md 6.2 cross-checked against the writer/reader baseline accesses.
+Two indices are sub-float byte/int16 PAIRS, not single floats (rows `[0x0b]`, `[0x18]`).
 
 | float idx | off | actor off | mask bit | status |
 |----------:|----:|----------:|---------:|--------|
 | `[0..2]` | +0x00 | +0x68/6c/70 origin | 0x2/0x4/0x8 | proven |
-| `[3]` | +0x0c | +0xa4 roll | 0x80 | proven |
+| `[3]` | +0x0c | +0xa4 yaw | 0x80 | proven |
 | `[4]` | +0x10 | +0xa8 pitch | 0x40 | proven |
-| `[5]` | +0x14 | +0xac yaw | 0x20 | proven |
+| `[5]` | +0x14 | +0xac roll | 0x20 | proven |
 | `[6..8]` | +0x18 | velocity xyz | 0x10 | **reader-only** (no writer) |
 | `[9]` | +0x24 | +0x08 model int16 | 0x100 | proven |
 | `[0x0a]` | +0x28 | +0x11c flag word (float-pun) | 0x1000000..0x8000000 | proven |
-| `[0x0b]` | +0x2c | +0x130 anim frame | 0x2000 | proven |
+| `[0x0b]` | +0x2c | byte +0x2c = +0x130 anim frame; byte +0x2d = +0x170 frame sub-index | 0x2000 | proven (writer 111287/111289, reader 25153/25154) |
 | `[0x0c]` | +0x30 | +0xdc radius | 0x400 | proven |
 | `[0x0d]` | +0x34 | +0xe0 height | 0x400 | proven |
 | `[0x0e]` | +0x38 | +0x124 scale x | 0x1000 | proven |
@@ -246,15 +268,22 @@ netcode.md 6.2 cross-checked against the writer's baseline reads.
 | `[0x11]` | +0x44 | +0x14c counter (/16) | 0x4000 | proven |
 | `[0x12]` | +0x48 | +0x150 int32 | 0x200000 | proven |
 | `[0x13..0x17]` | +0x4c | +0x178..+0x188 five floats | 0x10000..0x100000 | proven |
-| `[0x18]` | +0x60 | +0x18c int16 | 0x40000000 | proven |
-| `[0x19]` | +0x64 | last origin-change stamp (`DAT_006bc64c`, audit 5.2) | — | proven |
-| `[0x1a..0x1b]` | +0x68 | interpolation state | — | open |
-| `[0x1c..0x1e]` | +0x70 | last-sent origin (threshold ref) | — | proven |
+| `[0x18]` | +0x60 | int16 +0x60 = +0x18c (0x40000000); int16 +0x62 = +0x1b8 (0x20000000) | 0x40000000 / 0x20000000 | proven (writer 111346/111353, reader 25187/25194) |
+| `[0x19]` | +0x64 | last origin-change stamp = `DAT_006bc64c` | — | proven (writer 111183, reader 25066) |
+| `[0x1a..0x1b]` | +0x68 | interpolation state (frac-time copies) | — | open (reader writes 25214-25215; meaning named, not writer-pinned) |
+| `[0x1c..0x1e]` | +0x70 | last-sent origin (two-threshold ref) | — | proven (writer 111158-111160/111179-111181, reader 25046-25069) |
+| `[0x1f..0x24]` | +0x7c | interpolation origin copies | — | proven (reader writes 25216-25221) |
+| `[0x2b]` | +0xac | (cleared to 0 at end of apply path) | — | open (reader 25238; meaning unpinned) |
 
-OPEN: netcode.md 6.2 also names interpolation-state indices "0x1f..0x24" and a
-frame sub-index at "actor +0x2d". Those indices exceed the 31-float (0..0x1e)
-array and are **not** part of this 0xb0 record; they most plausibly live in
-`net_entity_pred_t`. Unresolved — see §4.
+CORRECTION (the review's baseline-map item): netcode.md 6.2's `+0x2d` is the
+**baseline byte offset** of the frame sub-index (actor offset `+0x170`), NOT an actor
+offset and NOT a `net_entity_pred_t` field; the earlier note here misread it as
+"actor +0x2d" and pushed the sub-index into the 92-byte prediction record — both
+wrong. Likewise `+0x62` is the baseline byte of the `+0x1b8` int16 (mask `0x20000000`),
+in-record and now pinned. The interpolation indices `0x1f..0x24` are **baseline**
+indices inside the 0xb0 record (the reader writes `pfVar9[0x1f..0x24]`), not
+`net_entity_pred_t`.
+
 
 ### 2.14 `net_entity_pred_t` (memory, 92 B = 0x5c)
 
@@ -278,11 +307,11 @@ array and are **not** part of this 0xb0 record; they most plausibly live in
 | `net_entity_delta_t` (mask bits) | 32 | 29 | 2 | 1 |
 | `net_entity_delta_block_t` | 2 | 2 | 0 | 0 |
 | `net_entity_update_hdr_t` | 5 | 5 | 0 | 0 |
-| `entity_baseline_t` (index rows) | 20 | 18 | 1 | 1 |
+| `entity_baseline_t` (index rows) | 22 | 19 | 1 | 2 |
 | `net_entity_pred_t` | 1 | 0 | 0 | 1 |
-| **Total** | **118** | **98** | **3** | **17** |
+| **Total** | **120** | **99** | **3** | **18** |
 
-14 structs, 118 field/index rows. **98 proven, 3 reader-only, 17 open.** The 3
+14 structs, 120 field/index rows. **99 proven, 3 reader-only, 18 open.** The 3
 reader-only rows are the velocity concept — delta mask bit `0x10`, the discarded
 delta bit `0x8000`, and the baseline `[6..8]` velocity storage that the `0x10`
 reader arm writes into. Every open row is padding, a size-only record, or an
@@ -301,9 +330,12 @@ observation-only offset with a stated reason (§4).
   fields the draft listed are **not** player-record fields — they belong to the
   per-client context block at `player+0x120` (audit 5.2), so they are deliberately
   absent here.
-- `entity_baseline_t` `[0x1a..0x1b]` and the "0x1f..0x24" interpolation indices:
-  the indices exceed the 31-float array; no writer/reader pins them. The frame
-  sub-index "actor +0x2d" in netcode.md 6.2 is likewise unpinned.
+- `entity_baseline_t` `[0x1a..0x1b]` and `[0x2b]`: in-record (the reader writes
+  `[0x1a]/[0x1b]` at lines 25214-25215 and clears `[0x2b]` at line 25238), but their
+  per-index *meaning* is not pinned, so they stay open. The interpolation indices
+  `0x1f..0x24` are **proven** in-record (reader writes `pfVar9[0x1f..0x24]`, lines
+  25216-25221) and the frame sub-index is a proven baseline byte `+0x2d` (actor
+  `+0x170`) — the earlier "exceed the 31-float array / unpinned" note was wrong.
 - `net_entity_pred_t`: size-only (stride proven), layout not extracted.
 - `0x10000000` delta mask bit: set by neither writer nor reader — recorded as
   unused, not assigned a meaning.
@@ -333,13 +365,17 @@ These are the wire-visible facts. Get any one wrong and peers silently diverge.
    triggers when `(inLen+1) <= outLen`. The encoder **rounds** (not truncates) and
    does **not** clear pad bits — do not assume zero padding or compare wire bytes
    naively (audit 1.6/1.7).
-4. **Reader-only velocity arms.** Mask bits `0x10` (velocity, 3 × `MSG_RS`) and
-   `0x8000` (`MSG_RL`, discarded) are read but never written. A port must **keep
-   the reader arms** (a foreign/hand-built peer can set them) but must **never emit
-   them**. Velocity is therefore not on the wire (PHASE2-FINDINGS §4).
-5. **Precision flag consistency.** `0x80000000` is set by the writer from the
-   actor's polyobj flag but tested by the reader against the **mask**; a hand-built
-   packet must keep them consistent or the three angle fields desync.
+4. **Reader-only velocity arms — and the two `0x8000`s.** Mask bit `0x10` (velocity,
+   3 × `MSG_RS` → `baseline[6..8]`, reader line 25071) and delta-mask bit `0x8000`
+   (`MSG_RL` then discarded, reader line 25189) are read but never written. A port
+   must **keep the reader arms** (a foreign/hand-built peer can set them) but must
+   **never emit them**. Velocity is therefore not on the wire (PHASE2-FINDINGS §4).
+   Do NOT confuse delta-mask `0x8000` with the **actor polyobj flag** `+0x11c & 0x8000`
+   (a different `0x8000` that selects the 16-bit angle form — see item 5).
+5. **Precision flag consistency.** `0x80000000` is set by the writer from the actor's
+   polyobj flag `*(uint*)(actor+0x11c) & 0x8000` (writer lines 111189/111204/111221)
+   but tested by the reader against the **mask**; a hand-built packet must keep them
+   consistent or the three angle fields desync.
 6. **Narrow-form overflow bits.** `0x400000` (radius/height > 255 → 2 × `MSG_WF`)
    and `0x800000` (+0xe4 outside [0,1] → `MSG_WF`) change the field width on the
    wire; the reader must branch on them.
@@ -363,15 +399,33 @@ These are the wire-visible facts. Get any one wrong and peers silently diverge.
     (`FUN_0047f190` → `ExitProcess`), but every `MSG_W*`/`MSG_R*` buffer guard
     truncates silently (overflow drops the byte, under-read returns 0). Do not turn
     the silent guards into aborts (audit 13/14).
+14. **Frame source is a cvar.** The `0x2000` frame byte's low 3 bits come from
+    `DAT_006c18cc == 0 ? actor[+0x130] : round(DAT_006c18cc)` (writer lines
+    111278-111284) — a cvar selects animation-frame vs wall-clock, and the non-zero
+    branch uses the cvar's own value, not `realtime`. A port that always uses one
+    source emits different low-3 bits.
+15. **Remove/reset defaults.** On mask bit `0x1`, the reader zeroes all 44 floats of
+    the 0xb0 record then sets radius=2, height=2, `+0xe4`=0.5, scale x=1, scale y=1,
+    `+0x1b8` int16 = -1 (reader lines 25242-25251). Reproduce the exact defaults, not
+    just "zero the record".
+16. **Two-threshold origin.** An origin bit is set iff `ABS(actor − baseline[0x1c..0x1e])
+    > DAT_006c19cc` (vs last-sent origin) **OR** `ABS(actor − baseline[0x00..0x02]) >
+    DAT_006c19cc` (vs stored baseline) — writer lines 111161-111177. Both halves are
+    load-bearing; testing only one diverges.
+17. **Flag-byte-3 one-shot.** After sending flag byte 3 (`0x08000000`), the writer
+    clears bit 27 (`0x8000000`) in both the actor and the baseline (writer lines
+    111146-111150) — a one-shot "spawned" notification. A port that omits the clear
+    re-sends the notification every frame.
 
 ## 6. Return summary
 
-- **14 structs** (8 memory, 6 wire) with exact offsets/sizes verified under `-m32`.
-- **118 field/index rows: 98 proven, 3 reader-only, 17 open.**
+- **14 structs** (9 memory, 5 wire) with exact offsets/sizes verified under `-m32`.
+- **120 field/index rows: 99 proven, 3 reader-only, 18 open.**
 - The 3 reader-only rows are the velocity concept (delta bit `0x10` + baseline
-  `[6..8]`) and the discarded `0x8000` bit — the asymmetry that PHASE2-FINDINGS §4
-  calls out (velocity is not on the wire).
-- Interop-must list: §5 (13 items), headed by the Huffman tie-break, LSB-first
+  `[6..8]`) and the discarded delta-mask `0x8000` bit — the asymmetry that
+  PHASE2-FINDINGS §4 calls out (velocity is not on the wire). The delta-mask `0x8000`
+  is distinct from the actor polyobj flag `+0x11c & 0x8000`.
+- Interop-must list: §5 (17 items), headed by the Huffman tie-break, LSB-first
   packing, and the reader-only velocity arms.
 
 ---
@@ -403,3 +457,51 @@ reading was wrong.
   `[0x1c..0x1e]`; re-grade to OPEN until a writer/offset is shown.
 - **Interop list:** item 4 (`0x8000`) is wrong; missing frame-source cvar, remove/reset
   defaults, two-threshold origin semantics, and flag-byte-3 one-shot clear.
+
+---
+
+## Resolution of the open items (this pass — re-derived from the decompile)
+
+Ground truth: `~/tools/ws/tnp_analysis/decomp/tnp_decompiled.c`, `SV_WriteEntityDelta`
+`0x47abb0` (decomp lines 111089-111362) and `CL_ReadEntityDelta` `0x41b8d0` (lines
+24974-25253). Every ruling below cites a writer/reader line; nothing is inferred from a
+mask bit or a signature alone (AGENTS pre-apply gate).
+
+1. **`0x8000` conflation — RESOLVED, both exist and are distinct.**
+   - Delta-mask bit `0x00008000` is a real **reader-only** wire slot:
+     `CL_ReadEntityDelta` tests `mask & 0x8000` and calls `MSG_RL`, discarding the
+     dword (line 25189). The writer never ORs it (writer scan: no `| 0x8000`).
+   - The actor polyobj flag `*(uint*)(actor+0x11c) & 0x8000` is **not** a mask bit; the
+     writer tests it at lines 111189/111204/111221 to pick `MSG_WA16` and set mask bit
+     `0x80000000`. The `.h` and §2.10 now state both explicitly. The review's D2 (which
+     only had the netcode.md §6.2-6.4 slice) could not see the reader arm; the mask bit
+     is confirmed, so it is kept and cited, not deleted.
+2. **Writer-bit count — RESOLVED: 29, not 30.** Re-enumerated every writer OR-site
+   (the list is in §2.10). The Phase-2 audit §5.1 "30" is an off-by-one; its own verdict-25
+   enumeration is these same 29. 29 writer + 2 reader-only (`0x10`, `0x8000`) + 1 unused
+   (`0x10000000`, tested by neither) = 32. `.h` and §2.10 corrected to 29.
+3. **Baseline index map — RESOLVED and completed.** `+0x2d` is the **baseline byte** of
+   the frame sub-index (actor `+0x170`, mask `0x2000`; writer 111289, reader 25154),
+   NOT an actor offset and NOT a `net_entity_pred_t` field — the old "actor +0x2d" note
+   was a misread and is removed. `+0x62` is the baseline byte of the `+0x1b8` int16
+   (mask `0x20000000`; writer 111353, reader 25194) — now pinned. The record is 44
+   floats (reader zeroes `0x2c` floats, lines 25242-25245); indices `0x1f..0x24` are
+   in-record baseline floats the reader writes (25216-25221), not `net_entity_pred_t`.
+   Also corrected: the §2.13 table still had `[3]`/`[5]` yaw/roll names swapped (the
+   decompile proves `[3]=+0xa4=yaw`, `[5]=+0xac=roll`).
+4. **Two "proven" rows — PROVEN (not downgraded).** The review lacked the decompile.
+   `baseline[0x19]` is written by both writer (line 111183) and reader (line 25066) =
+   `DAT_006bc64c`. `baseline[0x1c..0x1e]` are read and rewritten by both (writer
+   111158-111160/111179-111181, reader 25046-25069) as the last-sent origin. Both stay
+   `proven` with the writer/reader lines now cited.
+5. **Interop list — item 4 fixed, four items added.** Item 4 now separates the two
+   `0x8000`s and cites the reader. Added: frame-source cvar (item 14), remove/reset
+   defaults (15), two-threshold origin (16), flag-byte-3 one-shot clear (17).
+
+**Still OPEN (with the missing evidence named):**
+- `entity_baseline_t` `[0x1a..0x1b]` and `[0x2b]`: in-record and reader-written, but the
+  per-index *meaning* is unpinned (no semantic anchor beyond the write).
+- `net_entity_pred_t` (0x5c record): size-only; layout not extracted.
+- `0x10000000` delta mask bit: set by neither writer nor reader — recorded unused.
+- The two `net_resend_rec_t` tail dwords, `net_seq_cell_t.unused04`, and the ten
+  `net_player_t` observation offsets: unchanged (negative claims / observation-only).

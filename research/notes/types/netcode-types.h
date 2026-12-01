@@ -210,21 +210,39 @@ typedef struct net_player_t {
 /* ---- Entity delta — SV_WriteEntityDelta @ 0x47abb0 / CL_ReadEntityDelta ----
  * The delta is `actor` vs a per-client `baseline`. The writer emits a 32-bit
  * presence MASK then the fields whose bits are set; the reader consumes them in
- * the SAME order for every live field (audit 5): flag bytes -> origin -> yaw ->
- * pitch -> roll -> model -> radius/height -> +0xe4 -> scale -> frame -> +0x14c ->
- * +0x150 -> 5 floats -> +0x18c -> +0x1b8.
+ * the SAME order for every live field (audit 5): flag bytes -> origin -> roll ->
+ * pitch -> yaw -> model -> radius/height -> +0xe4 -> scale -> frame -> +0x14c ->
+ * +0x150 -> 5 floats -> +0x18c -> +0x1b8. (Wire order is roll(0x20,+0xac) BEFORE
+ * pitch(0x40,+0xa8) BEFORE yaw(0x80,+0xa4): the writer tests +0xac at 0x47ab..
+ * line 111187, then +0xa8 at 111202, then +0xa4 at 111217.)
  *
- * COUNT (audit 22/5.2): the writer sets 30 distinct mask bits. "21 conditional
- * fields" = 20 payload sites + 1 four-byte flag group (the flag bytes counted as
- * one). The full mask space is 32 bits: 30 writer-settable + 2 reader-only
- * (0x10, 0x8000). Bits 0x1 and 0x200 carry no payload.
+ * COUNT (re-enumerated from SV_WriteEntityDelta 0x47abb0, resolves the 30-vs-29
+ * dispute): the writer sets exactly **29** distinct mask bits —
+ *   0x1, 0x2, 0x4, 0x8, 0x20, 0x40, 0x80, 0x100, 0x200, 0x400, 0x800, 0x1000,
+ *   0x2000, 0x4000, 0x10000, 0x20000, 0x40000, 0x80000, 0x100000, 0x200000,
+ *   0x400000, 0x800000, 0x1000000, 0x2000000, 0x4000000, 0x8000000, 0x20000000,
+ *   0x40000000, 0x80000000.
+ * The audit §5.1 headline "30" is an off-by-one: its OWN enumeration (audit 25)
+ * lists these same 29. The full mask space is 32 bits = 29 writer-settable + 2
+ * reader-only (0x10, 0x8000) + 1 unused (0x10000000). Bits 0x1 and 0x200 carry no
+ * payload. "21 conditional fields" = 20 payload sites + 1 four-byte flag group.
+ *
+ * TWO DIFFERENT 0x8000s (must not be conflated):
+ *   (a) DELTA-MASK bit 0x00008000 — a reader-only wire slot. CL_ReadEntityDelta
+ *       0x41b8d0 tests `mask & 0x8000` (decomp line 25189) and calls MSG_RL, then
+ *       DISCARDS the dword. SV_WriteEntityDelta NEVER sets it (writer scan: no
+ *       `| 0x8000`). Keep the reader arm; never emit it.
+ *   (b) ACTOR POLYOBJ FLAG `*(uint*)(actor+0x11c) & 0x8000` — NOT a mask bit. The
+ *       writer tests it three times (decomp lines 111189/111204/111221) to pick the
+ *       16-bit angle form (MSG_WA16) and, in that branch, ORs mask bit 0x80000000.
+ *       This is the trigger for the precision flag, not a field of its own.
  *
  * ASYMMETRIES (audit 5.1, must be preserved): mask bits 0x10 (velocity, 3 x
- * MSG_RS into baseline[6..8]) and 0x8000 (MSG_RL, discarded) are READ but NEVER
- * WRITTEN — SV_WriteEntityDelta is the only mask producer and a full writer scan
- * sets 30 bits, never these two. A port must KEEP the reader arms (reachable wire
- * states) but must NEVER emit them. Velocity is therefore NOT on the wire
- * (PHASE2-FINDINGS 4). */
+ * MSG_RS into baseline[6..8], reader line 25071) and 0x8000 (MSG_RL, discarded,
+ * reader line 25189) are READ but NEVER WRITTEN — SV_WriteEntityDelta is the only
+ * mask producer and a full writer scan sets 29 bits, never these two. A port must
+ * KEEP the reader arms (reachable wire states) but must NEVER emit them. Velocity
+ * is therefore NOT on the wire (PHASE2-FINDINGS 4). */
 
 /* The delta as the writer assembles it: a 32-bit presence MASK then the
  * conditional fields in wire order. This is a WIRE layout (an MSG_* stream), not
@@ -232,12 +250,17 @@ typedef struct net_player_t {
  * fixed byte offsets (each field is present only when its mask bit is set).
  *
  * Mask-bit legend (writer-settable unless marked READER-ONLY). The full mask
- * space is 32 bits: 30 writer-settable + 2 reader-only.
- *   0x00000001 remove/reset (no payload; reader zeroes the 0xb0 record + defaults)
+ * space is 32 bits: 29 writer-settable + 2 reader-only (0x10, 0x8000) + 1 unused
+ * (0x10000000).
+ *   0x00000001 remove/reset (no payload; reader zeroes all 44 floats of the 0xb0
+ *              record then sets defaults radius=2,height=2,+0xe4=0.5,scalex=1,
+ *              scaley=1,+0x1b8 int16=-1 — CL_ReadEntityDelta 0x41b8d0 lines
+ *              25242-25251)
  *   0x00000002 origin.x  actor +0x68  MSG_WF
  *   0x00000004 origin.y  actor +0x6c  MSG_WF
  *   0x00000008 origin.z  actor +0x70  MSG_WF
- *   0x00000010 velocity  READER-ONLY (3 x MSG_RS -> baseline[6..8]); NEVER written
+ *   0x00000010 velocity  READER-ONLY (3 x MSG_RS -> baseline[6..8], reader line
+ *              25071); NEVER written
  *   0x00000020 roll      actor +0xac  MSG_WA / MSG_WA16
  *   0x00000040 pitch     actor +0xa8  MSG_WA / MSG_WA16
  *   0x00000080 yaw       actor +0xa4  MSG_WA / MSG_WA16
@@ -246,9 +269,13 @@ typedef struct net_player_t {
  *   0x00000400 radius+height actor +0xdc/+0xe0  2 x MSG_WI8 (or 2 x MSG_WF with 0x400000)
  *   0x00000800 +0xe4     MSG_WFrac8 (or MSG_WF with 0x800000)
  *   0x00001000 scale x+y actor +0x124/+0x128  2 x MSG_WF16
- *   0x00002000 frame+sub-index  1 byte (sub<<3)|(frame&7)
+ *   0x00002000 frame+sub-index  1 byte (sub<<3)|(frame&7). Frame source is a cvar:
+ *              DAT_006c18cc==0 ? actor[+0x130] : round(DAT_006c18cc) (writer lines
+ *              111278-111284); sub-index is actor +0x170.
  *   0x00004000 +0x14c    MSG_WRatio8(f,16), reader rounds back
- *   0x00008000 READER-ONLY (MSG_RL then DISCARDED); NEVER written
+ *   0x00008000 READER-ONLY delta-mask bit (MSG_RL then DISCARDED, reader line
+ *              25189); NEVER written. DISTINCT from the actor polyobj flag
+ *              +0x11c & 0x8000 (see the two-0x8000 note above).
  *   0x00010000 +0x178    MSG_WF
  *   0x00020000 +0x17c    MSG_WF
  *   0x00040000 +0x180    MSG_WF
@@ -260,22 +287,26 @@ typedef struct net_player_t {
  *   0x01000000 flag byte 0  actor +0x11c byte 0  MSG_WB
  *   0x02000000 flag byte 1  actor +0x11c byte 1  MSG_WB
  *   0x04000000 flag byte 2  actor +0x11c byte 2  MSG_WB
- *   0x08000000 flag byte 3  actor +0x11c byte 3  MSG_WB (writer also clears bit 27 in actor+baseline: one-shot "spawned")
- *   0x10000000 (unused by writer)
+ *   0x08000000 flag byte 3  actor +0x11c byte 3  MSG_WB (writer also clears bit 27
+ *              in actor+baseline: one-shot "spawned", writer lines 111146-111150)
+ *   0x10000000 (unused by writer AND reader — never tested)
  *   0x20000000 +0x1b8 int16  MSG_WS
  *   0x40000000 +0x18c int16  MSG_WS
- *   0x80000000 precision flag: any of yaw/pitch/roll used the 16-bit angle form; reader branches on it for all three */
+ *   0x80000000 precision flag: set by the writer when the actor polyobj flag
+ *              +0x11c & 0x8000 selects the 16-bit angle form for any of
+ *              roll/pitch/yaw; reader branches on it for all three */
 typedef struct net_entity_delta_t {
     unsigned int mask;         /* +0  32-bit presence mask (SV_WriteEntityDelta 0x47abb0) */
     /* conditional fields follow, in wire order, each present iff its mask bit is set:
      *   flag bytes 0..3    1 byte each  (actor +0x11c bytes 0..3)
      *   origin x/y/z       4 bytes each (actor +0x68/+0x6c/+0x70)
-     *   velocity           6 bytes      READER-ONLY (3 x MSG_RS) — never written
+     *   velocity           6 bytes      READER-ONLY (3 x MSG_RS, reader line
+     *              25071) — never written
      *   roll               1 or 2 bytes (actor +0xac; 2 bytes when 0x80000000 set)
      *   pitch              1 or 2 bytes (actor +0xa8)
      *   yaw                1 or 2 bytes (actor +0xa4)
      *   model              2 bytes      (actor +0x08 int16)
-     *   reader-only 0x8000 4 bytes      (MSG_RL, discarded) — never written
+     *   reader-only 0x8000 4 bytes      (MSG_RL, discarded, reader line 25189) — never written
      *   radius+height      2 bytes (2 x MSG_WI8) or 8 bytes (2 x MSG_WF with 0x400000)
      *   +0xe4              1 byte (MSG_WFrac8) or 4 bytes (MSG_WF with 0x800000)
      *   scale x+y          4 bytes      (2 x MSG_WF16)
@@ -315,15 +346,18 @@ typedef struct net_entity_update_hdr_t {
 } net_entity_update_hdr_t;     /* 6-byte header; per-entity blocks follow */
 
 /* ---- Entity baseline record (delta encoding) ----------------------------
- * The server keeps a per-client, per-entity baseline (176 B = 0xb0 stride; 31 float indices = 124 B mapped, 52 B open)
- * that mirrors the client's view; the delta is `actor` vs `baseline`. The client
- * keeps the same layout at DAT_005253cc + entityIndex*0xb0. Confidence: size
- * confirmed (0xb0); index meanings per netcode.md 6.2, cross-checked against the
- * writer's baseline reads (audit 5.2). The flag word is stored as a FLOAT via
- * type punning (baseline[0x0a] holds actor +0x11c) — a port must keep 32-bit
- * IEEE-754 and must not "fix" the punning (netcode.md 9.6).
+ * The server keeps a per-client, per-entity baseline (176 B = 0xb0 stride = 44
+ * floats) that mirrors the client's view; the delta is `actor` vs `baseline`. The
+ * client keeps the same layout at DAT_005253cc + entityIndex*0xb0. The 176 B / 44
+ * -float extent is PROVEN by the reader's reset arm: CL_ReadEntityDelta 0x41b8d0
+ * zeroes 0x2c (=44) floats at pfVar9 (decomp lines 25242-25245), so indices run
+ * 0x00..0x2b. Confidence: size confirmed (0xb0); index meanings per netcode.md 6.2
+ * cross-checked against the writer's baseline reads (audit 5.2). The flag word is
+ * stored as a FLOAT via type punning (baseline[0x0a] holds actor +0x11c) — a port
+ * must keep 32-bit IEEE-754 and must not "fix" the punning (netcode.md 9.6).
  *
- * Index map (float index -> actor offset -> mask bit):
+ * Index map (float index -> actor offset -> mask bit). Two indices are PAIRS of
+ * sub-float byte/int16 fields, not single floats — see the byte notes.
  *   [0x00..0x02] +0x68/+0x6c/+0x70 origin xyz        0x2/0x4/0x8
  *   [0x03]       +0xa4 yaw                           0x80
  *   [0x04]       +0xa8 pitch                         0x40
@@ -331,7 +365,9 @@ typedef struct net_entity_update_hdr_t {
  *   [0x06..0x08] velocity xyz (int16)                0x10  READER-ONLY (never written)
  *   [0x09]       +0x08 model/class index (int16)     0x100
  *   [0x0a]       +0x11c entity flag word (float-pun) 0x1000000..0x08000000
- *   [0x0b]       +0x130 animation frame              0x2000
+ *   [0x0b]       BYTE PAIR: byte +0x2c = +0x130 animation frame; byte +0x2d =
+ *                +0x170 frame sub-index              0x2000
+ *                (writer lines 111287/111289, reader lines 25153/25154)
  *   [0x0c]       +0xdc  cylinder radius              0x400 (+0x400000)
  *   [0x0d]       +0xe0  cylinder height              0x400 (+0x400000)
  *   [0x0e]       +0x124 scale x                      0x1000
@@ -340,27 +376,50 @@ typedef struct net_entity_update_hdr_t {
  *   [0x11]       +0x14c counter (quantised 1/16)     0x4000
  *   [0x12]       +0x150 int32                        0x200000
  *   [0x13..0x17] +0x178..+0x188 five floats          0x10000..0x100000
- *   [0x18]       +0x18c int16                        0x40000000
- *   [0x19]       last origin-change stamp (from DAT_006bc64c, audit 5.2)
- *   [0x1a..0x1b] OPEN (client-side interpolation state)
- *   [0x1c..0x1e] last-sent origin (threshold reference)
- * NOTE (OPEN): netcode.md 6.2 also names interpolation-state indices "0x1f..0x24"
- * and a frame sub-index at "actor +0x2d". Those indices exceed the 31-float
- * (0..0x1e) array and are NOT part of this 0xb0 record; they belong to the
- * separate 92-byte per-entity prediction record (net_entity_pred_t). Unresolved. */
+ *   [0x18]       INT16 PAIR: int16 +0x60 = +0x18c; int16 +0x62 = +0x1b8
+ *                +0x60 half -> 0x40000000; +0x62 half -> 0x20000000
+ *                (writer lines 111346/111353, reader lines 25187/25194)
+ *   [0x19]       last origin-change stamp. PROVEN: writer line 111183 and reader
+ *                line 25066 both store baseline[0x19] = DAT_006bc64c when any
+ *                origin bit (0xe) is set.
+ *   [0x1a..0x1b] interpolation state (frac-time copies). Reader writes baseline
+ *                [0x1a],[0x1b] = param_2 (message frac time) on the snap path
+ *                (lines 25214-25215). In-record; meaning named, not writer-pinned.
+ *   [0x1c..0x1e] last-sent origin (threshold reference). PROVEN: writer reads them
+ *                (lines 111158-111160) and rewrites them (111179-111181); reader
+ *                reads (25046-25053) and rewrites (25067-25069). They are the
+ *                "last-sent" half of the two-threshold origin test (see below).
+ *   [0x1f..0x24] interpolation origin copies. PROVEN in-record: reader writes
+ *                baseline[0x1f..0x24] on the snap path (lines 25216-25221). These
+ *                are BASELINE indices inside the 0xb0 record, NOT net_entity_pred_t.
+ *   [0x2b]       reader clears baseline[0x2b]=0 at end of the apply path (line
+ *                25238). In-record; meaning OPEN.
+ *
+ * TWO-THRESHOLD ORIGIN (writer lines 111152-111181): an origin bit is set iff
+ * `ABS(actor - baseline[0x1c..0x1e]) > DAT_006c19cc` (vs last-sent origin) OR
+ * `ABS(actor - baseline[0x00..0x02]) > DAT_006c19cc` (vs stored baseline). Both
+ * halves are load-bearing; a port that tests only one diverges.
+ *
+ * CORRECTION: netcode.md 6.2's "+0x2d" is the BASELINE byte offset of the frame
+ * sub-index (actor offset +0x170), NOT an actor offset and NOT a net_entity_pred_t
+ * field. The earlier note here misread it as "actor +0x2d" and pushed the sub-index
+ * into the 92-byte prediction record; both were wrong. */
 typedef struct entity_baseline_t {
-    float f[31];               /* +0x00  31 float indices 0x00..0x1e = 124 B (0x7c) */
-    unsigned char open_7c[52]; /* +0x7c..+0xb0  52 B UNRESOLVED. The record strides at 0xb0
-                                * (176 B) -- proven by DAT_005253cc + idx*0xb0 -- but only 31
-                                * float indices are mapped. Either there are 44 floats (indices
-                                * 0x1e..0x2b) or a 52-byte scalar tail. NOT invented; see the
-                                * interpolation caveat: indices 0x1f..0x24 (31..36) fall in here. */
-} entity_baseline_t;           /* 176 bytes (0xb0) */
+    float f[31];               /* +0x00  float indices 0x00..0x1e = 124 B (0x7c) */
+    unsigned char open_7c[52]; /* +0x7c..+0xb0  52 B = float indices 0x1f..0x2b.
+                                 * NOT padding: the record is 44 floats (proven by the
+                                 * reader zeroing 0x2c floats, lines 25242-25245). At
+                                 * least [0x1f..0x24] (interpolation origin copies,
+                                 * reader 25216-25221) and [0x2b] (line 25238) live
+                                 * here; their exact per-index meaning is OPEN. */
+} entity_baseline_t;           /* 176 bytes (0xb0) = 44 floats */
 
 /* Second per-entity client record: local prediction state, 92 bytes (0x5c) at
  * DAT_005253d0 + entityIndex*0x5c. Size proven by the stride; field layout NOT
  * extracted (SIZE-ONLY). The interpolation-state indices "0x1f..0x24" named in
- * netcode.md 6.2 most plausibly live here, but no writer/reader pins them. */
+ * netcode.md 6.2 do NOT live here — they are baseline indices inside the 0xb0
+ * record (CL_ReadEntityDelta writes pfVar9[0x1f..0x24], lines 25216-25221). This
+ * 0x5c record is a separate structure (pfVar10 in the reader); its layout is OPEN. */
 typedef struct net_entity_pred_t {
     int data[23];              /* +0x00  92 bytes (0x5c), layout OPEN */
 } net_entity_pred_t;           /* 92 bytes (0x5c) */
