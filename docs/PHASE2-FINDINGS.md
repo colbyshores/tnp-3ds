@@ -108,8 +108,9 @@ wrong.
 
 - **Type library has no netcode structs.** ≥6 concrete message structs + 2 wire headers + a transport
   vtable live only in `netcode.md`. Blocks a faithful multiplayer port.
-- **`Entity +0xa4/a8/ac` axis dispute.** Both `actor-entity.md` and `netcode.md §6.2` agree `+0xa8 = pitch`;
-  settling `+0xa4/+0xac` needs the writer's offset↔delta-mask pairing plus one axis-unambiguous consumer.
+- **`Entity` axis — RESOLVED 2026-12-01.** `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}`, proven by the
+  forward-vector construction in `PC_Prim_thrustPitch` (`analysis/entity-axis.md`). `netcode.md` had yaw/roll
+  transposed and is corrected; the trace format now carries orientation.
 - **Struct criterion is tick-with-caveat.** All 40 structs cite a named loader/writer, but three field
   claims were refuted on re-check (see `types/backing-audit.md` "Verification outcome") and two structs are
   size-only.

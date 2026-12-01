@@ -1,5 +1,10 @@
 # Subsystem 9 — Netcode
 
+> **Angle axis corrected (2026-12-01).** `analysis/entity-axis.md` settles the runtime angle
+> triple as `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}` (forward-vector proof in `PC_Prim_thrustPitch`). This note
+> previously had yaw and roll transposed; the mask↔offset mapping was unchanged, only the names.
+
+
 Phase 2, subsystem 9. Evidence base: read-only snapshot `~/tools/ws/tnp_snapshot_v1/decomp/`
 (`tnp_decompiled.c`, `fixups.txt`, `calls.txt`, `functions.csv`, `strings.txt`, `imports.txt`).
 Raw disassembly was used only to confirm vtable layout via `fixups.txt`. Cross-references:
@@ -322,7 +327,7 @@ ResendQueue_Insert({now + timeout, from, to, seq, copy, len})   # FUN_0044c010
   `NET_SendToLocal(sb, reliable)` @ `0x449140` (16 callers),
   `NET_SendGroup(sb, reliable, from)` @ `0x4490b0`.
 * Player record offsets observed: `+0x00` is-local, `+0x04` active, `+0x20` in-game, `+0x34`/`+0x3c`/`+0x40`
-  state, `+0x44` name (up to 236 bytes), `+0x90`/`+0x94`/`+0x9c` client entity pointers, `+0xa4` roll.
+  state, `+0x44` name (up to 236 bytes), `+0x90`/`+0x94`/`+0x9c` client entity pointers, `+0xa4` yaw.
 * `DAT_0052b338` = local player id, `DAT_0052b33c` = host/server player id.
 
 **Network tick and retransmit — added by `verification/netcode-audit.md`; the draft omitted this entirely.**
@@ -369,9 +374,9 @@ Baseline float index → actor offset:
 | idx | actor off | meaning | mask bit |
 |----:|----------:|---------|---------|
 | `0..2` | `+0x68/+0x6c/+0x70` | origin xyz | `0x2/0x4/0x8` |
-| `3` | `+0xa4` | roll | `0x80` |
+| `3` | `+0xa4` | **yaw** | `0x80` |
 | `4` | `+0xa8` | pitch | `0x40` |
-| `5` | `+0xac` | yaw | `0x20` |
+| `5` | `+0xac` | **roll** | `0x20` |
 | `6..8` | — | velocity xyz (int16) | `0x10` (reader only) |
 | `9` | `+0x08` | model/class index (`int16`) | `0x100` |
 | `10` | `+0x11c` | **entity flag word** | `0x1000000..0x08000000` |
@@ -401,9 +406,9 @@ Baseline float index → actor offset:
 | `0x00000002` | origin.x | `MSG_WF` | `abs(a − baseline) > DAT_006c19cc` **or** `abs(a − lastSent) > DAT_006c19cc` |
 | `0x00000004` | origin.y | `MSG_WF` | " |
 | `0x00000008` | origin.z | `MSG_WF` | " |
-| `0x00000020` | yaw | `MSG_WA`, or `MSG_WA16` if flag `0x8000` (polyobj) | `!=` baseline; sets `0x80000000` when the 16-bit form is used |
+| `0x00000020` | **roll** | `MSG_WA`, or `MSG_WA16` if flag `0x8000` (polyobj) | `!=` baseline; sets `0x80000000` when the 16-bit form is used |
 | `0x00000040` | pitch | `MSG_WA` / `MSG_WA16` | " |
-| `0x00000080` | roll | `MSG_WA` / `MSG_WA16` | " — additionally suppressed for the owning client when `_DAT_006e958c >= 0.5` and flag `+0x9c & 0x400` is clear |
+| `0x00000080` | **yaw** | `MSG_WA` / `MSG_WA16` | " — additionally suppressed for the owning client when `_DAT_006e958c >= 0.5` and flag `+0x9c & 0x400` is clear |
 | `0x00000100` | model index | `MSG_WS` | `!=` baseline |
 | `0x00000400` | radius + height | 2 × `MSG_WI8` | `!=` baseline; sets `0x400000` and uses 2 × `MSG_WF` if either exceeds 255.0 |
 | `0x00000800` | `+0xe4` | `MSG_WFrac8` | `!=` baseline; sets `0x800000` and uses `MSG_WF` if outside `[0,1]` |
@@ -426,9 +431,13 @@ stamps `baseline[0x19] = realtime` and refreshes `baseline[0x1c..0x1e]`.
   in the image ever sets it**. Legacy/reserved.
 * **`0x8000`** — the reader calls `MSG_RL` and **discards** the result. A removed field whose slot is still
   paid for on the wire if a peer sets it.
-* **`0x80` (roll)** — the reader may consume the angle bytes and then **throw them away** (when
-  `pfVar10[7] & 4` and two cvars agree), and in that branch it instead writes the roll into the player
-  table `(&DAT_006d4c40)[player*0x4c]`. First-person roll is applied to the view, not the entity.
+* **`0x80` (yaw, corrected)** — the reader may consume the angle bytes and then **throw them away** (when
+  `pfVar10[7] & 4` and two cvars agree), and in that branch it instead writes the value into the player
+  table `(&DAT_006d4c40)[player*0x4c]`. **Label corrected by `analysis/entity-axis.md`:** mask `0x80` carries
+  `+0xa4`, which is **yaw**, not roll (`+0xa4=yaw` proven by `PC_Prim_thrustPitch`'s forward vector). The old
+  "first-person *roll* applied to the view" rationale must be re-examined under the corrected label — a
+  discarded-and-view-applied *yaw* is plausible (view yaw follows the player) but is not what the original
+  text claimed.
 * **`0x200`** is a pure flag with no payload; the reader decodes it as `pfVar10[7] = 1.0f`-bit-pattern
   (`0x00000001`).
 * The reader's `0x80000000` test is against the **mask**, but the writer sets it from the *actor's*

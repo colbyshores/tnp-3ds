@@ -49,14 +49,16 @@ The audit graded all three **usable-with-fixes**, not rework. Real defects found
 
 1. **Netcode types** — add the ≥6 message structs + 2 wire headers + transport vtable to the type library
    (currently only in `netcode.md`). Needed before any netcode reimplementation.
-2. **`Entity +0xa4/+0xac` axis** — settle with the writer's offset↔delta-mask pairing plus one
-   axis-unambiguous consumer; unblocks capturing full orientation in traces.
+2. ~~**`Entity +0xa4/+0xac` axis**~~ — **done.** `{yaw=+0xa4, pitch=+0xa8, roll=+0xac}` settled by
+   `PC_Prim_thrustPitch`'s forward vector; `netcode.md` corrected; the ENTITY trace record now carries
+   `yaw/pitch/roll` (62 B payload).
 3. **Engine core** — reimplement subsystems in §2.2 dependency order against the PAL, validated by replay.
 
 ---
 
 ## Log
 
+- 2026-12-01 — **Entity axis settled.** `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}` from `PC_Prim_thrustPitch`'s forward vector `(cos a4·cos a8, sin a4·cos a8, sin a8)`; writer mask↔offset pairing corroborates. `netcode.md` had yaw/roll transposed (names only; masks unchanged) and is corrected; the parity ENTITY record now carries orientation (selftest 7/7).
 - 2026-11-30 — Slice 1 complete. PAL, parity harness, asset tooling drafted → audited (deepseek) → fixed →
   re-verified. All three green; committed on `reconstruction` (`b79fa7b`..`cfa6184`).
 - 2026-11-30 — Banking: Phase 2 findings consolidated in `PHASE2-FINDINGS.md` and mirrored to the Obsidian

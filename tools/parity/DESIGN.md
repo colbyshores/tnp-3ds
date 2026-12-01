@@ -300,12 +300,11 @@ lying:
   transport stream, but neither the block header nor the per-tick framing is
   documented in `netcode.md`. Until it is, `.DEM` files cannot be replayed and the
   harness says so per file rather than guessing.
-- **`Entity +0xa4 / +0xa8 / +0xac` axis assignment.** `actor-entity.md` and
-  `netcode.md` §6.2 agree `+0xa8 = pitch`; the yaw/roll assignment of `+0xa4`/`+0xac`
-  is an open Phase 2 item. The trace format deliberately **does not carry roll,
-  pitch and yaw** until that is settled — capturing them under a guessed assignment
-  would bake a wrong name into every golden trace. This is a known hole in coverage,
-  not an oversight.
+- **`Entity +0xa4 / +0xa8 / +0xac` axis assignment — RESOLVED.** `analysis/entity-axis.md`
+  settles `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}` from the forward-vector construction in
+  `PC_Prim_thrustPitch` (`v = (cos a4·cos a8, sin a4·cos a8, sin a8)`), corroborated by the
+  writer's mask↔offset pairing. The ENTITY record now carries `yaw, pitch, roll`
+  (`trace_format.py`, 62 B payload). `netcode.md` had yaw/roll transposed and is corrected.
 
 ### 4.5 Divergence classification
 

@@ -90,8 +90,9 @@ def fpu_cw_label(cw: int) -> str:
 # byte offsets below are the specification.
 #
 #   ENTITY: ent(i32) model(u16) health(i32) flags(u32) frame(i32)
-#           x y z vx vy vz scale_x scale_y (8 x f32)
-ENTITY_FMT = "<iHiiiffffffff"    # 50 B payload after the 8 B record header
+#           x y z vx vy vz yaw pitch roll scale_x scale_y (11 x f32)
+#   Orientation is {yaw=+0xa4, pitch=+0xa8, roll=+0xac} per analysis/entity-axis.md.
+ENTITY_FMT = "<iHiiifffffffffff"   # 62 B payload after the 8 B record header
 META_FMT = "<ifiii"               # 20 B: rng_calls, time, rng_value, collisions, pad
 DAMAGE_FMT = "<ihhhHHf"           # 18 B: attacker, victim, dtype, result, source, pad, amount
 SCRIPT_FMT = "<iifhhhh"           # 20 B: entity, result_int, result_float, opcode, service, pad
@@ -99,7 +100,8 @@ GRID_FMT = "<ihhhii"              # 18 B: cx, cy, grid, ordinal, pad, pad
 WIRE_FMT = "<HHH"                 # 6 B fixed part, then raw bytes
 
 ENTITY_FIELDS = ("ent", "model", "health", "flags", "frame",
-                 "x", "y", "z", "vx", "vy", "vz", "scale_x", "scale_y")
+                 "x", "y", "z", "vx", "vy", "vz", "yaw", "pitch", "roll",
+                 "scale_x", "scale_y")
 META_FIELDS = ("tick", "time", "rng_calls", "rng_value", "collisions")
 DAMAGE_FIELDS = ("tick", "attacker", "victim", "dtype", "source", "result", "amount")
 SCRIPT_FIELDS = ("tick", "entity", "result_int", "result_float", "opcode", "service")
@@ -178,6 +180,9 @@ class EntityRecord(Record):
     vx: float = 0.0
     vy: float = 0.0
     vz: float = 0.0
+    yaw: float = 0.0
+    pitch: float = 0.0
+    roll: float = 0.0
     scale_x: float = 1.0
     scale_y: float = 1.0
 
@@ -186,12 +191,14 @@ class EntityRecord(Record):
     def payload(self) -> bytes:
         return struct.pack(ENTITY_FMT, self.ent, self.model, self.health,
                            self.flags, self.frame, self.x, self.y, self.z,
-                           self.vx, self.vy, self.vz, self.scale_x, self.scale_y)
+                           self.vx, self.vy, self.vz, self.yaw, self.pitch,
+                           self.roll, self.scale_x, self.scale_y)
 
     def fields(self) -> dict:
         return dict(zip(ENTITY_FIELDS,
                         (self.ent, self.model, self.health, self.flags, self.frame,
                          self.x, self.y, self.z, self.vx, self.vy, self.vz,
+                         self.yaw, self.pitch, self.roll,
                          self.scale_x, self.scale_y)))
 
 
