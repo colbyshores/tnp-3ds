@@ -56,3 +56,5 @@ Take No Prisioners.bat
 *.so
 src/pal/tests/selftest
 src/engine/tnp_engine
+src/asset/tests/test_asset
+src/engine/resource/tests/resource_selftest

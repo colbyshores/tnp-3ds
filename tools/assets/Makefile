@@ -16,6 +16,11 @@ HDR   := src/vpk.h src/formats.h
 TOOL  := $(BUILD)/vpktool
 UNIT  := $(BUILD)/test_core
 
+# The container + sentinel-RLE codec is NOT duplicated here: it is libasset,
+# built from src/asset and linked in (src/vpk.h includes src/asset/vpk.h).
+ASSET_INC := -I../../src
+ASSET_LIB := ../../src/asset/libasset.a
+
 # Default local test input. Never committed: research/bin/ is gitignored and
 # every asset path is a CLI argument, so the tool is asset-less by construction.
 ASSETS ?= ../../research/bin/tnp_z_extract
@@ -27,11 +32,14 @@ all: $(TOOL) $(UNIT)
 $(BUILD):
 	@mkdir -p $(BUILD)
 
-$(TOOL): src/vpktool.c $(SRC) $(HDR) | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ src/vpktool.c $(SRC) $(LDFLAGS)
+$(ASSET_LIB): ../../src/asset/vpk.c ../../src/asset/vpk.h
+	@$(MAKE) -s -C ../../src/asset
 
-$(UNIT): tests/test_core.c $(SRC) $(HDR) | $(BUILD)
-	$(CC) $(CFLAGS) -o $@ tests/test_core.c $(SRC) $(LDFLAGS)
+$(TOOL): src/vpktool.c $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
+	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ src/vpktool.c $(SRC) $(ASSET_LIB) $(LDFLAGS)
+
+$(UNIT): tests/test_core.c $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
+	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ tests/test_core.c $(SRC) $(ASSET_LIB) $(LDFLAGS)
 
 test: $(UNIT)
 	@$(UNIT)

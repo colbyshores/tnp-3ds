@@ -1,31 +1,14 @@
-/* vpk.c — VPK container reader/writer + sentinel-RLE codec. See vpk.h. */
+/* vpk.c — stdio facade over libasset's VPK container + codec. See vpk.h.
+ *
+ * The container parse, the index record layout and the sentinel-RLE codec are
+ * libasset's (src/asset/vpk.c); this file only moves bytes between a FILE * and
+ * memory, and adds the checks that need file context (entry ranges against the
+ * file size, the zero-padding rule).
+ */
 #include "vpk.h"
 
-#include <ctype.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* strcasecmp/strncasecmp live in <strings.h>; provide a local ASCII compare so
- * the file builds under strict -std=c11 on any host. */
-static int ascii_caseeq(const char *a, const char *b)
-{
-    for (;;) {
-        int ca = (unsigned char)*a, cb = (unsigned char)*b;
-        if (ca >= 'a' && ca <= 'z') ca -= 'a' - 'A';
-        if (cb >= 'a' && cb <= 'z') cb -= 'a' - 'A';
-        if (ca != cb) return 0;
-        if (ca == 0) return 1;
-        a++;
-        b++;
-    }
-}
-
-static size_t bounded_strlen(const char *s, size_t cap)
-{
-    size_t n = 0;
-    while (n < cap && s[n] != '\0') n++;
-    return n;
-}
 
 #define SETERR(err, ...)                                                    \
     do {                                                                    \
@@ -33,22 +16,6 @@ static size_t bounded_strlen(const char *s, size_t cap)
             snprintf((err), sizeof(vpk_err), __VA_ARGS__);                  \
         }                                                                   \
     } while (0)
-
-static uint32_t rd32(const uint8_t *p)
-{
-    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
-           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
-}
-
-static int32_t rd32s(const uint8_t *p) { return (int32_t)rd32(p); }
-
-static void wr32(uint8_t *p, uint32_t v)
-{
-    p[0] = (uint8_t)(v & 0xff);
-    p[1] = (uint8_t)((v >> 8) & 0xff);
-    p[2] = (uint8_t)((v >> 16) & 0xff);
-    p[3] = (uint8_t)((v >> 24) & 0xff);
-}
 
 static long file_size(FILE *f)
 {
@@ -61,164 +28,18 @@ static long file_size(FILE *f)
     return end;
 }
 
-/* --- sentinel RLE codec (GPL-derived, see vpk.h) -------------------------- */
-
-int vpk_rle_choose_sentinel(const uint8_t *in, size_t inlen)
-{
-    uint32_t counts[8];
-    size_t i;
-    int best = 0;
-    uint32_t min = 0xFFFFFFFFu;
-
-    for (i = 0; i < 8; i++) counts[i] = 0;
-    for (i = 0; i < inlen; i++) counts[in[i] >> 5]++;
-    /* Strict '<' keeps the lowest index on a tie, matching VPACK.CPP:757-763. */
-    for (i = 0; i < 8; i++) {
-        if (counts[i] < min) {
-            min = counts[i];
-            best = (int)i;
-        }
-    }
-    return best;
-}
-
-long vpk_rle_decompressed_size(const uint8_t *in, size_t inlen)
-{
-    if (in == NULL || inlen < 6) return -1;
-    if (in[0] > 7) return -1;
-    if (in[1] != 1) return -1;
-    return (long)rd32(in + 2);
-}
-
-long vpk_rle_decompress(const uint8_t *in, size_t inlen,
-                        uint8_t *out, size_t outcap)
-{
-    long oSize;
-    size_t n, o = 0;
-    uint8_t sentinel;
-
-    oSize = vpk_rle_decompressed_size(in, inlen);
-    if (oSize < 0) return -1;
-    if ((size_t)oSize > outcap) return -1;
-    sentinel = in[0];
-
-    n = 6; /* sentinel + marker + dword size */
-    while (o < (size_t)oSize) {
-        if (n >= inlen) return -1;
-        if ((in[n] >> 5) == sentinel) {
-            unsigned cnt;
-            uint8_t v;
-            if (n + 1 >= inlen) return -1;
-            v = in[n + 1];
-            cnt = (unsigned)(in[n] & 31);
-            /* The original wrote the whole run first and only caught overshoot
-             * on the final *output*-pointer test (`ptr != sptr + oSize`);
-             * rejecting here is equivalent and safe. */
-            if (o + (size_t)cnt > (size_t)oSize) return -1;
-            for (; cnt > 0; cnt--) out[o++] = v;
-            n += 2;
-        } else {
-            out[o++] = in[n++];
-        }
-    }
-    if (n >= inlen) return -1;
-    if (in[n] != VPK_RLE_TERMINATOR) return -1;
-    /* Output-driven, exactly like the original. CCompressor::Decompress
-     * (VPACK.CPP:865-910) loops while the *output* pointer is short of
-     * sptr + oSize and then tests `(input[n] != 0x97) || (ptr != sptr + oSize)`.
-     * Both operands are about the output stream: it never compares the input
-     * cursor against iSize, so bytes stored after the terminator are ignored,
-     * not rejected. Requiring the terminator to be the final stored byte would
-     * refuse a blob the original accepted, so that rule is deliberately not
-     * imposed here. */
-    return (long)o;
-}
-
-size_t vpk_rle_compress(const uint8_t *in, size_t inlen,
-                        uint8_t *out, size_t outcap)
-{
-    int sentinel;
-    size_t o = 0, i;
-    unsigned repCount = 0, repVal = 0;
-
-    /* The original codec emits a zero-length run for empty input, which its own
-     * decoder then rejects (the 0x97 test lands on the run token). Refuse
-     * rather than produce a stream that cannot round-trip. */
-    if (in == NULL || out == NULL || inlen == 0) return 0;
-
-#define VPK_PUT(byte)                                     \
-    do {                                                  \
-        if (o >= outcap) return 0;                        \
-        out[o++] = (uint8_t)(byte);                       \
-    } while (0)
-
-    sentinel = vpk_rle_choose_sentinel(in, inlen);
-    VPK_PUT(sentinel);
-    VPK_PUT(1);
-    if (o + 4 > outcap) return 0;
-    wr32(out + o, (uint32_t)inlen);
-    o += 4;
-
-    for (i = 0; i < inlen; i++) {
-        if (in[i] == repVal) {
-            if (repCount == 31) {
-                VPK_PUT((sentinel << 5) + 31);
-                VPK_PUT(repVal);
-                repCount = 0;
-            }
-            repCount++;
-        } else {
-            if (repCount > 1 || ((repVal >> 5) == (unsigned)sentinel)) {
-                VPK_PUT((sentinel << 5) + repCount);
-                VPK_PUT(repVal);
-            } else if (repCount > 0) {
-                VPK_PUT(repVal);
-            }
-            repCount = 1;
-            repVal = in[i];
-        }
-    }
-    if (repCount > 1 || ((repVal >> 5) == (unsigned)sentinel)) {
-        VPK_PUT((sentinel << 5) + repCount);
-        VPK_PUT(repVal);
-    } else if (repCount > 0) {
-        VPK_PUT(repVal);
-    }
-    VPK_PUT(VPK_RLE_TERMINATOR);
-#undef VPK_PUT
-    return o;
-}
-
-int vpk_ext_is_compressible(const char *name)
-{
-    const char *dot = strrchr(name, '.');
-    if (dot == NULL) return 0;
-    return ascii_caseeq(dot + 1, "SFD") || ascii_caseeq(dot + 1, "TEX");
-}
-
-/* --- name normalisation --------------------------------------------------- */
-
-void vpk_normalize_name(const char *in, char *out, size_t outsz)
-{
-    size_t i;
-    if (outsz == 0) return;
-    for (i = 0; in[i] != '\0' && i + 1 < outsz; i++) {
-        char c = in[i];
-        if (c == '/') c = '\\';
-        if (c >= 'a' && c <= 'z') c = (char)(c - 'a' + 'A');
-        out[i] = c;
-    }
-    out[i] = '\0';
-}
-
 /* --- reader --------------------------------------------------------------- */
 
 int vpk_open(vpk_t *v, const char *path, vpk_err err)
 {
     uint8_t raw[VPK_HEADER_SIZE];
+    uint8_t *img = NULL;
+    vpk_archive_t ar;
     long size;
     uint32_t i;
     size_t got;
+    size_t imglen;
+    int st;
 
     memset(v, 0, sizeof(*v));
     v->f = NULL;
@@ -243,30 +64,17 @@ int vpk_open(vpk_t *v, const char *path, vpk_err err)
         vpk_close(v);
         return -1;
     }
-    memcpy(v->raw_title, raw, VPK_TITLE_SIZE);
-    memcpy(v->hdr.title, raw, VPK_TITLE_SIZE);
-    v->hdr.oneahex = raw[34];
-    memcpy(v->hdr.marker, raw + 35, 3);
-    v->hdr.versionMajor = raw[38];
-    v->hdr.compression = raw[39];
-    v->hdr.packDirPos = rd32(raw + 40);
-    v->hdr.packDirLen = rd32(raw + 44);
 
-    if (memcmp(v->hdr.marker, "VPK", 3) != 0) {
-        SETERR(err, "bad marker '%c%c%c' (expected 'VPK')",
-               v->hdr.marker[0], v->hdr.marker[1], v->hdr.marker[2]);
+    st = vpk_parse_header(raw, sizeof(raw), &v->hdr);
+    if (st != VPK_OK) {
+        SETERR(err, "'%s': %s", path, vpk_status_text(st));
         vpk_close(v);
         return -1;
     }
-    v->warn_oneahex = (v->hdr.oneahex != 0x1A);
+    memcpy(v->raw_title, v->hdr.title, VPK_TITLE_SIZE);
+    v->warn_oneahex = (v->hdr.oneahex != VPK_ONEAHEX);
     v->warn_version = (v->hdr.versionMajor != VPK_VERSION);
 
-    if (v->hdr.packDirLen == 0 || (v->hdr.packDirLen % VPK_INDEX_SIZE) != 0) {
-        SETERR(err, "packDirLen %u is not a multiple of %d",
-               v->hdr.packDirLen, VPK_INDEX_SIZE);
-        vpk_close(v);
-        return -1;
-    }
     if ((long)v->hdr.packDirPos + (long)v->hdr.packDirLen != v->filesize) {
         SETERR(err, "packDirPos(%u) + packDirLen(%u) = %ld != filesize %ld",
                v->hdr.packDirPos, v->hdr.packDirLen,
@@ -275,50 +83,62 @@ int vpk_open(vpk_t *v, const char *path, vpk_err err)
         return -1;
     }
 
-    v->count = v->hdr.packDirLen / VPK_INDEX_SIZE;
-    v->entries = (vpk_entry_t *)calloc(v->count, sizeof(vpk_entry_t));
-    if (v->entries == NULL) {
-        SETERR(err, "out of memory indexing %u entries", v->count);
+    /* Assemble the [header][index] image libasset parses: the two regions are
+     * not adjacent in the file. */
+    imglen = (size_t)VPK_HEADER_SIZE + (size_t)v->hdr.packDirLen;
+    img = (uint8_t *)malloc(imglen);
+    if (img == NULL) {
+        SETERR(err, "out of memory for the index of '%s'", path);
         vpk_close(v);
         return -1;
     }
+    memcpy(img, raw, VPK_HEADER_SIZE);
     if (fseek(v->f, (long)v->hdr.packDirPos, SEEK_SET) != 0) {
         SETERR(err, "cannot seek to packDirPos %u", v->hdr.packDirPos);
+        free(img);
+        vpk_close(v);
+        return -1;
+    }
+    if (fread(img + VPK_HEADER_SIZE, 1, (size_t)v->hdr.packDirLen, v->f)
+        != (size_t)v->hdr.packDirLen) {
+        SETERR(err, "short index read in '%s'", path);
+        free(img);
+        vpk_close(v);
+        return -1;
+    }
+
+    st = vpk_parse_index(img, imglen, &ar);
+    if (st != VPK_OK) {
+        SETERR(err, "'%s': %s", path, vpk_status_text(st));
+        free(img);
+        vpk_close(v);
+        return -1;
+    }
+
+    v->count = ar.count;
+    v->entries = (vpk_entry_t *)calloc(v->count, sizeof(vpk_entry_t));
+    if (v->entries == NULL) {
+        SETERR(err, "out of memory indexing %u entries", v->count);
+        free(img);
         vpk_close(v);
         return -1;
     }
     for (i = 0; i < v->count; i++) {
-        uint8_t rec[VPK_INDEX_SIZE];
         vpk_entry_t *e = &v->entries[i];
-        size_t namelen;
-
-        if (fread(rec, 1, VPK_INDEX_SIZE, v->f) != VPK_INDEX_SIZE) {
-            SETERR(err, "short index read at entry %u", i);
-            vpk_close(v);
-            return -1;
-        }
-        memcpy(e->name, rec, VPK_MAXNAME);
-        e->name[VPK_MAXNAME] = '\0';
-        namelen = bounded_strlen(e->name, VPK_MAXNAME);
-        if (namelen == VPK_MAXNAME) {
-            SETERR(err, "entry %u ('%s') name is not NUL-terminated in 55 bytes",
-                   i, e->name);
-            vpk_close(v);
-            return -1;
-        }
-        e->compresstype = rec[55];
-        e->filepos = rd32s(rec + 56);
-        e->filelen = rd32s(rec + 60);
+        vpk_index_record_parse(ar.index + (size_t)i * VPK_INDEX_SIZE, e);
         v->sum_filelen += (uint32_t)e->filelen;
-
+        /* Only the tool knows the file size, so the range check against it
+         * lives here and not in libasset. */
         if (e->filepos < 0 || e->filelen < 0 ||
             (long)e->filepos + (long)e->filelen > v->filesize) {
             SETERR(err, "entry %u ('%s') blob [%d,%d) is outside the archive (%ld B)",
                    i, e->name, e->filepos, e->filelen, v->filesize);
+            free(img);
             vpk_close(v);
             return -1;
         }
     }
+    free(img);
     v->warn_padding = (v->hdr.packDirPos != VPK_HEADER_SIZE + v->sum_filelen);
     return 0;
 }
@@ -439,23 +259,21 @@ int vpk_find(const vpk_t *v, const char *name, uint32_t *out_index)
 static int writer_flush_header(vpk_writer_t *w, vpk_err err)
 {
     uint8_t raw[VPK_HEADER_SIZE];
-    uint32_t dirpos = VPK_HEADER_SIZE + w->total_bytes;
-    uint32_t dirlen = w->count * VPK_INDEX_SIZE;
+    vpk_header_t hdr;
 
-    memset(raw, 0, sizeof(raw));
+    memset(&hdr, 0, sizeof(hdr));
     /* raw_title holds either the caller's NUL-padded title (from begin) or the
      * source pack's verbatim 34 bytes (from set_raw_title). The original writer
      * leaves the bytes after the title NUL uninitialised; this writer always
      * zero-fills them unless a verbatim title was requested. */
-    memcpy(raw, w->raw_title, VPK_TITLE_SIZE);
-    raw[34] = 0x1A;
-    raw[35] = 'V';
-    raw[36] = 'P';
-    raw[37] = 'K';
-    raw[38] = VPK_VERSION;
-    raw[39] = (uint8_t)w->compression;
-    wr32(raw + 40, dirpos);
-    wr32(raw + 44, dirlen);
+    memcpy(hdr.title, w->raw_title, VPK_TITLE_SIZE);
+    hdr.oneahex = 0x1A;
+    memcpy(hdr.marker, VPK_MARKER, 3);
+    hdr.versionMajor = VPK_VERSION;
+    hdr.compression = w->compression;
+    hdr.packDirPos = VPK_HEADER_SIZE + w->total_bytes;
+    hdr.packDirLen = w->count * VPK_INDEX_SIZE;
+    vpk_header_write(raw, &hdr);
 
     if (fseek(w->f, 0, SEEK_SET) != 0) {
         SETERR(err, "cannot rewind the pack");
@@ -558,11 +376,15 @@ int vpk_writer_add(vpk_writer_t *w, const char *name,
         }
     }
 
-    memset(rec, 0, sizeof(rec));
-    memcpy(rec, norm, strlen(norm));
-    rec[55] = ctype;
-    wr32(rec + 56, VPK_HEADER_SIZE + w->total_bytes);
-    wr32(rec + 60, (uint32_t)stored);
+    {
+        vpk_entry_t e;
+        memset(&e, 0, sizeof(e));
+        memcpy(e.name, norm, strlen(norm));
+        e.compresstype = ctype;
+        e.filepos = (int32_t)(VPK_HEADER_SIZE + w->total_bytes);
+        e.filelen = (int32_t)stored;
+        vpk_index_record_write(rec, &e);
+    }
 
     if (stored > 0 && fwrite(payload, 1, stored, w->f) != stored) {
         free(comp);
