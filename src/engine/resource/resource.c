@@ -285,6 +285,10 @@ resource_result Resource_LoadFile(const char *name, void **out, size_t *len)
      * size, then the stream is decoded into it. The staging buffer holds the
      * compressed bytes only — the original used CRT malloc for it and leaked it
      * on the fatal paths (§4.5 note); here it is PAL memory and always freed. */
+    if (storedlen == 0) {
+        res_log("compressed entry declares zero stored bytes", e.name);
+        return RESOURCE_ERR_FORMAT;
+    }
     staged = (uint8_t *)PAL_Mem_Alloc(storedlen);
     if (staged == NULL) return RESOURCE_ERR_MEMORY;
     if (!read_all(res.fd, staged, storedlen)) {

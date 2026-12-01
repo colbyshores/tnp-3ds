@@ -17,8 +17,14 @@ set -u
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 cd "$here" || exit 1
 
-VPK=${1:-${VPK:-}}
-if [ $# -ge 1 ]; then shift; fi
+# Treat $1 as the pack path only when it is an existing file; otherwise leave
+# VPK from the environment and treat positionals as entry names (audit D7: the
+# old 'VPK=$1' overwrote an env VPK with the first entry name).
+if [ -n "${1:-}" ] && [ -f "$1" ]; then
+    VPK=$1
+    shift
+fi
+VPK=${VPK:-}
 VPKTOOL=${VPKTOOL:-../../../../tools/assets/build/vpktool}
 NAMES=${*:-${NAMES:-ANIMS.SEQ DEFAULT.RPC DEFAULT.TEX CONSOLE.SFD TEXTURES\\ACID01.TEX}}
 

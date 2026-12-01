@@ -297,6 +297,21 @@ static ZoneBlock *zone_first_block(Zone *zone)
     return (ZoneBlock *) ((char *) zone + zone->headerSize);
 }
 
+/* Number of blocks in the chain (sentinel excluded). Used to bound the
+ * first-fit scan so an inline purge that coalesces the cached wrap point can
+ * never hang it (audit D5). Coalescing only reduces the count, so an initial
+ * count is a safe over-estimate. */
+static size_t zone_block_count(Zone *zone)
+{
+    size_t n = 0;
+    ZoneBlock *b = zone_first_block(zone);
+    while (b != &zone->sentinel && n < 0x10000000u) {
+        n++;
+        b = b->next;
+    }
+    return n;
+}
+
 static ZoneBlock *zone_block_of(void *user)
 {
     return (ZoneBlock *) ((char *) user - ZONE_HEADER_SIZE);
@@ -315,6 +330,19 @@ static uint32_t *zone_footer_of(ZoneBlock *block)
 static size_t zone_round(size_t size)
 {
     return (size + ZONE_ALIGN - 1u) & ~(size_t) (ZONE_ALIGN - 1u);
+}
+
+/*
+ * Guard the size arithmetic (audit D1/D2). ZONE_BLOCK_SIZE() adds header +
+ * footer + alignment; if that wraps size_t the rounded need becomes 0 and a
+ * split self-references the block, corrupting the heap. block->size is also a
+ * uint32_t, so the rounded value must stay under 2^32. Reject anything that
+ * cannot satisfy both.
+ */
+static int zone_size_fits(size_t size)
+{
+    const size_t overhead = ZONE_HEADER_SIZE + ZONE_FOOTER_SIZE + (ZONE_ALIGN - 1u);
+    return size <= (size_t) 0xFFFFFFFFu - overhead;
 }
 
 static Zone *zone_require(Zone *zone)
@@ -458,8 +486,12 @@ static void zone_init(Zone *zone, size_t size, const char *name, uint32_t ownsMe
 Zone *Zone_Create(const char *name, size_t size)
 {
     Zone *zone;
-    size_t rounded = zone_round(size);
+    size_t rounded;
 
+    if (!zone_size_fits(size)) {
+        return NULL;
+    }
+    rounded = zone_round(size);
     if (rounded < zone_min_size()) {
         return NULL;
     }
@@ -480,11 +512,20 @@ Zone *Zone_Reserve(Zone *parent, const char *name, size_t size)
 {
     Zone *child;
     ZoneBlock *first;
-    size_t rounded = zone_round(size);
+    size_t rounded;
     size_t room;
 
     parent = zone_require(parent);
     if (parent == NULL) {
+        return NULL;
+    }
+    if (!zone_size_fits(size)) {
+        zone_fatal_fmt("MM_Reserve: size overflow for %u bytes", (unsigned) size);
+        return NULL;
+    }
+    rounded = zone_round(size);
+    if (rounded < zone_min_size()) {
+        zone_fatal("MM_Reserve: zero-size reservation");
         return NULL;
     }
     first = zone_first_block(parent);
@@ -634,9 +675,15 @@ static void *zone_tag_malloc_core(Zone *zone, size_t size, uint32_t tag,
     size_t need;
     size_t slack;
     size_t i;
+    size_t guard;
 
     if (tag == ZONE_TAG_FREE) {
         zone_fatal("MM_TagMalloc: tag 0 invalid");
+        *hardfail = 1;
+        return NULL;
+    }
+    if (!zone_size_fits(size)) {
+        zone_fatal("MM_TagMalloc: size overflow");
         *hardfail = 1;
         return NULL;
     }
@@ -644,6 +691,10 @@ static void *zone_tag_malloc_core(Zone *zone, size_t size, uint32_t tag,
     rover = zone->searchHead;
     end = rover->prev; /* wrap point: the sentinel when the head is block 0 */
     last = rover;
+    /* D5: inline purge can coalesce the block `end` points at, making it
+     * interior so `rover == end` never fires. Bound the scan by the block count
+     * taken now (coalescing only shrinks it), so it always terminates. */
+    guard = zone_block_count(zone) + 2u;
 
     /*
      * First-fit scan with a moving cursor. Purgable blocks are destroyed inline,
@@ -653,6 +704,10 @@ static void *zone_tag_malloc_core(Zone *zone, size_t size, uint32_t tag,
      * so `rover` strictly advances on every iteration.
      */
     for (;;) {
+        if (guard == 0u) {
+            return NULL; /* D5 safety: wrap point invalidated by a purge merge */
+        }
+        guard--;
         if (rover == end) {
             if (rover->tag >= ZONE_TAG_PURGABLE) {
                 ZoneBlock *restart = last->prev;
@@ -803,6 +858,10 @@ void Zone_Shrink(Zone *zone, void *user, size_t newSize)
     }
     if (block->tag == ZONE_TAG_FREE) {
         zone_fatal("MM_Shrink: shrank a freed pointer");
+        return;
+    }
+    if (!zone_size_fits(newSize)) {
+        zone_log("MM_Shrink: new size overflow");
         return;
     }
     need = ZONE_BLOCK_SIZE(newSize);

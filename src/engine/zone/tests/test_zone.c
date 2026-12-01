@@ -921,6 +921,44 @@ static void test_reserve(void)
 
 /* ------------------------------------------------------------------ */
 
+static void act_reserve_sz(void *ctxv)
+{
+    action_ctx *c = (action_ctx *) ctxv;
+
+    Zone_Reserve(c->zone, "ovf", c->size);
+}
+
+static void test_overflow(void)
+{
+    Zone *z;
+    action_ctx ctx;
+    void *p;
+
+    section("size-overflow guards — audit D1/D2: SIZE_MAX must not wrap to a zero-need split");
+    z = Zone_Create("overflow", 64u * 1024u);
+    CHECK(z != NULL, "create");
+    if (z == NULL) {
+        return;
+    }
+    ctx.zone = z;
+    ctx.size = (size_t) -1;
+    CHECK(expect_fatal("size overflow", act_oom, &ctx),
+          "Zone_Alloc(SIZE_MAX) is caught by the guard");
+    ctx.size = (size_t) -1;
+    CHECK(expect_fatal("size overflow", act_reserve_sz, &ctx),
+          "Zone_Reserve(SIZE_MAX) is caught by the guard");
+    p = Zone_Alloc(z, 64u, "ovfshrink");
+    CHECK(p != NULL, "alloc for shrink");
+    ctx.ptr = p;
+    ctx.size = (size_t) -1;
+    last_log[0] = '\0';
+    act_shrink(&ctx);
+    CHECK(strstr(last_log, "new size overflow") != NULL,
+          "Zone_Shrink(SIZE_MAX) logs and returns (non-fatal)");
+    CHECK(Zone_BlockSize(p) == ZONE_BLOCK_SIZE (64u),
+          "block unchanged after an overflow shrink");
+}
+
 int main(int argc, char **argv)
 {
     int i;
@@ -946,6 +984,7 @@ int main(int argc, char **argv)
     test_tag_names();
     test_shrink();
     test_tripwires();
+    test_overflow();
     test_owner_and_rescan();
     test_checkheap();
     test_reserve();
