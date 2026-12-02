@@ -88,6 +88,7 @@
 #include "config/config.h"
 #include "resource/resource.h"
 #include "zone/zone.h"
+#include "map/map.h"
 
 #include "pal.h"
 
@@ -260,8 +261,31 @@ void MM_Shutdown(void)
 }
 
 /* ---- 3. Map loading and geometry (ParseVBMFile 0x493f00) ---------------- */
-int  MAP_Init(void)     { return ENGINE_OK; }
-void MAP_Shutdown(void) { }
+static Map *g_map;
+
+int MAP_Init(void)
+{
+    const TnpConfig *c = Config_Get();
+
+    if (c->map_name == NULL) {
+        PAL_Log("MAP: no --map supplied, map loading skipped");
+        return ENGINE_OK;
+    }
+    g_map = Map_Load(c->map_name);
+    if (g_map == NULL) {
+        PAL_Log("MAP: failed to load map");
+        return ENGINE_ERROR;
+    }
+    PAL_Log("MAP: loaded");
+    return ENGINE_OK;
+}
+void MAP_Shutdown(void)
+{
+    if (g_map != NULL) {
+        Map_Free(g_map);
+        g_map = NULL;
+    }
+}
 
 /* ---- 4. Software renderer (R_RenderFrame 0x486670) ---------------------- */
 int  R_Init(void)       { return ENGINE_OK; }

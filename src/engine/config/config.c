@@ -29,6 +29,7 @@
 typedef struct {
     TnpConfig pub;                  /* what Config_Get hands out            */
     char      path[CONFIG_PATH_CAP]; /* storage pub.vpk_path points into     */
+    char      map[CONFIG_PATH_CAP];  /* storage pub.map_name points into     */
 } config_state_t;
 
 /*
@@ -37,7 +38,8 @@ typedef struct {
  * Initialised to the defaults so Config_Get() is meaningful before Config_Load().
  */
 static config_state_t cfg = {
-    { NULL, CONFIG_ZONE_DEFAULT_BYTES },
+    { NULL, NULL, CONFIG_ZONE_DEFAULT_BYTES },
+    { 0 },
     { 0 }
 };
 
@@ -149,8 +151,10 @@ config_result Config_Load(int argc, char **argv)
     int i;
 
     cfg.pub.vpk_path = NULL;
+    cfg.pub.map_name = NULL;
     cfg.pub.zone_bytes = CONFIG_ZONE_DEFAULT_BYTES;
     cfg.path[0] = '\0';
+    cfg.map[0] = '\0';
 
     for (i = 1; i < argc; i++) {
         const char *arg = argv[i];
@@ -167,6 +171,16 @@ config_result Config_Load(int argc, char **argv)
             }
             cfg_copy(cfg.path, sizeof(cfg.path), value);
             cfg.pub.vpk_path = cfg.path;
+            i++;
+        } else if (cfg_streq(arg, "--map")) {
+            const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
+
+            if (value == NULL || value[0] == '\0') {
+                cfg_log("--map needs a name", "(nothing supplied)");
+                return CONFIG_ERROR;
+            }
+            cfg_copy(cfg.map, sizeof(cfg.map), value);
+            cfg.pub.map_name = cfg.map;
             i++;
         } else if (cfg_streq(arg, "--zone-mb")) {
             const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
@@ -196,6 +210,8 @@ config_result Config_Load(int argc, char **argv)
         cfg_log("vpk", cfg.pub.vpk_path);
     else
         cfg_log("no --vpk supplied: resource subsystem will be disabled", NULL);
+    if (cfg.pub.map_name != NULL)
+        cfg_log("map", cfg.pub.map_name);
     cfg_log_zone("main zone ",
                  (unsigned long)(cfg.pub.zone_bytes >> CONFIG_ZONE_SHIFT), " MiB");
 

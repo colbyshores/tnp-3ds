@@ -80,6 +80,10 @@ typedef struct TnpConfig {
      */
     const char *vpk_path;
 
+    /* Map to load after RES+MM come up (--map), or NULL to skip map loading.
+     * Owned by this module, valid for the process. */
+    const char *map_name;
+
     /* Main zone size in bytes, always >= 1 byte and always < 2^32. */
     size_t zone_bytes;
 } TnpConfig;

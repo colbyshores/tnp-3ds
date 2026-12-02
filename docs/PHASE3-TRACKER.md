@@ -64,7 +64,22 @@ table, so `RES_Init` now mounts the user VPK (2169 entries on TNP.VPK) and `MM_I
 zone at boot; both release cleanly on shutdown. The ten unimplemented subsystems remain honest stubs. MAP
 (`Map_`) is built and tested standalone but not yet in the table -- that is the next wiring step.
 
-## Next slices
+## Slice 4 — boot integration + MAP + trace (complete 2026-12-02)
+
+| Deliverable | Verified |
+|---|---|
+| Config layer | `--vpk`, `--zone-mb`, `--map`; RES/MM/MAP wired into the §2.2 table |
+| MAP subsystem | **23/23 `.VBM` loaded and validated** (all shipped maps); ILP32 layout asserts |
+| Engine trace writer | byte-identical to the Python `TraceWriter`; `parity trace-info` reads C output |
+| Reference-harness bugs | 2 fixed: EntityRecord u8/u32 `flags` collision (crashed on real flag words); scrambled `DECODERS` field names |
+
+**Runnable now:** `./tnp_engine --vpk TC/MAPS.VPK --map 'MAPS\COMPANY.VBM' --frames N` mounts the pack
+(23 entries), creates the 16 MiB zone, parses a real map, runs, and releases — `make boundary` OK.
+
+**MAP open item:** PD-17 (BSP root bbox == face-box union) is **false** -- int16 truncation on 8 maps,
+±1 unit on 13, materially larger Z on 2. Reported, not asserted; documented as open.
+
+
 
 
 1. ~~**Netcode types**~~ — **done** (`research/notes/types/netcode-types.h`, 14 structs, 118 fields). Baseline 176 B confirmed; yaw/roll transposition fixed. A few items remain OPEN in the audit (0x8000 conflation, writer-bit 30 vs 29, incomplete baseline map) — a dedicated pass before netcode reimplementation.
