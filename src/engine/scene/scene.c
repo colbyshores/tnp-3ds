@@ -21,20 +21,42 @@
  * them. The opaque world path uses no Z buffer (renderer.md §10), so this draw
  * order is what produces correct occlusion.
  *
- * FLAT-SHADE METHOD. Proj_DrawFace paints a fixed PROJ_SOLID_COLOR when its
- * `tex` argument is NULL, which would make the whole image one colour. To get a
- * per-face colour without touching project.c, each face is drawn through a 1x1
- * Ren_Texture whose single texel is that face's colour: Ren_TextureInit gives a
- * 1x1 surface the raw last-texel clamp (0xFFFF), so Ren_DrawTexturedSpan clamps
- * every u/v into [0,0xFFFF] and (u>>16) is always 0 — every pixel samples texel
- * 0, i.e. the face colour. This reuses the projection lane's tested scan
- * conversion instead of duplicating an edge walker in this lane, which is the
- * simpler of the two options the brief offered.
+ * TEXTURED METHOD (Phase 3 C11). Each opaque face is drawn through its own
+ * texture instead of a flat colour. MapFace.textureId indexes Map.textures[];
+ * the Map lane kept the on-disk texture names beside that array (map.h PD-15)
+ * and Map_TexturePath rebuilds the loader's "textures\<name>.TEX" resource name
+ * for a textureId, so the resourceId -> bytes resolution this slice needs is
+ * textureId -> Map_TexturePath -> Tex_Load -> Tex_GetMips -> mip0. No new
+ * resource/tex API was required: the resource layer has no id->name table here
+ * (Map_Load stores the record index in MapTexture.resourceId, not a resource-
+ * manager id), and the name path the map lane already exposes is the loader's own
+ * construction, so it is the faithful resolution rather than a workaround.
  *
- * The face colour is `1 + textureId % 255`, so it is never index 0 (the cleared
- * background) and different textures land on different palette slots.
+ * mip0 is sampled raw (renderer.md §8: the main drawer is a pure byte copy of
+ * already-final palette indices — no per-pixel colormap or lightmap at draw time;
+ * lighting is baked by MungeTexture, which is not this lane). mip SELECTION is
+ * unpinned, so mip0 is used for every face and that is recorded here rather than
+ * inventing a LOD rule. The Ren_Texture is built with Ren_TextureInit's raw
+ * last-texel-inclusive clamp (the memory-safe clamp for a raw, non-munged mip);
+ * the munge-path mip clamp (Ren_MipClampMax) does not apply because these are raw
+ * `.TEX` mips, not baked surface-cache records. MapTexture.invWidth/invHeight
+ * are zeroed by Map_Load (map.h: only resourceId is filled), so the clamp comes
+ * from the mip's own Tex_Width/Tex_Height, not those fields.
  *
- * Platform surface: PAL_Mem_Alloc / PAL_Mem_Free only. No libc, no libm.
+ * Textures are resolved lazily and cached per textureId for the frame, then
+ * released before returning. Tex_Load hands back a purgable zone block, so a
+ * later load can purge an earlier one under zone pressure; the mip0 pointer is
+ * therefore re-fetched through Tex_GetMips at draw time (which reports a purge as
+ * TEX_ERR_MEMORY) rather than cached, so a purged texture degrades to the flat
+ * fallback instead of sampling freed memory.
+ *
+ * FALLBACK. A face whose texture cannot be resolved (bad path, missing resource,
+ * malformed .TEX, or a purge) is drawn through a 1x1 Ren_Texture of its flat
+ * colour — `1 + textureId % 255`, never index 0 (the cleared background) — so the
+ * image still shows geometry. Fallbacks are counted and logged.
+ *
+ * Platform surface: PAL_Mem_Alloc / PAL_Mem_Free only (plus the map/tex
+ * subsystems' own entry points). No libc, no libm.
  */
 #include "scene.h"
 
@@ -46,6 +68,7 @@
 #include "render/view/view.h"
 #include "render/world/world.h"
 #include "render/project/project.h"
+#include "tex/tex.h"
 
 /* Full vertical field of view, radians (90 degrees). A wide interior view. */
 #define SCENE_FOVY_RAD 1.5707963f
@@ -59,10 +82,82 @@
  * and never truncates shipped maps. */
 #define SCENE_FACE_CAP 1000000
 
+/* Resource-name scratch: "textures\" + name (<= 32) + ".TEX" + NUL. Sized well
+ * past the loader's own construction so Map_TexturePath never reports a short
+ * buffer on shipped names. */
+#define SCENE_TEXPATH_MAX 128
+
 /* Flat-shade palette index for a face: never 0 (the cleared background). */
 static uint8_t scene_face_color(uint16_t textureId)
 {
     return (uint8_t)(1u + (textureId % 255u));
+}
+
+/*
+ * Per-textureId cache for one frame. `tex` is the loaded handle (a permanent
+ * zone block that outlives its purgable pixels); w/h are mip0 dimensions captured
+ * at load so the Ren_Texture can be rebuilt at draw time without re-reading the
+ * header. `attempted` records that a load was tried, so an unresolvable texture
+ * is not retried for every face that references it.
+ */
+typedef struct {
+    Tex     *tex;
+    int      w;
+    int      h;
+    uint8_t  attempted;
+} SceneTex;
+
+/*
+ * Resolve textureId -> bytes once: build the resource name, Tex_Load it, and
+ * capture mip0 dimensions. A failure leaves the slot empty (tex == NULL) so the
+ * caller falls back; it is not retried. The mip0 pointer itself is NOT stored
+ * here because Tex_Load's block is purgable — see scene_build_mip0.
+ */
+static void scene_try_load(const Map *map, SceneTex *slot, uint16_t textureId)
+{
+    char   path[SCENE_TEXPATH_MAX];
+    Tex   *t;
+    TexMip mips[TEX_MIP_LEVELS];
+
+    if (slot->attempted)
+        return;
+    slot->attempted = 1;
+
+    if (Map_TexturePath(map, textureId, path, sizeof path) != MAP_OK)
+        return;
+    t = Tex_Load(path);
+    if (t == NULL)
+        return;
+    if (Tex_GetMips(t, mips) != TEX_OK || mips[0].pixels == NULL) {
+        Tex_Free(t);
+        return;
+    }
+    slot->w = Tex_Width(t);
+    slot->h = Tex_Height(t);
+    if (slot->w <= 0 || slot->h <= 0) {
+        Tex_Free(t);
+        slot->w = slot->h = 0;
+        return;
+    }
+    slot->tex = t;
+}
+
+/*
+ * Build a Ren_Texture over mip0 from a resolved slot, re-fetching the mip0
+ * pointer through Tex_GetMips so a texture purged under zone pressure after it
+ * was loaded reports TEX_ERR_MEMORY and degrades to the caller's fallback rather
+ * than sampling freed memory. Returns 1 and fills `out`, or 0 when unusable.
+ */
+static int scene_build_mip0(const SceneTex *slot, Ren_Texture *out)
+{
+    TexMip mips[TEX_MIP_LEVELS];
+
+    if (slot->tex == NULL)
+        return 0;
+    if (Tex_GetMips(slot->tex, mips) != TEX_OK || mips[0].pixels == NULL)
+        return 0;
+    Ren_TextureInit(out, mips[0].pixels, slot->w, slot->h, slot->w);
+    return 1;
 }
 
 /* Append decimal digits of `v` to buf at pos; return new length. (No libc.) */
@@ -82,9 +177,10 @@ static int scene_put_uint(char *buf, int pos, unsigned v)
     return pos;
 }
 
-static void scene_log_summary(int collected, int opaque, int drawn)
+static void scene_log_summary(int collected, int opaque, int drawn,
+                              int textured, int fallback)
 {
-    char        msg[128];
+    char        msg[160];
     int         p = 0;
     const char *s;
 
@@ -97,6 +193,12 @@ static void scene_log_summary(int collected, int opaque, int drawn)
     s = " drawn=";
     while (*s) msg[p++] = *s++;
     p = scene_put_uint(msg, p, (unsigned)(drawn < 0 ? 0 : drawn));
+    s = " textured=";
+    while (*s) msg[p++] = *s++;
+    p = scene_put_uint(msg, p, (unsigned)(textured < 0 ? 0 : textured));
+    s = " fallback=";
+    while (*s) msg[p++] = *s++;
+    p = scene_put_uint(msg, p, (unsigned)(fallback < 0 ? 0 : fallback));
     msg[p] = '\0';
     PAL_Log(msg);
 }
@@ -110,8 +212,11 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
     Ren_Vec3        camPos;
     Ren_ScreenVert  sv[PROJ_MAX_SCREEN_VERTS];
     WorldFace      *collected;
+    SceneTex       *cache;
     int             collectedCount;
     int             drawn = 0;
+    int             textured = 0;
+    int             fallback = 0;
     int             stopOut = 0;
     int             i;
 
@@ -184,11 +289,26 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
         return -1;
     }
 
+    /* --- per-textureId cache (one slot per texture record) --------------- */
+    cache = NULL;
+    if (map->textureCount > 0u) {
+        cache = (SceneTex *) PAL_Mem_Alloc((size_t)map->textureCount * sizeof(SceneTex));
+        if (cache == NULL) {
+            PAL_Mem_Free(collected);
+            return -1;
+        }
+        for (i = 0; i < (int)map->textureCount; i++) {
+            cache[i].tex = NULL;
+            cache[i].w = cache[i].h = 0;
+            cache[i].attempted = 0;
+        }
+    }
+
     /* --- draw opaque faces far-to-near (painter's algorithm) ------------- */
     for (i = collectedCount - 1; i >= 0; i--) {
         const MapFace *face;
-        uint8_t        onePixel;
         Ren_Texture    tex;
+        uint8_t        onePixel;
         int            n;
 
         if (collected[i].translucent)
@@ -201,16 +321,36 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
         if (n < 3)
             continue;                   /* behind near plane / degenerate */
 
+        if (face->textureId < map->textureCount) {
+            scene_try_load(map, &cache[face->textureId], face->textureId);
+            if (scene_build_mip0(&cache[face->textureId], &tex)) {
+                Proj_DrawFace(&ds, &tex, sv, n);
+                textured++;
+                drawn++;
+                continue;
+            }
+        }
+
+        /* Unresolvable texture (or a purge): flat colour so geometry still shows. */
         onePixel = scene_face_color(face->textureId);
         Ren_TextureInit(&tex, &onePixel, 1, 1, 1);
         Proj_DrawFace(&ds, &tex, sv, n);
+        fallback++;
         drawn++;
     }
 
+    /* --- release the frame's textures and scratch ------------------------ */
+    if (cache != NULL) {
+        for (i = 0; i < (int)map->textureCount; i++)
+            if (cache[i].tex != NULL)
+                Tex_Free(cache[i].tex);
+        PAL_Mem_Free(cache);
+    }
     PAL_Mem_Free(collected);
 
     if (facesDrawn)
         *facesDrawn = drawn;
-    scene_log_summary(collectedCount, World_LastStats()->opaqueEmitted, drawn);
+    scene_log_summary(collectedCount, World_LastStats()->opaqueEmitted, drawn,
+                      textured, fallback);
     return drawn;
 }

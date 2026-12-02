@@ -10,10 +10,13 @@
  * hands each opaque face to the projection lane, which emits spans into a
  * caller-owned framebuffer.
  *
- * FIRST-IMAGE SCOPE (de-risked): flat shading only. Each opaque face is filled
- * with one solid palette index derived from its textureId; texture lookup,
- * lightmaps, dimmers, translucency and the per-16-pixel perspective re-derivation
- * are later slices. Translucent faces are skipped this slice.
+ * FIRST-IMAGE SCOPE. Each opaque face is drawn TEXTURED: its textureId resolves
+ * through the map lane's texture-name path to a `.TEX`, whose mip0 is sampled
+ * affinely by the projection lane (mip selection is unpinned, so mip0 is used).
+ * A face whose texture cannot be resolved falls back to a flat palette index
+ * derived from its textureId, so geometry always shows. Lightmaps, dimmers,
+ * translucency and the per-16-pixel perspective re-derivation are later slices.
+ * Translucent faces are skipped this slice.
  *
  * Platform surface: PAL only (PAL_Mem_Alloc / PAL_Mem_Free for the transient
  * collected-face scratch). No libc, no libm, no stdio. Portable C11.
