@@ -337,8 +337,12 @@ and why `VP_DimmerSetIntensity` can dirty faces in place (§8.1).
 
 ### 8.1 Static path — per-face lightmaps
 
-- The parser never uses header `lightMapOffset` (+48); it seeks per face with `ftell`/seek and RLE-decodes
-  into face-local buffers (established in `loader-validation.md` §1.4). Dim lightmaps are halved (`>>1`).
+- The parser never uses header `lightMapOffset` (+48); it seeks per face with `ftell`/seek, reads
+  `samplesU·samplesV` **raw** bytes, then **RLE-compresses** them into the runtime `LightmapBlob`
+  (`loader-validation.md` §1.4: "reads `samplesU·samplesV` raw bytes ... run-length-compresses them into a
+  runtime 'static map'"; `types/vbm.md` `LightmapBlob` "RLE-compressed in place"). An earlier draft of this
+  note said "RLE-decodes", which inverted the direction -- corrected 2026-12-02 against the primary evidence.
+  Dim lightmaps are halved (`>>1`).
 - `DAT_006b5d7c` (`buildsurface`, 8 B/entry) is the staging buffer through which face lightmaps are
   composited; it is consumed by `MungeTexture` `0x4a05e0` (10 references) and `FUN_004a0d50`.
 - `DAT_006b5d58` (`vbm_dimMapFaces`) is a flat array of face pointers, count `DAT_006b5d90`, that the

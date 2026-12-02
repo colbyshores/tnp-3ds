@@ -89,8 +89,8 @@ typedef struct TnpConfig {
 } TnpConfig;
 
 /*
- * Config_Load — parse argv. Recognises exactly two flags and ignores every
- * other argument (the frame count, for instance, belongs to Engine_Main):
+ * Config_Load — parse argv. Recognises three flags (--vpk, --map, --zone-mb) and ignores
+ * every other argument (the frame count, for instance, belongs to Engine_Main):
  *
  *   --vpk <path>    mount this .VPK at boot
  *   --zone-mb <N>   main zone size in whole MiB, 1 .. CONFIG_MAX_ZONE_MB

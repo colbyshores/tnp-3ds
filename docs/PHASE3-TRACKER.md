@@ -76,7 +76,7 @@ zone at boot; both release cleanly on shutdown. The ten unimplemented subsystems
 **Runnable now:** `./tnp_engine --vpk TC/MAPS.VPK --map 'MAPS\COMPANY.VBM' --frames N` mounts the pack
 (23 entries), creates the 16 MiB zone, parses a real map, runs, and releases — `make boundary` OK.
 
-**MAP open item:** PD-17 (BSP root bbox == face-box union) is **false** -- int16 truncation on 8 maps,
+**Lightmap direction resolved (2026-12-02):** port reads raw then RLE-compresses, matching `loader-validation.md` §1.4 and `types/vbm.md`; `map-geometry.md` §8.1's "RLE-decodes" was the inverted statement and is corrected. **MAP open items:** PD-17 (BSP root bbox == face-box union) is **false** -- int16 truncation on 8 maps,
 ±1 unit on 13, materially larger Z on 2. Reported, not asserted; documented as open.
 
 
