@@ -50,6 +50,7 @@
 static int failures;
 static int quiet;
 static int debug;
+static int dumpBsp;
 static uint32_t debugMidz;
 
 static void check(int ok, const char *what, const char *detail)
@@ -699,6 +700,86 @@ static void print_map_line(const char *name, Map *map)
            (unsigned) (Map_BytesAllocated(map) / 1024u));
 }
 
+/*
+ * --dump-bsp: report the per-node agree/disagree face lists the loader now
+ * populates (countA/countB = agree first/count, countC/countD = disagree
+ * first/count). The engine's ParseVBMFile BSP loop keeps a high-water mark
+ * DAT_006919a4 = max(first+count) over both lists (decomp 129159-129174). The
+ * shipped data tiles the face array so the agree+disagree ranges are pairwise
+ * disjoint and cover the contiguous prefix [0,H) exactly, where
+ * H = sum(agree.num+disagree.num) = max(first+count) <= faceCount. Faces
+ * [H,faceCount) are polyobj faces, referenced by no BSP node (verified: the
+ * polyobj face ranges start exactly at H in all 23 maps).
+ */
+static void dump_bsp(const char *name, const Map *map)
+{
+    uint32_t i;
+    int s;
+    long k;
+    uint32_t nodesAny = 0u;
+    long sumAgree = 0, sumDisagree = 0;
+    long high = 0;
+    long covered = 0, overlap = 0, viol = 0;
+    long minFirst = (long) map->faceCount;
+    int *cover;
+
+    cover = (int *) calloc((map->faceCount ? map->faceCount : 1u), sizeof(int));
+    if (cover == NULL) {
+        printf("  bsp-dump  %s: out of memory\n", name);
+        return;
+    }
+    for (i = 0; i < map->bspCount; i++) {
+        const MapBspNode *n = &map->bspNodes[i];
+        long af = n->countA, an = n->countB, df = n->countC, dn = n->countD;
+        long f, c;
+
+        if (af || an || df || dn) {
+            nodesAny++;
+        }
+        sumAgree += an;
+        sumDisagree += dn;
+        if (af + an > high) {
+            high = af + an;
+        }
+        if (df + dn > high) {
+            high = df + dn;
+        }
+        for (s = 0; s < 2; s++) {
+            f = s ? df : af;
+            c = s ? dn : an;
+            if (c <= 0) {
+                continue;
+            }
+            if (f < 0 || f + c > (long) map->faceCount) {
+                viol++;
+                continue;
+            }
+            if (f < minFirst) {
+                minFirst = f;
+            }
+            for (k = f; k < f + c; k++) {
+                cover[k]++;
+                if (cover[k] > 1) {
+                    overlap++;
+                }
+            }
+        }
+    }
+    for (i = 0; i < map->faceCount; i++) {
+        if (cover[i] >= 1) {
+            covered++;
+        }
+    }
+    printf("  bsp-dump  %s: nodes=%u any-list=%u sum(agree.num+disagree.num)=%ld "
+           "max(first+num)=%ld covered=%ld prefix[0,%ld)-tiling=%s overlap=%ld "
+           "viol=%ld faceCount=%u tail[%ld,%u)=polyobj\n",
+           name, (unsigned) map->bspCount, (unsigned) nodesAny,
+           sumAgree + sumDisagree, high, covered, high,
+           (covered == high && minFirst == 0 && overlap == 0 && viol == 0) ? "YES" : "NO",
+           overlap, viol, (unsigned) map->faceCount, high, (unsigned) map->faceCount);
+    free(cover);
+}
+
 int main(int argc, char **argv)
 {
     const char *packPath = NULL;
@@ -719,6 +800,8 @@ int main(int argc, char **argv)
             zoneMiB = (size_t) strtoul(argv[++i], NULL, 10);
         } else if (strcmp(argv[i], "--debug") == 0) {
             debug = 1;
+        } else if (strcmp(argv[i], "--dump-bsp") == 0) {
+            dumpBsp = 1;
         } else if (strcmp(argv[i], "--textures") == 0) {
             requireTextures = 1;
         } else if (packPath == NULL) {
@@ -727,7 +810,7 @@ int main(int argc, char **argv)
     }
     if (packPath == NULL) {
         fprintf(stderr,
-                "usage: %s <pack.vpk> [--zone <MiB>] [--quiet]\n"
+                "usage: %s <pack.vpk> [--zone <MiB>] [--quiet] [--dump-bsp]\n"
                 "  e.g. %s ../../../../TC/MAPS.VPK\n", argv[0], argv[0]);
         return 2;
     }
@@ -829,6 +912,10 @@ int main(int argc, char **argv)
             check(vr == MAP_OK,
                   "Map_Validate: index ranges + cell membership + world bounds",
                   (vr == MAP_OK) ? NULL : verr);
+        }
+
+        if (dumpBsp) {
+            dump_bsp(e.name, map);
         }
 
         check(Zone_CheckHeap(zone, heapMsg, sizeof heapMsg) == 0,

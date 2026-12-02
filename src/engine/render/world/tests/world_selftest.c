@@ -447,26 +447,35 @@ static int bsp_list_fixup(Map *map, const char *name)
         Resource_Free(blob);
         return -1;
     }
+    /* First: did the loader populate ANY list? The old loader left all nodes
+     * zero; the fixed loader populates the non-empty ones (empty nodes are
+     * legitimately empty). If any node is populated, the loader is fixed and we
+     * must NOT patch the legitimately-empty nodes (that would inject spurious
+     * faces). */
+    for (i = 0; i < map->bspCount; i++) {
+        const MapBspNode *n = &map->bspNodes[i];
+        if (n->countA != 0 || n->countB != 0 || n->countC != 0 || n->countD != 0) {
+            already++;
+        }
+    }
+    if (already != 0) {
+        Resource_Free(blob);
+        note("bsp list fixup: loader populated %lu nodes; fixup disabled",
+             (unsigned long) already);
+        return 0;
+    }
+    /* Old loader: every node zero -> copy agree/disagree from rec+16..+22. */
     for (i = 0; i < map->bspCount; i++) {
         const uint8_t *rec = b + rawOffset + (size_t) i * 44u;
         MapBspNode *n = &map->bspNodes[i];
-
-        if (n->countA != 0 || n->countB != 0 || n->countC != 0 || n->countD != 0) {
-            already++;
-            continue;
-        }
         n->countA = rd_i16(rec + 16);
         n->countB = rd_i16(rec + 18);
         n->countC = rd_i16(rec + 20);
         n->countD = rd_i16(rec + 22);
-        patched++;
+        if (n->countA || n->countB || n->countC || n->countD) patched++;
     }
     Resource_Free(blob);
-    if (already != 0) {
-        note("bsp list fixup: %lu nodes already populated, %lu patched",
-             (unsigned long) already, (unsigned long) patched);
-        return 0;
-    }
+    note("bsp list fixup: old loader (all zero); patched %lu nodes", (unsigned long) patched);
     return patched;
 }
 

@@ -1465,12 +1465,26 @@ static int parse_bspnodes(Map *map, MapReader *r)
         n->childBack       = rd_i16(rec + 2);
         n->planeNum        = rd_i16(rec + 4);
         n->numFacesSubtree = rd_i16(rec + 6);
-        n->countA          = rd_i16(rec + 8);
-        n->countB          = rd_i16(rec + 10);
-        n->countC          = rd_i16(rec + 12);
-        n->countD          = rd_i16(rec + 14);
-        /* rec+16..rec+23: four shorts the loader discards (types/vbm.md
-         * VbmBspNode "On-disk vs runtime divergence"). */
+        /*
+         * The eight face-range shorts split into two pairs of (first,count)
+         * lists. The writer emits them in the order
+         *   front.first front.num back.first back.num
+         *   agree.first agree.num disagree.first disagree.num
+         * (bspbin.c:1135-1142, struct bsp_node_t in vr_defs.h:246-260). The
+         * runtime loader reads front/back into a throwaway temp and DISCARDS
+         * them (ParseVBMFile BSP loop, decomp 129135-129150: four SafeReadShort
+         * calls into local_764), then stores agree at node +0x08/+0x0a and
+         * disagree at +0x0c/+0x0e (decomp 129151-129171). Those two lists are
+         * the coplanar faces the renderer walks, selected per node by the camera
+         * side (R_RecursiveWorldNode 0x483000); front/back are zero in every
+         * shipped node. So countA/countB = agree (first,count) and
+         * countC/countD = disagree (first,count) — the same slots
+         * render/world/world.c reads for the front/back camera side.
+         */
+        n->countA          = rd_i16(rec + 16);
+        n->countB          = rd_i16(rec + 18);
+        n->countC          = rd_i16(rec + 20);
+        n->countD          = rd_i16(rec + 22);
         for (k = 0; k < 3; k++) {
             n->mins[k] = (float) rd_i16(rec + 24 + 2 * k);
             n->maxs[k] = (float) rd_i16(rec + 30 + 2 * k);

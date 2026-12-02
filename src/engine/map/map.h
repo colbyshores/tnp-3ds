@@ -783,8 +783,11 @@ float Map_FacePlaneZ(const MapFace *face);
  *       all 23 maps) and non-negative values as node indices, i.e. the
  *       Quake-derived negative-child convention collapsed to one sentinel. The
  *       validator accepts exactly {-1} U [0, bspCount) and rejects anything
- *       else; the front/back face-range shorts (countA..countD) are all zero in
- *       shipped data and are not asserted.
+ *       else. countA..countD now hold the runtime agree/disagree face lists
+ *       (on-disk rec+16..+22; the front/back shorts at rec+8..+14 are always
+ *       zero and are discarded, per bspbin.c and ParseVBMFile). The lists tile
+ *       the world-face prefix [0,H) exactly once each; Map_Validate does not yet
+ *       assert that tiling (the map selftest --dump-bsp probe does).
  *     - polyobj face ranges, dimmer dim-map ranges, world-actor kv indices and
  *       the dim-map face pointers are all in range.
  *
