@@ -16,7 +16,8 @@
 /* 1. Resource / VPK layer — DISK_Load 0x433660, VPK_LookupFile FUN_00470370,
  *    RES_Init (boot position inside VP_Init 0x4812e0, cited as FUN_00470c00 in
  *    research/notes/verification/console-audit.md).
- *    Wired in slice 4: Resource_Init(Config_Get()->vpk_path). No --vpk leaves
+ *    Wired: Resource_Init(first) + Resource_Mount(each remaining)
+ *    over Config_Get()->vpk_paths[]. No --vpk leaves
  *    the subsystem disabled and still returns ENGINE_OK; a --vpk that was
  *    explicitly asked for and will not mount returns ENGINE_ERROR. */
 int  RES_Init(void);

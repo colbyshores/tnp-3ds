@@ -98,10 +98,9 @@ zone at boot; both release cleanly on shutdown. The ten unimplemented subsystems
 | TEX subsystem | 1033/1033 `.TEX` (raw mips), palette 768, colormap 16384, transtbl 65536 |
 | Renderer span core | 32 exact-byte checks; x87 `0x0C00` inside -> `0x0300` after; ASan clean |
 
-**New open item (blocking full boot): multi-pack mount.** Maps live only in `MAPS.VPK`; palette/colormap/
-transtbl live only in `TNP.VPK`. `config` mounts a single `--vpk`, so the engine cannot load a map AND its
-colour tables in one run. TEX is non-fatal so boot continues either way. Next: let `Resource` mount a set of
-packs (search order) and let `--vpk` repeat.
+**Multi-pack mount — RESOLVED.** `Resource` holds up to 8 packs with first-mount-wins lookup; `--vpk` is
+repeatable. The engine now mounts `TNP.VPK` + `MAPS.VPK` together: colour tables from pack 1, map from pack 2,
+in one run (2192 index entries, exit 0).
 
 **Renderer hooks left:** translucency (transtbl), lightmap/colormap blend, per-16-pixel w/U/V re-derivation
 (1/z), view setup / visible-set / entities / sprites / translucent passes.

@@ -1,28 +1,33 @@
 /*
- * config.h — the engine's boot configuration: which .VPK to mount and how big
+ * config.h — the engine's boot configuration: which .VPKs to mount and how big
  * the main zone is.
  *
  * Phase 3 slice 4 (docs/PHASE3-TRACKER.md "Not yet wired": `Resource_Init(path)`
  * and `Zone_Create(size)` need a config layer, so the subsystem table still
- * called honest stubs). This is that layer: it turns argv into the two values
- * those two calls need, and nothing else.
+ * called honest stubs). This is that layer: it turns argv into the values those
+ * calls need, and nothing else. Slice 6 added the repeatable `--vpk`: the shipped
+ * assets are split across TNP.VPK (data + colour tables) and MAPS.VPK (the 23
+ * maps), so one path is not enough to boot a map and its textures together.
  *
  * Why it exists as its own directory rather than more parsing in engine_main.c:
  * PROJECT-SPEC §0.3 makes the engine asset-less by construction — no asset path
- * may be compiled in, so the VPK path has to arrive from outside and some module
- * has to own it. `engine_subsystems.c` needs to read it during init without
+ * may be compiled in, so the VPK paths have to arrive from outside and some module
+ * has to own them. `engine_subsystems.c` needs to read them during init without
  * reaching back into `Engine_Main`'s locals, so the values live here behind one
  * accessor.
  *
  * This follows the reusable pattern in the shared knowledge base
  * (`30-architecture/patterns/hardcoded-per-title-asset-names-break-engine-reuse.md`,
  * NOLF 1 on LithTech Jupiter Ex), whose three-part recipe is adopted verbatim:
- *   1. parameterise every per-title asset input (here: `--vpk`);
+ *   1. parameterise every per-title asset input (here: `--vpk`, repeatable);
  *   2. log what was mounted positively, including the entry count — silence
  *      reads identically to success;
  *   3. make an explicitly requested input strict, while an absent one stays
  *      lenient. So: no `--vpk` means "resources disabled" and boots fine, while
- *      a `--vpk` that cannot be mounted is a hard init failure.
+ *      a `--vpk` that cannot be mounted is a hard init failure — and a `--vpk`
+ *      list longer than the mount table is refused at parse time rather than
+ *      silently truncated, because a pack that is not mounted makes every name
+ *      only it holds resolve to nothing.
  *
  * Platform surface: none. argv is the C runtime entry, not a platform API (same
  * reading as `engine_main.c`), and the only PAL call here is `PAL_Log` for the
@@ -46,6 +51,14 @@ extern "C" {
  * used. */
 #define CONFIG_PATH_CAP 512
 
+/*
+ * How many `--vpk` values are accepted, in the order given. This is the RES
+ * mount table's ceiling: config.c has a _Static_assert tying it to
+ * RES_MAX_PACKS so the two cannot drift, and a list longer than this is a usage
+ * error instead of a silently ignored pack.
+ */
+#define CONFIG_MAX_PACKS 8
+
 /* Main zone size when --zone-mb is not given. 16 MiB, the default the slice
  * brief asks for and the same order as the retail main zone. */
 #define CONFIG_DEFAULT_ZONE_MB 16u
@@ -67,18 +80,24 @@ typedef enum config_result {
 } config_result;
 
 /*
- * The resolved boot configuration. Both fields are read by the subsystem table
- * (engine_subsystems.c): RES_Init mounts `vpk_path`, MM_Init creates the main
- * zone with `zone_bytes`.
+ * The resolved boot configuration. All fields are read by the subsystem table
+ * (engine_subsystems.c): RES_Init mounts `vpk_paths[0..vpk_count-1]` in that
+ * order, MM_Init creates the main zone with `zone_bytes`, MAP_Init loads
+ * `map_name`.
  */
 typedef struct TnpConfig {
     /*
-     * Pack to mount, or NULL when no --vpk was supplied. NULL is not an error:
-     * the engine boots headless with the resource subsystem disabled
-     * (PROJECT-SPEC §0.3 — there is no built-in default pack to fall back on).
-     * The pointer is owned by this module and stays valid for the process.
+     * Packs to mount, in search order, or an empty list when no --vpk was
+     * supplied. An empty list is not an error: the engine boots headless with
+     * the resource subsystem disabled (PROJECT-SPEC §0.3 — there is no built-in
+     * default pack to fall back on). The pointers are owned by this module and
+     * stay valid for the process; each one points into storage of its own, so
+     * vpk_paths[0] and vpk_paths[1] are never aliases.
      */
-    const char *vpk_path;
+    const char *vpk_paths[CONFIG_MAX_PACKS];
+
+    /* How many of `vpk_paths` are set, 0 .. CONFIG_MAX_PACKS. */
+    int vpk_count;
 
     /* Map to load after RES+MM come up (--map), or NULL to skip map loading.
      * Owned by this module, valid for the process. */
@@ -92,12 +111,16 @@ typedef struct TnpConfig {
  * Config_Load — parse argv. Recognises three flags (--vpk, --map, --zone-mb) and ignores
  * every other argument (the frame count, for instance, belongs to Engine_Main):
  *
- *   --vpk <path>    mount this .VPK at boot
+ *   --vpk <path>    mount this .VPK at boot; repeatable, mounts stay in the
+ *                   order given and that order is the resource search order
  *   --zone-mb <N>   main zone size in whole MiB, 1 .. CONFIG_MAX_ZONE_MB
  *
- * Repeated flags: last one wins. Returns CONFIG_ERROR on a malformed value so
- * the caller can print usage; a missing --vpk is NOT an error. Calling this
- * again resets to the defaults and re-parses.
+ * `--map` keeps last-one-wins behaviour: one map is loaded per run.
+ *
+ * Returns CONFIG_ERROR on a malformed value so the caller can print usage —
+ * including a `--vpk` list longer than CONFIG_MAX_PACKS, which would otherwise
+ * drop a pack silently. A missing --vpk is NOT an error. Calling this again
+ * resets to the defaults and re-parses.
  */
 config_result Config_Load(int argc, char **argv);
 

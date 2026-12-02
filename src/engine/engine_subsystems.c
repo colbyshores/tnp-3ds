@@ -71,13 +71,14 @@
  *      the PAL seams (PAL_Video_*, PAL_Audio_*, ...) are reached from exactly
  *      one subsystem each.
  *
- * What is wired and what is still a stub (slice 4):
- *   #1 RES and #2 MM have behaviour now. RES_Init mounts the pack named by
- *      --vpk through Resource_Init (src/engine/resource), MM_Init creates the
- *      main zone through Zone_Create (src/engine/zone); both read their one
- *      input from src/engine/config, and both release what they took in their
- *      Shutdown. The remaining ten pairs are still deliberate no-ops: "an empty
- *      SB_Init that returns OK is correct here" (slice brief).
+ * What is wired and what is still a stub (slice 4, multi-pack mount in slice 6):
+ *   #1 RES and #2 MM have behaviour now. RES_Init mounts every pack named by a
+ *      repeatable --vpk, in that order, through Resource_Init + Resource_Mount
+ *      (src/engine/resource); MM_Init creates the main zone through Zone_Create
+ *      (src/engine/zone). Both read their input from src/engine/config, and both
+ *      release what they took in their Shutdown. The remaining ten pairs are
+ *      still deliberate no-ops: "an empty SB_Init that returns OK is correct
+ *      here" (slice brief).
  *   Because two subsystems now do real work, this file is no longer free of
  *   platform effects: it calls PAL_Log for its boot lines. That is still the
  *   whole platform surface — `make boundary` passes on these objects, which is
@@ -146,7 +147,7 @@ static void sub_emit(const sub_line_t *l)
 /* ---- 1. Resource / VPK layer (DISK_Load 0x433660, RES_Init) ------------ */
 
 /*
- * RES_Init — mount the pack the config names.
+ * RES_Init — mount every pack the config names, in the order it names them.
  *
  * The two no-pack / bad-pack cases are deliberately different, and the split is
  * the one the shared pattern note prescribes (src/engine/config/config.h,
@@ -163,9 +164,19 @@ static void sub_emit(const sub_line_t *l)
  *                 later lookup misses silently — the failure mode that costs
  *                 the most to debug because the symptom lands far from the cause.
  *
- * Resource_Init already logs a specific line (path + reason) on each of its
- * failure paths and the mount summary on success; the lines here name the
- * subsystem so the boot log reads as a sequence of subsystem results.
+ * Why a list at all: the shipped assets are split. TNP.VPK holds the data and
+ * the colour tables, MAPS.VPK holds the 23 maps, so a run that loads a map and
+ * its textures has to mount both (docs/PHASE3-TRACKER.md, slice 5 open item).
+ * Mount order is the resource search order, so --vpk order on the command line
+ * decides which pack answers a name both of them hold.
+ *
+ * A later pack that fails to mount unwinds the whole subsystem: Resource_Shutdown
+ * releases the packs already up, because Engine_InitSubsystems only calls the
+ * shutdowns of the subsystems BEFORE the one that failed, never its own.
+ *
+ * Resource_Init/Resource_Mount already log a specific line (path + reason) on
+ * each of their failure paths and the mount summary on success; the lines here
+ * name the subsystem so the boot log reads as a sequence of subsystem results.
  */
 static int res_mounted = 0;
 
@@ -174,14 +185,15 @@ int RES_Init(void)
     const TnpConfig *cfg = Config_Get();
     resource_result rr;
     sub_line_t l;
+    int i;
 
-    if (cfg->vpk_path == NULL) {
+    if (cfg->vpk_count == 0) {
         PAL_Log("RES: no pack configured (--vpk), resources disabled");
         res_mounted = 0;
         return ENGINE_OK;
     }
 
-    rr = Resource_Init(cfg->vpk_path);
+    rr = Resource_Init(cfg->vpk_paths[0]);
     if (rr != RESOURCE_OK) {
         sub_line(&l);
         sub_put(&l, "RES: mount failed: ");
@@ -190,12 +202,33 @@ int RES_Init(void)
         res_mounted = 0;
         return ENGINE_ERROR;
     }
+    res_mounted = 1;
+
+    for (i = 1; i < cfg->vpk_count; i++) {
+        rr = Resource_Mount(cfg->vpk_paths[i]);
+        if (rr != RESOURCE_OK) {
+            sub_line(&l);
+            sub_put(&l, "RES: mount failed on pack ");
+            sub_put_ulong(&l, (unsigned long)(i + 1));
+            sub_put(&l, " of ");
+            sub_put_ulong(&l, (unsigned long)cfg->vpk_count);
+            sub_put(&l, ": ");
+            sub_put(&l, Resource_StatusText(rr));
+            sub_emit(&l);
+            Resource_Shutdown();
+            res_mounted = 0;
+            return ENGINE_ERROR;
+        }
+    }
 
     /* Positive heartbeat with the count: "mounted" and "mounted nothing" must
-     * not read the same (config.h pattern note, recipe step 2). */
-    res_mounted = 1;
+     * not read the same (config.h pattern note, recipe step 2). The entry count
+     * is the sum over the mounts, so this line also proves the second pack
+     * contributed its index and was not silently ignored. */
     sub_line(&l);
     sub_put(&l, "RES: resource subsystem up, ");
+    sub_put_ulong(&l, (unsigned long)Resource_MountCount());
+    sub_put(&l, " pack(s), ");
     sub_put_ulong(&l, (unsigned long)Resource_EntryCount());
     sub_put(&l, " index entries available");
     sub_emit(&l);
@@ -204,11 +237,19 @@ int RES_Init(void)
 
 void RES_Shutdown(void)
 {
+    sub_line_t l;
+    int packs;
+
     if (!res_mounted)
         return;
+    packs = Resource_MountCount();
     Resource_Shutdown();
     res_mounted = 0;
-    PAL_Log("RES: pack released");
+    sub_line(&l);
+    sub_put(&l, "RES: ");
+    sub_put_ulong(&l, (unsigned long)packs);
+    sub_put(&l, " pack(s) released");
+    sub_emit(&l);
 }
 
 /* ---- 2. Zone allocator (MM_CreateMainZone 0x43fdc0) -------------------- */
@@ -302,16 +343,17 @@ static int g_tex_up;
 
 int  TEX_Init(void)
 {
-    if (Config_Get()->vpk_path == NULL) {
+    if (Config_Get()->vpk_count == 0) {
         PAL_Log("TEX: no pack, colour tables unavailable");
         return ENGINE_OK;
     }
     /* Colour tables (VAMPIRE.PAL/COLORMAP.LMP/TRANSTBL.LMP) live in TNP.VPK; a
-     * pack that lacks them (e.g. MAPS.VPK, or a partial install) must not block
-     * boot -- the engine runs, textures are simply unavailable. Multi-pack mount
-     * is a tracked open item (config mounts one --vpk today). */
+     * run that mounted only MAPS.VPK, or a partial install, must not block boot
+     * -- the engine runs, textures are simply unavailable. With multi-pack mount
+     * (--vpk TNP.VPK --vpk MAPS.VPK) the colour tables and the maps resolve in
+     * the same run, which is what this line used to warn about. */
     if (Tex_Init() != TEX_OK) {
-        PAL_Log("TEX: colour tables unavailable in this pack; continuing");
+        PAL_Log("TEX: colour tables unavailable in these packs; continuing");
         g_tex_up = 0;
         return ENGINE_OK;
     }

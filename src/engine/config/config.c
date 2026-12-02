@@ -18,7 +18,14 @@
  */
 #include "config.h"
 
+#include "resource/resource.h" /* RES_MAX_PACKS, tied to CONFIG_MAX_PACKS below */
+
 #include "pal.h"
+
+/* The config list and the mount table have to agree on the ceiling or a list
+ * that parses would fail to mount. Mechanical, not documentation: */
+_Static_assert(CONFIG_MAX_PACKS == RES_MAX_PACKS,
+               "CONFIG_MAX_PACKS must equal RES_MAX_PACKS");
 
 /* --zone-mb counts mebibytes, so bytes = N << CONFIG_ZONE_SHIFT. */
 #define CONFIG_ZONE_SHIFT 20u
@@ -27,19 +34,21 @@
     ((size_t)CONFIG_DEFAULT_ZONE_MB << CONFIG_ZONE_SHIFT)
 
 typedef struct {
-    TnpConfig pub;                  /* what Config_Get hands out            */
-    char      path[CONFIG_PATH_CAP]; /* storage pub.vpk_path points into     */
-    char      map[CONFIG_PATH_CAP];  /* storage pub.map_name points into     */
+    TnpConfig pub;                    /* what Config_Get hands out            */
+    char      paths[CONFIG_MAX_PACKS][CONFIG_PATH_CAP];
+                                      /* storage pub.vpk_paths points into    */
+    char      map[CONFIG_PATH_CAP];   /* storage pub.map_name points into     */
 } config_state_t;
 
 /*
- * Static storage, so `pub.vpk_path` can be a plain `const char *` into a buffer
- * that outlives every reader (the mount copies it again into its own state).
- * Initialised to the defaults so Config_Get() is meaningful before Config_Load().
+ * Static storage, so `pub.vpk_paths[]` can be plain `const char *` into buffers
+ * that outlive every reader (the mount copies each one again into its own
+ * state). Initialised to the defaults so Config_Get() is meaningful before
+ * Config_Load().
  */
 static config_state_t cfg = {
-    { NULL, NULL, CONFIG_ZONE_DEFAULT_BYTES },
-    { 0 },
+    { { NULL }, 0, NULL, CONFIG_ZONE_DEFAULT_BYTES },
+    { { 0 } },
     { 0 }
 };
 
@@ -132,6 +141,27 @@ static void cfg_log(const char *what, const char *detail)
     PAL_Log(line);
 }
 
+/*
+ * One pack line. With a single --vpk this reads exactly as it always did
+ * ("CONFIG: vpk <path>"); only a multi-pack run gains the [n] search-order
+ * index, so the single-pack boot log is unchanged.
+ */
+static void cfg_log_pack(int index, const char *path, int indexed)
+{
+    char line[CONFIG_PATH_CAP + 96];
+    size_t p = 0;
+
+    cfg_append(line, sizeof(line), &p, "CONFIG: vpk");
+    if (indexed) {
+        cfg_append(line, sizeof(line), &p, "[");
+        cfg_append_ulong(line, sizeof(line), &p, (unsigned long)index);
+        cfg_append(line, sizeof(line), &p, "]");
+    }
+    cfg_append(line, sizeof(line), &p, " ");
+    cfg_append(line, sizeof(line), &p, path);
+    PAL_Log(line);
+}
+
 static void cfg_log_zone(const char *what, unsigned long value, const char *unit)
 {
     char line[128];
@@ -150,10 +180,13 @@ config_result Config_Load(int argc, char **argv)
 {
     int i;
 
-    cfg.pub.vpk_path = NULL;
+    cfg.pub.vpk_count = 0;
+    for (i = 0; i < CONFIG_MAX_PACKS; i++)
+        cfg.pub.vpk_paths[i] = NULL;
     cfg.pub.map_name = NULL;
     cfg.pub.zone_bytes = CONFIG_ZONE_DEFAULT_BYTES;
-    cfg.path[0] = '\0';
+    for (i = 0; i < CONFIG_MAX_PACKS; i++)
+        cfg.paths[i][0] = '\0';
     cfg.map[0] = '\0';
 
     for (i = 1; i < argc; i++) {
@@ -164,13 +197,30 @@ config_result Config_Load(int argc, char **argv)
 
         if (cfg_streq(arg, "--vpk")) {
             const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
+            int slot;
 
             if (value == NULL || value[0] == '\0') {
                 cfg_log("--vpk needs a path", "(nothing supplied)");
                 return CONFIG_ERROR;
             }
-            cfg_copy(cfg.path, sizeof(cfg.path), value);
-            cfg.pub.vpk_path = cfg.path;
+            /* Strict, not truncating: a pack that is silently dropped makes
+             * every name only it holds resolve to nothing, far from here. */
+            if (cfg.pub.vpk_count >= CONFIG_MAX_PACKS) {
+                char why[CONFIG_PATH_CAP + 96];
+                size_t w = 0;
+
+                cfg_append(why, sizeof(why), &w, "--vpk was given more than ");
+                cfg_append_ulong(why, sizeof(why), &w, (unsigned long)CONFIG_MAX_PACKS);
+                cfg_append(why, sizeof(why), &w, " times; this one is refused:");
+                cfg_append(why, sizeof(why), &w, " ");
+                cfg_append(why, sizeof(why), &w, value);
+                cfg_log(why, NULL);
+                return CONFIG_ERROR;
+            }
+            slot = cfg.pub.vpk_count;
+            cfg_copy(cfg.paths[slot], sizeof(cfg.paths[slot]), value);
+            cfg.pub.vpk_paths[slot] = cfg.paths[slot];
+            cfg.pub.vpk_count++;
             i++;
         } else if (cfg_streq(arg, "--map")) {
             const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
@@ -205,11 +255,24 @@ config_result Config_Load(int argc, char **argv)
     }
 
     /* Positive heartbeat, not silence: an unmounted pack and a pack mounted
-     * empty must never look the same on the log (see config.h, pattern note). */
-    if (cfg.pub.vpk_path != NULL)
-        cfg_log("vpk", cfg.pub.vpk_path);
-    else
+     * empty must never look the same on the log (see config.h, pattern note).
+     * The order the packs are logged in IS the resource search order, so say so
+     * when there is more than one. */
+    if (cfg.pub.vpk_count > 0) {
+        int indexed = cfg.pub.vpk_count > 1;
+        for (i = 0; i < cfg.pub.vpk_count; i++)
+            cfg_log_pack(i, cfg.pub.vpk_paths[i], indexed);
+        if (indexed) {
+            char why[64];
+            size_t w = 0;
+
+            cfg_append_ulong(why, sizeof(why), &w, (unsigned long)cfg.pub.vpk_count);
+            cfg_append(why, sizeof(why), &w, " packs, searched in this order");
+            cfg_log(why, NULL);
+        }
+    } else {
         cfg_log("no --vpk supplied: resource subsystem will be disabled", NULL);
+    }
     if (cfg.pub.map_name != NULL)
         cfg_log("map", cfg.pub.map_name);
     cfg_log_zone("main zone ",

@@ -75,7 +75,7 @@ static int eng_parse_long(const char *s, long *out)
 static void eng_usage(const char *prog)
 {
     PAL_Log("usage: tnp_engine [--vpk <path>] [--map <name>] [--zone-mb N] [--frames N] [--help]");
-    PAL_Log("  --vpk <path> mount this .VPK at boot (omit to run with resources disabled)");
+    PAL_Log("  --vpk <path> mount a .VPK (repeatable, searched in order; omit to disable resources)");
     PAL_Log("  --map <name> load this .VBM after resources+zone come up");
     PAL_Log("  --zone-mb N  main zone size in whole MiB, 1..4095 (default 16)");
     PAL_Log("  --frames N   run N no-op frames through the PAL and exit (default 1)");

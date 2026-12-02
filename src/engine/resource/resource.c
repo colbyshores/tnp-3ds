@@ -2,7 +2,7 @@
  * resource.c — the engine's RES subsystem (see resource.h for the contract and
  * the citations).
  *
- * Layout of a mount:
+ * Layout of one mount:
  *
  *   PAL_FS_Open(path) -> fd, filesize
  *   [0,48)            packheader_t          read once at mount
@@ -14,6 +14,13 @@
  * mounted pack costs its index in RAM and nothing else; payload bytes are read
  * from disk per entry, exactly as RES_LoadResource 0x46fa80 did with the pack
  * descriptor's file handle (resource-layer.md §4.5).
+ *
+ * The mount table is an array of at most RES_MAX_PACKS of those mounts, filled
+ * in the order the caller supplies them (Resource_Init puts one in slot 0,
+ * Resource_Mount appends). A lookup walks that array front to back and the first
+ * pack holding the name answers — see the precedence note in resource.h for how
+ * that differs from the retail layer's last-mount-wins (§4.3) and why the two
+ * are indistinguishable on the shipped archives.
  *
  * Every byte of I/O goes through PAL_FS_* and every buffer through PAL_Mem_*.
  * The container and codec calls go to libasset (src/asset), which is portable
@@ -33,9 +40,16 @@ typedef struct {
     uint8_t       *image;     /* [header][index], PAL_Mem-owned                */
     vpk_archive_t  archive;   /* view into image                               */
     char           path[RES_PATH_CAP];
-} resource_state_t;
+} resource_pack_t;
 
-static resource_state_t res;
+/*
+ * The mount table. Static, bounded, and ordered: index 0 is the first pack the
+ * caller supplied, and res_mount_count is how many slots are live. Nothing here
+ * is dynamic — the ceiling is RES_MAX_PACKS and exceeding it is reported, not
+ * absorbed.
+ */
+static resource_pack_t res_packs[RES_MAX_PACKS];
+static int res_mount_count;
 
 /* --- tiny string helpers ----------------------------------------------------
  * Hand-rolled for the same reason engine_frame.c hand-rolls its stat line: the
@@ -94,16 +108,16 @@ static void res_log(const char *msg, const char *detail)
     PAL_Log(line);
 }
 
-static void res_log_mount_ok(void)
+static void res_log_mount_ok(const resource_pack_t *pack)
 {
     char line[RES_PATH_CAP + 64];
     size_t p = 0;
     res_append(line, sizeof(line), &p, "RES: mounted ");
-    res_append(line, sizeof(line), &p, res.path);
+    res_append(line, sizeof(line), &p, pack->path);
     res_append(line, sizeof(line), &p, " (");
-    res_append_ulong(line, sizeof(line), &p, (unsigned long)res.archive.count);
+    res_append_ulong(line, sizeof(line), &p, (unsigned long)pack->archive.count);
     res_append(line, sizeof(line), &p, " entries, ");
-    res_append_ulong(line, sizeof(line), &p, (unsigned long)res.filesize);
+    res_append_ulong(line, sizeof(line), &p, (unsigned long)pack->filesize);
     res_append(line, sizeof(line), &p, " bytes)");
     PAL_Log(line);
 }
@@ -126,22 +140,41 @@ static int read_all(pal_file f, void *dst, size_t count)
     return 1;
 }
 
-static void res_reset(void)
+static void pack_reset(resource_pack_t *pack)
 {
-    res.mounted = 0;
-    res.fd = PAL_FILE_NONE;
-    res.filesize = 0;
-    res.image = NULL;
-    res.archive.index = NULL;
-    res.archive.count = 0;
-    res.archive.warn_oneahex = 0;
-    res.archive.warn_version = 0;
-    res.path[0] = '\0';
+    pack->mounted = 0;
+    pack->fd = PAL_FILE_NONE;
+    pack->filesize = 0;
+    pack->image = NULL;
+    pack->archive.index = NULL;
+    pack->archive.count = 0;
+    pack->archive.warn_oneahex = 0;
+    pack->archive.warn_version = 0;
+    pack->path[0] = '\0';
 }
 
-/* --- public ---------------------------------------------------------------- */
+/* Release one mount's resources and put the slot back in its empty state. Safe
+ * on an empty slot, which is what makes Resource_Shutdown idempotent. */
+static void pack_release(resource_pack_t *pack)
+{
+    if (pack->fd != PAL_FILE_NONE) {
+        PAL_FS_Close(pack->fd);
+    }
+    if (pack->image != NULL) {
+        PAL_Mem_Free(pack->image);
+    }
+    pack_reset(pack);
+}
 
-resource_result Resource_Init(const char *vpk_path)
+/*
+ * Mount one pack into `pack`, which the caller has already reset or allocated.
+ *
+ * This is the whole per-pack validation and it is unchanged from the single-pack
+ * version of this file: open, 48-byte header, marker, the index-vs-file-size
+ * check, index read, index parse. On any failure the slot is left empty and
+ * nothing the caller already mounted is touched.
+ */
+static resource_result pack_mount(resource_pack_t *pack, const char *vpk_path)
 {
     pal_file fd = PAL_FILE_NONE;
     size_t size = 0;
@@ -151,8 +184,7 @@ resource_result Resource_Init(const char *vpk_path)
     vpk_header_t hdr;
     int st;
 
-    Resource_Shutdown();
-    res_reset();
+    pack_reset(pack);
 
     if (vpk_path == NULL || vpk_path[0] == '\0') {
         res_log("no pack path supplied", NULL);
@@ -201,7 +233,7 @@ resource_result Resource_Init(const char *vpk_path)
         return RESOURCE_ERR_IO;
     }
 
-    st = vpk_parse_index(image, imglen, &res.archive);
+    st = vpk_parse_index(image, imglen, &pack->archive);
     if (st != VPK_OK) {
         res_log(vpk_status_text(st), vpk_path);
         PAL_Mem_Free(image);
@@ -209,56 +241,110 @@ resource_result Resource_Init(const char *vpk_path)
         return RESOURCE_ERR_FORMAT;
     }
 
-    res.mounted = 1;
-    res.fd = fd;
-    res.filesize = size;
-    res.image = image;
-    res_copy_str(res.path, sizeof(res.path), vpk_path);
+    pack->mounted = 1;
+    pack->fd = fd;
+    pack->filesize = size;
+    pack->image = image;
+    res_copy_str(pack->path, sizeof(pack->path), vpk_path);
 
     /* Advisory only — the game never checked versionMajor (resource-layer.md §7). */
-    if (res.archive.warn_version) res_log("warning: pack versionMajor is not 1", NULL);
-    if (res.archive.warn_oneahex) res_log("warning: pack byte 34 is not 0x1A", NULL);
-    res_log_mount_ok();
+    if (pack->archive.warn_version) res_log("warning: pack versionMajor is not 1", NULL);
+    if (pack->archive.warn_oneahex) res_log("warning: pack byte 34 is not 0x1A", NULL);
+    res_log_mount_ok(pack);
+    return RESOURCE_OK;
+}
+
+/* --- public ---------------------------------------------------------------- */
+
+resource_result Resource_Init(const char *vpk_path)
+{
+    resource_result rr;
+
+    Resource_Shutdown();
+    rr = pack_mount(&res_packs[0], vpk_path);
+    if (rr != RESOURCE_OK) {
+        res_mount_count = 0;
+        return rr;
+    }
+    res_mount_count = 1;
+    return RESOURCE_OK;
+}
+
+resource_result Resource_Mount(const char *vpk_path)
+{
+    resource_result rr;
+
+    if (res_mount_count >= RES_MAX_PACKS) {
+        char why[RES_PATH_CAP + 64];
+        size_t w = 0;
+        res_append(why, sizeof(why), &w, vpk_path != NULL ? vpk_path : "(no path)");
+        res_append(why, sizeof(why), &w, ": pack table is full at ");
+        res_append_ulong(why, sizeof(why), &w, (unsigned long)RES_MAX_PACKS);
+        res_log("cannot mount", why);
+        return RESOURCE_ERR_FULL;
+    }
+
+    rr = pack_mount(&res_packs[res_mount_count], vpk_path);
+    if (rr != RESOURCE_OK) return rr; /* slot was reset by pack_mount: nothing leaks */
+    res_mount_count++;
     return RESOURCE_OK;
 }
 
 void Resource_Shutdown(void)
 {
-    if (res.fd != PAL_FILE_NONE) {
-        PAL_FS_Close(res.fd);
+    int i;
+    for (i = 0; i < RES_MAX_PACKS; i++) {
+        pack_release(&res_packs[i]);
     }
-    if (res.image != NULL) {
-        PAL_Mem_Free(res.image);
+    res_mount_count = 0;
+}
+
+/*
+ * Find `name` in the mounted set. Mount order is search order and the first pack
+ * that holds the name answers; `index` receives that pack's slot on success.
+ */
+static int pack_find(const char *name, vpk_entry_t *e, int *index)
+{
+    int i;
+    for (i = 0; i < res_mount_count; i++) {
+        if (vpk_archive_find(&res_packs[i].archive, name, e) == VPK_OK) {
+            if (index != NULL) *index = i;
+            return 1;
+        }
     }
-    res_reset();
+    return 0;
 }
 
 resource_result Resource_LoadFile(const char *name, void **out, size_t *len)
 {
     vpk_entry_t e;
+    resource_pack_t *pack;
     uint8_t *data = NULL;
     uint8_t *staged = NULL;
     size_t storedlen;
     long ulen;
+    int slot = -1;
 
     if (out != NULL) *out = NULL;
     if (len != NULL) *len = 0;
-    if (!res.mounted) return RESOURCE_ERR_NOTMOUNTED;
+    if (res_mount_count == 0) return RESOURCE_ERR_NOTMOUNTED;
     if (name == NULL || out == NULL) return RESOURCE_ERR_FORMAT;
 
-    if (vpk_archive_find(&res.archive, name, &e) != VPK_OK) {
+    if (!pack_find(name, &e, &slot) || slot < 0) {
         return RESOURCE_ERR_NOTFOUND;
     }
+    pack = &res_packs[slot];
+
     /* The index was range-checked at mount; re-check the arithmetic here so a
      * corrupt entry can never turn into an out-of-bounds file read. */
     if (e.filepos < 0 || e.filelen < 0 ||
-        (size_t)e.filepos + (size_t)e.filelen > res.filesize) {
+        (size_t)e.filepos + (size_t)e.filelen > pack->filesize) {
         res_log("entry range is outside the pack", e.name);
         return RESOURCE_ERR_FORMAT;
     }
     storedlen = (size_t)e.filelen;
 
-    if (PAL_FS_Seek(res.fd, (long)e.filepos) != PAL_OK) {
+    if (PAL_FS_Seek(pack->fd, (long)e.filepos) != PAL_OK) {
         res_log("seek failed", e.name);
         return RESOURCE_ERR_IO;
     }
@@ -269,7 +355,7 @@ resource_result Resource_LoadFile(const char *name, void **out, size_t *len)
          * +1 byte so text payloads can be used as C strings. */
         data = (uint8_t *)PAL_Mem_Alloc(storedlen + 1);
         if (data == NULL) return RESOURCE_ERR_MEMORY;
-        if (storedlen > 0 && !read_all(res.fd, data, storedlen)) {
+        if (storedlen > 0 && !read_all(pack->fd, data, storedlen)) {
             res_log("short read", e.name);
             PAL_Mem_Free(data);
             return RESOURCE_ERR_IO;
@@ -291,7 +377,7 @@ resource_result Resource_LoadFile(const char *name, void **out, size_t *len)
     }
     staged = (uint8_t *)PAL_Mem_Alloc(storedlen);
     if (staged == NULL) return RESOURCE_ERR_MEMORY;
-    if (!read_all(res.fd, staged, storedlen)) {
+    if (!read_all(pack->fd, staged, storedlen)) {
         res_log("short read of compressed data", e.name);
         PAL_Mem_Free(staged);
         return RESOURCE_ERR_IO;
@@ -325,8 +411,8 @@ resource_result Resource_LoadFile(const char *name, void **out, size_t *len)
 
 int Resource_Exists(const char *name)
 {
-    if (!res.mounted || name == NULL) return 0;
-    return (vpk_archive_find(&res.archive, name, NULL) == VPK_OK) ? 1 : 0;
+    if (res_mount_count == 0 || name == NULL) return 0;
+    return pack_find(name, NULL, NULL) ? 1 : 0;
 }
 
 void Resource_Free(void *buf)
@@ -336,17 +422,41 @@ void Resource_Free(void *buf)
 
 const char *Resource_MountPath(void)
 {
-    return res.path;
+    return res_packs[0].path;
+}
+
+const char *Resource_MountPathAt(int index)
+{
+    static const char empty[1] = { '\0' };
+    if (index < 0 || index >= res_mount_count) return empty;
+    return res_packs[index].path;
+}
+
+int Resource_MountCount(void)
+{
+    return res_mount_count;
 }
 
 uint32_t Resource_EntryCount(void)
 {
-    return res.archive.count;
+    uint32_t total = 0;
+    int i;
+    for (i = 0; i < res_mount_count; i++) total += res_packs[i].archive.count;
+    return total;
+}
+
+uint32_t Resource_PackEntryCount(int index)
+{
+    if (index < 0 || index >= res_mount_count) return 0;
+    return res_packs[index].archive.count;
 }
 
 int Resource_WarnVersion(void)
 {
-    return res.mounted ? res.archive.warn_version : 0;
+    int i;
+    for (i = 0; i < res_mount_count; i++)
+        if (res_packs[i].archive.warn_version) return 1;
+    return 0;
 }
 
 const char *Resource_StatusText(resource_result r)
@@ -354,10 +464,11 @@ const char *Resource_StatusText(resource_result r)
     switch (r) {
     case RESOURCE_OK:               return "ok";
     case RESOURCE_ERR_NOTMOUNTED:   return "no pack is mounted";
-    case RESOURCE_ERR_NOTFOUND:     return "name not in the mounted pack";
+    case RESOURCE_ERR_NOTFOUND:     return "name not in any mounted pack";
     case RESOURCE_ERR_IO:           return "file I/O failed";
     case RESOURCE_ERR_FORMAT:       return "pack or blob is malformed";
     case RESOURCE_ERR_MEMORY:       return "out of memory";
+    case RESOURCE_ERR_FULL:         return "the pack table is full";
     default:                        return "unknown error";
     }
 }
