@@ -90,6 +90,22 @@ zone at boot; both release cleanly on shutdown. The ten unimplemented subsystems
 
 ---
 
+## Slice 5 — MAP hardening + TEX + renderer core (complete 2026-12-02)
+
+| Deliverable | Verified |
+|---|---|
+| MAP `Map_Validate` | falsifiable oracle; 7 injected faults rejected; 23/23 maps; -m32 layout |
+| TEX subsystem | 1033/1033 `.TEX` (raw mips), palette 768, colormap 16384, transtbl 65536 |
+| Renderer span core | 32 exact-byte checks; x87 `0x0C00` inside -> `0x0300` after; ASan clean |
+
+**New open item (blocking full boot): multi-pack mount.** Maps live only in `MAPS.VPK`; palette/colormap/
+transtbl live only in `TNP.VPK`. `config` mounts a single `--vpk`, so the engine cannot load a map AND its
+colour tables in one run. TEX is non-fatal so boot continues either way. Next: let `Resource` mount a set of
+packs (search order) and let `--vpk` repeat.
+
+**Renderer hooks left:** translucency (transtbl), lightmap/colormap blend, per-16-pixel w/U/V re-derivation
+(1/z), view setup / visible-set / entities / sprites / translucent passes.
+
 ## Log
 
 - 2026-12-01 — **Slice 2 complete: engine skeleton + netcode types.** Skeleton proves the PAL boundary (`make boundary` checks engine objects, `nm -u` shows only Engine_*/PAL_*, `__stack_chk_fail`) and runs `--frames N` headless; subsystem order is literal §2.2 with three documented deviations. Netcode types: 14 structs, 118 fields (98 proven / 3 reader-only / 17 open). Two reviews caught: a cross-lane yaw/roll race in the types file (fixed), a false Makefile boundary recipe (fixed), and a set of netcode items left OPEN rather than guessed.
