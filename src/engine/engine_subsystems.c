@@ -89,6 +89,8 @@
 #include "resource/resource.h"
 #include "zone/zone.h"
 #include "map/map.h"
+#include "render/render.h"
+#include "tex/tex.h"
 
 #include "pal.h"
 
@@ -288,12 +290,42 @@ void MAP_Shutdown(void)
 }
 
 /* ---- 4. Software renderer (R_RenderFrame 0x486670) ---------------------- */
-int  R_Init(void)       { return ENGINE_OK; }
+int  R_Init(void)
+{
+    Ren_Init();
+    return ENGINE_OK;
+}
 void R_Shutdown(void)   { }
 
 /* ---- 5. Textures and colour (VP_InitSurfaceCache 0x4a0570) -------------- */
-int  TEX_Init(void)     { return ENGINE_OK; }
-void TEX_Shutdown(void) { }
+static int g_tex_up;
+
+int  TEX_Init(void)
+{
+    if (Config_Get()->vpk_path == NULL) {
+        PAL_Log("TEX: no pack, colour tables unavailable");
+        return ENGINE_OK;
+    }
+    /* Colour tables (VAMPIRE.PAL/COLORMAP.LMP/TRANSTBL.LMP) live in TNP.VPK; a
+     * pack that lacks them (e.g. MAPS.VPK, or a partial install) must not block
+     * boot -- the engine runs, textures are simply unavailable. Multi-pack mount
+     * is a tracked open item (config mounts one --vpk today). */
+    if (Tex_Init() != TEX_OK) {
+        PAL_Log("TEX: colour tables unavailable in this pack; continuing");
+        g_tex_up = 0;
+        return ENGINE_OK;
+    }
+    g_tex_up = 1;
+    PAL_Log("TEX: colour tables loaded");
+    return ENGINE_OK;
+}
+void TEX_Shutdown(void)
+{
+    if (g_tex_up) {
+        Tex_Shutdown();
+        g_tex_up = 0;
+    }
+}
 
 /* ---- 6. Animation (SEQ_ModelFromHandle FUN_00475850) -------------------- */
 int  SEQ_Init(void)     { return ENGINE_OK; }

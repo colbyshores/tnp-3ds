@@ -60,8 +60,8 @@ run: $(BIN)
 
 boundary: $(OBJS)
 	@echo "engine-object undefined symbols:"; \
-	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|Config_|PAL_|Resource_|Zone_|vpk_|Map_|Trace_|getenv|atexit|__stack_chk|_GLOBAL_OFFSET)' || true; \
-	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|Config_|PAL_|Resource_|Zone_|vpk_|Map_|Trace_|getenv|atexit|__stack_chk|_GLOBAL_OFFSET)' || true); \
+	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|Config_|PAL_|Resource_|Zone_|vpk_|Map_|Ren_|Tex_|Trace_|getenv|atexit|__stack_chk|_GLOBAL_OFFSET)' || true; \
+	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|Config_|PAL_|Resource_|Zone_|vpk_|Map_|Ren_|Tex_|Trace_|getenv|atexit|__stack_chk|_GLOBAL_OFFSET)' || true); \
 	 test -z "$$bad" || { echo "VIOLATION: platform symbols in engine objects: $$bad"; exit 1; }; \
 	 echo "PAL boundary OK"
 
