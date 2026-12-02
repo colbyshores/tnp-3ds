@@ -76,6 +76,9 @@
 /* pi, for the yaw/pitch axis poses (no <math.h> in this object). */
 #define SCENE_PI 3.14159265358979f
 
+/* degrees -> radians, the engine's own factor (map-geometry.md §6.3). */
+#define SCENE_DEG2RAD 0.017453292f
+
 /* Generous per-frame face cap handed to World_CollectFaces. The output array is
  * sized to map->faceCount (the true upper bound: the agree/disagree lists tile
  * each world face exactly once), so this only mirrors the original's stop flag
@@ -203,7 +206,8 @@ static void scene_log_summary(int collected, int opaque, int drawn,
     PAL_Log(msg);
 }
 
-int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *facesDrawn)
+static int scene_render(const Map *map, int w, int h, uint8_t *fb,
+                        int *facesDrawn, const Scene_Camera *override)
 {
     Ren_View        view;
     Ren_Camera      cam;
@@ -227,14 +231,26 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
     if (map->faceCount == 0u || map->bspCount == 0u)
         return 0;                       /* nothing to traverse */
 
-    /* --- camera: outside the AABB, looking along the smallest half-extent ---
+    /* --- camera ----------------------------------------------------------
+     * With an explicit pose (the --camera override), the eye and the angles are
+     * the caller's, converted from degrees exactly as the engine converts a
+     * spawn actor's `angle`/`pitch`/`roll` key values. Nothing else in this
+     * function changes between the default and the overridden path.
+     *
+     * Otherwise: outside the AABB, looking along the smallest half-extent.
      * Choosing the view axis as the axis of the map's smallest half-extent puts
      * the two larger extents across the frame, so the level fills the image
      * whatever its shape (a wide flat level is seen top-down, a tall one from
      * the side). The eye sits just outside that face and looks toward the
      * centre; yaw/pitch follow r3d.h's forward = (cos p cos y, cos p sin y,
      * sin p). */
-    {
+    if (override != NULL) {
+        camPos    = Ren_V3(override->origin[0], override->origin[1],
+                           override->origin[2]);
+        cam.yaw   = override->yawDeg   * SCENE_DEG2RAD;
+        cam.pitch = override->pitchDeg * SCENE_DEG2RAD;
+        cam.roll  = override->rollDeg  * SCENE_DEG2RAD;
+    } else {
         float hx = 0.5f * (map->worldMaxs[0] - map->worldMins[0]);
         float hy = 0.5f * (map->worldMaxs[1] - map->worldMins[1]);
         float hz = 0.5f * (map->worldMaxs[2] - map->worldMins[2]);
@@ -262,11 +278,11 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
             cam.yaw = 0.0f;               cam.pitch = -SCENE_PI * 0.5f;
             camPos = Ren_V3(cx, cy, map->worldMaxs[2] + d);
         }
+        cam.roll = 0.0f;                  /* the axis poses are upright */
     }
 
     View_Setup(&view, w, h);
     cam.origin = camPos;
-    cam.roll   = 0.0f;                    /* yaw/pitch set by the axis choice above */
     View_SetCamera(&view, &cam, SCENE_FOVY_RAD);
     /* Proj_Face reads the eye from view.origin (set above); set the projection
      * lane's per-frame origin too so the two cannot drift. */
@@ -353,4 +369,15 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
     scene_log_summary(collectedCount, World_LastStats()->opaqueEmitted, drawn,
                       textured, fallback);
     return drawn;
+}
+
+int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *facesDrawn)
+{
+    return scene_render(map, w, h, fb, facesDrawn, NULL);
+}
+
+int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
+                                  int *facesDrawn, const Scene_Camera *cam)
+{
+    return scene_render(map, w, h, fb, facesDrawn, cam);
 }

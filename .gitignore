@@ -5,6 +5,7 @@ Manual + Cover/
 tools/*
 !tools/parity/
 !tools/assets/
+!tools/renderdiff/
 research/bin/
 research/artifacts/
 research/sources/
@@ -70,3 +71,4 @@ src/engine/scene/tests/*_selftest
 
 # game screenshots of the original (copyrighted) -- kept local, not redistributed
 research/reference/frames/
+research/reference/*.png

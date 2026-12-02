@@ -35,6 +35,21 @@ extern "C" {
 #endif
 
 /*
+ * Scene_Camera — an explicit eye pose for the world pass, in the units the
+ * engine itself uses for spawn actors: position in world units, angles in
+ * DEGREES (map-geometry.md §6.3 converts the `angle`/`pitch`/`roll` key values
+ * with 0.017453292 = pi/180, so degrees are the on-disk convention). Axis
+ * assignment follows r3d.h: yaw about +Z, pitch about the right axis, roll about
+ * forward, forward = (cos p cos y, cos p sin y, sin p).
+ */
+typedef struct {
+    float origin[3];
+    float yawDeg;
+    float pitchDeg;
+    float rollDeg;
+} Scene_Camera;
+
+/*
  * Scene_RenderMapToIndex8 — render one view of `map` into an INDEX8 buffer.
  *
  *   map        a loaded map (read-only). Its BSP is traversed from the root.
@@ -43,13 +58,27 @@ extern "C" {
  *   facesDrawn receives the number of opaque faces that projected in front of
  *              the near plane and had spans emitted. May be NULL.
  *
- * Camera: placed at the centre of the map's world AABB (map->worldMins/Maxs),
- * looking along +X (yaw = pitch = roll = 0). See scene.c for the rationale.
+ * Camera: the exterior AABB camera described in scene.c (unchanged default).
  *
  * Returns the number of faces drawn (>= 0), or -1 on a bad argument, an empty
  * map (no faces or no BSP), or a scratch-allocation failure.
  */
 int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *facesDrawn);
+
+/*
+ * Scene_RenderMapToIndex8Camera — same world pass, with the eye pose supplied
+ * by the caller instead of derived from the map AABB.
+ *
+ *   cam        explicit camera, or NULL for the exterior default used by
+ *              Scene_RenderMapToIndex8.
+ *
+ * Everything else (FOV, near/far, collection, painter's-algorithm order, texture
+ * resolution and fallback) is identical, so the only difference between a
+ * default and an overridden render is the eye pose. That is what makes the
+ * differential honest: the override changes the camera and nothing else.
+ */
+int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
+                                  int *facesDrawn, const Scene_Camera *cam);
 
 #ifdef __cplusplus
 }

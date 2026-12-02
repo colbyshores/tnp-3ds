@@ -193,6 +193,173 @@ static int eng_parse_long(const char *s, long *out)
     return 1;
 }
 
+/*
+ * Parse a decimal number (optional sign, optional fraction) into a float.
+ * Hand-rolled because this object's platform surface is PAL only: strtod/atof
+ * would put libc symbols in the engine objects and break `make boundary`.
+ * Rejects anything with trailing junk so a malformed --camera fails loudly.
+ */
+static int eng_parse_float(const char *s, float *out)
+{
+    float v = 0.0f;
+    float frac = 0.1f;
+    int   neg = 0;
+    int   seen = 0;
+
+    if (!s || !*s)
+        return 0;
+    if (*s == '-') { neg = 1; s++; }
+    else if (*s == '+') { s++; }
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10.0f + (float)(*s - '0');
+        s++;
+        seen = 1;
+    }
+    if (*s == '.') {
+        s++;
+        while (*s >= '0' && *s <= '9') {
+            v += (float)(*s - '0') * frac;
+            frac *= 0.1f;
+            s++;
+            seen = 1;
+        }
+    }
+    if (!seen || *s != '\0')
+        return 0;
+    *out = neg ? -v : v;
+    return 1;
+}
+
+/* Append a signed integer. */
+static int eng_put_int(char *buf, int pos, long v)
+{
+    if (v < 0) {
+        buf[pos++] = '-';
+        /* Longest magnitude is fine for the magnitudes logged here. */
+        pos = eng_put_uint(buf, pos, (unsigned)(-v));
+    } else {
+        pos = eng_put_uint(buf, pos, (unsigned)v);
+    }
+    return pos;
+}
+
+/* Append a float with two decimals (fixed point, no libc). */
+static int eng_put_float(char *buf, int pos, float v)
+{
+    unsigned long scaled;
+
+    if (v < 0.0f) {
+        buf[pos++] = '-';
+        scaled = (unsigned long)(-v * 100.0f + 0.5f);
+    } else {
+        scaled = (unsigned long)(v * 100.0f + 0.5f);
+    }
+    pos = eng_put_uint(buf, pos, (unsigned)(scaled / 100u));
+    buf[pos++] = '.';
+    buf[pos++] = (char)('0' + (int)((scaled / 10u) % 10u));
+    buf[pos++] = (char)('0' + (int)(scaled % 10u));
+    return pos;
+}
+
+/* Append at most `max` bytes of `s`, stopping at NUL (kv fields are fixed
+ * 32-byte fields that the loader may leave unterminated). */
+static int eng_put_str(char *buf, int pos, const char *s, int max)
+{
+    int n = 0;
+    while (n < max && s[n] != '\0') {
+        buf[pos++] = s[n];
+        n++;
+    }
+    return pos;
+}
+
+/*
+ * --dump-actors: list every world actor with polyIndex < 0 (a spawn point, not
+ * a brush — map.h MapWorldActor / map-geometry.md §6.1) and every key/value
+ * pair it indexes into Map.kvpairs. This is the direct observation behind the
+ * spawn camera: the `levelstart` actor's origin and its `angle`/`pitch`/`roll`
+ * key values, read through the port's own validated VBM loader rather than a
+ * second parser.
+ */
+static void eng_dump_actors(const Map *m)
+{
+    char        msg[256];
+    int         p;
+    uint32_t    a, k;
+    int         spawns = 0;
+
+    p = 0;
+    p = eng_put_str(msg, p, "dump-actors: map=", 32);
+    p = eng_put_str(msg, p, m->name, 48);
+    {
+        int i;
+        p = eng_put_str(msg, p, " worldActors=", 32);
+        p = eng_put_uint(msg, p, m->worldActorCount);
+        p = eng_put_str(msg, p, " worldMins=(", 32);
+        for (i = 0; i < 3; i++) {
+            if (i) msg[p++] = ',';
+            p = eng_put_float(msg, p, m->worldMins[i]);
+        }
+        p = eng_put_str(msg, p, ") worldMaxs=(", 32);
+        for (i = 0; i < 3; i++) {
+            if (i) msg[p++] = ',';
+            p = eng_put_float(msg, p, m->worldMaxs[i]);
+        }
+        msg[p] = '\0';
+    }
+    PAL_Log(msg);
+
+    for (a = 0; a < m->worldActorCount; a++) {
+        const MapWorldActor *wa = &m->worldActors[a];
+
+        if (wa->polyIndex >= 0)
+            continue;                       /* a brush, not a spawn point */
+        spawns++;
+
+        p = 0;
+        p = eng_put_str(msg, p, "spawn actor[", 32);
+        p = eng_put_uint(msg, p, a);
+        p = eng_put_str(msg, p, "] polyIndex=", 32);
+        p = eng_put_int(msg, p, (long)wa->polyIndex);
+        p = eng_put_str(msg, p, " origin=", 32);
+        {
+            int i;
+            for (i = 0; i < 3; i++) {
+                if (i) msg[p++] = ',';
+                p = eng_put_float(msg, p, wa->origin[i]);
+            }
+        }
+        p = eng_put_str(msg, p, " kv=", 32);
+        p = eng_put_int(msg, p, (long)wa->kvCount);
+        msg[p] = '\0';
+        PAL_Log(msg);
+
+        for (k = 0; k < (uint32_t)wa->kvCount; k++) {
+            int32_t ki = wa->kvIndices[k];
+            const MapKeyValuePair *kv;
+
+            if (ki < 0 || (uint32_t)ki >= m->kvCount)
+                continue;
+            kv = &m->kvpairs[ki];
+            p = 0;
+            p = eng_put_str(msg, p, "   kv[", 32);
+            p = eng_put_uint(msg, p, k);
+            p = eng_put_str(msg, p, "] ", 32);
+            p = eng_put_str(msg, p, kv->key, 32);
+            msg[p++] = '=';
+            p = eng_put_str(msg, p, kv->value, 32);
+            msg[p] = '\0';
+            PAL_Log(msg);
+        }
+    }
+
+    p = 0;
+    p = eng_put_str(msg, p, "dump-actors: spawn points (polyIndex<0) = ", 64);
+    p = eng_put_uint(msg, p, (unsigned)spawns);
+    msg[p] = '\0';
+    PAL_Log(msg);
+}
+
 static void eng_usage(const char *prog)
 {
     PAL_Log("usage: tnp_engine [--vpk <path>] [--map <name>] [--zone-mb N] [--frames N] [--dump-frame <out.ppm>] [--help]");
@@ -201,6 +368,12 @@ static void eng_usage(const char *prog)
     PAL_Log("  --zone-mb N  main zone size in whole MiB, 1..4095 (default 16)");
     PAL_Log("  --frames N   run N no-op frames through the PAL and exit (default 1)");
     PAL_Log("  --dump-frame <out.ppm> render one 320x200 world view of --map to a PPM and exit (needs --vpk + --map)");
+    PAL_Log("  --camera x y z yaw pitch [roll]");
+    PAL_Log("                 place the --dump-frame eye at world position x y z with yaw/pitch");
+    PAL_Log("                 (and optional roll) in DEGREES, r3d.h axes: yaw about +Z, pitch about");
+    PAL_Log("                 the right axis. Without it --dump-frame keeps its exterior AABB camera.");
+    PAL_Log("  --dump-actors  list every spawn point (world actor with polyIndex < 0) of --map with");
+    PAL_Log("                 its origin and key/value pairs, then exit (needs --vpk + --map)");
     (void)prog;
 }
 
@@ -210,6 +383,9 @@ int Engine_Main(int argc, char **argv)
     long f;
     int  i;
     const char *dump_path = NULL;
+    int  dump_actors = 0;
+    Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f };
+    int  have_cam = 0;
 
     /* Sys_InitCommandLine 0x4812c0 analogue: hand the command line to the
      * engine. The two inputs the subsystems need (--vpk, --zone-mb) are parsed
@@ -235,10 +411,44 @@ int Engine_Main(int argc, char **argv)
             }
             dump_path = argv[i + 1];
             i++;
-        } else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
+                } else if (eng_streq(argv[i], "--dump-actors")) {
+            dump_actors = 1;
+                } else if (eng_streq(argv[i], "--camera")) {
+            /* --camera x y z yaw pitch [roll]: world position plus angles in
+             * DEGREES, the unit the engine's own spawn key values use. The roll
+             * is optional and only consumed when the next argument is itself a
+             * number, so a following flag (--dump-frame) is never swallowed. */
+            float v[6];
+            int   n = 5;
+            int   j;
+
+            if (i + 5 >= argc) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            for (j = 0; j < 5; j++) {
+                if (!eng_parse_float(argv[i + 1 + j], &v[j])) {
+                    eng_usage(argv[0]);
+                    return 2;
+                }
+            }
+            if (i + 6 < argc && eng_parse_float(argv[i + 6], &v[5]))
+                n = 6;
+
+            cam.origin[0] = v[0];
+            cam.origin[1] = v[1];
+            cam.origin[2] = v[2];
+            cam.yawDeg    = v[3];
+            cam.pitchDeg  = v[4];
+            cam.rollDeg   = (n == 6) ? v[5] : 0.0f;
+            have_cam      = 1;
+            i += n;
+        }
+ else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
                    eng_streq(argv[i], "--map")) {
             i++;
-        } else if (eng_streq(argv[i], "-h") || eng_streq(argv[i], "--help")) {
+        }
+ else if (eng_streq(argv[i], "-h") || eng_streq(argv[i], "--help")) {
             eng_usage(argv[0]);
             return 0;
         } else {
@@ -262,6 +472,32 @@ int Engine_Main(int argc, char **argv)
         PAL_Log("engine: subsystem init failed");
         PAL_Shutdown();
         return 1;
+    }
+
+    /* --dump-actors: enumerate the map's spawn points and their key/value pairs
+     * through the port's own loader, then exit. Read-only; draws nothing. */
+    if (dump_actors) {
+        const TnpConfig *cfg = Config_Get();
+        Map             *m;
+
+        if (cfg->vpk_count == 0 || cfg->map_name == NULL) {
+            PAL_Log("dump-actors: requires --vpk and --map");
+            Engine_ShutdownSubsystems();
+            PAL_Shutdown();
+            return 2;
+        }
+        m = Map_Load(cfg->map_name);
+        if (m == NULL) {
+            PAL_Log("dump-actors: Map_Load failed");
+            Engine_ShutdownSubsystems();
+            PAL_Shutdown();
+            return 1;
+        }
+        eng_dump_actors(m);
+        Map_Free(m);
+        Engine_ShutdownSubsystems();
+        PAL_Shutdown();
+        return 0;
     }
 
     /* --dump-frame: render one world view of --map to a PPM and exit. This is
@@ -304,7 +540,31 @@ int Engine_Main(int argc, char **argv)
             return 1;
         }
 
-        rc = Scene_RenderMapToIndex8(m, DW, DH, fb, &facesDrawn);
+        if (have_cam) {
+            char        cmsg[160];
+            int         cp = 0;
+            const char  *cs = "dump-frame: camera origin=";
+            int         ci;
+
+            while (*cs) cmsg[cp++] = *cs++;
+            for (ci = 0; ci < 3; ci++) {
+                if (ci) cmsg[cp++] = ',';
+                cp = eng_put_float(cmsg, cp, cam.origin[ci]);
+            }
+            cp = eng_put_str(cmsg, cp, " yaw=", 16);
+            cp = eng_put_float(cmsg, cp, cam.yawDeg);
+            cp = eng_put_str(cmsg, cp, " pitch=", 16);
+            cp = eng_put_float(cmsg, cp, cam.pitchDeg);
+            cp = eng_put_str(cmsg, cp, " roll=", 16);
+            cp = eng_put_float(cmsg, cp, cam.rollDeg);
+            cp = eng_put_str(cmsg, cp, " deg (override)", 32);
+            cmsg[cp] = '\0';
+            PAL_Log(cmsg);
+            rc = Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &cam);
+        } else {
+            PAL_Log("dump-frame: camera = exterior AABB default (no --camera)");
+            rc = Scene_RenderMapToIndex8(m, DW, DH, fb, &facesDrawn);
+        }
         pal = Tex_Palette();                 /* 768 B VAMPIRE.PAL, or NULL */
         distinct = eng_count_distinct_colors(fb, DW, DH, pal);
         if (rc >= 0 && eng_write_ppm(dump_path, fb, DW, DH, pal) != 0) {
