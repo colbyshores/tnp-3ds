@@ -66,3 +66,4 @@ src/engine/resource/tests/resource_multipack_test
 src/engine/render/view/tests/view_selftest
 src/engine/render/project/tests/project_selftest
 src/engine/render/world/tests/world_selftest
+src/engine/scene/tests/*_selftest
