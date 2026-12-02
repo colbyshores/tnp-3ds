@@ -59,3 +59,4 @@ src/engine/tnp_engine
 src/asset/tests/test_asset
 src/engine/resource/tests/resource_selftest
 src/engine/zone/tests/test_zone
+src/engine/tex/tests/tex_selftest
