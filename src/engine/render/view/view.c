@@ -119,6 +119,7 @@ void View_SetCameraFrustum(Ren_View *v, const Ren_Camera *cam,
     }
 
     v->forward = f;
+    v->origin = cam->origin;
     v->right   = r;
     v->up      = u;
 

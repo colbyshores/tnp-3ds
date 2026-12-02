@@ -1,0 +1,686 @@
+/*
+ * project_selftest.c — exact-value unit tests for face projection and polygon
+ * span emission (src/engine/render/project).
+ *
+ * Every expectation is hand-computed from the formulas documented in
+ * project.h / project/README.md; nothing here is a screenshot of current
+ * behaviour. The projection cases state the arithmetic in the comment above the
+ * assert. The rasteriser cases compare the complete byte content of the target
+ * after one draw on a known-clean buffer, and the guard cases prove that
+ * concave, degenerate, off-screen and non-finite input cannot write outside the
+ * clip rectangle.
+ *
+ *   make check        build and run (no arguments, no assets, headless)
+ */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "project.h"
+
+static int failures;
+static int checks;
+
+#define CHECK(cond, name) \
+    do { \
+        checks++; \
+        if (!(cond)) { failures++; printf("FAIL: %s\n", (name)); } \
+    } while (0)
+
+static int near_f(float got, float want, float tol)
+{
+    return fabsf(got - want) <= tol;
+}
+
+static void dump_rows(const char *label, const uint8_t *p, int stride, int rows)
+{
+    int r, c;
+
+    printf("  %s\n", label);
+    for (r = 0; r < rows; r++) {
+        printf("    ");
+        for (c = 0; c < stride; c++)
+            printf(" %02X", p[(size_t)r * (size_t)stride + (size_t)c]);
+        printf("\n");
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Synthetic inputs                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A view built exactly as renderer.md §5 pins the constants for a square-pixel
+ * buffer: centreX = xScale = stride*0.5, centreY = yScale = height*0.5,
+ * aspect = (height/stride) * 1.3333334. The basis is a synthetic orthonormal
+ * triple (the view lane owns real basis construction); Proj_Face only uses dot
+ * products against it, so any orthonormal basis is a valid test basis.
+ */
+static Ren_View make_view(int w, int h, float aspect)
+{
+    Ren_View v;
+
+    memset(&v, 0, sizeof(v));
+    v.width    = w;
+    v.height   = h;
+    v.centreX  = (float)w * 0.5f;
+    v.centreY  = (float)h * 0.5f;
+    v.xScale   = (float)w * 0.5f;
+    v.yScale   = (float)h * 0.5f;
+    v.aspect   = aspect;
+    v.right    = Ren_V3(1.0f, 0.0f, 0.0f);
+    v.up       = Ren_V3(0.0f, 1.0f, 0.0f);
+    v.forward  = Ren_V3(0.0f, 0.0f, 1.0f);
+    return v;
+}
+
+/* A MapFace backed by caller storage, so no zone/resource is needed. */
+#define FB_MAX_VERTS 64
+
+typedef struct {
+    MapFace    face;
+    MapVertex  verts[FB_MAX_VERTS];
+    MapVertex *ptrs[FB_MAX_VERTS];
+    MapTexSys  texSys;
+} FaceBuilder;
+
+static void fb_init(FaceBuilder *b, int n)
+{
+    int i;
+
+    memset(b, 0, sizeof(*b));
+    b->face.vertexCount = (uint16_t)n;
+    b->face.vertices    = b->ptrs;
+    b->face.texSys      = &b->texSys;
+    for (i = 0; i < n && i < FB_MAX_VERTS; i++)
+        b->ptrs[i] = &b->verts[i];
+}
+
+static void fb_vert(FaceBuilder *b, int i, float x, float y, float z)
+{
+    b->verts[i].x = x;
+    b->verts[i].y = y;
+    b->verts[i].z = z;
+}
+
+/* u = dot(p, s) + uv[0], v = dot(p, t) + uv[1] (project.h / README PD-2). */
+static void fb_basis(FaceBuilder *b,
+                     float sx, float sy, float sz,
+                     float tx, float ty, float tz)
+{
+    b->texSys.uv[0] = sx; b->texSys.uv[1] = sy; b->texSys.uv[2] = sz;
+    b->texSys.uv[3] = tx; b->texSys.uv[4] = ty; b->texSys.uv[5] = tz;
+}
+
+/* ------------------------------------------------------------------ */
+/* Proj_Face: projection formula                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Identity camera at the world origin, basis right=+X up=+Y forward=+Z,
+ * 320x240 with aspect 1.0 (a 4:3 buffer: (240/320)*1.3333334 = 1.0).
+ *
+ * Quad at z = 5 spanning +-5 in x and y, texture basis u = x, v = y:
+ *   w  = 5 for every vertex, so rx/w = x/5 and ry/w = y/5.
+ *   sx = 160 + 160 * 1.0 * (x/5)   -> x=-5 => 0,   x=+5 => 320
+ *   sy = 120 - 120 * (y/5)         -> y=-5 => 240, y=+5 => 0
+ *   w_out = 1/5 = 0.2
+ *   u = (int)(x * 65536)           -> -327680 / +327680 (chop, toward zero)
+ */
+static void test_project_front(void)
+{
+    FaceBuilder b;
+    Ren_View v = make_view(320, 240, 1.0f);
+    Ren_ScreenVert out[8];
+    int n;
+
+    fb_init(&b, 4);
+    fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    fb_vert(&b, 0, -5.0f, -5.0f, 5.0f);
+    fb_vert(&b, 1,  5.0f, -5.0f, 5.0f);
+    fb_vert(&b, 2,  5.0f,  5.0f, 5.0f);
+    fb_vert(&b, 3, -5.0f,  5.0f, 5.0f);
+    Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
+
+    n = Proj_Face(&v, &b.face, out, 8);
+
+    printf("quad z=5, +-5 in x/y, identity cam, 320x240 aspect 1:\n");
+    printf("  n=%d  v0=(%.4f,%.4f,w=%.6f,u=%d) v2=(%.4f,%.4f,w=%.6f,u=%d)\n",
+           n, out[0].x, out[0].y, out[0].w, out[0].u,
+           out[2].x, out[2].y, out[2].w, out[2].u);
+
+    CHECK(n == 4, "front quad projects 4 vertices");
+    CHECK(near_f(out[0].x, 0.0f, 1e-4f) && near_f(out[0].y, 240.0f, 1e-4f),
+          "v0 -> screen (0, 240)");
+    CHECK(near_f(out[1].x, 320.0f, 1e-4f) && near_f(out[1].y, 240.0f, 1e-4f),
+          "v1 -> screen (320, 240)");
+    CHECK(near_f(out[2].x, 320.0f, 1e-4f) && near_f(out[2].y, 0.0f, 1e-4f),
+          "v2 -> screen (320, 0)");
+    CHECK(near_f(out[3].x, 0.0f, 1e-4f) && near_f(out[3].y, 0.0f, 1e-4f),
+          "v3 -> screen (0, 0)");
+    CHECK(near_f(out[0].w, 0.2f, 1e-7f) && near_f(out[3].w, 0.2f, 1e-7f),
+          "w is 1/depth = 0.2 (r3d.h)");
+    CHECK(out[0].u == -327680 && out[0].v == -327680, "v0 uv = (-327680,-327680)");
+    CHECK(out[1].u ==  327680 && out[1].v == -327680, "v1 uv = ( 327680,-327680)");
+    CHECK(out[2].u ==  327680 && out[2].v ==  327680, "v2 uv = ( 327680, 327680)");
+    CHECK(out[3].u == -327680 && out[3].v ==  327680, "v3 uv = (-327680, 327680)");
+}
+
+/*
+ * The aspect factor scales the lateral axis only (project.h). §5 pins
+ * aspect = (height/stride) * 1.3333334 with xScale = stride*0.5 and
+ * yScale = height*0.5, which makes xScale*aspect == yScale*1.3333334 for every
+ * buffer size — the stride-independent 4:3 relation the note calls the pixel
+ * aspect correction.
+ *
+ * 640x400: aspect = (400/640)*1.3333334 = 0.8333334.
+ * Vertex at rx=5, ry=5, w=5 (world (5,5,5)):
+ *   sx = 320 + 320 * 0.8333334 * 1 = 320 + 266.66669 = 586.66669
+ *   sy = 200 - 200 * 1             = 0
+ */
+static void test_project_aspect(void)
+{
+    FaceBuilder b;
+    Ren_View v = make_view(640, 400, (400.0f / 640.0f) * 1.3333334f);
+    Ren_ScreenVert out[4];
+    int n;
+
+    fb_init(&b, 3);
+    fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    fb_vert(&b, 0, 5.0f, 5.0f, 5.0f);
+    fb_vert(&b, 1, -5.0f, 5.0f, 5.0f);
+    fb_vert(&b, 2, 5.0f, -5.0f, 5.0f);
+    Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
+
+    n = Proj_Face(&v, &b.face, out, 4);
+
+    printf("aspect 640x400 (aspect=%.7f): xScale*aspect=%.5f yScale*4/3=%.5f\n",
+           (double)v.aspect, (double)(v.xScale * v.aspect),
+           (double)(v.yScale * 1.3333334f));
+    printf("  n=%d v0=(%.5f, %.5f)\n", n, out[0].x, out[0].y);
+
+    CHECK(n == 3, "aspect case projects 3 vertices");
+    CHECK(fabsf(v.xScale * v.aspect - v.yScale * 1.3333334f) < 1e-3f,
+          "pinned §5 relation xScale*aspect == yScale*4/3");
+    CHECK(near_f(out[0].x, 586.66669f, 1e-3f), "aspect scales X (586.66669)");
+    CHECK(near_f(out[0].y, 0.0f, 1e-4f), "aspect does not scale Y (0)");
+}
+
+/* A quad entirely behind the near plane (w = -5) is rejected with <= 0. */
+static void test_project_behind(void)
+{
+    FaceBuilder b;
+    Ren_View v = make_view(320, 240, 1.0f);
+    Ren_ScreenVert out[8];
+    int n;
+
+    fb_init(&b, 4);
+    fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    fb_vert(&b, 0, -5.0f, -5.0f, -5.0f);
+    fb_vert(&b, 1,  5.0f, -5.0f, -5.0f);
+    fb_vert(&b, 2,  5.0f,  5.0f, -5.0f);
+    fb_vert(&b, 3, -5.0f,  5.0f, -5.0f);
+    Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
+
+    n = Proj_Face(&v, &b.face, out, 8);
+    printf("quad at z=-5 (all behind near): n=%d\n", n);
+    CHECK(n <= 0, "behind-camera quad rejected (<=0)");
+}
+
+/*
+ * Straddling quad: A(-5,-5,+5) B(5,-5,+5) C(5,5,-5) D(-5,5,-5).
+ * Chosen behaviour (README PD-3): clip against w >= PROJ_NEAR_W = 0.001, which
+ * keeps >= 3 vertices rather than rejecting.
+ *   A->B both in            -> emit A
+ *   B->C in->out            -> emit B, then the crossing at t = (0.001-5)/(-10)
+ *                              = 0.4999: rx = 5, ry = -0.001, w = 0.001
+ *   C->D both out           -> nothing
+ *   D->A out->in            -> crossing at t = 0.5001: rx = -5, ry = -0.001
+ * so 4 vertices, all with w > 0. The two clipped vertices project far off
+ * screen (rx/w = 5000 -> sx = 800160), which is exactly why Proj_DrawFace has
+ * to clamp before converting to integers.
+ */
+static void test_project_straddle(void)
+{
+    FaceBuilder b;
+    Ren_View v = make_view(320, 240, 1.0f);
+    Ren_ScreenVert out[8];
+    int n, i, allFront = 1, allFinite = 1;
+
+    fb_init(&b, 4);
+    fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    fb_vert(&b, 0, -5.0f, -5.0f,  5.0f);
+    fb_vert(&b, 1,  5.0f, -5.0f,  5.0f);
+    fb_vert(&b, 2,  5.0f,  5.0f, -5.0f);
+    fb_vert(&b, 3, -5.0f,  5.0f, -5.0f);
+    Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
+
+    n = Proj_Face(&v, &b.face, out, 8);
+    for (i = 0; i < n; i++) {
+        if (!(out[i].w > 0.0f))
+            allFront = 0;
+        if (!(isfinite(out[i].x) && isfinite(out[i].y) && isfinite(out[i].w)))
+            allFinite = 0;
+    }
+    printf("near-plane straddle: n=%d w =", n);
+    for (i = 0; i < n; i++)
+        printf(" %.4f", out[i].w);
+    printf("  x =");
+    for (i = 0; i < n; i++)
+        printf(" %.1f", out[i].x);
+    printf("\n");
+
+    CHECK(n == 4, "straddling quad clips to 4 vertices (>=3)");
+    CHECK(allFront, "every clipped vertex has w > 0");
+    CHECK(allFinite, "every clipped vertex is finite");
+    CHECK(n == 4 && near_f(out[0].w, 0.2f, 1e-7f), "unclipped vertex keeps w=0.2");
+    CHECK(n == 4 && out[2].w > 900.0f && out[2].w < 1100.0f,
+          "clipped vertex sits on the near plane (w ~ 1/0.001)");
+    CHECK(n == 4 && out[2].x > 320.0f, "clipped vertex projects off-screen (clamped later)");
+}
+
+/* Argument and §6 gate behaviour. */
+static void test_project_gates(void)
+{
+    static FaceBuilder big;
+    FaceBuilder b;
+    Ren_View v = make_view(320, 240, 1.0f);
+    Ren_ScreenVert out[8];
+    int i;
+
+    fb_init(&b, 4);
+    fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
+    for (i = 0; i < 4; i++)
+        fb_vert(&b, i, (i & 1) ? 5.0f : -5.0f, (i & 2) ? 5.0f : -5.0f, 5.0f);
+    Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
+
+    CHECK(Proj_Face(NULL, &b.face, out, 8) == PROJ_ERR_ARG, "NULL view -> ERR_ARG");
+    CHECK(Proj_Face(&v, NULL, out, 8) == PROJ_ERR_ARG, "NULL face -> ERR_ARG");
+    CHECK(Proj_Face(&v, &b.face, NULL, 8) == PROJ_ERR_ARG, "NULL out -> ERR_ARG");
+    CHECK(Proj_Face(&v, &b.face, out, 2) == PROJ_ERR_ARG, "maxOut < 3 -> ERR_ARG");
+    CHECK(Proj_Face(&v, &b.face, out, 3) == PROJ_ERR_SMALL,
+          "maxOut too small for 4 verts -> ERR_SMALL");
+
+    fb_init(&big, FB_MAX_VERTS);
+    for (i = 0; i < FB_MAX_VERTS; i++) {
+        big.ptrs[i] = &big.verts[i];
+        fb_vert(&big, i, (i & 1) ? 5.0f : -5.0f, (i & 2) ? 5.0f : -5.0f, 5.0f);
+    }
+    big.face.vertexCount = (uint16_t)(PROJ_MAX_FACE_VERTS + 1);
+    CHECK(Proj_Face(&v, &big.face, out, 8) == PROJ_ERR_TOOMANY,
+          "vertexCount > 61 -> ERR_TOOMANY (§6 gate)");
+
+    big.face.vertexCount = 2;
+    CHECK(Proj_Face(&v, &big.face, out, 8) == PROJ_REJECT,
+          "vertexCount < 3 -> reject");
+}
+
+/* ------------------------------------------------------------------ */
+/* Proj_DrawFace: span emission                                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Screen-space quad (2,2)-(6,6) with u = (x-2)*32768, v = (y-2)*32768 over a
+ * 2x2 texture {11,22,33,44}: each texel covers exactly 2x2 pixels.
+ *
+ * Rows: yFirst = ceil(2-0.5) = 2, yLast = ceil(6-0.5)-1 = 5.
+ * Row y crosses the left edge (x=2) and right edge (x=6) at sample y+0.5:
+ *   v = ((y+0.5)-2)*32768   -> row 2: 16384 (texel 0), row 3: 49152 (0),
+ *                               row 4: 81920 (texel 1), row 5: 114688 (1)
+ * Columns: x0 = ceil(2-0.5) = 2, x1 = ceil(6-0.5)-1 = 5.
+ *   du = (131072-0)/(6-2) = 32768, u0 at pixel centre 2.5 = 16384
+ *   x=2 -> 16384 (texel 0)   x=3 -> 49152 (0)
+ *   x=4 -> 81920 (texel 1)   x=5 -> 114688 (1)
+ */
+static void test_draw_textured(void)
+{
+    uint8_t fb[64];
+    uint8_t want[64];
+    uint8_t texels[4] = { 0x11, 0x22, 0x33, 0x44 };
+    Ren_Texture tex;
+    Ren_Framebuffer f;
+    Ren_DrawState ds;
+    Ren_ScreenVert verts[4];
+
+    memset(fb, 0xEE, sizeof(fb));
+    memset(want, 0xEE, sizeof(want));
+    /* rows 2,3 -> 11 11 22 22 ; rows 4,5 -> 33 33 44 44 (cols 2..5) */
+    want[2 * 8 + 2] = 0x11; want[2 * 8 + 3] = 0x11;
+    want[2 * 8 + 4] = 0x22; want[2 * 8 + 5] = 0x22;
+    want[3 * 8 + 2] = 0x11; want[3 * 8 + 3] = 0x11;
+    want[3 * 8 + 4] = 0x22; want[3 * 8 + 5] = 0x22;
+    want[4 * 8 + 2] = 0x33; want[4 * 8 + 3] = 0x33;
+    want[4 * 8 + 4] = 0x44; want[4 * 8 + 5] = 0x44;
+    want[5 * 8 + 2] = 0x33; want[5 * 8 + 3] = 0x33;
+    want[5 * 8 + 4] = 0x44; want[5 * 8 + 5] = 0x44;
+
+    verts[0].x = 2.0f; verts[0].y = 2.0f; verts[0].u = 0;       verts[0].v = 0;       verts[0].w = 1.0f;
+    verts[1].x = 6.0f; verts[1].y = 2.0f; verts[1].u = 131072;  verts[1].v = 0;       verts[1].w = 1.0f;
+    verts[2].x = 6.0f; verts[2].y = 6.0f; verts[2].u = 131072;  verts[2].v = 131072;  verts[2].w = 1.0f;
+    verts[3].x = 2.0f; verts[3].y = 6.0f; verts[3].u = 0;       verts[3].v = 131072;  verts[3].w = 1.0f;
+
+    Ren_TextureInit(&tex, texels, 2, 2, 2);
+    Ren_FramebufferBind(&f, fb, 8, 8, 8);
+    Ren_DrawStateInit(&ds, &f);
+    Proj_DrawFace(&ds, &tex, verts, 4);
+
+    printf("2x2 texture over quad (2,2)-(6,6), affine stepping:\n");
+    dump_rows("got", fb, 8, 8);
+    CHECK(memcmp(fb, want, sizeof(want)) == 0, "textured quad exact byte pattern");
+    CHECK(fb[0] == 0xEE && fb[7] == 0xEE && fb[7 * 8] == 0xEE && fb[63] == 0xEE,
+          "pixels outside the polygon untouched");
+}
+
+/* tex == NULL takes the solid path with PROJ_SOLID_COLOR. */
+static void test_draw_solid(void)
+{
+    uint8_t fb[64];
+    uint8_t want[64];
+    Ren_Framebuffer f;
+    Ren_DrawState ds;
+    Ren_ScreenVert verts[4];
+    int x, y;
+
+    memset(fb, 0xEE, sizeof(fb));
+    memset(want, 0xEE, sizeof(want));
+    for (y = 2; y <= 5; y++)
+        for (x = 2; x <= 5; x++)
+            want[y * 8 + x] = (uint8_t)PROJ_SOLID_COLOR;
+
+    verts[0].x = 2.0f; verts[0].y = 2.0f; verts[0].u = 0; verts[0].v = 0; verts[0].w = 1.0f;
+    verts[1].x = 6.0f; verts[1].y = 2.0f; verts[1].u = 0; verts[1].v = 0; verts[1].w = 1.0f;
+    verts[2].x = 6.0f; verts[2].y = 6.0f; verts[2].u = 0; verts[2].v = 0; verts[2].w = 1.0f;
+    verts[3].x = 2.0f; verts[3].y = 6.0f; verts[3].u = 0; verts[3].v = 0; verts[3].w = 1.0f;
+
+    Ren_FramebufferBind(&f, fb, 8, 8, 8);
+    Ren_DrawStateInit(&ds, &f);
+    Proj_DrawFace(&ds, NULL, verts, 4);
+
+    printf("solid quad (tex==NULL):\n");
+    dump_rows("got", fb, 8, 8);
+    CHECK(memcmp(fb, want, sizeof(want)) == 0, "solid quad exact byte pattern");
+}
+
+/*
+ * The same quad with clip rect 3..4 in both axes: only four pixels may change,
+ * and the texture coordinates must be advanced to the clipped span start
+ * (u at pixel centre 3.5 = 1.5*32768 = 49152 -> texel 0; at 4.5 = 81920 -> 1;
+ * v at row centre 3.5 = 49152 -> texel row 0, at 4.5 = 81920 -> texel row 1).
+ */
+static void test_draw_clip(void)
+{
+    uint8_t fb[64];
+    uint8_t want[64];
+    uint8_t texels[4] = { 0x11, 0x22, 0x33, 0x44 };
+    Ren_Texture tex;
+    Ren_Framebuffer f;
+    Ren_DrawState ds;
+    Ren_ScreenVert verts[4];
+
+    memset(fb, 0xEE, sizeof(fb));
+    memset(want, 0xEE, sizeof(want));
+    want[3 * 8 + 3] = 0x11; want[3 * 8 + 4] = 0x22;
+    want[4 * 8 + 3] = 0x33; want[4 * 8 + 4] = 0x44;
+
+    verts[0].x = 2.0f; verts[0].y = 2.0f; verts[0].u = 0;       verts[0].v = 0;       verts[0].w = 1.0f;
+    verts[1].x = 6.0f; verts[1].y = 2.0f; verts[1].u = 131072;  verts[1].v = 0;       verts[1].w = 1.0f;
+    verts[2].x = 6.0f; verts[2].y = 6.0f; verts[2].u = 131072;  verts[2].v = 131072;  verts[2].w = 1.0f;
+    verts[3].x = 2.0f; verts[3].y = 6.0f; verts[3].u = 0;       verts[3].v = 131072;  verts[3].w = 1.0f;
+
+    Ren_TextureInit(&tex, texels, 2, 2, 2);
+    Ren_FramebufferBind(&f, fb, 8, 8, 8);
+    Ren_DrawStateInit(&ds, &f);
+    ds.clipX0 = 3; ds.clipX1 = 4;
+    ds.clipY0 = 3; ds.clipY1 = 4;
+    Proj_DrawFace(&ds, &tex, verts, 4);
+
+    printf("clip rect 3..4 with coordinate advance:\n");
+    dump_rows("got", fb, 8, 8);
+    CHECK(memcmp(fb, want, sizeof(want)) == 0, "clip rect respected, uv advanced to clipped start");
+}
+
+/*
+ * Non-integral step, to pin the documented rounding (README PD-4).
+ * Quad (0,0)-(3,1) with u from 0 to 100000 over a 2x1 texture {AA,BB}:
+ *   rows: yFirst = ceil(-0.5) = 0, yLast = ceil(0.5)-1 = 0 -> row 0 only.
+ *   x0 = ceil(-0.5) = 0, x1 = ceil(3-0.5)-1 = 2 (x=3 is outside: half-open).
+ *   du_exact = 100000/3 = 33333.333 -> du = 33333 (round half up).
+ *   u0 at pixel centre 0.5 = 16666.667 -> chop -> 16666 (texel 0).
+ *   x=1 -> 49999 (texel 0); x=2 -> 83332 (texel 1).
+ */
+static void test_draw_noninteger_step(void)
+{
+    uint8_t fb[64];
+    uint8_t want[64];
+    uint8_t texels[2] = { 0xAA, 0xBB };
+    Ren_Texture tex;
+    Ren_Framebuffer f;
+    Ren_DrawState ds;
+    Ren_ScreenVert verts[4];
+
+    memset(fb, 0xEE, sizeof(fb));
+    memset(want, 0xEE, sizeof(want));
+    want[0] = 0xAA; want[1] = 0xAA; want[2] = 0xBB;
+
+    verts[0].x = 0.0f; verts[0].y = 0.0f; verts[0].u = 0;      verts[0].v = 0; verts[0].w = 1.0f;
+    verts[1].x = 3.0f; verts[1].y = 0.0f; verts[1].u = 100000; verts[1].v = 0; verts[1].w = 1.0f;
+    verts[2].x = 3.0f; verts[2].y = 1.0f; verts[2].u = 100000; verts[2].v = 0; verts[2].w = 1.0f;
+    verts[3].x = 0.0f; verts[3].y = 1.0f; verts[3].u = 0;      verts[3].v = 0; verts[3].w = 1.0f;
+
+    Ren_TextureInit(&tex, texels, 2, 1, 2);
+    Ren_FramebufferBind(&f, fb, 8, 8, 8);
+    Ren_DrawStateInit(&ds, &f);
+    Proj_DrawFace(&ds, &tex, verts, 4);
+
+    printf("non-integral du (100000/3 = 33333.333 -> 33333):\n");
+    dump_rows("got row0", fb, 8, 1);
+    CHECK(memcmp(fb, want, sizeof(want)) == 0, "rounded du + chopped span start exact");
+}
+
+/* An axis-aligned screen-space quad, counter-clockwise, from its corners. */
+static void set_rect(Ren_ScreenVert *v, float x0, float y0, float x1, float y1)
+{
+    v[0].x = x0; v[0].y = y0; v[0].u = 0; v[0].v = 0; v[0].w = 1.0f;
+    v[1].x = x1; v[1].y = y0; v[1].u = 0; v[1].v = 0; v[1].w = 1.0f;
+    v[2].x = x1; v[2].y = y1; v[2].u = 0; v[2].v = 0; v[2].w = 1.0f;
+    v[3].x = x0; v[3].y = y1; v[3].u = 0; v[3].v = 0; v[3].w = 1.0f;
+}
+
+/* ------------------------------------------------------------------ */
+/* Guard buffer: nothing writes outside the clip rectangle             */
+/* ------------------------------------------------------------------ */
+
+#define GB_STRIDE 16
+#define GB_ROWS   16
+#define GB_W      8            /* drawable columns 0..7  */
+#define GB_H      8            /* drawable rows     0..7 */
+#define GB_GUARD  0xAA
+
+static uint8_t gbuf[GB_STRIDE * GB_ROWS];
+
+static void gb_reset(void)
+{
+    memset(gbuf, GB_GUARD, sizeof(gbuf));
+}
+
+/* Every byte outside the drawable rectangle must still be the guard value. */
+static int gb_guards_intact(void)
+{
+    int r, c;
+
+    for (r = 0; r < GB_ROWS; r++)
+        for (c = 0; c < GB_STRIDE; c++) {
+            if (r < GB_H && c < GB_W)
+                continue;
+            if (gbuf[r * GB_STRIDE + c] != GB_GUARD)
+                return 0;
+        }
+    return 1;
+}
+
+/*
+ * Concave arrowhead (0,0) (8,0) (4,4) (8,8) (0,8). Hand-computed right edge at
+ * each row centre, and x1 = ceil(xr - 0.5) - 1:
+ *   row 0: xr = 7.5 -> 0..6      row 1: xr = 6.5 -> 0..5
+ *   row 2: xr = 5.5 -> 0..4      row 3: xr = 4.5 -> 0..3
+ *   row 4: xr = 4.5 -> 0..3      row 5: xr = 5.5 -> 0..4
+ *   row 6: xr = 6.5 -> 0..5      row 7: xr = 7.5 -> 0..6
+ * The re-entrant vertex at (4,4) makes the polygon concave; the per-row
+ * leftmost/rightmost rule fills the row extent, which is the memory-safe
+ * behaviour, and nothing leaves the drawable rectangle.
+ */
+static void test_guard_concave(void)
+{
+    static const int rowEnd[8] = { 6, 5, 4, 3, 3, 4, 5, 6 };
+    uint8_t want[GB_STRIDE * GB_ROWS];
+    Ren_Framebuffer f;
+    Ren_DrawState ds;
+    Ren_ScreenVert verts[5];
+    int r, i;
+
+    static const float vx[5] = { 0.0f, 8.0f, 4.0f, 8.0f, 0.0f };
+    static const float vy[5] = { 0.0f, 0.0f, 4.0f, 8.0f, 8.0f };
+
+    gb_reset();
+    memset(want, GB_GUARD, sizeof(want));
+    for (r = 0; r < GB_H; r++)
+        for (i = 0; i <= rowEnd[r]; i++)
+            want[r * GB_STRIDE + i] = (uint8_t)PROJ_SOLID_COLOR;
+
+    for (i = 0; i < 5; i++) {
+        verts[i].x = vx[i]; verts[i].y = vy[i];
+        verts[i].u = 0; verts[i].v = 0; verts[i].w = 1.0f;
+    }
+
+    Ren_FramebufferBind(&f, gbuf, GB_STRIDE, GB_W, GB_H);
+    Ren_DrawStateInit(&ds, &f);
+    Proj_DrawFace(&ds, NULL, verts, 5);
+
+    printf("concave arrowhead on a guarded 16x16 (drawable 8x8):\n");
+    dump_rows("got", gbuf, GB_STRIDE, GB_ROWS);
+    CHECK(memcmp(gbuf, want, sizeof(want)) == 0, "concave fill matches the hand-computed rows");
+    CHECK(gb_guards_intact(), "concave: guard ring intact");
+}
+
+/*
+ * Hostile inputs that must write nothing at all, then hostile inputs that do
+ * write but must stay inside the clip rectangle.
+ */
+static void test_guard_degenerate(void)
+{
+    Ren_Framebuffer f;
+    Ren_DrawState ds;
+    Ren_ScreenVert v[8];
+    int i, wrote;
+
+    Ren_FramebufferBind(&f, gbuf, GB_STRIDE, GB_W, GB_H);
+    Ren_DrawStateInit(&ds, &f);
+
+    /* --- must not write a single byte --- */
+    gb_reset();
+
+    for (i = 0; i < 8; i++) {
+        v[i].x = (float)i; v[i].y = (float)(i % 4);
+        v[i].u = 0; v[i].v = 0; v[i].w = 1.0f;
+    }
+    Proj_DrawFace(&ds, NULL, v, 0);
+    Proj_DrawFace(&ds, NULL, v, 1);
+    Proj_DrawFace(&ds, NULL, v, 2);
+
+    for (i = 0; i < 4; i++) {                       /* zero area: one row */
+        v[i].x = (float)i; v[i].y = 3.0f; v[i].u = 0; v[i].v = 0; v[i].w = 1.0f;
+    }
+    Proj_DrawFace(&ds, NULL, v, 4);
+
+    for (i = 0; i < 4; i++) {                       /* collinear */
+        v[i].x = (float)i; v[i].y = (float)i; v[i].u = 0; v[i].v = 0; v[i].w = 1.0f;
+    }
+    Proj_DrawFace(&ds, NULL, v, 4);
+
+    for (i = 0; i < 4; i++) {                       /* off-screen right */
+        v[i].x = 100.0f + (float)i; v[i].y = (float)(i % 3);
+        v[i].u = 0; v[i].v = 0; v[i].w = 1.0f;
+    }
+    Proj_DrawFace(&ds, NULL, v, 4);
+
+    for (i = 0; i < 4; i++) {                       /* off-screen above */
+        v[i].x = (float)i; v[i].y = -50.0f + (float)(i % 3);
+        v[i].u = 0; v[i].v = 0; v[i].w = 1.0f;
+    }
+    Proj_DrawFace(&ds, NULL, v, 4);
+
+    for (i = 0; i < 4; i++) {                       /* NaN */
+        v[i].x = (i == 2) ? NAN : (float)i; v[i].y = (float)(i % 3);
+        v[i].u = 0; v[i].v = 0; v[i].w = 1.0f;
+    }
+    Proj_DrawFace(&ds, NULL, v, 4);
+
+    for (i = 0; i < 4; i++) {                       /* infinity */
+        v[i].x = (i == 1) ? INFINITY : (float)i; v[i].y = (float)(i % 3);
+        v[i].u = 0; v[i].v = 0; v[i].w = 1.0f;
+    }
+    Proj_DrawFace(&ds, NULL, v, 4);
+
+    wrote = 0;
+    for (i = 0; i < GB_STRIDE * GB_ROWS; i++)
+        if (gbuf[i] != GB_GUARD)
+            wrote = 1;
+    CHECK(!wrote, "degenerate/off-screen/non-finite input writes nothing");
+    CHECK(gb_guards_intact(), "degenerate battery: guard ring intact");
+
+    /* --- writes, but only inside the drawable rectangle --- */
+    gb_reset();
+    set_rect(v, -1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f);   /* covers the whole target */
+    Proj_DrawFace(&ds, NULL, v, 4);
+    CHECK(gb_guards_intact(), "1e6-scale polygon: guard ring intact");
+    CHECK(gbuf[0] == PROJ_SOLID_COLOR && gbuf[7 * GB_STRIDE + 7] == PROJ_SOLID_COLOR,
+          "1e6-scale polygon filled the drawable rect");
+
+    gb_reset();
+    set_rect(v, -800160.0f, -800160.0f, 800160.0f, 800160.0f);
+    v[0].w = v[1].w = v[2].w = v[3].w = 1000.0f;      /* near-clipped depth */
+    Proj_DrawFace(&ds, NULL, v, 4);
+    CHECK(gbuf[0] == PROJ_SOLID_COLOR, "near-plane-clipped vertices filled inside");
+    CHECK(gb_guards_intact(), "near-plane-clipped vertices: guard ring intact");
+
+    gb_reset();
+    /* Absurd but finite y: the row range must clamp before any int cast. */
+    set_rect(v, -1.0e6f, -1.0e17f, 1.0e6f, 1.0e17f);
+    Proj_DrawFace(&ds, NULL, v, 4);
+    CHECK(gbuf[0] == PROJ_SOLID_COLOR && gbuf[7 * GB_STRIDE] == PROJ_SOLID_COLOR,
+          "1e17-scale y filled the drawable rect (no out-of-range cast)");
+    CHECK(gb_guards_intact(), "1e17-scale y: guard ring intact");
+
+    gb_reset();
+    ds.clipX0 = 2; ds.clipX1 = 3; ds.clipY0 = 1; ds.clipY1 = 2;
+    set_rect(v, -1.0e6f, -1.0e6f, 1.0e6f, 1.0e6f);   /* clip rect is the limit */
+    Proj_DrawFace(&ds, NULL, v, 4);
+    CHECK(gbuf[1 * GB_STRIDE + 2] == PROJ_SOLID_COLOR &&
+          gbuf[2 * GB_STRIDE + 3] == PROJ_SOLID_COLOR,
+          "clip rect filled");
+    CHECK(gbuf[0] == GB_GUARD && gbuf[3 * GB_STRIDE + 4] == GB_GUARD,
+          "nothing outside the clip rect");
+    CHECK(gb_guards_intact(), "clip-rect case: guard ring intact");
+}
+
+/* ------------------------------------------------------------------ */
+
+int main(void)
+{
+    printf("== src/engine/render/project selftest ==\n");
+    test_project_front();
+    test_project_aspect();
+    test_project_behind();
+    test_project_straddle();
+    test_project_gates();
+    test_draw_textured();
+    test_draw_solid();
+    test_draw_clip();
+    test_draw_noninteger_step();
+    test_guard_concave();
+    test_guard_degenerate();
+
+    printf("\nproject tests: %d checks, %d failures — %s\n",
+           checks, failures, failures ? "FAIL" : "PASS");
+    return failures ? 1 : 0;
+}

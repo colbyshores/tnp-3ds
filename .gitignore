@@ -64,3 +64,4 @@ src/engine/map/tests/map_selftest
 src/engine/render/tests/render_selftest
 src/engine/resource/tests/resource_multipack_test
 src/engine/render/view/tests/view_selftest
+src/engine/render/project/tests/project_selftest
