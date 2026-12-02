@@ -654,11 +654,13 @@ static void run_negative_tests(void)
           "rejects a BSP node planeNum out of range", err);
     m->bspNodes[0].planeNum = savePlane;
 
-    /* 5. face vertex outside the published world box */
+    /* 5. moving a vertex off the published world box changes the face union,
+     *    so it is caught by the world-box == union check (there is no separate
+     *    per-vertex walk; that would be redundant). */
     saveX = m->vertices[0].x;
     m->vertices[0].x = 100000.0f;   /* far outside worldMaxs[0] */
     check(Map_Validate(m, err, sizeof err) != MAP_OK,
-          "rejects a face vertex outside the world box", err);
+          "rejects a vertex that moves the face union off the world box (via the union check)", err);
     m->vertices[0].x = saveX;
 
     /* 6. face texture index out of range */

@@ -2994,32 +2994,26 @@ map_result Map_Validate(const Map *map, char *err, size_t errcap)
                 if (map_flt_differs(umin[c], map->worldMins[c], MAP_VALIDATE_TOL)
                     || map_flt_differs(umax[c], map->worldMaxs[c], MAP_VALIDATE_TOL)) {
                     val_err(err, errcap, "world box does not equal the union of the face "
-                            "vertex AABBs on axis %d (world [%g,%g] vs union [%g,%g])",
-                            c, (double) map->worldMins[c], (double) map->worldMaxs[c],
-                            (double) umin[c], (double) umax[c]);
+                            "vertex AABBs on axis %d (world [%d,%d] vs union [%d,%d])",
+                            c, (int) map->worldMins[c], (int) map->worldMaxs[c],
+                            (int) umin[c], (int) umax[c]);
                     return MAP_ERR_FORMAT;
                 }
             }
-            for (i = 0; i < map->faceCount; i++) {
-                const MapFace *f = &map->faces[i];
-                uint32_t v;
-
-                for (v = 0; v < f->vertexCount; v++) {
-                    const float *vc = (const float *) (const void *) f->vertices[v];
-                    int k;
-
-                    for (k = 0; k < 3; k++) {
-                        if (vc[k] < map->worldMins[k] - MAP_VALIDATE_TOL
-                            || vc[k] > map->worldMaxs[k] + MAP_VALIDATE_TOL) {
-                            val_err(err, errcap, "face %u vertex %u lies outside the world "
-                                    "box on axis %d", (unsigned) i, (unsigned) v, k);
-                            return MAP_ERR_FORMAT;
-                        }
-                    }
-                }
-            }
+            /* No separate per-vertex world-box loop: the union check above already
+             * forces worldMins/Maxs to equal the union of the face vertex AABBs, so
+             * every vertex is inside by construction. A vertex-outside walk here
+             * would be dead code (an earlier version had one; removed 2026-12-02). */
         }
     }
+
+    /* NOTE (audit phase3-tex-mapvalidate-audit, 2026-12-02): this face oracle
+     * calls the loader's own cell_rect(), so it verifies CONSISTENCY (a face is
+     * present in every cell the loader's rect math would place it) and catches
+     * a face dropped from its cell. It is NOT independent of the loader's cell
+     * convention; a genuinely independent oracle needs the 256-unit ceil-1
+     * high-edge convention pinned first (open item). bisectZ and hasCeiling are
+     * likewise unvalidated here. */
 
     /* ---- 2. Cell-grid membership oracle: faces ---------------------- *
      * Recompute each face's 2-D AABB from its vertices and require it to appear
