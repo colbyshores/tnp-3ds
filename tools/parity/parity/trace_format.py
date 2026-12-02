@@ -140,7 +140,8 @@ class Record:
     # without tripping dataclass's "non-default follows default" rule.
     kind: int = 0
     tick: int = 0
-    flags: int = 0
+    flags: int = 0       # payload flag word (EntityRecord) / snap bit (comparator)
+    hdr_flags: int = 0   # u8 record-header flags byte; separate from the payload word
 
     def payload(self) -> bytes:
         raise NotImplementedError
@@ -278,10 +279,8 @@ class WireRecord(Record):
 
 
 DECODERS = {
-    REC_META: (META_FMT, MetaRecord, ("time", "rng_calls", "rng_value", "collisions")),
-    REC_ENTITY: (ENTITY_FMT, EntityRecord,
-                 ("ent", "model", "x", "y", "z", "vx", "vy", "vz", "health",
-                  "flags", "frame", "scale_x", "scale_y")),
+    REC_META: (META_FMT, MetaRecord, ("rng_calls", "time", "rng_value", "collisions")),
+    REC_ENTITY: (ENTITY_FMT, EntityRecord, ENTITY_FIELDS),
     REC_DAMAGE: (DAMAGE_FMT, DamageRecord,
                  ("attacker", "victim", "dtype", "result", "amount", "source")),
     REC_SCRIPT: (SCRIPT_FMT, ScriptRecord,
@@ -318,7 +317,7 @@ class TraceWriter:
         body = bytearray()
         for r in recs:
             payload = r.payload()
-            body += struct.pack(RECORD_HEADER, r.kind, r.flags, r.tick, len(payload))
+            body += struct.pack(RECORD_HEADER, r.kind, getattr(r, "hdr_flags", 0), r.tick, len(payload))
             body += payload
         ticks = {r.tick for r in recs}
         self.header.record_count = len(recs)

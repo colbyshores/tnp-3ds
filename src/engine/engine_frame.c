@@ -17,6 +17,7 @@
  */
 #include "engine_frame.h"
 #include "engine_subsystems.h"
+#include "trace/trace.h"
 
 #include "pal.h"
 
@@ -180,6 +181,11 @@ void Engine_Frame(void)
     phase_before_blit();
     phase_present();
     phase_after_blit();
+
+    /* Parity trace hook (trace/trace.h): one META + one ENTITY per frame when
+     * TNP_TRACE names a path; a cheap no-op otherwise. */
+    if (Trace_Enabled())
+        Trace_Frame((int)fr.frame_count - 1, (float)fr.total_time, (float)fr.frame_time);
 }
 
 double Engine_FrameTime(void) { return fr.frame_time; }
