@@ -752,6 +752,59 @@ int Map_BisectByZ(const MapFaceGrid *grid, uint32_t cell, float z);
  * MAP_FF_DISAGREE is set (map-geometry.md §3, §5.1). */
 float Map_FacePlaneZ(const MapFace *face);
 
+/* ------------------------------------------------------------------ */
+/* Semantic validation (test oracle)                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Map_Validate — re-derive the geometry from the loaded records and assert the
+ * invariants a wrong parser would break. This is the falsifiable oracle the
+ * Phase 3 MAP audit (§4) found missing: the existing selftest checks were
+ * tautological (world AABB compared to the same face boxes it was computed
+ * from), near-circular (counts echoed back), and had no index-range, no
+ * cell-membership oracle and no BSP validation. Map_Validate does not trust the
+ * loader's derived fields; it recomputes them from the raw records and compares.
+ *
+ * Checks (each is a separate, independently-falsifiable class):
+ *
+ *   Index ranges
+ *     - every face's plane / texsys pointers resolve inside the plane / texsys
+ *       arrays (the runtime form of "planeNum < planeCount"); every vertex
+ *       pointer resolves inside the vertex array; `textureId < textureCount`
+ *       (the texture field is unsigned — the loader rejects a negative on-disk
+ *       id at parse, so there is no -1/none sentinel to allow here).
+ *     - every BSP node's `planeNum` is in [0, planeCount); each of
+ *       `childFront`/`childBack` is either the leaf sentinel -1 or a node index
+ *       in [0, bspCount); `numFacesSubtree` is in [0, faceCount].
+ *       ENCODING NOTE: the Phase 2 notes do NOT pin a leaf encoding — the BSP
+ *       array is renderer-only (map-geometry.md §10) and its node semantics are
+ *       left unresolved (README PD-13). The shipped data uses `child == -1` as
+ *       the sole leaf/terminal sentinel (it is the only negative child value in
+ *       all 23 maps) and non-negative values as node indices, i.e. the
+ *       Quake-derived negative-child convention collapsed to one sentinel. The
+ *       validator accepts exactly {-1} U [0, bspCount) and rejects anything
+ *       else; the front/back face-range shorts (countA..countD) are all zero in
+ *       shipped data and are not asserted.
+ *     - polyobj face ranges, dimmer dim-map ranges, world-actor kv indices and
+ *       the dim-map face pointers are all in range.
+ *
+ *   Cell-grid membership oracle
+ *     - for every face, recompute its 2-D AABB from its own vertices and assert
+ *       it is present in EVERY cell that AABB overlaps (not merely "some cell");
+ *       the same for the actor grid (origin point) and the polyobj grid
+ *       (member-face AABB). This is the check the audit said was missing.
+ *
+ *   Structural world bounds
+ *     - recompute the union of the face vertex AABBs and require it to equal
+ *       `worldMins`/`worldMaxs`, and reject any face vertex lying outside that
+ *       box — the real test, not the tautology the audit flagged.
+ *
+ * Returns MAP_OK when every check holds, MAP_ERR_FORMAT on the first violation
+ * (with a message in `err`), or MAP_ERR_ARG for a NULL map / buffer. It only
+ * reads the Map; it never mutates it, so a caller may validate a live map.
+ */
+map_result Map_Validate(const Map *map, char *err, size_t errcap);
+
 #ifdef __cplusplus
 }
 #endif

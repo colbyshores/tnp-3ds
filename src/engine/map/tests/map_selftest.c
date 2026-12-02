@@ -496,6 +496,193 @@ static void check_texture_paths(Map *map, uint32_t sample)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Negative tests: prove Map_Validate actually rejects faults          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A small synthetic map that Map_Validate accepts, used to prove the validator
+ * rejects each fault class. It is built with malloc (the harness may use libc;
+ * the subsystem under test may not) and never touches the zone, so it cannot
+ * perturb the 23-map run or the zone-balance checks.
+ *
+ * Geometry: one square face (4 verts) inside a 1x1 cell grid at the origin, one
+ * plane, one texsys, one texture, and one BSP node whose children are both the
+ * -1 leaf sentinel.
+ */
+static Map *synthetic_map(void)
+{
+    Map *m = (Map *) calloc(1, sizeof (Map));
+    MapFace *f;
+    MapFaceCellRecord *recs;
+    uint32_t v;
+
+    m->vertices = (MapVertex *) calloc(4, sizeof (MapVertex));
+    m->vertices[0].x = 10.0f;  m->vertices[0].y = 10.0f;  m->vertices[0].z = 0.0f;
+    m->vertices[1].x = 100.0f; m->vertices[1].y = 10.0f;  m->vertices[1].z = 0.0f;
+    m->vertices[2].x = 100.0f; m->vertices[2].y = 100.0f; m->vertices[2].z = 0.0f;
+    m->vertices[3].x = 10.0f;  m->vertices[3].y = 100.0f; m->vertices[3].z = 0.0f;
+    m->vertexCount = 4;
+
+    m->planes = (MapPlane *) calloc(1, sizeof (MapPlane));
+    m->planes[0].normal[2] = 1.0f;
+    m->planeCount = 1;
+
+    m->texSystems = (MapTexSys *) calloc(1, sizeof (MapTexSys));
+    m->texSystemCount = 1;
+    m->textureCount = 1;
+
+    m->faces = (MapFace *) calloc(1, sizeof (MapFace));
+    f = &m->faces[0];
+    f->vertexCount = 4;
+    f->vertices = (MapVertex **) calloc(4, sizeof (MapVertex *));
+    for (v = 0; v < 4u; v++) {
+        f->vertices[v] = &m->vertices[v];
+    }
+    f->plane = &m->planes[0];
+    f->texSys = &m->texSystems[0];
+    f->textureId = 0;
+    f->mins[0] = 10.0f;  f->mins[1] = 10.0f;  f->mins[2] = 0.0f;
+    f->maxs[0] = 100.0f; f->maxs[1] = 100.0f; f->maxs[2] = 0.0f;
+    m->faceCount = 1;
+
+    m->worldMins[0] = 10.0f;  m->worldMins[1] = 10.0f;  m->worldMins[2] = 0.0f;
+    m->worldMaxs[0] = 100.0f; m->worldMaxs[1] = 100.0f; m->worldMaxs[2] = 0.0f;
+
+    m->faceGrid.cols = 1;
+    m->faceGrid.rows = 1;
+    m->faceGrid.originX = 0.0f;
+    m->faceGrid.originY = 0.0f;
+    m->faceGrid.cells = (MapFaceCellRecord **) calloc(1, sizeof (MapFaceCellRecord *));
+    m->faceGrid.counts = (uint32_t *) calloc(1, sizeof (uint32_t));
+    m->faceGrid.hasCeiling = (uint8_t *) calloc(1, 1u);
+    recs = (MapFaceCellRecord *) calloc(1, sizeof (MapFaceCellRecord));
+    recs[0].face = f;
+    m->faceGrid.cells[0] = recs;
+    m->faceGrid.counts[0] = 1;
+    m->faceGrid.totalRecords = 1;
+
+    m->bspNodes = (MapBspNode *) calloc(1, sizeof (MapBspNode));
+    m->bspNodes[0].planeNum = 0;
+    m->bspNodes[0].childFront = -1;
+    m->bspNodes[0].childBack = -1;
+    m->bspNodes[0].numFacesSubtree = 1;
+    m->bspCount = 1;
+
+    return m;
+}
+
+static void free_synthetic(Map *m)
+{
+    uint32_t c;
+
+    if (m == NULL) {
+        return;
+    }
+    free(m->vertices);
+    free(m->planes);
+    free(m->texSystems);
+    if (m->faces != NULL) {
+        free(m->faces[0].vertices);
+    }
+    free(m->faces);
+    if (m->faceGrid.cells != NULL) {
+        for (c = 0; c < m->faceGrid.cols * m->faceGrid.rows; c++) {
+            free(m->faceGrid.cells[c]);
+        }
+    }
+    free(m->faceGrid.cells);
+    free(m->faceGrid.counts);
+    free(m->faceGrid.hasCeiling);
+    free(m->bspNodes);
+    free(m);
+}
+
+/*
+ * Inject one fault at a time into the synthetic map and assert Map_Validate
+ * rejects it, then undo it. The three faults the review named (bad vertex index,
+ * face missing from its cell, node child out of range) are the first three; the
+ * rest cover the other index-range and world-box classes.
+ */
+static void run_negative_tests(void)
+{
+    char err[256];
+    Map *m;
+    MapVertex *saveVert;
+    MapFaceCellRecord *saveRecs;
+    uint32_t saveCount;
+    int16_t saveChild;
+    int16_t savePlane;
+    uint16_t saveTex;
+    float saveX;
+    float saveMax;
+
+    printf("negative tests (Map_Validate must reject each injected fault)\n");
+
+    m = synthetic_map();
+    check(Map_Validate(m, err, sizeof err) == MAP_OK,
+          "synthetic map validates clean before injection", err);
+
+    /* 1. bad vertex index: a face vertex pointer outside the vertex array */
+    saveVert = m->faces[0].vertices[0];
+    m->faces[0].vertices[0] = m->vertices + m->vertexCount + 8u;
+    check(Map_Validate(m, err, sizeof err) != MAP_OK,
+          "rejects an out-of-range face vertex index", err);
+    m->faces[0].vertices[0] = saveVert;
+
+    /* 2. face missing from its cell: empty the only cell its AABB overlaps */
+    saveRecs = m->faceGrid.cells[0];
+    saveCount = m->faceGrid.counts[0];
+    m->faceGrid.cells[0] = NULL;
+    m->faceGrid.counts[0] = 0u;
+    check(Map_Validate(m, err, sizeof err) != MAP_OK,
+          "rejects a face missing from a cell its AABB overlaps", err);
+    m->faceGrid.cells[0] = saveRecs;
+    m->faceGrid.counts[0] = saveCount;
+
+    /* 3. BSP child out of range: neither the -1 leaf sentinel nor < bspCount */
+    saveChild = m->bspNodes[0].childFront;
+    m->bspNodes[0].childFront = (int16_t) m->bspCount;   /* == bspCount: out of range */
+    check(Map_Validate(m, err, sizeof err) != MAP_OK,
+          "rejects a BSP node child out of range", err);
+    m->bspNodes[0].childFront = saveChild;
+
+    /* 4. BSP planeNum out of range */
+    savePlane = m->bspNodes[0].planeNum;
+    m->bspNodes[0].planeNum = (int16_t) m->planeCount;   /* == planeCount: out of range */
+    check(Map_Validate(m, err, sizeof err) != MAP_OK,
+          "rejects a BSP node planeNum out of range", err);
+    m->bspNodes[0].planeNum = savePlane;
+
+    /* 5. face vertex outside the published world box */
+    saveX = m->vertices[0].x;
+    m->vertices[0].x = 100000.0f;   /* far outside worldMaxs[0] */
+    check(Map_Validate(m, err, sizeof err) != MAP_OK,
+          "rejects a face vertex outside the world box", err);
+    m->vertices[0].x = saveX;
+
+    /* 6. face texture index out of range */
+    saveTex = m->faces[0].textureId;
+    m->faces[0].textureId = (uint16_t) m->textureCount;  /* == count: out of range */
+    check(Map_Validate(m, err, sizeof err) != MAP_OK,
+          "rejects a face texture index out of range", err);
+    m->faces[0].textureId = saveTex;
+
+    /* 7. world box is not the union of the face vertices */
+    saveMax = m->worldMaxs[0];
+    m->worldMaxs[0] = 5.0f;   /* below the face's max x (100) */
+    check(Map_Validate(m, err, sizeof err) != MAP_OK,
+          "rejects a world box that is not the union of the face vertices", err);
+    m->worldMaxs[0] = saveMax;
+
+    /* after every injection the map must validate clean again (no residual damage) */
+    check(Map_Validate(m, err, sizeof err) == MAP_OK,
+          "synthetic map validates clean again after every fault is undone", err);
+
+    free_synthetic(m);
+    printf("\n");
+}
+
 static void print_map_line(const char *name, Map *map)
 {
     const MapHeader *h = Map_Header(map);
@@ -627,6 +814,21 @@ int main(int argc, char **argv)
         check_dimmers(map);
         check_texture_paths(map, 8u);
 
+        /*
+         * The falsifiable oracle: index ranges, cell-grid membership and the
+         * world-box re-derivation, recomputed from the raw records rather than
+         * echoed back. This is what the Phase 3 audit (§4) said the old checks
+         * could not prove.
+         */
+        {
+            char verr[256];
+            map_result vr = Map_Validate(map, verr, sizeof verr);
+
+            check(vr == MAP_OK,
+                  "Map_Validate: index ranges + cell membership + world bounds",
+                  (vr == MAP_OK) ? NULL : verr);
+        }
+
         check(Zone_CheckHeap(zone, heapMsg, sizeof heapMsg) == 0,
               "zone heap is sound after load", heapMsg);
 
@@ -637,6 +839,8 @@ int main(int argc, char **argv)
               "zone heap is sound after Map_Free", heapMsg);
         printf("\n");
     }
+
+    run_negative_tests();
 
     printf("%u/%u .VBM entries loaded and validated\n", loaded, vbmCount);
     if (loaded != vbmCount || failures != 0) {

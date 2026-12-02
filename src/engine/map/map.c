@@ -2719,3 +2719,465 @@ int Map_BisectByZ(const MapFaceGrid *grid, uint32_t cell, float z)
     }
     return (int) lo;
 }
+
+/* ------------------------------------------------------------------ */
+/* Semantic validation (test oracle)                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Map_Validate — see map.h for the full contract. This is the falsifiable oracle
+ * the Phase 3 MAP audit (§4) found missing. It never trusts a loader-derived
+ * field when it can re-derive it from the raw records: the face 2-D AABB is
+ * recomputed from the vertex pointers, the world box from the face vertices, and
+ * every cell's membership is re-tested against the recomputed AABB rather than
+ * against the grid's own bookkeeping. It reads only; it never mutates the Map.
+ */
+
+/* Tolerance for the world-box re-derivation comparison. The union is a min/max
+ * over the same float values the loader used, so it agrees exactly; the
+ * tolerance only absorbs signed-zero / FP-contraction noise and is far tighter
+ * than any real datum error (the BSP-box alternative differs by whole units). */
+#define MAP_VALIDATE_TOL 1e-3f
+
+static void val_set(char *err, size_t cap, const char *msg)
+{
+    size_t i = 0;
+
+    if (cap == 0u) {
+        return;
+    }
+    while (i + 1u < cap && msg[i] != '\0') {
+        err[i] = msg[i];
+        i++;
+    }
+    err[i] = '\0';
+}
+
+static void val_err(char *err, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+
+    if (cap == 0u) {
+        return;
+    }
+    va_start(ap, fmt);
+    map_format(err, cap, fmt, ap);
+    va_end(ap);
+}
+
+static int map_flt_differs(float a, float b, float tol)
+{
+    float d = a - b;
+
+    if (d < 0.0f) {
+        d = -d;
+    }
+    return d > tol;
+}
+
+/* Recompute a face's 2-D (x,y) AABB from its own vertex pointers. Returns 0 when
+ * the face has no usable vertices. Safe only after the vertex index-range check
+ * has passed, which Map_Validate enforces first. */
+static int face_xy_aabb_from_vertices(const MapFace *f, float *minx, float *miny,
+                                      float *maxx, float *maxy)
+{
+    const MapVertex *v0;
+    uint32_t v;
+
+    if (f->vertexCount == 0u || f->vertices == NULL) {
+        return 0;
+    }
+    v0 = f->vertices[0];
+    *minx = *maxx = v0->x;
+    *miny = *maxy = v0->y;
+    for (v = 1u; v < f->vertexCount; v++) {
+        const MapVertex *p = f->vertices[v];
+
+        if (p->x < *minx) {
+            *minx = p->x;
+        }
+        if (p->x > *maxx) {
+            *maxx = p->x;
+        }
+        if (p->y < *miny) {
+            *miny = p->y;
+        }
+        if (p->y > *maxy) {
+            *maxy = p->y;
+        }
+    }
+    return 1;
+}
+
+map_result Map_Validate(const Map *map, char *err, size_t errcap)
+{
+    uint32_t i;
+
+    if (map == NULL) {
+        val_set(err, errcap, "Map_Validate: null map");
+        return MAP_ERR_ARG;
+    }
+    val_set(err, errcap, "");
+
+    /* ---- 1. Index ranges: faces ------------------------------------- */
+    for (i = 0; i < map->faceCount; i++) {
+        const MapFace *f = &map->faces[i];
+        uint32_t v;
+        int c;
+
+        if (f->vertexCount == 0u || f->vertices == NULL) {
+            val_err(err, errcap, "face %u has no vertices", (unsigned) i);
+            return MAP_ERR_FORMAT;
+        }
+        if (map->planeCount == 0u || f->plane < map->planes
+            || f->plane >= map->planes + map->planeCount) {
+            val_err(err, errcap, "face %u plane pointer is outside the plane array "
+                    "(planeCount %u)", (unsigned) i, (unsigned) map->planeCount);
+            return MAP_ERR_FORMAT;
+        }
+        if (map->texSystemCount == 0u || f->texSys < map->texSystems
+            || f->texSys >= map->texSystems + map->texSystemCount) {
+            val_err(err, errcap, "face %u texsys pointer is outside the texsys array "
+                    "(texSystemCount %u)", (unsigned) i, (unsigned) map->texSystemCount);
+            return MAP_ERR_FORMAT;
+        }
+        for (v = 0; v < f->vertexCount; v++) {
+            if (map->vertexCount == 0u || f->vertices[v] < map->vertices
+                || f->vertices[v] >= map->vertices + map->vertexCount) {
+                val_err(err, errcap, "face %u vertex %u is outside the vertex array "
+                        "(vertexCount %u)", (unsigned) i, (unsigned) v,
+                        (unsigned) map->vertexCount);
+                return MAP_ERR_FORMAT;
+            }
+        }
+        /* textureId is unsigned; the loader rejects a negative on-disk id at
+         * parse, so there is no -1/none sentinel to allow here. */
+        if (f->textureId >= map->textureCount) {
+            val_err(err, errcap, "face %u textureId %u is out of range (textureCount %u)",
+                    (unsigned) i, (unsigned) f->textureId, (unsigned) map->textureCount);
+            return MAP_ERR_FORMAT;
+        }
+        for (c = 0; c < 3; c++) {
+            if (f->mins[c] > f->maxs[c]) {
+                val_err(err, errcap, "face %u bounding box is inverted on axis %d",
+                        (unsigned) i, c);
+                return MAP_ERR_FORMAT;
+            }
+        }
+    }
+
+    /* ---- 1. Index ranges: BSP nodes --------------------------------- *
+     * The notes do not pin a leaf encoding (map-geometry.md §10 leaves BSP
+     * traversal to the renderer; README PD-13 leaves node semantics open). The
+     * shipped data uses child == -1 as the sole leaf/terminal sentinel and
+     * non-negative values as node indices, so a child is valid iff it is -1 or
+     * in [0, bspCount). numFacesSubtree is the subtree face count (probable,
+     * types/vbm.md) and is bounded by faceCount; the front/back face-range
+     * shorts are all zero in shipped data and are not asserted. */
+    for (i = 0; i < map->bspCount; i++) {
+        const MapBspNode *n = &map->bspNodes[i];
+
+        if (n->planeNum < 0 || (uint32_t) n->planeNum >= map->planeCount) {
+            val_err(err, errcap, "bsp node %u planeNum %d is out of range (planeCount %u)",
+                    (unsigned) i, (int) n->planeNum, (unsigned) map->planeCount);
+            return MAP_ERR_FORMAT;
+        }
+        if (!(n->childFront == -1
+              || (n->childFront >= 0 && (uint32_t) n->childFront < map->bspCount))) {
+            val_err(err, errcap, "bsp node %u childFront %d is neither the leaf sentinel -1 "
+                    "nor a node index < bspCount %u", (unsigned) i, (int) n->childFront,
+                    (unsigned) map->bspCount);
+            return MAP_ERR_FORMAT;
+        }
+        if (!(n->childBack == -1
+              || (n->childBack >= 0 && (uint32_t) n->childBack < map->bspCount))) {
+            val_err(err, errcap, "bsp node %u childBack %d is neither the leaf sentinel -1 "
+                    "nor a node index < bspCount %u", (unsigned) i, (int) n->childBack,
+                    (unsigned) map->bspCount);
+            return MAP_ERR_FORMAT;
+        }
+        if (n->numFacesSubtree < 0 || (uint32_t) n->numFacesSubtree > map->faceCount) {
+            val_err(err, errcap, "bsp node %u numFacesSubtree %d exceeds faceCount %u",
+                    (unsigned) i, (int) n->numFacesSubtree, (unsigned) map->faceCount);
+            return MAP_ERR_FORMAT;
+        }
+    }
+
+    /* ---- 1. Index ranges: polyobjs / dimmers / actors / dim-maps ---- */
+    for (i = 0; i < map->polyobjCount; i++) {
+        const MapPolyobj *p = &map->polyobjs[i];
+
+        if (p->startFace < 0 || p->faceCount < 0
+            || (uint32_t) p->startFace + (uint32_t) p->faceCount > map->faceCount) {
+            val_err(err, errcap, "polyobj %u face range [%d,%d) is out of range "
+                    "(faceCount %u)", (unsigned) i, (int) p->startFace,
+                    (int) (p->startFace + p->faceCount), (unsigned) map->faceCount);
+            return MAP_ERR_FORMAT;
+        }
+    }
+    for (i = 0; i < map->dimmerCount; i++) {
+        const MapDimmer *d = &map->dimmers[i];
+
+        if (d->dimMapStart < 0 || d->dimMapCount < 0
+            || (uint32_t) d->dimMapStart + (uint32_t) d->dimMapCount > map->dimMapCount) {
+            val_err(err, errcap, "dimmer %u dim-map range [%d,%d) exceeds dimMapCount %u",
+                    (unsigned) i, (int) d->dimMapStart,
+                    (int) (d->dimMapStart + d->dimMapCount), (unsigned) map->dimMapCount);
+            return MAP_ERR_FORMAT;
+        }
+    }
+    for (i = 0; i < map->worldActorCount; i++) {
+        const MapWorldActor *a = &map->worldActors[i];
+        int32_t k;
+
+        if (a->kvCount < 0) {
+            val_err(err, errcap, "world actor %u has negative kvCount %d",
+                    (unsigned) i, (int) a->kvCount);
+            return MAP_ERR_FORMAT;
+        }
+        if (a->kvCount > 0 && a->kvIndices == NULL) {
+            val_err(err, errcap, "world actor %u has kvCount %d but no kv index array",
+                    (unsigned) i, (int) a->kvCount);
+            return MAP_ERR_FORMAT;
+        }
+        for (k = 0; k < a->kvCount; k++) {
+            int32_t kv = a->kvIndices[k];
+
+            if (kv < 0 || (uint32_t) kv >= map->kvCount) {
+                val_err(err, errcap, "world actor %u kv index %d is out of range "
+                        "(kvCount %u)", (unsigned) i, (int) kv, (unsigned) map->kvCount);
+                return MAP_ERR_FORMAT;
+            }
+        }
+    }
+    for (i = 0; i < map->dimMapCount; i++) {
+        if (map->dimMapFaces == NULL || map->faceCount == 0u
+            || map->dimMapFaces[i] < map->faces
+            || map->dimMapFaces[i] >= map->faces + map->faceCount) {
+            val_err(err, errcap, "dim-map face %u is outside the face array", (unsigned) i);
+            return MAP_ERR_FORMAT;
+        }
+    }
+
+    /* ---- 3. Structural world bounds --------------------------------- *
+     * Recompute the union of the face vertex AABBs and require it to equal the
+     * published world box, then reject any vertex outside it. This is the real
+     * oracle the audit asked for, not the tautology of comparing worldMins to the
+     * same face boxes it was built from. */
+    if (map->faceCount != 0u) {
+        float umin[3];
+        float umax[3];
+        int have = 0;
+        int c;
+
+        for (i = 0; i < map->faceCount; i++) {
+            const MapFace *f = &map->faces[i];
+            uint32_t v;
+
+            for (v = 0; v < f->vertexCount; v++) {
+                const float *vc = (const float *) (const void *) f->vertices[v];
+                int k;
+
+                for (k = 0; k < 3; k++) {
+                    if (!have || vc[k] < umin[k]) {
+                        umin[k] = vc[k];
+                    }
+                    if (!have || vc[k] > umax[k]) {
+                        umax[k] = vc[k];
+                    }
+                }
+                have = 1;
+            }
+        }
+        if (have) {
+            for (c = 0; c < 3; c++) {
+                if (map_flt_differs(umin[c], map->worldMins[c], MAP_VALIDATE_TOL)
+                    || map_flt_differs(umax[c], map->worldMaxs[c], MAP_VALIDATE_TOL)) {
+                    val_err(err, errcap, "world box does not equal the union of the face "
+                            "vertex AABBs on axis %d (world [%g,%g] vs union [%g,%g])",
+                            c, (double) map->worldMins[c], (double) map->worldMaxs[c],
+                            (double) umin[c], (double) umax[c]);
+                    return MAP_ERR_FORMAT;
+                }
+            }
+            for (i = 0; i < map->faceCount; i++) {
+                const MapFace *f = &map->faces[i];
+                uint32_t v;
+
+                for (v = 0; v < f->vertexCount; v++) {
+                    const float *vc = (const float *) (const void *) f->vertices[v];
+                    int k;
+
+                    for (k = 0; k < 3; k++) {
+                        if (vc[k] < map->worldMins[k] - MAP_VALIDATE_TOL
+                            || vc[k] > map->worldMaxs[k] + MAP_VALIDATE_TOL) {
+                            val_err(err, errcap, "face %u vertex %u lies outside the world "
+                                    "box on axis %d", (unsigned) i, (unsigned) v, k);
+                            return MAP_ERR_FORMAT;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 2. Cell-grid membership oracle: faces ---------------------- *
+     * Recompute each face's 2-D AABB from its vertices and require it to appear
+     * in EVERY cell that AABB overlaps, not merely some cell. A face whose AABB
+     * misses the grid entirely is not inserted (by design) and is skipped. */
+    if (map->faceCount != 0u && map->faceGrid.cells != NULL && map->faceGrid.cols != 0u) {
+        const MapFaceGrid *g = &map->faceGrid;
+
+        for (i = 0; i < map->faceCount; i++) {
+            const MapFace *f = &map->faces[i];
+            float minx;
+            float miny;
+            float maxx;
+            float maxy;
+            uint32_t x0 = 0;
+            uint32_t x1 = 0;
+            uint32_t y0 = 0;
+            uint32_t y1 = 0;
+            uint32_t y;
+            uint32_t x;
+
+            if (!face_xy_aabb_from_vertices(f, &minx, &miny, &maxx, &maxy)) {
+                continue;
+            }
+            if (!cell_rect(minx, maxx, g->cols, g->originX, &x0, &x1)) {
+                continue;
+            }
+            if (!cell_rect(miny, maxy, g->rows, g->originY, &y0, &y1)) {
+                continue;
+            }
+            for (y = y0; y <= y1; y++) {
+                for (x = x0; x <= x1; x++) {
+                    uint32_t cell = y * g->cols + x;
+                    uint32_t n = g->counts[cell];
+                    const MapFaceCellRecord *recs = g->cells[cell];
+                    uint32_t r;
+                    int found = 0;
+
+                    for (r = 0; r < n; r++) {
+                        if (recs[r].face == f) {
+                            found = 1;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        val_err(err, errcap, "face %u is missing from cell (%u,%u) that its "
+                                "vertex AABB overlaps", (unsigned) i, x, y);
+                        return MAP_ERR_FORMAT;
+                    }
+                }
+            }
+        }
+    }
+
+    /* ---- 2. Cell-grid membership oracle: actors --------------------- */
+    if (map->worldActorCount != 0u && map->actorGrid.cells != NULL && map->actorGrid.cols != 0u) {
+        const MapIndexGrid *g = &map->actorGrid;
+
+        for (i = 0; i < map->worldActorCount; i++) {
+            int cell = Map_CellIndex(map->worldActors[i].origin[0],
+                                     map->worldActors[i].origin[1],
+                                     g->cols, g->rows, g->originX, g->originY);
+            uint32_t n;
+            uint32_t k;
+            int found = 0;
+
+            if (cell < 0) {
+                continue;   /* origin outside the grid: not linked, by design */
+            }
+            n = g->counts[cell];
+            for (k = 0; k < n; k++) {
+                if (g->cells[cell][k] == i) {
+                    found = 1;
+                    break;
+                }
+            }
+            if (!found) {
+                val_err(err, errcap, "world actor %u is missing from its origin cell %d",
+                        (unsigned) i, cell);
+                return MAP_ERR_FORMAT;
+            }
+        }
+    }
+
+    /* ---- 2. Cell-grid membership oracle: polyobjs ------------------- */
+    if (map->polyobjCount != 0u && map->polyobjGrid.cells != NULL
+        && map->polyobjGrid.cols != 0u) {
+        const MapIndexGrid *g = &map->polyobjGrid;
+
+        for (i = 0; i < map->polyobjCount; i++) {
+            const MapPolyobj *p = &map->polyobjs[i];
+            float minx;
+            float miny;
+            float maxx;
+            float maxy;
+            uint32_t x0 = 0;
+            uint32_t x1 = 0;
+            uint32_t y0 = 0;
+            uint32_t y1 = 0;
+            uint32_t y;
+            uint32_t x;
+            int32_t fi;
+
+            if (p->faceCount <= 0) {
+                continue;   /* no member faces to derive membership from */
+            }
+            {
+                const MapFace *first = &map->faces[p->startFace];
+
+                minx = first->mins[0];
+                maxx = first->maxs[0];
+                miny = first->mins[1];
+                maxy = first->maxs[1];
+                for (fi = p->startFace + 1; fi < p->startFace + p->faceCount; fi++) {
+                    const MapFace *mf = &map->faces[fi];
+
+                    if (mf->mins[0] < minx) {
+                        minx = mf->mins[0];
+                    }
+                    if (mf->maxs[0] > maxx) {
+                        maxx = mf->maxs[0];
+                    }
+                    if (mf->mins[1] < miny) {
+                        miny = mf->mins[1];
+                    }
+                    if (mf->maxs[1] > maxy) {
+                        maxy = mf->maxs[1];
+                    }
+                }
+            }
+            if (!cell_rect(minx, maxx, g->cols, g->originX, &x0, &x1)) {
+                continue;
+            }
+            if (!cell_rect(miny, maxy, g->rows, g->originY, &y0, &y1)) {
+                continue;
+            }
+            for (y = y0; y <= y1; y++) {
+                for (x = x0; x <= x1; x++) {
+                    uint32_t cell = y * g->cols + x;
+                    uint32_t n = g->counts[cell];
+                    uint32_t k;
+                    int found = 0;
+
+                    for (k = 0; k < n; k++) {
+                        if (g->cells[cell][k] == i) {
+                            found = 1;
+                            break;
+                        }
+                    }
+                    if (!found) {
+                        val_err(err, errcap, "polyobj %u is missing from cell (%u,%u) that "
+                                "its member-face AABB overlaps", (unsigned) i, x, y);
+                        return MAP_ERR_FORMAT;
+                    }
+                }
+            }
+        }
+    }
+
+    return MAP_OK;
+}
