@@ -105,7 +105,28 @@ in one run (2192 index entries, exit 0).
 **Renderer hooks left:** translucency (transtbl), lightmap/colormap blend, per-16-pixel w/U/V re-derivation
 (1/z), view setup / visible-set / entities / sprites / translucent passes.
 
+## Renderer camera model — CORRECTED (2026-12-02)
+
+**Take No Prisoners is THIRD-PERSON.** A live Wine capture of COMPANY gameplay (26
+framing-identical grabs over 40 s, sim live: armour 80->20, ammo 22->21, and the
+player model rendered in-frame at lower centre) shows the persistent, player-controlled
+**follow camera above and behind the character** -- NOT an eye-level first-person view.
+The earlier "overhead intro" was this gameplay camera, not an intro shot. Corroborated by
+camera-control bindings (`+raisecamera`/`+lowercamera`/`+midcamera`, `aimcenter`, `looktoggle`),
+`CameraSpotBoxMaxZ` volumes in `COMPANY.VBM`, and the skill-select showing the same camera live.
+
+**Consequence:** the port's eye-level renderer (`Scene_RenderMapToIndex8`, `--camera ... yaw
+pitch`) is the **wrong camera model**. The structural differential can never match until the
+port implements the third-person follow rig. Validated and still valid: the map/geometry/BSP/
+projection pipeline (calibration probes show the same room, desk, keyboard correctly placed).
+
+**Next slice:** implement the third-person follow camera (position above/behind the player,
+`CameraSpotBoxMaxZ` Z-clamp rig, raise/lower/mid controls) and render the player model (sprite),
+then re-run `tools/renderdiff` against the captured gameplay frame. Remaining gaps unchanged:
+lighting (MungeTexture bake), sprites, HUD, FOV, 4:3->16:10 scaling.
+
 ## Log
+
 
 - 2026-12-01 — **Slice 2 complete: engine skeleton + netcode types.** Skeleton proves the PAL boundary (`make boundary` checks engine objects, `nm -u` shows only Engine_*/PAL_*, `__stack_chk_fail`) and runs `--frames N` headless; subsystem order is literal §2.2 with three documented deviations. Netcode types: 14 structs, 118 fields (98 proven / 3 reader-only / 17 open). Two reviews caught: a cross-lane yaw/roll race in the types file (fixed), a false Makefile boundary recipe (fixed), and a set of netcode items left OPEN rather than guessed.
 - 2026-12-01 — **Entity axis settled.** `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}` from `PC_Prim_thrustPitch`'s forward vector `(cos a4·cos a8, sin a4·cos a8, sin a8)`; writer mask↔offset pairing corroborates. `netcode.md` had yaw/roll transposed (names only; masks unchanged) and is corrected; the parity ENTITY record now carries orientation (selftest 7/7).
