@@ -67,3 +67,6 @@ src/engine/render/view/tests/view_selftest
 src/engine/render/project/tests/project_selftest
 src/engine/render/world/tests/world_selftest
 src/engine/scene/tests/*_selftest
+
+# game screenshots of the original (copyrighted) -- kept local, not redistributed
+research/reference/frames/
