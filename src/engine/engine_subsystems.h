@@ -2,9 +2,10 @@
  * engine_subsystems.h — subsystem bring-up/teardown surface (Phase 3 slice 2).
  *
  * One Init/Shutdown pair per PROJECT-SPEC §2.2 subsystem, driven in §2.2
- * order by Engine_InitSubsystems / Engine_ShutdownSubsystems. All twelve are
- * honest stubs in this slice: no behaviour, no platform calls, no assets. The
- * deliverable is the ORDER and the mapping, both recorded in
+ * order by Engine_InitSubsystems / Engine_ShutdownSubsystems. #1 RES and #2 MM
+ * have behaviour since slice 4 (they mount the configured pack and create the
+ * main zone); the other ten are still honest stubs — no behaviour, no assets.
+ * The deliverable remains the ORDER and the mapping, both recorded in
  * engine_subsystems.c and src/engine/README.md.
  */
 #ifndef TNP_ENGINE_SUBSYSTEMS_H
@@ -14,12 +15,17 @@
 
 /* 1. Resource / VPK layer — DISK_Load 0x433660, VPK_LookupFile FUN_00470370,
  *    RES_Init (boot position inside VP_Init 0x4812e0, cited as FUN_00470c00 in
- *    research/notes/verification/console-audit.md). */
+ *    research/notes/verification/console-audit.md).
+ *    Wired in slice 4: Resource_Init(Config_Get()->vpk_path). No --vpk leaves
+ *    the subsystem disabled and still returns ENGINE_OK; a --vpk that was
+ *    explicitly asked for and will not mount returns ENGINE_ERROR. */
 int  RES_Init(void);
 void RES_Shutdown(void);
 
 /* 2. Zone allocator — MM_CreateMainZone 0x43fdc0, MM_MallocFromZone 0x440140
- *    (research/notes/analysis/foundation.md). */
+ *    (research/notes/analysis/foundation.md).
+ *    Wired in slice 4: Zone_Create("main", Config_Get()->zone_bytes), released
+ *    by Zone_Destroy in MM_Shutdown. */
 int  MM_Init(void);
 void MM_Shutdown(void);
 

@@ -71,20 +71,193 @@
  *      the PAL seams (PAL_Video_*, PAL_Audio_*, ...) are reached from exactly
  *      one subsystem each.
  *
- * All twelve Init/Shutdown pairs are deliberate no-ops in this slice: "an
- * empty SB_Init that returns OK is correct here" (slice brief). No platform
- * API is called in this file — not even through the PAL — because none of the
- * stubs has behaviour yet.
+ * What is wired and what is still a stub (slice 4):
+ *   #1 RES and #2 MM have behaviour now. RES_Init mounts the pack named by
+ *      --vpk through Resource_Init (src/engine/resource), MM_Init creates the
+ *      main zone through Zone_Create (src/engine/zone); both read their one
+ *      input from src/engine/config, and both release what they took in their
+ *      Shutdown. The remaining ten pairs are still deliberate no-ops: "an empty
+ *      SB_Init that returns OK is correct here" (slice brief).
+ *   Because two subsystems now do real work, this file is no longer free of
+ *   platform effects: it calls PAL_Log for its boot lines. That is still the
+ *   whole platform surface — `make boundary` passes on these objects, which is
+ *   the mechanical form of PROJECT-SPEC §3.4.
  */
 #include "engine_subsystems.h"
 
+#include "config/config.h"
+#include "resource/resource.h"
+#include "zone/zone.h"
+
+#include "pal.h"
+
+/* --- boot log lines --------------------------------------------------------
+ * Hand-rolled for the same reason engine_frame.c and resource.c hand-roll
+ * theirs: the engine objects must not reference libc, so `make boundary` sees
+ * PAL_* and the subsystem entry points and nothing else. Every writer is
+ * bounded and NUL-terminates. */
+
+#define SUB_LOG_CAP 256
+
+typedef struct {
+    char   text[SUB_LOG_CAP];
+    size_t len;
+} sub_line_t;
+
+static void sub_line(sub_line_t *l)
+{
+    l->text[0] = '\0';
+    l->len = 0;
+}
+
+static void sub_put(sub_line_t *l, const char *s)
+{
+    if (s == NULL)
+        return;
+    while (*s != '\0' && l->len + 1 < sizeof(l->text))
+        l->text[l->len++] = *s++;
+    l->text[l->len] = '\0';
+}
+
+static void sub_put_ulong(sub_line_t *l, unsigned long v)
+{
+    char tmp[24];
+    int n = 0;
+
+    if (v == 0)
+        tmp[n++] = '0';
+    while (v > 0) {
+        tmp[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    while (n > 0 && l->len + 1 < sizeof(l->text))
+        l->text[l->len++] = tmp[--n];
+    l->text[l->len] = '\0';
+}
+
+static void sub_emit(const sub_line_t *l)
+{
+    PAL_Log(l->text);
+}
+
 /* ---- 1. Resource / VPK layer (DISK_Load 0x433660, RES_Init) ------------ */
-int  RES_Init(void)     { return ENGINE_OK; }
-void RES_Shutdown(void) { }
+
+/*
+ * RES_Init — mount the pack the config names.
+ *
+ * The two no-pack / bad-pack cases are deliberately different, and the split is
+ * the one the shared pattern note prescribes (src/engine/config/config.h,
+ * `hardcoded-per-title-asset-names-break-engine-reuse`): an absent optional
+ * input is lenient, an explicitly requested one is strict.
+ *
+ *   no --vpk      resources disabled, ENGINE_OK. The engine is asset-less by
+ *                 construction (PROJECT-SPEC §0.3) — there is no built-in pack
+ *                 to fall back on, so booting without one is a supported
+ *                 configuration, not a degraded one.
+ *   --vpk <path>  a pack the operator explicitly asked for that will not mount
+ *                 is ENGINE_ERROR: Engine_InitSubsystems unwinds and the process
+ *                 exits 1. Letting it pass would boot an engine whose every
+ *                 later lookup misses silently — the failure mode that costs
+ *                 the most to debug because the symptom lands far from the cause.
+ *
+ * Resource_Init already logs a specific line (path + reason) on each of its
+ * failure paths and the mount summary on success; the lines here name the
+ * subsystem so the boot log reads as a sequence of subsystem results.
+ */
+static int res_mounted = 0;
+
+int RES_Init(void)
+{
+    const TnpConfig *cfg = Config_Get();
+    resource_result rr;
+    sub_line_t l;
+
+    if (cfg->vpk_path == NULL) {
+        PAL_Log("RES: no pack configured (--vpk), resources disabled");
+        res_mounted = 0;
+        return ENGINE_OK;
+    }
+
+    rr = Resource_Init(cfg->vpk_path);
+    if (rr != RESOURCE_OK) {
+        sub_line(&l);
+        sub_put(&l, "RES: mount failed: ");
+        sub_put(&l, Resource_StatusText(rr));
+        sub_emit(&l);
+        res_mounted = 0;
+        return ENGINE_ERROR;
+    }
+
+    /* Positive heartbeat with the count: "mounted" and "mounted nothing" must
+     * not read the same (config.h pattern note, recipe step 2). */
+    res_mounted = 1;
+    sub_line(&l);
+    sub_put(&l, "RES: resource subsystem up, ");
+    sub_put_ulong(&l, (unsigned long)Resource_EntryCount());
+    sub_put(&l, " index entries available");
+    sub_emit(&l);
+    return ENGINE_OK;
+}
+
+void RES_Shutdown(void)
+{
+    if (!res_mounted)
+        return;
+    Resource_Shutdown();
+    res_mounted = 0;
+    PAL_Log("RES: pack released");
+}
 
 /* ---- 2. Zone allocator (MM_CreateMainZone 0x43fdc0) -------------------- */
-int  MM_Init(void)      { return ENGINE_OK; }
-void MM_Shutdown(void)  { }
+
+/*
+ * MM_Init — the main zone, the one every later subsystem allocates from
+ * (MM_CreateMainZone 0x43fdc0 / MM_Init 0x43fe30 in the original). Size comes
+ * from --zone-mb; the retail main zone was a single block sized from the
+ * memory cvar, so the size is an operator input here rather than a constant.
+ *
+ * Zone_Create returns NULL only for a size it cannot represent (zone.c
+ * zone_size_fits / zone_min_size); a backing-allocation failure is fatal inside
+ * Zone_Create with the original's "Memory allocation failed" report, so a NULL
+ * return here is the recoverable case and becomes ENGINE_ERROR.
+ */
+static Zone *mm_main_zone = NULL;
+
+int MM_Init(void)
+{
+    const TnpConfig *cfg = Config_Get();
+    sub_line_t l;
+
+    mm_main_zone = Zone_Create("main", cfg->zone_bytes);
+    if (mm_main_zone == NULL) {
+        sub_line(&l);
+        sub_put(&l, "MM: main zone of ");
+        sub_put_ulong(&l, (unsigned long)cfg->zone_bytes);
+        sub_put(&l, " bytes could not be created");
+        sub_emit(&l);
+        return ENGINE_ERROR;
+    }
+
+    sub_line(&l);
+    sub_put(&l, "MM: main zone '");
+    sub_put(&l, Zone_ZoneName(mm_main_zone));
+    sub_put(&l, "' ");
+    sub_put_ulong(&l, (unsigned long)Zone_TotalSize(mm_main_zone));
+    sub_put(&l, " bytes, ");
+    sub_put_ulong(&l, (unsigned long)Zone_Avail(mm_main_zone, NULL));
+    sub_put(&l, " free");
+    sub_emit(&l);
+    return ENGINE_OK;
+}
+
+void MM_Shutdown(void)
+{
+    if (mm_main_zone == NULL)
+        return;
+    Zone_Destroy(mm_main_zone);
+    mm_main_zone = NULL;
+    PAL_Log("MM: main zone released");
+}
 
 /* ---- 3. Map loading and geometry (ParseVBMFile 0x493f00) ---------------- */
 int  MAP_Init(void)     { return ENGINE_OK; }

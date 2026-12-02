@@ -6,7 +6,8 @@
  *   ----------------------------------------------  --------------------------------
  *   PE entry 0x4B0920 = WinMainCRTStartup          main()
  *   WinMain FUN_0047f7a0                           Engine_Main()
- *   Sys_InitCommandLine 0x4812c0                   argument parse (--frames N)
+ *   Sys_InitCommandLine 0x4812c0                   Config_Load (--vpk/--zone-mb)
+ *                                                  + the --frames N parse here
  *   VP_Init 0x4812e0 (zone -> CON_Init -> 19       Engine_InitSubsystems()
  *     subsystem inits -> banner Sys_Log ->
  *     "exec tnp.cfg" -> userdef.cfg -> +cmd)
@@ -22,12 +23,17 @@
  *
  * Platform surface: pal.h ONLY. No libc header is included here (argv/argc
  * are the C runtime entry, not a platform API); even output goes through
- * PAL_Log. That is what makes the reviewer grep trivially satisfiable.
+ * PAL_Log. That is what makes the reviewer grep trivially satisfiable. The
+ * config header pulls <stddef.h> for size_t, which is freestanding and adds no
+ * link-time symbol — the same footing resource.h and zone.h already have, and
+ * `make boundary` is the mechanical form of that claim.
  */
 #include "engine.h"
 
 #include "engine_frame.h"
 #include "engine_subsystems.h"
+
+#include "config/config.h"
 
 #include "pal.h"
 
@@ -68,7 +74,9 @@ static int eng_parse_long(const char *s, long *out)
 
 static void eng_usage(const char *prog)
 {
-    PAL_Log("usage: tnp_engine [--frames N] [--help]");
+    PAL_Log("usage: tnp_engine [--vpk <path>] [--zone-mb N] [--frames N] [--help]");
+    PAL_Log("  --vpk <path> mount this .VPK at boot (omit to run with resources disabled)");
+    PAL_Log("  --zone-mb N  main zone size in whole MiB, 1..4095 (default 16)");
     PAL_Log("  --frames N   run N no-op frames through the PAL and exit (default 1)");
     (void)prog;
 }
@@ -80,13 +88,23 @@ int Engine_Main(int argc, char **argv)
     int i;
 
     /* Sys_InitCommandLine 0x4812c0 analogue: hand the command line to the
-     * engine. Only --frames N and --help exist in this slice. */
+     * engine. The two inputs the subsystems need (--vpk, --zone-mb) are parsed
+     * by the config layer, which must therefore run before any subsystem Init;
+     * this loop keeps the frame-count flag the skeleton was built with and steps
+     * over the values of the flags Config_Load has already consumed. */
+    if (Config_Load(argc, argv) != CONFIG_OK) {
+        eng_usage(argv[0]);
+        return 2;
+    }
+
     for (i = 1; i < argc; i++) {
         if (eng_streq(argv[i], "--frames")) {
             if (i + 1 >= argc || !eng_parse_long(argv[i + 1], &frames) || frames < 0) {
                 eng_usage(argv[0]);
                 return 2;
             }
+            i++;
+        } else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb")) {
             i++;
         } else if (eng_streq(argv[i], "-h") || eng_streq(argv[i], "--help")) {
             eng_usage(argv[0]);

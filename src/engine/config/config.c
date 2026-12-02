@@ -1,0 +1,208 @@
+/*
+ * config.c — argv -> TnpConfig (see config.h for the contract and the citations).
+ *
+ * Hand-rolled string handling, for the same reason engine_frame.c hand-rolls its
+ * stat line and resource.c hand-rolls its log lines: the engine objects must not
+ * reference libc, so `make boundary` sees PAL_* and the shared codec and nothing
+ * else. Every helper here is bounded and NUL-terminates; none of them reads past
+ * a caller-supplied capacity.
+ *
+ * The parse is deliberately dumb — a flat scan, last flag wins, unknown
+ * arguments ignored — because it mirrors what it replaces: Sys_InitCommandLine
+ * 0x4812c0, the original's command-line entry (research/notes/names/console.csv),
+ * which likewise collected argv before VP_Init 0x4812e0 brought the subsystems up.
+ * There is no config file here: Phase 2 found the retail configs to be literal
+ * disk files read by the console layer (`exec` -> DISK_AllocLoad, userdef.cfg raw
+ * fopen) and that belongs to CON_*, subsystem #11, not to boot (docs/
+ * PHASE2-FINDINGS.md §4 "Console config").
+ */
+#include "config.h"
+
+#include "pal.h"
+
+/* --zone-mb counts mebibytes, so bytes = N << CONFIG_ZONE_SHIFT. */
+#define CONFIG_ZONE_SHIFT 20u
+
+#define CONFIG_ZONE_DEFAULT_BYTES \
+    ((size_t)CONFIG_DEFAULT_ZONE_MB << CONFIG_ZONE_SHIFT)
+
+typedef struct {
+    TnpConfig pub;                  /* what Config_Get hands out            */
+    char      path[CONFIG_PATH_CAP]; /* storage pub.vpk_path points into     */
+} config_state_t;
+
+/*
+ * Static storage, so `pub.vpk_path` can be a plain `const char *` into a buffer
+ * that outlives every reader (the mount copies it again into its own state).
+ * Initialised to the defaults so Config_Get() is meaningful before Config_Load().
+ */
+static config_state_t cfg = {
+    { NULL, CONFIG_ZONE_DEFAULT_BYTES },
+    { 0 }
+};
+
+/* --- bounded string helpers ------------------------------------------------- */
+
+static int cfg_streq(const char *a, const char *b)
+{
+    while (*a && *b) {
+        if (*a != *b)
+            return 0;
+        a++;
+        b++;
+    }
+    return *a == *b;
+}
+
+static void cfg_copy(char *dst, size_t cap, const char *src)
+{
+    size_t i = 0;
+
+    if (cap == 0)
+        return;
+    while (src[i] != '\0' && i + 1 < cap) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = '\0';
+}
+
+/* Decimal only, no sign, no leading space, no overflow past unsigned long. */
+static int cfg_parse_ulong(const char *s, unsigned long *out)
+{
+    unsigned long v = 0;
+    int seen = 0;
+
+    if (s == NULL || *s == '\0')
+        return 0;
+    while (*s != '\0') {
+        if (*s < '0' || *s > '9')
+            return 0;
+        if (v > (0xFFFFFFFFUL - 9UL) / 10UL)
+            return 0;
+        v = v * 10UL + (unsigned long)(*s - '0');
+        seen = 1;
+        s++;
+    }
+    if (!seen)
+        return 0;
+    *out = v;
+    return 1;
+}
+
+static void cfg_append(char *dst, size_t cap, size_t *pos, const char *src)
+{
+    size_t i = 0;
+
+    while (src[i] != '\0' && *pos + 1 < cap)
+        dst[(*pos)++] = src[i++];
+    dst[*pos] = '\0';
+}
+
+static void cfg_append_ulong(char *dst, size_t cap, size_t *pos, unsigned long v)
+{
+    char tmp[24];
+    int n = 0;
+
+    if (v == 0)
+        tmp[n++] = '0';
+    while (v > 0) {
+        tmp[n++] = (char)('0' + (v % 10));
+        v /= 10;
+    }
+    while (n > 0 && *pos + 1 < cap)
+        dst[(*pos)++] = tmp[--n];
+    dst[*pos] = '\0';
+}
+
+/* One log line, "CONFIG: <what> <detail>". */
+static void cfg_log(const char *what, const char *detail)
+{
+    char line[CONFIG_PATH_CAP + 96];
+    size_t p = 0;
+
+    cfg_append(line, sizeof(line), &p, "CONFIG: ");
+    cfg_append(line, sizeof(line), &p, what);
+    if (detail != NULL) {
+        cfg_append(line, sizeof(line), &p, " ");
+        cfg_append(line, sizeof(line), &p, detail);
+    }
+    PAL_Log(line);
+}
+
+static void cfg_log_zone(const char *what, unsigned long value, const char *unit)
+{
+    char line[128];
+    size_t p = 0;
+
+    cfg_append(line, sizeof(line), &p, "CONFIG: ");
+    cfg_append(line, sizeof(line), &p, what);
+    cfg_append_ulong(line, sizeof(line), &p, value);
+    cfg_append(line, sizeof(line), &p, unit);
+    PAL_Log(line);
+}
+
+/* --- public ---------------------------------------------------------------- */
+
+config_result Config_Load(int argc, char **argv)
+{
+    int i;
+
+    cfg.pub.vpk_path = NULL;
+    cfg.pub.zone_bytes = CONFIG_ZONE_DEFAULT_BYTES;
+    cfg.path[0] = '\0';
+
+    for (i = 1; i < argc; i++) {
+        const char *arg = argv[i];
+
+        if (arg == NULL)
+            continue;
+
+        if (cfg_streq(arg, "--vpk")) {
+            const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
+
+            if (value == NULL || value[0] == '\0') {
+                cfg_log("--vpk needs a path", "(nothing supplied)");
+                return CONFIG_ERROR;
+            }
+            cfg_copy(cfg.path, sizeof(cfg.path), value);
+            cfg.pub.vpk_path = cfg.path;
+            i++;
+        } else if (cfg_streq(arg, "--zone-mb")) {
+            const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
+            unsigned long mb = 0;
+
+            if (!cfg_parse_ulong(value, &mb) || mb < 1UL || mb > CONFIG_MAX_ZONE_MB) {
+                char why[96];
+                size_t w = 0;
+
+                cfg_append(why, sizeof(why), &w,
+                           "--zone-mb needs a whole number of MiB from 1 to ");
+                cfg_append_ulong(why, sizeof(why), &w, (unsigned long)CONFIG_MAX_ZONE_MB);
+                cfg_append(why, sizeof(why), &w, " (inclusive)");
+                cfg_log(why, NULL);
+                return CONFIG_ERROR;
+            }
+            cfg.pub.zone_bytes = (size_t)mb << CONFIG_ZONE_SHIFT;
+            i++;
+        }
+        /* Every other argument belongs to someone else — --frames N and --help
+         * are Engine_Main's — and is deliberately left alone here. */
+    }
+
+    /* Positive heartbeat, not silence: an unmounted pack and a pack mounted
+     * empty must never look the same on the log (see config.h, pattern note). */
+    if (cfg.pub.vpk_path != NULL)
+        cfg_log("vpk", cfg.pub.vpk_path);
+    else
+        cfg_log("no --vpk supplied: resource subsystem will be disabled", NULL);
+    cfg_log_zone("main zone ",
+                 (unsigned long)(cfg.pub.zone_bytes >> CONFIG_ZONE_SHIFT), " MiB");
+
+    return CONFIG_OK;
+}
+
+const TnpConfig *Config_Get(void)
+{
+    return &cfg.pub;
+}

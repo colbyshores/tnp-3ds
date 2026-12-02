@@ -59,9 +59,10 @@ suite had missed, all now fixed and regression-tested: size-overflow corruptions
 (`zone_size_fits` guard), an inline-purge hang where coalescing invalidated the cached wrap pointer (scan
 now bounded by block count), a zero-length-compressed error-code mix-up, and a harness arg-parse bug.
 
-**Not yet wired:** `Resource_Init(path)` and `Zone_Create(size)` need a config layer (asset path, zone
-size), so the subsystem table still calls honest stubs. That integration is the next slice, with MAP
-loading on top of it.
+**Wired (slice 4, 2026-12-02):** a config layer (`src/engine/config/`, `--vpk` / `--zone-mb`) drives the
+table, so `RES_Init` now mounts the user VPK (2169 entries on TNP.VPK) and `MM_Init` creates the 16 MiB main
+zone at boot; both release cleanly on shutdown. The ten unimplemented subsystems remain honest stubs. MAP
+(`Map_`) is built and tested standalone but not yet in the table -- that is the next wiring step.
 
 ## Next slices
 
