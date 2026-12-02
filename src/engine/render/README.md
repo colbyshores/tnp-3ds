@@ -39,7 +39,12 @@ PAL_FpuEndRender()                               VID_EndFrame 0x47e380: 64-bit/n
 ```
 
 The bracket covers BSP→entities→sprites→translucent→overlay ONLY; clears and
-setup run at default 64-bit, exactly as the audit pinned. The selftest proves
+setup run at default 64-bit.
+
+> **Overlay hook is the player/underwater overlay ONLY.** `Ren_SetOverlayPass` is the `Vp_main.c`
+> player overlay drawn inside `FUN_00486670`. The **2D menu/console overlay** (`OVL_DrawList`, `CON_Draw`)
+> is drawn OUTSIDE this bracket in the present path (`renderer.md` §12; `PHASE2-FINDINGS` §4) and must
+> NOT be registered here -- wiring it into this hook would draw it under 24-bit/chop, which is wrong. The selftest proves
 placement on x86 by reading the control word inside the passes: `0x0C00`
 (24-bit+chop field) inside, `0x0300` (64-bit+nearest) after.
 
@@ -56,7 +61,6 @@ placement on x86 by reading the control word inside the passes: `0x0C00`
 | Clamp max formula `(dim-1)*scale*0x10000 - 0x10000`, `scale = 0x10 >> mip` | §6 mip-select |
 | Float→fixed at span start is an `(int)` cast under chop = truncation toward zero | §3 |
 | Z buffer is 16-bit; Z-tested fills write where `z < zbuf` (strict), constant z per span, and store z | §0.2, §7, §10 (`FUN_0048d670`/`0048d6c0`) |
-| Opaque world spans do NOT depth-test (BSP order does it); Z exists for translucent/sprite correctness | §10 |
 | Framebuffer writes are one INDEX8 byte per pixel into row `y` at `x` | §4, §8 step 3 |
 
 **Port decisions (note is silent — NOT reverse-engineered fact):**
@@ -85,7 +89,13 @@ placement on x86 by reading the control word inside the passes: `0x0C00`
 7. **Inclusive integer span bounds** `{x0..x1, y}` passed explicitly. The
    original's span records are `{u,v,y}` 3-dwords with x bounds implicit in the
    per-row record (§7); explicit x is the simplest consistent carrier.
-8. The original's **16-pixel unroll** (§8 step 3) is an optimisation, not
+8. **Opaque world spans skip the depth test** (`z_pass` always true when no Z stage / opaque path). The
+   note (§10) supports "Z is for translucent/sprite correctness", but "opaque fills never test or write
+   Z" is the port's reading, not a quoted instruction -- reclassified from pinned after review.
+9. **Clears are unconditional** (`render.c` clears `fb` and `zbuf` whenever both are non-null). The note
+   pins that Z is *cleared per frame*, not that the clear is unconditional; treating it as always-clear is a
+   port decision.
+10. The original's **16-pixel unroll** (§8 step 3) is an optimisation, not
    semantics, and is not reproduced.
 
 ## Deliberate hooks (clearly marked in source)
@@ -103,13 +113,11 @@ placement on x86 by reading the control word inside the passes: `0x0C00`
 
 ## Boundary / integration note for the coordinator
 
-`render.o`'s only external undefineds are `PAL_Video_GetFramebuffer`,
-`PAL_FpuBeginRender`, `PAL_FpuEndRender` (verified with `nm -u`); `span.o` has
-none. `make -C src/engine boundary` currently fails **only** because its
-allowlist regex lacks the `Ren_` prefix (it already carries `Map_`, `Trace_`,
-`Config_`, …) — add `Ren_` to the `grep -vE` pattern in `src/engine/Makefile`
-(the TEX lane will need `Tex_` likewise). No engine file was edited from this
-lane.
+`nm -u` on the objects: `render.o` -> `PAL_Video_GetFramebuffer`,
+`PAL_FpuBeginRender`, `PAL_FpuEndRender`, plus internal `Ren_Clear`/
+`Ren_DrawStateInit`; `span.o` is clean; `fb.o` -> `PAL_Video_GetFramebuffer`.
+`make -C src/engine boundary` **passes** -- the allowlist already carries `Ren_`
+and `Tex_`.
 
 ## Test output (all exact-byte cases)
 

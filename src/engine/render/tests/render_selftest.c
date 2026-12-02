@@ -379,6 +379,38 @@ static void test_frame(void)
 
 /* ------------------------------------------------------------------ */
 
+static void test_tex_guards(void)
+{
+    uint8_t fb[8 * 4];
+    uint8_t before[8 * 4];
+    const uint8_t tex2x2[4] = { 0x11, 0x22, 0x33, 0x44 }; /* A B / C D */
+    Ren_Texture t;
+    Ren_Framebuffer f;
+    Ren_DrawState ds;
+
+    /* stride < width is a malformed surface and must be rejected (no write). */
+    memset(fb, 0xEE, sizeof fb);
+    memcpy(before, fb, sizeof fb);
+    Ren_FramebufferBind(&f, fb, 8, 8, 4);
+    Ren_DrawStateInit(&ds, &f);
+    Ren_TextureInit(&t, tex2x2, 2, 2, 1);   /* stride 1 < width 2 */
+    Ren_DrawTexturedSpan(&ds, 1, 4, 2, &t, 0, 0, 0, 0);
+    CHECK(eq(fb, before, sizeof fb), "stride < width is rejected (no draw)");
+
+    /* uClampMax <= 0 falls back to the texture's last-texel clamp, so a full
+     * one-texel U step reaches B rather than sticking on A (the silently
+     * defeated-clamp defect the audit flagged). */
+    memset(fb, 0, sizeof fb);
+    Ren_FramebufferBind(&f, fb, 8, 8, 4);
+    Ren_DrawStateInit(&ds, &f);
+    Ren_TextureInit(&t, tex2x2, 2, 2, 2);
+    t.uClampMax = 0;
+    t.vClampMax = 0;
+    Ren_DrawTexturedSpan(&ds, 0, 3, 0, &t, 0, 0, 0x10000, 0);
+    CHECK(fb[0] == 0x11 && fb[1] == 0x22 && fb[2] == 0x22 && fb[3] == 0x22,
+          "uClampMax<=0 defaults to full extent (A B B B)");
+}
+
 int main(void)
 {
     printf("=== render_selftest: span core + frame structure ===\n\n");
@@ -394,6 +426,7 @@ int main(void)
     test_clampmax();          printf("\n");
     test_headless_pal();      printf("\n");
     test_frame();             printf("\n");
+    test_tex_guards();        printf("\n");
 
     printf("=== %d checks, %d failures ===\n", checks, failures);
     return failures ? 1 : 0;

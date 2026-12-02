@@ -100,14 +100,15 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
                           const Ren_Texture *tex,
                           int32_t u0, int32_t v0, int32_t du, int32_t dv)
 {
-    int32_t u, v;
-    int32_t uMax, vMax, uLast, vLast;
+    int64_t u, v;               /* 64-bit accumulators: u0+du*len must not overflow int32 */
+    int64_t uMax, vMax, uLast, vLast;
     int origX0 = x0;
     int x;
 
     if (!clip_span(ds, &x0, &x1, y))
         return;
-    if (!tex || !tex->pixels || tex->width <= 0 || tex->height <= 0 || tex->stride <= 0)
+    if (!tex || !tex->pixels || tex->width <= 0 || tex->height <= 0
+        || tex->stride < tex->width)
         return;
 
     /*
@@ -115,18 +116,18 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
      * clamp; per-pixel is the memory-safe generalisation). Never exceed the
      * real texture extent regardless of what clamp the caller set.
      */
-    uLast = (int32_t)(tex->width  - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1);
-    vLast = (int32_t)(tex->height - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1);
-    uMax = tex->uClampMax;
-    vMax = tex->vClampMax;
+    uLast = (int64_t)(tex->width  - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1);
+    vLast = (int64_t)(tex->height - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1);
+    uMax = tex->uClampMax > 0 ? tex->uClampMax : uLast;
+    vMax = tex->vClampMax > 0 ? tex->vClampMax : vLast;
     if (uMax > uLast) uMax = uLast;
     if (vMax > vLast) vMax = vLast;
     if (uMax < 0) uMax = 0;
     if (vMax < 0) vMax = 0;
 
     /* Clipping advances the affine coordinates consistently. */
-    u = u0 + (int32_t)(x0 - origX0) * du;
-    v = v0 + (int32_t)(x0 - origX0) * dv;
+    u = (int64_t)u0 + (int64_t)(x0 - origX0) * (int64_t)du;
+    v = (int64_t)v0 + (int64_t)(x0 - origX0) * (int64_t)dv;
 
     for (x = x0; x <= x1; x++) {
         int32_t su, sv;
@@ -136,16 +137,16 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
         if (v < 0)          v = 0;
         else if (v > vMax)  v = vMax;
 
-        su = u >> 16;
-        sv = v >> 16;
+        su = (int32_t)(u >> 16);
+        sv = (int32_t)(v >> 16);
 
         if (z_pass(ds, y, x)) {
             ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x] =
                 tex->pixels[(size_t)sv * (size_t)tex->stride + (size_t)su];
             z_store(ds, y, x);
         }
-        u += du;
-        v += dv;
+        u += (int64_t)du;
+        v += (int64_t)dv;
     }
 }
 
