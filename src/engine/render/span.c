@@ -17,10 +17,12 @@ void Ren_TextureInit(Ren_Texture *tex, const uint8_t *pixels,
     tex->height = height;
     tex->stride = stride > 0 ? stride : width;
     /* Raw-texture default clamp: last texel inclusive (port decision). */
-    tex->uClampMax = (width  > 0)
-        ? (int32_t)(width  - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1) : 0;
-    tex->vClampMax = (height > 0)
-        ? (int32_t)(height - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1) : 0;
+    {   /* compute in 64-bit and saturate: (dim-1)*65536 overflows int32 for dim>32769 */
+        int64_t uc = (width  > 0) ? (int64_t)(width  - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1) : 0;
+        int64_t vc = (height > 0) ? (int64_t)(height - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1) : 0;
+        tex->uClampMax = uc > INT32_MAX ? INT32_MAX : (int32_t)uc;
+        tex->vClampMax = vc > INT32_MAX ? INT32_MAX : (int32_t)vc;
+    }
 }
 
 int32_t Ren_MipClampMax(int dim, int scale)
@@ -126,8 +128,8 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
     if (vMax < 0) vMax = 0;
 
     /* Clipping advances the affine coordinates consistently. */
-    u = (int64_t)u0 + (int64_t)(x0 - origX0) * (int64_t)du;
-    v = (int64_t)v0 + (int64_t)(x0 - origX0) * (int64_t)dv;
+    u = (int64_t)u0 + ((int64_t)x0 - (int64_t)origX0) * (int64_t)du;
+    v = (int64_t)v0 + ((int64_t)x0 - (int64_t)origX0) * (int64_t)dv;
 
     for (x = x0; x <= x1; x++) {
         int32_t su, sv;

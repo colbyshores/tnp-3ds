@@ -121,7 +121,7 @@ and `Tex_`.
 
 ## Test output (all exact-byte cases)
 
-`make -C tests check` → **32 checks, 0 failures**:
+`make -C tests check` → **34 checks, 0 failures**:
 
 | case | asserted bytes |
 |---|---|

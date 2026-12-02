@@ -92,7 +92,7 @@ def fpu_cw_label(cw: int) -> str:
 #   ENTITY: ent(i32) model(u16) health(i32) flags(u32) frame(i32)
 #           x y z vx vy vz yaw pitch roll scale_x scale_y (11 x f32)
 #   Orientation is {yaw=+0xa4, pitch=+0xa8, roll=+0xac} per analysis/entity-axis.md.
-ENTITY_FMT = "<iHiiifffffffffff"   # 62 B payload after the 8 B record header
+ENTITY_FMT = "<iHiIifffffffffff"   # 62 B payload after the 8 B record header
 META_FMT = "<ifiii"               # 20 B: rng_calls, time, rng_value, collisions, pad
 DAMAGE_FMT = "<ihhhHHf"           # 18 B: attacker, victim, dtype, result, source, pad, amount
 SCRIPT_FMT = "<iifhhhh"           # 20 B: entity, result_int, result_float, opcode, service, pad
@@ -282,7 +282,7 @@ DECODERS = {
     REC_META: (META_FMT, MetaRecord, ("rng_calls", "time", "rng_value", "collisions")),
     REC_ENTITY: (ENTITY_FMT, EntityRecord, ENTITY_FIELDS),
     REC_DAMAGE: (DAMAGE_FMT, DamageRecord,
-                 ("attacker", "victim", "dtype", "result", "amount", "source")),
+                 ("attacker", "victim", "dtype", "result", "source", "pad", "amount")),
     REC_SCRIPT: (SCRIPT_FMT, ScriptRecord,
                  ("entity", "result_int", "result_float", "opcode", "service")),
     REC_GRID: (GRID_FMT, GridRecord, ("cx", "cy", "grid", "ordinal")),
@@ -419,7 +419,7 @@ class TraceReader:
             seen += 1
             if kind == REC_WIRE:
                 msg_type, entity, mask = struct.unpack_from(WIRE_FMT, payload, 0)
-                yield WireRecord(tick=tick, flags=flags, msg_type=msg_type,
+                yield WireRecord(tick=tick, hdr_flags=flags, msg_type=msg_type,
                                  entity=entity, mask=mask, raw=payload[6:])
                 continue
             entry = DECODERS.get(kind)
@@ -428,8 +428,9 @@ class TraceReader:
             fmt, cls, names = entry
             values = struct.unpack_from(fmt, payload, 0)
             kwargs = dict(zip(names, values))
+            kwargs.pop("pad", None)   # mid/trailing pad columns are not record fields
             kwargs["tick"] = tick
-            kwargs["flags"] = flags
+            kwargs["hdr_flags"] = flags  # header byte, NOT the payload flag word
             yield cls(**kwargs)
         if seen != self.header.record_count:
             raise TraceError(
