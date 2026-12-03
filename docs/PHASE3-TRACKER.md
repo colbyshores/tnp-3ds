@@ -153,7 +153,19 @@ focal term `centreX + xScale*aspect*(rx/w)`; `--fov` only builds frustum-CULLING
 never reaches the projection -- best-pose renders are byte-identical at fov 40 vs 110. So FOV
 cannot be calibrated without changing `project.c`.
 
-**Next:** a `project.c` projection-convention audit against the decomp
+**Projection fixed (2026-12-03), camera pose still unpinned.** The projection was genuinely
+wrong (4 defects) and is now corrected from the engine: `fx=stride/vp_fov`,
+`fy=fx*aspect`, centre `-0.5`, true 1/w, `vp_fov=1.5` (vFOV 58.72). Re-calibration under the
+correct projection could NOT find a pose that matches: `S_grad` goes positive only on
+degenerate framings (near-empty floor scores +0.08 because it has few mismatched edges); the
+best sane pose is +0.026 and too close. So `S_grad`/`S_density` is too spoofable to pin the
+camera, and the follow pose remains UNPINNED.
+
+**Definitive next step for the camera: decompile `Camera`/`CameraUpdatePosition` pcode**
+(native only has the directly-above debug rig; the shipping follow pose is pcode). No further
+pose search will settle it.
+
+~~Old next — a `project.c` projection-convention audit against the decomp
 (`FUN_0043e720` view matrix + the projection constants), and/or decompile the
 `Camera`/`CameraUpdatePosition` pcode for the exact shipping pose+FOV. Then re-calibrate.
 Remaining content: player model + HUD.
