@@ -42,7 +42,7 @@ anim_chain_kind Anim_ClassifyChain(int startFrame, Anim_FrameProvider provider,
         /* A well-formed chain visits at most maxFrames distinct frames before it
          * terminates or returns to the start; exceeding that is a foreign cycle
          * or a corrupt tail. Bound it rather than trust it. */
-        if (steps > maxFrames)
+        if (steps >= maxFrames)
             return ANIM_CHAIN_MALFORMED;
         if (!provider(cur, &f, user))
             return ANIM_CHAIN_MALFORMED;
@@ -90,7 +90,7 @@ int Anim_FrameAtFrom(int startFrame, float elapsedSeconds,
         return 0;                             /* start frame itself unreadable */
 
     eff = elapsedSeconds;
-    if (!(eff > 0.0f))                        /* negative / NaN -> t0 */
+    if (!(eff > 0.0f) || !(eff < 1.0e12f))    /* negative / NaN / +inf / huge -> t0 */
         eff = 0.0f;
     if (kind == ANIM_CHAIN_RING && total > 0.0f)
         eff = fmodf(eff, total);              /* wrap whole loops at once */
@@ -120,7 +120,12 @@ int Anim_FrameAtFrom(int startFrame, float elapsedSeconds,
     }
 
     if (frameIndexOut)    *frameIndexOut    = cur;
-    if (sfdFrameIndexOut) *sfdFrameIndexOut = f.sfdFrameIndex;
+    if (sfdFrameIndexOut) {
+        /* sfdFrameIndex is the frame within its sheet; its upper bound is the
+         * per-sheet frame count, which the record does not carry (Seq_SfdCount is
+         * the number of SHEETS, not frames) -- so only reject negatives here. */
+        *sfdFrameIndexOut = (f.sfdFrameIndex >= 0) ? f.sfdFrameIndex : -1;
+    }
     return 1;
 }
 
@@ -195,5 +200,7 @@ int Anim_FrameAtFrame(int state, float elapsedSeconds,
 
 int Anim_FrameAt(int state, float elapsedSeconds, int *sfdFrameIndexOut)
 {
+    if (sfdFrameIndexOut) *sfdFrameIndexOut = -1;
+    if (state < 0) return 0;
     return Anim_FrameAtFrame(state, elapsedSeconds, NULL, sfdFrameIndexOut);
 }
