@@ -68,6 +68,7 @@ static Ren_View make_view(int w, int h, float aspect)
     v.xScale   = (float)w * 0.5f;
     v.yScale   = (float)h * 0.5f;
     v.aspect   = aspect;
+    v.vpFov    = 1.5f;          /* engine default (projection.md §1.2) */
     v.right    = Ren_V3(1.0f, 0.0f, 0.0f);
     v.up       = Ren_V3(0.0f, 1.0f, 0.0f);
     v.forward  = Ren_V3(0.0f, 0.0f, 1.0f);
@@ -118,12 +119,16 @@ static void fb_basis(FaceBuilder *b,
 
 /*
  * Identity camera at the world origin, basis right=+X up=+Y forward=+Z,
- * 320x240 with aspect 1.0 (a 4:3 buffer: (240/320)*1.3333334 = 1.0).
+ * 320x240 with aspect 1.0, vp_fov 1.5 (engine default).
+ *
+ * Engine projection (projection.md §1): fx = width/vp_fov = 320/1.5 =
+ * 213.33333, fy = fx*aspect = 213.33333, centre = (centreX-0.5, centreY-0.5)
+ * = (159.5, 119.5).
  *
  * Quad at z = 5 spanning +-5 in x and y, texture basis u = x, v = y:
- *   w  = 5 for every vertex, so rx/w = x/5 and ry/w = y/5.
- *   sx = 160 + 160 * 1.0 * (x/5)   -> x=-5 => 0,   x=+5 => 320
- *   sy = 120 - 120 * (y/5)         -> y=-5 => 240, y=+5 => 0
+ *   w = 5 for every vertex, so rx/w = x/5 and ry/w = y/5 (each +-1).
+ *   sx = 159.5 + 213.33333*(x/5)   -> x=-5 => -53.8333, x=+5 => 372.8333
+ *   sy = 119.5 - 213.33333*(y/5)   -> y=-5 => 332.8333, y=+5 => -93.8333
  *   w_out = 1/5 = 0.2
  *   u = (int)(x * 65536)           -> -327680 / +327680 (chop, toward zero)
  */
@@ -150,14 +155,14 @@ static void test_project_front(void)
            out[2].x, out[2].y, out[2].w, out[2].u);
 
     CHECK(n == 4, "front quad projects 4 vertices");
-    CHECK(near_f(out[0].x, 0.0f, 1e-4f) && near_f(out[0].y, 240.0f, 1e-4f),
-          "v0 -> screen (0, 240)");
-    CHECK(near_f(out[1].x, 320.0f, 1e-4f) && near_f(out[1].y, 240.0f, 1e-4f),
-          "v1 -> screen (320, 240)");
-    CHECK(near_f(out[2].x, 320.0f, 1e-4f) && near_f(out[2].y, 0.0f, 1e-4f),
-          "v2 -> screen (320, 0)");
-    CHECK(near_f(out[3].x, 0.0f, 1e-4f) && near_f(out[3].y, 0.0f, 1e-4f),
-          "v3 -> screen (0, 0)");
+    CHECK(near_f(out[0].x, -53.8333f, 1e-3f) && near_f(out[0].y, 332.8333f, 1e-3f),
+          "v0 -> screen (-53.833, 332.833)");
+    CHECK(near_f(out[1].x, 372.8333f, 1e-3f) && near_f(out[1].y, 332.8333f, 1e-3f),
+          "v1 -> screen (372.833, 332.833)");
+    CHECK(near_f(out[2].x, 372.8333f, 1e-3f) && near_f(out[2].y, -93.8333f, 1e-3f),
+          "v2 -> screen (372.833, -93.833)");
+    CHECK(near_f(out[3].x, -53.8333f, 1e-3f) && near_f(out[3].y, -93.8333f, 1e-3f),
+          "v3 -> screen (-53.833, -93.833)");
     CHECK(near_f(out[0].w, 0.2f, 1e-7f) && near_f(out[3].w, 0.2f, 1e-7f),
           "w is 1/depth = 0.2 (r3d.h)");
     CHECK(out[0].u == -327680 && out[0].v == -327680, "v0 uv = (-327680,-327680)");
@@ -167,43 +172,51 @@ static void test_project_front(void)
 }
 
 /*
- * The aspect factor scales the lateral axis only (project.h). §5 pins
- * aspect = (height/stride) * 1.3333334 with xScale = stride*0.5 and
- * yScale = height*0.5, which makes xScale*aspect == yScale*1.3333334 for every
- * buffer size — the stride-independent 4:3 relation the note calls the pixel
- * aspect correction.
+ * The engine puts the 4:3 aspect factor on the Y focal (fy = fx*aspect), not the
+ * X focal, and the focal scales as 1/vp_fov (projection.md §1/§3). A vertex at
+ * world (5,5,5) has rx/w = ry/w = 1, so sx = cx + fx and sy = cy - fy.
  *
- * 640x400: aspect = (400/640)*1.3333334 = 0.8333334.
- * Vertex at rx=5, ry=5, w=5 (world (5,5,5)):
- *   sx = 320 + 320 * 0.8333334 * 1 = 320 + 266.66669 = 586.66669
- *   sy = 200 - 200 * 1             = 0
+ *   A: 320x240 aspect 1.0 vp_fov 1.5 -> fx = 213.33333, fy = 213.33333
+ *      sx = 159.5 + 213.33333 = 372.83333 ; sy = 119.5 - 213.33333 = -93.83333
+ *   B: same but aspect 2.0            -> fx unchanged, fy = 426.66667
+ *      sx unchanged (372.83333)       ; sy = 119.5 - 426.66667 = -307.16667
+ *   C: same as A but vp_fov 3.0       -> fx = fy = 106.66667 (half)
+ *      sx = 159.5 + 106.66667 = 266.16667 ; sy = 119.5 - 106.66667 = 12.83333
+ *
+ * A vs B proves aspect lands on Y (X identical); A vs C proves --fov scales the
+ * projection toward the centre (the divisor the calibration lane's --fov drives).
  */
 static void test_project_aspect(void)
 {
     FaceBuilder b;
-    Ren_View v = make_view(640, 400, (400.0f / 640.0f) * 1.3333334f);
-    Ren_ScreenVert out[4];
+    Ren_View a = make_view(320, 240, 1.0f);
+    Ren_View bv = make_view(320, 240, 2.0f);
+    Ren_View c = make_view(320, 240, 1.0f);
+    Ren_ScreenVert oa[4], ob[4], oc[4];
     int n;
 
+    c.vpFov = 3.0f;
     fb_init(&b, 3);
     fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
     fb_vert(&b, 0, 5.0f, 5.0f, 5.0f);
-    fb_vert(&b, 1, -5.0f, 5.0f, 5.0f);
-    fb_vert(&b, 2, 5.0f, -5.0f, 5.0f);
+    fb_vert(&b, 1, 6.0f, 5.0f, 5.0f);
+    fb_vert(&b, 2, 5.0f, 6.0f, 5.0f);
     Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
 
-    n = Proj_Face(&v, &b.face, out, 4);
+    n = Proj_Face(&a, &b.face, oa, 4);
+    Proj_Face(&bv, &b.face, ob, 4);
+    Proj_Face(&c, &b.face, oc, 4);
 
-    printf("aspect 640x400 (aspect=%.7f): xScale*aspect=%.5f yScale*4/3=%.5f\n",
-           (double)v.aspect, (double)(v.xScale * v.aspect),
-           (double)(v.yScale * 1.3333334f));
-    printf("  n=%d v0=(%.5f, %.5f)\n", n, out[0].x, out[0].y);
+    printf("aspect-on-Y + fov scaling, v0 world(5,5,5): A=(%.4f,%.4f) B=(%.4f,%.4f) C=(%.4f,%.4f)\n",
+           oa[0].x, oa[0].y, ob[0].x, ob[0].y, oc[0].x, oc[0].y);
 
     CHECK(n == 3, "aspect case projects 3 vertices");
-    CHECK(fabsf(v.xScale * v.aspect - v.yScale * 1.3333334f) < 1e-3f,
-          "pinned §5 relation xScale*aspect == yScale*4/3");
-    CHECK(near_f(out[0].x, 586.66669f, 1e-3f), "aspect scales X (586.66669)");
-    CHECK(near_f(out[0].y, 0.0f, 1e-4f), "aspect does not scale Y (0)");
+    CHECK(near_f(oa[0].x, 372.8333f, 1e-3f) && near_f(oa[0].y, -93.8333f, 1e-3f),
+          "A: fx=fy=213.333 (372.833, -93.833)");
+    CHECK(near_f(ob[0].x, oa[0].x, 1e-4f), "B: aspect does NOT change X (fx unaffected)");
+    CHECK(near_f(ob[0].y, -307.1667f, 1e-3f), "B: aspect doubles the Y focal (-307.167)");
+    CHECK(near_f(oc[0].x, 266.1667f, 1e-3f) && near_f(oc[0].y, 12.8333f, 1e-3f),
+          "C: vp_fov 3.0 halves the focal (266.167, 12.833) -> --fov affects projection");
 }
 
 /* A quad entirely behind the near plane (w = -5) is rejected with <= 0. */

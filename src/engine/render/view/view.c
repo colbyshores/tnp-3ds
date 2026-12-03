@@ -80,6 +80,11 @@ void View_Setup(Ren_View *v, int width, int height)
     v->yScale  = h * 0.5f;
     v->aspect  = (width > 0) ? (h / w) * VIEW_PIXEL_ASPECT_FIX : 0.0f;
 
+    /* FOV divisor default (projection.md §1.2). View_SetCamera overrides this
+     * from the threaded vertical FOV; a view that skips it renders at the
+     * engine's compiled default. */
+    v->vpFov   = VIEW_DEFAULT_VP_FOV;
+
     /* Port decision: an unbuilt frustum culls nothing. A zero plane scores
      * 0 >= 0 for every point, so a caller that forgets View_SetCamera draws
      * the world instead of an empty screen. */
@@ -132,6 +137,16 @@ void View_SetCameraFrustum(Ren_View *v, const Ren_Camera *cam,
      * is 4:3 by the pinned aspect literal, so the horizontal tangent is the
      * vertical one scaled by the same 4/3 (derivation in README). */
     tanX = VIEW_PIXEL_ASPECT_FIX * tanY;
+
+    /*
+     * Thread the FOV into the projection divisor (projection.md §4). The engine
+     * derives its focal from `vp_fov` with `fy = (height/vp_fov)*1.3333334`;
+     * matching that to `fy = (height/2)/tan(fovY/2)` gives
+     * `vp_fov = 2*1.3333334*tan(fovY/2)`. A degenerate FOV (<=0 or >=180 deg)
+     * leaves the View_Setup default in place rather than dividing by ~0.
+     */
+    if (tanY > 0.0f)
+        v->vpFov = 2.0f * VIEW_PIXEL_ASPECT_FIX * tanY;
 
     p = cam->origin;
 

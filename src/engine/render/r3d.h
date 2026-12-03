@@ -32,6 +32,14 @@ typedef struct {
     float    centreX, centreY;   /* screen centre (R_SetupView DAT_006b6228/61f4) */
     float    xScale, yScale;     /* DAT_006b61f0 / DAT_006b73c8                    */
     float    aspect;             /* (height/width)*1.3333334 (DAT_006b8080)        */
+    /*
+     * The engine's FOV divisor `vp_fov` (`_DAT_006bc538`, compiled default 1.5).
+     * R_TransformPoly projects with focal fx = width/vpFov, fy = fx*aspect
+     * (projection.md §1). Set by View_Setup (default) and View_SetCamera (from
+     * the threaded vertical FOV). Added by the projection lane; additive so no
+     * existing reader of Ren_View is affected.
+     */
+    float    vpFov;
     Ren_Vec3 origin;             /* camera eye (DAT_006b8270..78), set by View_SetCamera */
     Ren_Vec3 right, up, forward; /* camera basis                                  */
     float    frustum[6][4];      /* left,right,bottom,top,near,far                 */

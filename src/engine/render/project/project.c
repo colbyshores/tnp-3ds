@@ -195,14 +195,33 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
     if (m > maxOut)
         return PROJ_ERR_SMALL;
 
-    for (i = 0; i < m; i++) {
-        const float w = clip[i].w;
+    /*
+     * Screen mapping (projection.md §1/§4). R_TransformPoly (FUN_0048f250,
+     * decomp :125240-125241) projects
+     *     sx = (rx/w)*fx + (centreX - 0.5)
+     *     sy = (centreY - 0.5) - (ry/w)*fy
+     * with fx = width/vp_fov and fy = fx*aspect — the 4:3 factor lands on the
+     * Y focal, not the X focal as the previous port formula had it. vp_fov is
+     * threaded on the view (engine default 1.5 -> hFOV 73.74 / vFOV 58.72 deg);
+     * a non-positive divisor falls back to that default. Float arithmetic, to
+     * match the original's float transform under the 24-bit/chop bracket.
+     */
+    {
+        const float vp = (v->vpFov > 0.0f) ? v->vpFov : 1.5f;
+        const float fx = (float)v->width / vp;
+        const float fy = fx * v->aspect;
+        const float cx = v->centreX - 0.5f;
+        const float cy = v->centreY - 0.5f;
 
-        out[i].x = v->centreX + v->xScale * v->aspect * (clip[i].rx / w);
-        out[i].y = v->centreY - v->yScale * (clip[i].ry / w);
-        out[i].u = proj_chop(clip[i].u);
-        out[i].v = proj_chop(clip[i].v);
-        out[i].w = (float)(1.0 / (double)w);   /* r3d.h: w is 1/depth */
+        for (i = 0; i < m; i++) {
+            const float inv_w = 1.0f / clip[i].w;   /* true perspective divide */
+
+            out[i].x = cx + fx * (clip[i].rx * inv_w);
+            out[i].y = cy - fy * (clip[i].ry * inv_w);
+            out[i].u = proj_chop(clip[i].u);
+            out[i].v = proj_chop(clip[i].v);
+            out[i].w = inv_w;                        /* r3d.h: w is 1/depth */
+        }
     }
     return m;
 }

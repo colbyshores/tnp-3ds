@@ -21,27 +21,25 @@
  *         per-16-pixel perspective re-derivation (§7, `DAT_006b5d3c/40/44`).
  *         Those are other lanes or later slices; see project/README.md.
  *
- * PROJECTION (port decision on pinned constants — §5 pins the constants, §6
- * names FUN_0048f250 as the transform but does not decompile it, §14.5 leaves
- * FUN_0048e520 unresolved):
+ * PROJECTION (recovered from `R_TransformPoly` FUN_0048f250 and `R_SetupView`
+ * FUN_00484640 — see research/notes/analysis/projection.md §1, which decompiles
+ * the transform renderer.md §6 only named):
  *
  *     d  = p - eye
  *     w  = dot(d, forward)      view depth (near test, divisor)
  *     rx = dot(d, right)        view lateral
  *     ry = dot(d, up)           view vertical
- *     sx = centreX + xScale * aspect * (rx / w)
- *     sy = centreY - yScale *        (ry / w)
+ *     fx = width  / vp_fov      X focal (DAT_006b82a8 = stride/vp_fov)
+ *     fy = fx * aspect          Y focal (DAT_006b8388 = DAT_006b82a8*_DAT_006b8080)
+ *     sx = (rx / w) * fx + (centreX - 0.5)
+ *     sy = (centreY - 0.5) - (ry / w) * fy
  *     out.w = 1 / w             (r3d.h: "w is 1/depth (0 invalid)")
  *
- * `aspect` multiplies the lateral axis because §5's own algebra makes that the
- * only reading that is a pixel-aspect correction at all: with the pinned
- * `xScale = stride*0.5`, `yScale = height*0.5` and `aspect = (height/stride) *
- * 1.3333334`, `xScale * aspect == yScale * 1.3333334` for every buffer size — a
- * stride-independent 4:3 ratio between the effective horizontal and vertical
- * scales, which is the Quake-lineage fixed-horizontal-FOV relation the note
- * calls "4:3 pixel-aspect correction" (§5, `DAT_006b8080`). §5's
- * `DAT_006b8388 = DAT_006b82a8 * _DAT_006b8080` (view jitter x aspect) points
- * the same way: the aspect factor multiplies the lateral term.
+ * It is a true perspective divide by `w`. The 4:3 pixel-aspect factor
+ * (`aspect`, `_DAT_006b8080`) multiplies the **Y** focal, not the X focal — the
+ * previous port formula had it on X and a fixed 90 deg FOV, both wrong. `vp_fov`
+ * (`_DAT_006bc538`, engine default 1.5 -> hFOV 73.74 / vFOV 58.72 deg) is
+ * threaded on `Ren_View.vpFov` by the view lane so `--fov` drives the geometry.
  *
  * AFFINE ONLY. u/v are interpolated affinely across each span from the span
  * endpoints. The original's perspective step — `w = DAT_006b5d04*y +

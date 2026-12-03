@@ -31,6 +31,15 @@
  */
 #define VIEW_PIXEL_ASPECT_FIX 1.3333334f
 
+/*
+ * The engine's FOV divisor `vp_fov` (`_DAT_006bc538`), compiled default
+ * `0x3fc00000` = 1.5 (projection.md §1.2, decomp `:119136`). `R_TransformPoly`
+ * projects with focal `fx = width/vp_fov`, `fy = fx*aspect`, so the default
+ * gives hFOV 73.74 deg / vFOV 58.72 deg. `View_Setup` seeds this; a view that
+ * never calls `View_SetCamera` renders at the engine default.
+ */
+#define VIEW_DEFAULT_VP_FOV 1.5f
+
 /* ---- port decisions (renderer.md is silent) ---------------------------- */
 
 /*
