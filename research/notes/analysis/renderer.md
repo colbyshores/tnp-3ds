@@ -251,8 +251,10 @@ current buffer size:
 The explicit `1.3333334` is a pixel-aspect fix: the engine renders a non-4:3 buffer and rescales to
 correct for non-square pixels. Confidence `G`.
 
-`FUN_00486670` then copies the camera position from `DAT_0051a380` into `DAT_006b8270..78` and calls
-`FUN_0043e720` (view-matrix / frustum build; the six frustum planes land at `DAT_006b8128`).
+`FUN_00486670` builds the view basis in `R_BeginWorldFrame` (`0x4856b0`): the camera **eye** is
+`DAT_006b8090..98`, and the normalized **forward** vector is `DAT_006b8270..78` (built from the basis
+row at `DAT_0051a380`; `FUN_0043e720` is `VectorNormalize`). The six frustum planes land at
+`DAT_006b8128`. (Corrected 2026-12-03: an earlier draft mislabeled `0x6b8270` as the eye.)
 
 BSP traversal is `FUN_00483230` → `FUN_00483000` (recursive, `0x483000`–`0x483ac0`):
 

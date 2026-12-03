@@ -2,7 +2,8 @@
  * view.h — view setup: screen metrics, camera basis, frustum planes.
  *
  * Port of `R_SetupView` (0x484640) plus the view basis / frustum built by
- * `FUN_0043e720` (planes land at `DAT_006b8128`). Evidence:
+ * `R_BeginWorldFrame` 0x4856b0 (planes land at `DAT_006b8128`); `FUN_0043e720` is
+ * `VectorNormalize`, not the view build. Evidence:
  * `research/notes/analysis/renderer.md` §5 (view constants), §6 (call order,
  * frustum reject site), §3 (FPU bracket — this module runs OUTSIDE it).
  *

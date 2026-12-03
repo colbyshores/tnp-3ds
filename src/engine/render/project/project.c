@@ -14,7 +14,8 @@
 #include "project.h"
 
 /* ------------------------------------------------------------------ */
-/* Camera origin (renderer.md §5: DAT_006b8270..78, set once per frame) */
+/* Camera EYE is DAT_006b8090..98 (renderer.md §5 was WRONG that it was 0x6b8270;
+ * 0x6b8270..78 is the normalized forward vector). Ren_View.origin carries the eye. */
 /* ------------------------------------------------------------------ */
 
 static Ren_Vec3 g_projEye;
@@ -218,6 +219,13 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
 
             out[i].x = cx + fx * (clip[i].rx * inv_w);
             out[i].y = cy - fy * (clip[i].ry * inv_w);
+            /* Engine clamps each projected vertex to [-0.5, dim-0.5]
+             * (R_TransformPoly :125243-125258); span clipping also ran, but keep
+             * the per-vertex clamp to match the transform exactly. */
+            if (out[i].x < -0.5f) out[i].x = -0.5f;
+            else if (out[i].x > (float)v->width - 0.5f) out[i].x = (float)v->width - 0.5f;
+            if (out[i].y < -0.5f) out[i].y = -0.5f;
+            else if (out[i].y > (float)v->height - 0.5f) out[i].y = (float)v->height - 0.5f;
             out[i].u = proj_chop(clip[i].u);
             out[i].v = proj_chop(clip[i].v);
             out[i].w = inv_w;                        /* r3d.h: w is 1/depth */

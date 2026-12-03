@@ -136,9 +136,10 @@ typedef struct {
  * lighting/sprites/HUD, i.e. a project.c audit and/or the Camera pcode.
  */
 /* Pinned from the LIVE process (research/reference/SPAWN_CAMERA_LIVE.md): the
- * shipping camera is DIRECTLY ABOVE the player (boom 0) at +384.457 Z, tilted
- * 25 deg off straight-down (CameraTilt), i.e. pitch -65.294 deg. Not a behind-boom
- * that aims at the player. */
+ * eye is DIRECTLY ABOVE the player (boom 0). 384.457 is eye_z - map_spawn_z(48);
+ * the measured boom constant is 0x4ed440 = 384.0 and the live separation above the
+ * actor was 384.207-384.234. The pitch is a FIXED -(90-25) (rig target -65.0; the
+ * paired instant read -65.294), NOT -atan2(height,boom) (which would be -90 at boom 0). */
 #define SCENE_FOLLOW_BOOM_DEFAULT   0.0f
 #define SCENE_FOLLOW_HEIGHT_DEFAULT 384.457f
 #define SCENE_TILT_DEG              25.0f
