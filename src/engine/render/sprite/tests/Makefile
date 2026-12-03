@@ -1,0 +1,78 @@
+# src/engine/render/sprite/tests — SPRITE billboard lane validation
+#
+#   make check                     synthetic, asset-less selftest (SFD parse,
+#                                  exact-byte camera billboard, colormap,
+#                                  transparency, clipping, Z test, types)
+#   make probe VPK=/path/TNP.VPK   load REAL .SFD sheets through Resource
+#   make census VPK=/path/TNP.VPK  parse EVERY .SFD in the pack and compare
+#                                  against the published census
+#   make clean
+#
+# Nothing is bundled: the pack paths are required arguments (PROJECT-SPEC
+# §0.3). sprite.o/span.o/fb.o/view.o/resource.o compile from their own
+# directories with the same flags src/engine uses, proving the lane compiles
+# standalone. libpal.a and libasset.a must exist: run `make -C ../../../../pal`
+# and `make -C ../../../../asset` first if not.
+
+CC      ?= cc
+CSTD    := -std=c11
+WARN    := -Wall -Wextra -Wno-unused-parameter
+
+SPRITEDIR := ..
+RENDDIR   := ../..
+ENGD      := ../../..
+ASSET     := ../../../../asset
+PAL       := ../../../../pal
+
+PKGCONFIG ?= pkg-config
+SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
+MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
+LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
+
+CPPFLAGS := $(CSTD) $(WARN) -I$(SPRITEDIR) -I$(RENDDIR) -I$(ENGD)/resource \
+            -I$(PAL) -I$(ASSET)
+
+SELF  := sprite_selftest
+PROBE := sfd_probe
+
+.PHONY: all check probe census clean
+
+all: $(SELF) $(PROBE)
+
+sprite.o: $(SPRITEDIR)/sprite.c $(SPRITEDIR)/sprite.h
+	$(CC) $(CPPFLAGS) -c $(SPRITEDIR)/sprite.c -o sprite.o
+
+span.o: $(RENDDIR)/span.c $(RENDDIR)/span.h $(RENDDIR)/fb.h
+	$(CC) $(CPPFLAGS) -c $(RENDDIR)/span.c -o span.o
+
+fb.o: $(RENDDIR)/fb.c $(RENDDIR)/fb.h
+	$(CC) $(CPPFLAGS) -c $(RENDDIR)/fb.c -o fb.o
+
+view.o: $(RENDDIR)/view/view.c $(RENDDIR)/view/view.h
+	$(CC) $(CPPFLAGS) -c $(RENDDIR)/view/view.c -o view.o
+
+resource.o: $(ENGD)/resource/resource.c $(ENGD)/resource/resource.h
+	$(CC) $(CPPFLAGS) -c $(ENGD)/resource/resource.c -o resource.o
+
+$(SELF): sprite_selftest.c sprite.o span.o fb.o view.o resource.o \
+         $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) sprite_selftest.c sprite.o span.o fb.o view.o \
+		resource.o $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
+$(PROBE): sfd_probe.c sprite.o span.o fb.o resource.o $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) sfd_probe.c sprite.o span.o fb.o resource.o \
+		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
+check: $(SELF)
+	./$(SELF)
+
+probe: $(PROBE)
+	@test -n "$(VPK)" || { echo "usage: make probe VPK=/path/TNP.VPK [NAME ...]"; exit 2; }
+	./$(PROBE) $(VPK) $(ARGS)
+
+census: $(PROBE)
+	@test -n "$(VPK)" || { echo "usage: make census VPK=/path/TNP.VPK"; exit 2; }
+	./$(PROBE) $(VPK) --all
+
+clean:
+	rm -f $(SELF) $(PROBE) sprite.o span.o fb.o view.o resource.o

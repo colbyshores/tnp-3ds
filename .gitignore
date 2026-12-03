@@ -75,3 +75,5 @@ research/reference/*.png
 src/engine/render/munge/tests/munge_selftest
 src/engine/render/munge/tests/lightmap_probe
 src/engine/render/munge/tests/colormap_orient
+src/engine/render/sprite/tests/sprite_selftest
+src/engine/render/sprite/tests/sfd_probe

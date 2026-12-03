@@ -1,0 +1,118 @@
+# `render/sprite` — SPRITE billboard primitive (Phase 3)
+
+Standalone, testable lane: the `.SFD` frame loader and the billboard quad
+drawer for actors/props/the player model. Nothing here depends on the
+actor→sprite resolution lane; nothing outside this directory was touched.
+
+## Files
+
+| File | Role |
+|---|---|
+| `sprite.h` / `sprite.c` | `.SFD` loader + billboard drawer (evidence map in the headers) |
+| `tests/sprite_selftest.c` | synthetic, asset-less validation (61 checks, exact bytes) |
+| `tests/sfd_probe.c` | loads REAL `.SFD` sheets from a user-supplied VPK |
+| `tests/Makefile` | `make check` / `make probe VPK=…` / `make census VPK=…` |
+
+## What is PINNED (evidence-backed, do not "simplify")
+
+- **`.SFD` container** (`formats/sfd.md` §1, §5):
+  `{int32 frameCount; int32 frameOffset[count]; frames}`; each frame
+  `{int16 w,h,originX,originY; byte pixels[w*h]}`; little-endian; offsets
+  absolute from blob start; `frameOffset[0] == 4+4*count`; records tile
+  contiguously; last frame ends exactly at EOF. The loader enforces all of
+  it — a successful parse *is* the tiling check. Validated against the real
+  pack: **650/650 files, 6730 frames, frameCount 1..97, max dim 625,
+  1955 negative-origin frames, 26,061,215 total pixels — every census
+  figure in `sfd.md` §5 reproduced exactly, 0 failures** (`make census`).
+- **Index 0 is transparent** (`sfd.md` §1.4): a transparent texel writes
+  neither colour nor Z.
+- **Per-pixel colormap** (`renderer.md` §8 correction): sprites read
+  `colormap[colormapRow*256 + texel]` per pixel (0x499fa2/0x499fac), NOT
+  the baked world-munge path. The table is injected by the caller
+  (`Sprite_SetColormap(Tex_Colormap())`); `NULL` = documented raw fallback.
+- **Strict Z** (`renderer.md` §0.2/§7/§10): a pixel writes iff
+  `z16 < zbuf` (strict less), same rule as the span core. Z is optional
+  (`ds->zbuf == NULL` disables the stage).
+- **Spritetype names** (`renderer.md` §11, `SetupRenderSprite` 0x4909f0
+  cases 0–4): 0 full / 1 vertical / 2 floor / 3 vector / 4 camera-facing.
+  The names and the fact that spritetype controls *orientation* are pinned.
+
+## What is PORT DECISION (documented, revisitable)
+
+- **Orientation math for types 0–3.** Only camera-facing (4) is fully
+  specified: quad axes = view right/up. Decisions here:
+  - `VERTICAL` (1): cylinder billboard — up = world +Z, right =
+    `normalize(cross(forward, Z))` (roll-invariant; verified by test).
+  - `FLOOR` (2): quad flat in the world XY plane (ground decal).
+  - `FULL` (0) / `VECTOR` (3): need actor angles/vectors this API does not
+    carry → draw camera-facing. When the SEQ/actor lane lands, these become
+    parameters, not guesses.
+- **Size convention**: `size` is the full world-space HEIGHT; width
+  preserves the frame aspect. The original's size→world-units mapping is
+  not pinned.
+- **Z encoding**: `z16 = round(view depth)` saturated to [0, 65535]. The
+  test direction (`<`) is pinned; the encoding is not.
+- **Perspective-correct interpolation** of texel coords (`u*r`, `v*r`, `r`
+  interpolated across the clipped polygon), matching the world path's
+  intent (`renderer.md` §7). The original's sprite blitters are
+  per-pixel-skip blits, not a quad rasteriser; this is the port's shape.
+- **Near-plane epsilon** `0.001` mirrors `PROJ_NEAR_W` (project.h).
+- **`colormapRow` clamped to 63** (the row is computed by callers, not
+  authored; out-of-range is contained, not fatal).
+- **Origin anchor**: `worldPos` is the quad centre; the frame's
+  `originX/originY` (screen-space anchor subtracted by the original's
+  blits, `sfd.md` §1.3) is the caller's to apply — the billboard has no
+  screen-space draw origin to subtract from.
+
+## Exactness (why the selftest can assert exact bytes)
+
+The camera-facing quad at a power-of-two depth makes every step dyadic:
+`w = depth` exactly, `r = 1/w` exact, screen positions and the
+perspective attributes are exact float products. The test recomputes the
+expected rectangle and every pixel with the same expressions
+(`sx = centreX + xScale*aspect*(rx/w)`, pixel-centre coverage
+`x0 = ceil(xL-0.5)`, texel `= floor(size * (centre - edge)/extent)`) and
+compares byte-for-byte — including the colormap row and the transparent
+holes. Screen clipping is against pixel BOUNDS `[clipX0, clipX1+1]` with
+coverage decided by the centre rule; clipping at the centres themselves
+drops the boundary row when an edge lands exactly on a centre (caught by
+the full-screen-clip test).
+
+## API sketch (see `sprite.h` for contracts)
+
+```c
+Sprite *Sprite_LoadSFD(const char *name);        /* via Resource_LoadFile */
+Sprite *Sprite_LoadSFDBlob(const void *, size_t);/* zero-copy, caller-owned */
+int     Sprite_GetFrame(const Sprite *, int, SpriteFrame *);
+int     Sprite_FrameToTexture(const Sprite *, int, Ren_Texture *);
+void    Sprite_SetColormap(const uint8_t *table); /* Tex_Colormap() */
+int     Sprite_DrawQuad(Ren_DrawState *, const Ren_Texture *,
+                        Ren_Vec3 worldPos, float size, int spritetype,
+                        uint8_t colormapRow, const Ren_View *v);
+```
+
+Drawing goes through the caller's `Ren_DrawState` (fb + inclusive clip +
+optional 16-bit Z), exactly the span core's target model. The per-pixel
+colormap filler is local to this lane — `span.c` stays the pure-copy world
+path (`renderer.md` §8).
+
+## Build & test
+
+```
+make check                          # synthetic selftest, no assets
+make probe  VPK=/path/TNP.VPK       # named real sheets
+make census VPK=/path/TNP.VPK       # all 650 sheets vs census
+```
+
+Nothing is bundled; the pack path is a required argument (PROJECT-SPEC
+§0.3). `libpal.a` / `libasset.a` must be built first
+(`make -C ../../../../pal`, `make -C ../../../../asset`).
+
+## Open items for the next lane
+
+- Wire `Sprite_SetColormap(Tex_Colormap())` at engine init (tex lane).
+- Replace FULL/VECTOR fallbacks once actor angles exist (SEQ lane).
+- Decide the size→world-units convention against `SetupRenderSprite`'s
+  size operand (renderer.md §11 open question).
+- Negative-origin authoring semantics (`sfd.md` §6 open item 3) only
+  matters once the SEQ lane feeds anchors.
