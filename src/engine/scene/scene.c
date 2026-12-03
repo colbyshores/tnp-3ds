@@ -63,6 +63,8 @@
 #include "scene.h"
 
 #include <math.h>
+#include <stdlib.h>   /* getenv — diagnostic enablement only (TNP_SPRITES_VERBOSE),
+                       * the same ISO-C getenv/atexit precedent trace_writer.c uses. */
 
 #include "pal.h"
 
@@ -401,6 +403,147 @@ static void scene_log_sprite(const char *type, const SeqFrame *fr, const SpriteF
 }
 
 /*
+ * Sprite world scale — UNPINNED PORT CONVENTION (the RE record does not pin it).
+ *
+ * The original's SetupRenderSprite 0x4909f0 derives the billboard world size from
+ * the render object, but the size->world-units convention is not pinned in
+ * renderer.md §11 / actor-defs.md (sprite/README.md lists it as a port decision).
+ * We keep the 1-world-unit-per-`.SFD`-pixel baseline (quad height == frame pixel
+ * height), i.e. NO multiplier. Measured against the paired reference frame at the
+ * pinned spawn camera (research/reference/frames/paired_company_t120s.png), the
+ * central office-chair prop projects to the reference's apparent width within ~5%
+ * at this scale, so no global multiplier is warranted. The two potted-plant props
+ * render ~1.3x wider than the reference, but that is NOT a uniform-scale error:
+ * the within-frame plant/chair width ratio is 1.21 in the reference vs 1.63 here,
+ * so no single multiplier matches both, and the per-sprite world size is not pinned
+ * by the RE record. It is left as a disclosed per-sprite gap, not tuned to the
+ * frame. renderdiff cannot adjudicate sprite scale here: its S_grad/S_density are
+ * dominated by the 4:3-vs-16:10 aspect squash and world-content gaps, not by the
+ * 3 in-frustum props (see research/reference/PAIRED_CAPTURE.md §5).
+ */
+#define SCENE_SPRITE_UNITS_PER_PIXEL 1.0f
+
+/*
+ * scene_sprites_verbose — diagnostic gate for the per-actor sprite census.
+ * Reads TNP_SPRITES_VERBOSE once (the trace lane's getenv enablement pattern).
+ * When set, scene_draw_sprites logs one line per def_sprite actor with its
+ * resolve/frustum/draw classification. Off by default: a normal render is silent.
+ */
+static int scene_sprites_verbose(void)
+{
+    static int checked = 0;
+    static int val = 0;
+    if (!checked) {
+        const char *e;
+        checked = 1;
+        e = getenv("TNP_SPRITES_VERBOSE");
+        val = (e != NULL && *e != '\0') ? 1 : 0;
+    }
+    return val;
+}
+
+/* Classification of one def_sprite billboard at the current view (diagnostic). */
+enum {
+    SPR_DIAG_UNRESOLVED = 0,  /* type did not resolve to a .SFD frame          */
+    SPR_DIAG_BEHIND,          /* every corner behind the near plane            */
+    SPR_DIAG_OFFSCREEN,       /* projected bbox entirely outside the viewport  */
+    SPR_DIAG_DEGENERATE,      /* on-screen but < 1px in width or height        */
+    SPR_DIAG_INFRUSTUM        /* projects on-screen at >= 1px                  */
+};
+
+/*
+ * Classify one billboard exactly the way Sprite_DrawQuad will treat it: the same
+ * camera-facing corner build (axRight=view->right, axUp=view->up, half-extents
+ * 0.5*size*aspect / 0.5*size) and the same corrected projection (project.c /
+ * projection.md §1: fx=width/vpFov, fy=fx*aspect, centre-0.5, true 1/w). Returns
+ * the classification and fills outW/outH with the projected pixel extent and
+ * outDepth with the mean front-corner view depth. Diagnostic only.
+ */
+static int scene_diag_classify(const Ren_View *v, const SpriteFrame *sf,
+                               Ren_Vec3 pos, float size,
+                               int *outW, int *outH, float *outDepth)
+{
+    const float aspect = (float) sf->width / (float) sf->height;
+    const float hw = 0.5f * aspect * size;
+    const float hh = 0.5f * size;
+    const float vp = (v->vpFov > 0.0f) ? v->vpFov : 1.5f;
+    const float fx = (float) v->width / vp;
+    const float fy = fx * v->aspect;
+    const float cx = v->centreX - 0.5f;
+    const float cy = v->centreY - 0.5f;
+    const float ss[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
+    const float tt[4] = {  1.0f, 1.0f, -1.0f, -1.0f };
+    float minx = 1e30f, maxx = -1e30f, miny = 1e30f, maxy = -1e30f;
+    float depthsum = 0.0f;
+    int   front = 0;
+    int   i;
+
+    for (i = 0; i < 4; i++) {
+        Ren_Vec3 p = Ren_V3Add(pos, Ren_V3Scale(v->right, ss[i] * hw));
+        Ren_Vec3 d;
+        float wgt, r;
+        p = Ren_V3Add(p, Ren_V3Scale(v->up, tt[i] * hh));
+        d = Ren_V3Sub(p, v->origin);
+        wgt = Ren_V3Dot(d, v->forward);
+        if (wgt > 0.001f) {
+            r = 1.0f / wgt;
+            {
+                float sx = cx + fx * (Ren_V3Dot(d, v->right) * r);
+                float sy = cy - fy * (Ren_V3Dot(d, v->up) * r);
+                if (sx < minx) minx = sx;
+                if (sx > maxx) maxx = sx;
+                if (sy < miny) miny = sy;
+                if (sy > maxy) maxy = sy;
+            }
+            depthsum += wgt;
+            front++;
+        }
+    }
+    if (outDepth) *outDepth = (front > 0) ? (depthsum / (float) front) : 0.0f;
+    if (front == 0) {
+        if (outW) *outW = 0;
+        if (outH) *outH = 0;
+        return SPR_DIAG_BEHIND;
+    }
+    if (outW) *outW = (int) (maxx - minx);
+    if (outH) *outH = (int) (maxy - miny);
+    if (maxx < 0.0f || minx > (float) v->width ||
+        maxy < 0.0f || miny > (float) v->height)
+        return SPR_DIAG_OFFSCREEN;
+    if ((maxx - minx) < 1.0f || (maxy - miny) < 1.0f)
+        return SPR_DIAG_DEGENERATE;
+    return SPR_DIAG_INFRUSTUM;
+}
+
+/* Log one diagnostic line for a def_sprite actor. */
+static void scene_log_diag(uint32_t idx, const char *type, int status,
+                           int pw, int ph, float depth, int wrote)
+{
+    static const char *names[5] = {
+        "UNRESOLVED", "BEHIND", "OFFSCREEN", "DEGENERATE", "INFRUSTUM"
+    };
+    char msg[224];
+    int  p = 0;
+
+    p = scene_put_str(msg, p, "sprdiag: idx=");
+    p = scene_put_uint(msg, p, idx);
+    p = scene_put_str(msg, p, " type=");
+    p = scene_put_str(msg, p, (type && *type) ? type : "(none)");
+    p = scene_put_str(msg, p, " ");
+    p = scene_put_str(msg, p, names[status]);
+    p = scene_put_str(msg, p, " proj=");
+    p = scene_put_int(msg, p, pw);
+    p = scene_put_str(msg, p, "x");
+    p = scene_put_int(msg, p, ph);
+    p = scene_put_str(msg, p, "px depth=");
+    p = scene_put_int(msg, p, (int) depth);
+    p = scene_put_str(msg, p, " wrote=");
+    p = scene_put_int(msg, p, wrote);
+    msg[p] = '\0';
+    PAL_Log(msg);
+}
+
+/*
  * scene_draw_sprites — the world-actor `def_sprite` pass (Phase 3 C11).
  *
  * Loads ANIMS.SEQ, logs its census (validate against the asset tool: retail is
@@ -426,6 +569,8 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
     uint32_t   a;
     int        spritesDrawn = 0;
     int        unresolved = 0;
+    int        verbose = scene_sprites_verbose();
+    int        nWalked = 0, nBehind = 0, nOffscreen = 0, nDegenerate = 0, nInFrustum = 0;
     Sprite     *sp;
     SpriteFrame sf;
     SeqFrame   fr;
@@ -476,7 +621,7 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         const MapKeyValuePair *kvType;
         Ren_Texture tex;
         Ren_Vec3    pos;
-        float       dx, dy;
+        float       dx, dy, size;
         int         wrote;
 
         kvActor = Map_FindKey(map, a, "actortype");
@@ -485,8 +630,11 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         kvType = Map_FindKey(map, a, "type");
         if (kvType == NULL || kvType->value[0] == '\0')
             continue;
+        nWalked++;
         if (!scene_resolve_sfd(kvType->value, &sp, &sf, &fr)) {
             unresolved++;
+            if (verbose)
+                scene_log_diag(a, kvType->value, SPR_DIAG_UNRESOLVED, 0, 0, 0.0f, 0);
             continue;
         }
 
@@ -496,8 +644,24 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         pos = Ren_V3(wa->origin[0], wa->origin[1], wa->origin[2]);
         pos = Ren_V3Add(pos, Ren_V3Scale(view->right, dx));
         pos = Ren_V3Add(pos, Ren_V3Scale(view->up, dy));
-        wrote = Sprite_DrawQuad(ds, &tex, pos, (float)sf.height,
-                                SPRITE_TYPE_CAMERA, 0, view);
+        size = (float) sf.height * SCENE_SPRITE_UNITS_PER_PIXEL;
+
+        if (verbose) {
+            int   pw = 0, ph = 0;
+            float depth = 0.0f;
+            int   status = scene_diag_classify(view, &sf, pos, size, &pw, &ph, &depth);
+            wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, view);
+            switch (status) {
+            case SPR_DIAG_BEHIND:     nBehind++;     break;
+            case SPR_DIAG_OFFSCREEN:  nOffscreen++;  break;
+            case SPR_DIAG_DEGENERATE: nDegenerate++; break;
+            case SPR_DIAG_INFRUSTUM:  nInFrustum++;  break;
+            default: break;
+            }
+            scene_log_diag(a, kvType->value, status, pw, ph, depth, wrote);
+        } else {
+            wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, view);
+        }
         if (wrote > 0)
             spritesDrawn++;
         Sprite_Free(sp);
@@ -509,6 +673,30 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         p = scene_put_str(msg, p, "sprite: ");
         p = scene_put_int(msg, p, unresolved);
         p = scene_put_str(msg, p, " def_sprite type(s) unresolved");
+        msg[p] = '\0';
+        PAL_Log(msg);
+    }
+
+    if (verbose) {
+        char msg[256];
+        int  p = 0;
+        p = scene_put_str(msg, p, "sprdiag: walked=");
+        p = scene_put_int(msg, p, nWalked);
+        p = scene_put_str(msg, p, " unresolved=");
+        p = scene_put_int(msg, p, unresolved);
+        p = scene_put_str(msg, p, " behind=");
+        p = scene_put_int(msg, p, nBehind);
+        p = scene_put_str(msg, p, " offscreen=");
+        p = scene_put_int(msg, p, nOffscreen);
+        p = scene_put_str(msg, p, " degenerate=");
+        p = scene_put_int(msg, p, nDegenerate);
+        p = scene_put_str(msg, p, " infrustum=");
+        p = scene_put_int(msg, p, nInFrustum);
+        p = scene_put_str(msg, p, " drawn=");
+        p = scene_put_int(msg, p, spritesDrawn);
+        p = scene_put_str(msg, p, " scale=");
+        p = scene_put_int(msg, p, (int) (SCENE_SPRITE_UNITS_PER_PIXEL * 100.0f));
+        p = scene_put_str(msg, p, "/100");
         msg[p] = '\0';
         PAL_Log(msg);
     }
