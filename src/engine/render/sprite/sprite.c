@@ -418,6 +418,11 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
         vv = spr_lerp(L->av, R->av, t) / r;
         depth = 1.0f / r;
 
+        /* Clamp in float before the int cast: casting NaN/inf/huge is UB. */
+        if (!(u >= 0.0f)) u = 0.0f;
+        else if (u > (float) (tex->width - 1)) u = (float) (tex->width - 1);
+        if (!(vv >= 0.0f)) vv = 0.0f;
+        else if (vv > (float) (tex->height - 1)) vv = (float) (tex->height - 1);
         tu = (int)u;
         tv = (int)vv;
         if (tu < 0) tu = 0;

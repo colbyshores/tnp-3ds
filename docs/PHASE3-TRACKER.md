@@ -213,7 +213,25 @@ Remaining differences vs the original are CONTENT + presentation, not the render
 The map loader, geometry, camera, projection, lighting and sprites are trustworthy; the next
 substantial work is the player model and HUD.
 
+## Renderer adversarial audits (2026-12-03)
+
+Independent deepseek audits of the previously coordinator-only renderer work:
+
+- **Projection+camera (AUDITED, held):** all 4 projection defects confirmed; runtime math sound.
+  Fixed: per-vertex [-0.5,dim-0.5] clamp; eye-citation (eye=0x6b8090, forward=0x6b8270); view-basis
+  producer (R_BeginWorldFrame 0x4856b0). verdict P.
+- **Munge (AUDITED):** row law (255-light)>>2 -> colormap[row*256+texel] PASS. Fixed: the 0x16900 cap
+  was on the wrong dims/unenforced -- now the retail staging cap texW*(texW+texH) on the TEXTURE dims.
+  `light = stored<<1` PASS-conditional: justified by the measured stored range 44..127 (7-bit) -> 88..255
+  raw; not by the (circular) selftest. OPEN: texture mapping when outW!=texW tiles instead of using the
+  face UV (approx; needs face texSys UV).
+- **Sprite/SEQ (AUDITED):** FIXED memory bugs -- seq OOB frame-table read (bounds added), OOM leak on
+  partial alloc, sprite int-cast UB (clamp in float first). Oracle is data-driven (no hardcoded table).
+  OPEN: **no RLE decode for compressed .SFD sheets** (e.g. Sprite1r, the toilet) -- those render
+  garbage; spritetype FULL(0)/VECTOR(3) are camera-facing stubs and FLOOR(2) is guessed.
+
 ## Log
+
 
 
 

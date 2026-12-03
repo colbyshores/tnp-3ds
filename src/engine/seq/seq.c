@@ -185,8 +185,10 @@ seq_result Seq_Init(void)
     g_animStart = (int32_t *)PAL_Mem_Alloc((size_t)(animCount > 0 ? animCount : 1) *
                                            sizeof(int32_t));
     if (g_animNames == NULL || g_animStart == NULL) {
+        PAL_Mem_Free(g_animNames); PAL_Mem_Free(g_animStart);
+        g_animNames = NULL; g_animStart = NULL;
         Resource_Free(blob); PAL_Mem_Free(g_sfdNames); g_sfdNames = NULL;
-        g_animNames = NULL; g_animStart = NULL; seq_seterr("out of memory");
+        seq_seterr("out of memory");
         return SEQ_ERR_MEMORY;
     }
     p = base + animOff; end = base + size;
@@ -243,7 +245,14 @@ int Seq_StateFromName(const char *type)
 
 static void seq_read_frame(int frameIndex, SeqFrame *out)
 {
-    const uint8_t *r = g_frameTable + (size_t)frameIndex * SEQ_FRAME_STRIDE;
+    const uint8_t *r;
+
+    if (g_frameTable == NULL || frameIndex < 0 || frameIndex >= g_frameCount) {
+        out->sfdNameIndex = -1; out->sfdFrameIndex = -1; out->soundIndex = -1;
+        out->next = -1; out->duration = 0.0f; out->flags = 0;
+        return;
+    }
+    r = g_frameTable + (size_t)frameIndex * SEQ_FRAME_STRIDE;
     out->sfdNameIndex  = seq_le32(r + 0);
     out->sfdFrameIndex = seq_le32(r + 4);
     out->soundIndex    = seq_le32(r + 8);

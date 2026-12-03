@@ -56,10 +56,15 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
     if (su <= 0 || sv <= 0 || texW <= 0 || texH <= 0 || outW <= 0 || outH <= 0) {
         return 0;
     }
+    /* Retail staging-atlas cap: texW*(texW+texH) > 0x16900 is "Invalid texture
+     * size" (the source texture + wrapped rows, NOT the munged surface). */
+    if ((size_t) texW * ((size_t) texW + (size_t) texH) > 0x16900u) {
+        return 0;
+    }
 
     for (sy = 0; sy < outH; sy++) {
         int ly = sy / MUNGE_SURFACE_SCALE;
-        int rowBase = sy * outW;
+        size_t rowBase = (size_t) sy * (size_t) outW;
 
         if (ly >= sv) {
             ly = sv - 1;
@@ -78,7 +83,10 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
             light = (int) decoded[ly * su + lx] << 1;
             row = Munge_LightToRow(light);
 
-            /* Wrap the raw mip0 into the (larger) surface. */
+            /* NOTE (audit): this tiles the raw mip0 at texW/texH; the exact
+             * face texture mapping (u/v per munged texel) is not applied here and
+             * is unpinned without the face texSys UV. Tiling is an approximation to
+             * verify against the reference; not claimed exact. */
             tx = sx % texW;
             ty = sy % texH;
 
