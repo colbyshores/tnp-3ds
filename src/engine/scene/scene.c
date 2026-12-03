@@ -72,6 +72,7 @@
 #include "render/view/view.h"
 #include "render/world/world.h"
 #include "render/project/project.h"
+#include "render/munge/munge.h"
 #include "tex/tex.h"
 
 /* Full vertical field of view, radians (90 degrees). A wide interior view. */
@@ -189,6 +190,60 @@ static int scene_build_mip0(const SceneTex *slot, Ren_Texture *out)
     return 1;
 }
 
+/*
+ * scene_try_munge — bake one face's shaded surface (SURFACE-CACHE LIGHTING).
+ *
+ * Decodes the face's stored (halved) lightmap, reconstructs the full-range light
+ * and remaps the raw mip0 through the colormap row the light selects (munge.h).
+ * The surface is 16*su x 16*sv (renderer.md §8 mip-0 geometry); the raw mip0 is
+ * wrapped into it. On any failure — no lightmap, no colormap, an oversized face
+ * over MUNGE_MAX_SURFACE_TEXELS, or an allocation refusal — returns 0 and the
+ * caller draws the raw mip0 instead, so a face that cannot be lit still renders.
+ *
+ * On success returns 1 and hands back a PAL_Mem_Alloc buffer the CALLER frees
+ * after the draw (the surface is per-face transient, not cached).
+ */
+static int scene_try_munge(const MapFace *face, const Ren_Texture *mip0,
+                           uint8_t **outSurface, int *outW, int *outH)
+{
+    const uint8_t *colormap = Tex_Colormap();
+    int su = (int) face->lightWidth;
+    int sv = (int) face->lightHeight;
+    int w = 0, h = 0;
+    size_t need = (size_t) su * (size_t) sv;
+    uint8_t *decoded;
+    uint8_t *surface;
+
+    if (colormap == NULL || face->lightmap == NULL || su <= 0 || sv <= 0)
+        return 0;
+    if (!Munge_SurfaceDims(su, sv, &w, &h))
+        return 0;
+
+    decoded = (uint8_t *) PAL_Mem_Alloc(need);
+    if (decoded == NULL)
+        return 0;
+    if (Map_LightmapDecode(face, decoded, need) != (int) need) {
+        PAL_Mem_Free(decoded);
+        return 0;
+    }
+    surface = (uint8_t *) PAL_Mem_Alloc((size_t) w * (size_t) h);
+    if (surface == NULL) {
+        PAL_Mem_Free(decoded);
+        return 0;
+    }
+    if (!Munge_Bake(decoded, su, sv, mip0->pixels, mip0->width, mip0->height,
+                    colormap, surface, w, h)) {
+        PAL_Mem_Free(decoded);
+        PAL_Mem_Free(surface);
+        return 0;
+    }
+    PAL_Mem_Free(decoded);
+    *outSurface = surface;
+    *outW = w;
+    *outH = h;
+    return 1;
+}
+
 /* Append decimal digits of `v` to buf at pos; return new length. (No libc.) */
 static int scene_put_uint(char *buf, int pos, unsigned v)
 {
@@ -207,9 +262,9 @@ static int scene_put_uint(char *buf, int pos, unsigned v)
 }
 
 static void scene_log_summary(int collected, int opaque, int drawn,
-                              int textured, int fallback)
+                              int textured, int lit, int fallback)
 {
-    char        msg[160];
+    char        msg[192];
     int         p = 0;
     const char *s;
 
@@ -225,6 +280,9 @@ static void scene_log_summary(int collected, int opaque, int drawn,
     s = " textured=";
     while (*s) msg[p++] = *s++;
     p = scene_put_uint(msg, p, (unsigned)(textured < 0 ? 0 : textured));
+    s = " lit=";
+    while (*s) msg[p++] = *s++;
+    p = scene_put_uint(msg, p, (unsigned)(lit < 0 ? 0 : lit));
     s = " fallback=";
     while (*s) msg[p++] = *s++;
     p = scene_put_uint(msg, p, (unsigned)(fallback < 0 ? 0 : fallback));
@@ -246,6 +304,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     int             collectedCount;
     int             drawn = 0;
     int             textured = 0;
+    int             litCount = 0;
     int             fallback = 0;
     int             stopOut = 0;
     int             i;
@@ -366,6 +425,22 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         if (face->textureId < map->textureCount) {
             scene_try_load(map, &cache[face->textureId], face->textureId);
             if (scene_build_mip0(&cache[face->textureId], &tex)) {
+                uint8_t *lit = NULL;
+                int      litW = 0, litH = 0;
+
+                /* Lit surface-cache bake when the face has a usable lightmap;
+                 * otherwise the raw mip0 built above. */
+                if (scene_try_munge(face, &tex, &lit, &litW, &litH)) {
+                    Ren_Texture litTex;
+
+                    Ren_TextureInit(&litTex, lit, litW, litH, litW);
+                    Proj_DrawFace(&ds, &litTex, sv, n);
+                    PAL_Mem_Free(lit);
+                    litCount++;
+                    textured++;
+                    drawn++;
+                    continue;
+                }
                 Proj_DrawFace(&ds, &tex, sv, n);
                 textured++;
                 drawn++;
@@ -393,7 +468,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     if (facesDrawn)
         *facesDrawn = drawn;
     scene_log_summary(collectedCount, World_LastStats()->opaqueEmitted, drawn,
-                      textured, fallback);
+                      textured, litCount, fallback);
     return drawn;
 }
 
