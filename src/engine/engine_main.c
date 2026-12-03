@@ -37,6 +37,7 @@
 #include "map/map.h"
 #include "tex/tex.h"
 #include "scene/scene.h"
+#include "hud/hud.h"
 
 #include "pal.h"
 
@@ -392,6 +393,7 @@ static void eng_usage(const char *prog)
     PAL_Log("  --zone-mb N  main zone size in whole MiB, 1..4095 (default 16)");
     PAL_Log("  --frames N   run N no-op frames through the PAL and exit (default 1)");
     PAL_Log("  --dump-frame <out.ppm> render one 320x200 world view of --map to a PPM and exit (needs --vpk + --map)");
+    PAL_Log("  --hud        overlay the (prototype) status bar on the dumped frame");
     PAL_Log("  --camera x y z yaw pitch [roll]");
     PAL_Log("                 place the --dump-frame eye at world position x y z with yaw/pitch");
     PAL_Log("                 (and optional roll) in DEGREES, r3d.h axes: yaw about +Z, pitch about");
@@ -422,6 +424,7 @@ int Engine_Main(int argc, char **argv)
     long f;
     int  i;
     const char *dump_path = NULL;
+    int         want_hud = 0;
     int  dump_actors = 0;
     Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f, 0.0f };
     int  have_cam = 0;
@@ -458,6 +461,8 @@ int Engine_Main(int argc, char **argv)
                 return 2;
             }
             i++;
+        } else if (eng_streq(argv[i], "--hud")) {
+            want_hud = 1;
         } else if (eng_streq(argv[i], "--dump-frame")) {
             if (i + 1 >= argc) {
                 eng_usage(argv[0]);
@@ -782,6 +787,11 @@ int Engine_Main(int argc, char **argv)
                      : Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &fcam);
         }
         pal = Tex_Palette();                 /* 768 B VAMPIRE.PAL, or NULL */
+        if (want_hud) {
+            Hud_State st;
+            st.health = 999; st.ammo = 22; st.armor = 80; st.weaponIndex = -1;
+            Hud_Draw(fb, DW, DH, &st);
+        }
         distinct = eng_count_distinct_colors(fb, DW, DH, pal);
         if (rc >= 0 && eng_write_ppm(dump_path, fb, DW, DH, pal) != 0) {
             PAL_Log("dump-frame: failed to write PPM");
