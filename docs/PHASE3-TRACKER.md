@@ -198,8 +198,12 @@ Camera, projection, FOV, geometry, lighting and the sprite pipeline are all vali
   (chair + 2 plants), chair apparent size within ~5%; the other 27 are in other rooms.
 
 Remaining differences vs the original are CONTENT + presentation, not the render pipeline:
-1. **Player model** -- the player is a runtime actor, not a map `def_sprite`, so it is not
-   drawn (the original shows it in-frame).
+1. **Player + enemies -- SPRITES, not 3D models** (user-confirmed). They use the SAME
+   `.SEQ`->`.SFD` animated-billboard path as the props; the port already has the rasteriser.
+   The work is only to draw RUNTIME sprite actors (the player and spawned enemies) at their
+   position with their current animation state -- they are not map `def_sprite` records, so
+   their type/state must be obtained (type from the player/enemy class; frame from the
+   animation state), e.g. read from the live entity or a known class animation name.
 2. **HUD** -- not drawn.
 3. **Aspect** -- port dumps 320x200 (16:10) vs the original 4:3; a 4:3 dump scored no better
    in an earlier test, so this is unresolved and lower priority.
