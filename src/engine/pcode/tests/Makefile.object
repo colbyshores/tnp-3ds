@@ -1,0 +1,96 @@
+# src/engine/pcode/tests — `.RPC` object loader validation harness
+#
+# Kept in its own makefile (not the opcode-table lane's ./Makefile) so the two
+# pcode harnesses can be built and edited independently; both produce binaries
+# with distinct names in this directory and neither cleans the other's objects.
+#
+# Builds two harnesses:
+#
+#   object_selftest  synthetic, asset-less. Builds valid and deliberately broken
+#                    objects in memory and proves the parse order, the region
+#                    tiling, the closure-on-EOF rule, every rejection path
+#                    (magic, version, range, truncation, unterminated name,
+#                    absurd count), the warnings that load anyway, and the
+#                    name/address lookups. `make check` needs no game data.
+#
+#   object_probe     real data. Mounts a user-supplied .VPK through the engine's
+#                    Resource layer, loads DEFAULT.RPC and SCRIPTS.RPC through
+#                    it (index lookup + RLE decode, not a side channel), and
+#                    checks the parsed object against the structural rules and
+#                    the census recorded from this build's retail pack. It also
+#                    accepts a loose .RPC file for debugging.
+#
+#   make                          build both
+#   make check                    run the synthetic suite (no assets needed)
+#   make probe VPK=/path/to/TC/TNP.VPK
+#   make probe VPK=/path/to/SCRIPTS.RPC      a loose object instead of a pack
+#   make asan                     rebuild + run the synthetic suite under ASan/UBSan
+#   make clean
+#
+# Nothing is bundled: every pack path is an argument.
+#
+# object.o is compiled from ../object.c with the same flags src/engine uses
+# (-Wall -Wextra -Wno-unused-parameter), so this target also proves the
+# subsystem compiles standalone while the engine tree is mid-flight.
+
+CC      ?= cc
+CSTD    := -std=c11
+WARN    := -Wall -Wextra -Wno-unused-parameter
+
+PCODE   := ..
+ENGINE  := ../..
+ASSET   := ../../../asset
+PAL     := ../../../pal
+
+PKGCONFIG ?= pkg-config
+SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
+MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
+LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
+
+CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(ENGINE) -I$(ENGINE)/resource -I$(ENGINE)/zone -I$(PAL) -I$(ASSET)
+
+SELF  := object_selftest
+PROBE := object_probe
+
+.PHONY: all check probe asan clean
+
+all: $(SELF) $(PROBE)
+
+object.o: $(PCODE)/object.c $(PCODE)/object.h
+	$(CC) $(CPPFLAGS) -c $(PCODE)/object.c -o object.o
+
+$(SELF): object_selftest.c object.o $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) object_selftest.c object.o $(PAL)/libpal.a -o $@
+
+# The probe goes through the real resource path, so it links the resource and
+# zone subsystems the way src/engine does.
+resource.o: $(ENGINE)/resource/resource.c $(ENGINE)/resource/resource.h
+	$(CC) $(CPPFLAGS) -c $(ENGINE)/resource/resource.c -o resource.o
+
+zone.o: $(ENGINE)/zone/zone.c $(ENGINE)/zone/zone.h
+	$(CC) $(CPPFLAGS) -c $(ENGINE)/zone/zone.c -o zone.o
+
+$(PROBE): object_probe.c object.o resource.o zone.o $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) object_probe.c object.o resource.o zone.o \
+		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
+check: $(SELF)
+	./$(SELF)
+
+probe: $(PROBE)
+	@test -n "$(VPK)" || { echo "usage: make probe VPK=/path/to/TC/TNP.VPK"; exit 2; }
+	./$(PROBE) "$(VPK)" $(if $(NAME),"$(NAME)")
+
+asan: object_selftest.c $(PCODE)/object.c
+	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined \
+		object_selftest.c $(PCODE)/object.c $(PAL)/libpal.a -o $(SELF)-asan
+	./$(SELF)-asan
+	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined \
+		object_probe.c $(PCODE)/object.c $(ENGINE)/resource/resource.c \
+		$(ENGINE)/zone/zone.c $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) \
+		-o $(PROBE)-asan
+	@if [ -n "$(VPK)" ]; then ./$(PROBE)-asan "$(VPK)"; \
+	else echo "asan: probe built; run 'make asan VPK=/path/to/TNP.VPK' to check it on real data"; fi
+
+clean:
+	rm -f $(SELF) $(SELF)-asan $(PROBE) $(PROBE)-asan object.o resource.o zone.o

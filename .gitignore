@@ -81,3 +81,5 @@ src/engine/hud/tests/hud_selftest
 src/engine/anim/tests/anim_selftest
 src/engine/anim/tests/anim_probe
 src/engine/pcode/tests/opcodes_selftest
+src/engine/pcode/tests/object_selftest
+src/engine/pcode/tests/object_probe

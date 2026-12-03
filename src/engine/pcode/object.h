@@ -288,10 +288,11 @@ typedef struct PcodeObject {
 
 /*
  * Non-fatal findings, filled by Object_Load (the argument may be NULL). Each
- * flag is 0 or 1; `text` holds the first finding in the order below, "" when
- * there is none. The retail engine prints the first two and nothing else; the
- * rest are this port's own integrity checks and none of them fires on shipped
- * data.
+ * flag is 0 or 1; `text` holds one line per finding, in the order below, and ""
+ * when there is none. The first two reproduce the retail wording (the minor
+ * mismatch via CON_Printf, the entity size via the level-1 debug print), so a
+ * port log can be diffed against the original's; the rest are this port's own
+ * integrity checks and none of them fires on shipped data.
  */
 typedef struct ObjectWarnings {
     int      minorMismatch;      /* minor != 17 (retail warns, loads)      */
@@ -359,8 +360,15 @@ uint32_t Object_TableCount(const PcodeObject *o, object_table table);
  * Name lookups are linear scans that return the FIRST case-insensitive match,
  * exactly like the retail scans over DAT_0052e5e8/e5e0/e5ec/e5f0. NULL when the
  * name is absent. A NULL `name` yields NULL rather than matching an empty name.
- * Neither shipped object contains a duplicate name in any table, so "first"
- * never matters on real data; it is pinned for the corrupt case.
+ *
+ * "First" is not academic: DEFAULT.RPC contains case-variant collisions —
+ * services "Rhoid" (140) and "RHOID" (158), routines "Rhoid_Init" (373) /
+ * "RHOID_Init" (398) and "RhoidAI" (374) / "RHOIDAI" (399). A lookup for
+ * "RHOID" answers record 140, the mixed-case one, because the retail compare is
+ * __strcmpi and stops at the first hit. A reimplementation that compares
+ * case-sensitively, or that prefers the exactly-cased record, resolves those
+ * three names to different code than the original does. SCRIPTS.RPC has no
+ * collisions in any table.
  */
 const ObjectEntry *Object_FindService(const PcodeObject *o, const char *name);
 const ObjectEntry *Object_FindRoutine(const PcodeObject *o, const char *name);

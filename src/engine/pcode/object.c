@@ -172,16 +172,55 @@ static void text_u32(char *out, size_t cap, size_t *len, uint32_t value)
     }
 }
 
-/* First finding wins: the retail loader only ever prints one line either. */
+static void warn_puts(ObjectWarnings *w, size_t *len, const char *s)
+{
+    text_append(w->text, sizeof w->text, len, s, str_len(s));
+}
+
+/* Append one warning line and set its flag. The retail loader prints every
+ * finding it hits (each with its own CON_Printf / Sys_DPrintfStub call), so the
+ * port keeps them all instead of only the first. */
 static void warn_note(ObjectWarnings *w, int *flag, const char *msg)
 {
-    size_t len;
+    size_t len = str_len(w->text);
 
     *flag = 1;
-    len = str_len(w->text);
-    if (len == 0u) {
-        text_append(w->text, sizeof w->text, &len, msg, str_len(msg));
-    }
+    warn_puts(w, &len, msg);
+    warn_puts(w, &len, "\n");
+}
+
+/*
+ * Retail wording, so a port log can be diffed against the original's:
+ *   CON_Printf("WARNING: Old object file (%d.%d) != (%d.%d)\n", 2, minor, 2, 17)
+ * at tnp_decompiled.c:78272. The major half never reaches here: a wrong major is
+ * a hard refusal (line 78264), not a warning.
+ */
+static void warn_version(ObjectWarnings *w, uint32_t minor)
+{
+    size_t len = str_len(w->text);
+
+    w->minorMismatch = 1;
+    warn_puts(w, &len, "WARNING: Old object file (2.");
+    text_u32(w->text, sizeof w->text, &len, minor);
+    warn_puts(w, &len, ") != (2.17)");
+    warn_puts(w, &len, "\n");
+}
+
+/*
+ * Retail prints this one through the level-1 debug channel, not as an error:
+ *   Sys_DPrintfStub(1, "entsize is %d, actual is %d\n", fileValue, 0x1bc)
+ * at tnp_decompiled.c:78398 — which is why a mismatch is a warning here too.
+ */
+static void warn_entsize(ObjectWarnings *w, uint32_t value)
+{
+    size_t len = str_len(w->text);
+
+    w->entitySizeMismatch = 1;
+    warn_puts(w, &len, "entsize is ");
+    text_u32(w->text, sizeof w->text, &len, value);
+    warn_puts(w, &len, ", actual is ");
+    text_u32(w->text, sizeof w->text, &len, OBJECT_ENTITY_SIZE_ENGINE);
+    warn_puts(w, &len, "\n");
 }
 
 /* The retail loader strcmp's the "RCC-OBJ\0" literal at DAT_005160b8 byte by
@@ -507,12 +546,10 @@ object_result Object_Load(const void *blob, size_t len,
     /* --- diagnostics -------------------------------------------------- */
 
     if (o->minorVersion != OBJECT_MINOR_PREFERRED) {
-        warn_note(&local, &local.minorMismatch,
-                  "WARNING: Old object file minor != 17");
+        warn_version(&local, o->minorVersion);
     }
     if (o->entitySize != OBJECT_ENTITY_SIZE_ENGINE) {
-        warn_note(&local, &local.entitySizeMismatch,
-                  "entsize is not the engine's compiled-in 444");
+        warn_entsize(&local, o->entitySize);
     }
     if (o->consumed != len) {
         warn_note(&local, &local.trailingBytes,
@@ -839,9 +876,11 @@ const uint8_t *Object_CodeAt(const PcodeObject *o, uint32_t addr, size_t *avail)
     if (o == NULL) {
         return NULL;
     }
-    /* The code region is [OBJECT_HEADER_SIZE, stringHeap); see Object_Load. */
+    /* The code region is [OBJECT_HEADER_SIZE, stringHeap); see Object_Load.
+     * OBJECT_CODEADDR_NONE is a table marker, never a dereferenceable address. */
     end = (size_t)OBJECT_HEADER_SIZE + o->codeSize;
-    if (!code_addr_in_range(addr, (uint32_t)end)) {
+    if (addr == OBJECT_CODEADDR_NONE
+        || !code_addr_in_range(addr, (uint32_t)end)) {
         return NULL;
     }
     if (avail != NULL) {

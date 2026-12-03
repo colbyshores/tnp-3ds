@@ -338,6 +338,55 @@ static void test_lookup(void)
     Object_Free(o);
 }
 
+static void test_duplicate_names(void)
+{
+    Buf         b;
+    PcodeObject *o = NULL;
+
+    /*
+     * DEFAULT.RPC really does contain case-variant duplicates — services
+     * "Rhoid" (140) / "RHOID" (158), routines "Rhoid_Init" / "RHOID_Init" and
+     * "RhoidAI" / "RHOIDAI" — and the retail compare is __strcmpi, so the first
+     * record in table order wins for every spelling. Reproduce that here rather
+     * than relying on the shipped pack.
+     */
+    memset(&b, 0, sizeof b);
+    b_str(&b, OBJECT_MAGIC);
+    b_u32(&b, 2u);
+    b_u32(&b, OBJECT_MINOR_PREFERRED);
+    b_u32(&b, 0u);
+    b_pad(&b, 16u);                       /* code at 0x14 and 0x1c */
+    {
+        uint32_t strNull = (uint32_t)b.n; /* the heap starts right after it */
+        uint32_t info;
+
+        b_str(&b, "NULL");
+        info = (uint32_t)b.n;
+        patch_u32(&b, 0x10u, info);
+        b_u32(&b, 2u);
+        b_str(&b, "Rhoid"); b_u32(&b, 0x14u); b_u16(&b, 0u);
+        b_str(&b, "RHOID"); b_u32(&b, 0x1cu); b_u16(&b, 0u);
+        b_u32(&b, 0u);                    /* routines */
+        b_u32(&b, 0u);                    /* prims    */
+        b_u32(&b, 0u);                    /* nats     */
+        b_u32(&b, OBJECT_ENTITY_SIZE_ENGINE);
+        b_u32(&b, 0u);                    /* globals */
+        b_u32(&b, 1u);                    /* strings */
+        b_u32(&b, strNull);
+    }
+
+    CHECK_EQ(Object_Load(b.d, b.n, &o, NULL), (int)OBJECT_OK);
+    if (o == NULL) {
+        return;
+    }
+    CHECK_EQ(Object_ServiceCount(o), 2u);
+    CHECK(Object_FindService(o, "Rhoid") == &o->services[0]);
+    CHECK(Object_FindService(o, "RHOID") == &o->services[0]);
+    CHECK(Object_FindService(o, "rHOiD") == &o->services[0]);
+    CHECK_EQ(Object_IndexOfService(o, "RHOID"), 0);
+    Object_Free(o);
+}
+
 static void test_header_errors(void)
 {
     Buf            b;
@@ -470,7 +519,9 @@ static void test_range_errors(void)
     CHECK_EQ(Object_Load(b.d, len, &o, NULL), (int)OBJECT_ERR_RANGE);
     patch_u32(&b, f.offStrings, OBJECT_HEADER_SIZE - 1u);
     CHECK_EQ(Object_Load(b.d, len, &o, NULL), (int)OBJECT_ERR_RANGE);
-    patch_u32(&b, f.offStrings, f.infoOffset - 1u); /* "e" with no NUL before info */
+    /* A string that would run past the heap has no terminator to stop on. */
+    b.d[f.infoOffset - 1u] = 'x'; /* the heap's last NUL, so nothing terminates */
+    patch_u32(&b, f.offStrings, f.infoOffset - 1u);
     CHECK_EQ(Object_Load(b.d, len, &o, NULL), (int)OBJECT_ERR_RANGE);
 }
 
@@ -490,7 +541,9 @@ static void test_warnings(void)
         CHECK_EQ(w.minorMismatch, 1);
         CHECK_EQ(w.entitySizeMismatch, 1);
         CHECK(w.text[0] != '\0');
-        CHECK(strstr(w.text, "minor") != NULL);
+        /* Both findings are reported, in retail's own wording. */
+        CHECK(strstr(w.text, "WARNING: Old object file (2.1) != (2.17)") != NULL);
+        CHECK(strstr(w.text, "entsize is 332, actual is 444") != NULL);
         CHECK_EQ(o->minorVersion, 1u);
         Object_Free(o);
         o = NULL;
@@ -597,6 +650,7 @@ int main(void)
 {
     test_happy_path();
     test_lookup();
+    test_duplicate_names();
     test_header_errors();
     test_truncation();
     test_range_errors();
