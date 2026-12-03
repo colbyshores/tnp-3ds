@@ -183,6 +183,50 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam);
 
+/*
+ * Scene_ActorSprite — one runtime sprite actor to composite over the world pass
+ * (Phase 3 C11: the player/enemy billboard path). The values come from the live
+ * engine's client-actor record: origin = the actor origin (entity +0x68/6c/70),
+ * the `.SFD` sheet + frame are what the entity's animation state resolves to
+ * through ANIMS.SEQ (e.g. the COMPANY spawn player reads state 258
+ * `player_stand_wait`, frame 1486 -> Waits.sfd frame 7).
+ *
+ *   sfdName     bare `.SFD` name (resolved as "sprites\<name>.sfd", the same
+ *               path the SEQ lane's Seq_SfdPath builds); NOT a raw path.
+ *   frameIndex  frame inside that sheet (the SEQ frame record's sfdFrameIndex).
+ *   origin      world anchor (world units), the actor's feet.
+ *   size        full world-space HEIGHT of the quad; <= 0 means "the frame's
+ *               pixel height at 1 world unit per pixel" — the same size
+ *               convention scene_draw_sprites uses for static props.
+ *
+ * The frame's originX/originY anchor is applied exactly as for props
+ * (dx = w/2 - originX along view-right, dy = originY - h/2 along view-up), the
+ * quad is camera-facing (SPRITE_TYPE_CAMERA) and reads colormap row 0 of the
+ * installed 64x256 table — the same colormap-row convention as props.
+ */
+typedef struct {
+    const char *sfdName;
+    int         frameIndex;
+    float       origin[3];
+    float       size;
+} Scene_ActorSprite;
+
+/*
+ * Scene_RenderMapToIndex8Actors — the world pass of
+ * Scene_RenderMapToIndex8Camera plus `actorCount` sprite actors composited
+ * AFTER the world/prop pass (so they cover geometry, Z-buffer permitting), into
+ * the same framebuffer and (when present) the same 16-bit Z stage.
+ *
+ * Returns the number of faces drawn (>= 0) or -1 on a bad argument, exactly as
+ * Scene_RenderMapToIndex8Camera. An actor whose sheet or frame fails to load
+ * is skipped (logged through PAL_Log); it is not an error. actors may be NULL
+ * or actorCount 0, which makes this identical to the Camera entry point.
+ */
+int Scene_RenderMapToIndex8Actors(const Map *map, int w, int h, uint8_t *fb,
+                                  int *facesDrawn, const Scene_Camera *cam,
+                                  const Scene_ActorSprite *actors,
+                                  int actorCount);
+
 #ifdef __cplusplus
 }
 #endif

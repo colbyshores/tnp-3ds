@@ -705,8 +705,94 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
     return spritesDrawn;
 }
 
+/*
+ * scene_draw_actors — composite runtime sprite actors (the player/enemy
+ * billboard path, Phase 3 C11) over the finished world pass. One `.SFD` frame
+ * per actor, camera-facing, anchored and sized with the same conventions as
+ * scene_draw_sprites: the frame's originX/originY offset is applied along the
+ * view right/up axes (dx = w/2 - originX, dy = originY - h/2) and the default
+ * size is the frame's pixel height at SCENE_SPRITE_UNITS_PER_PIXEL. The
+ * colormap is the shared Tex_Colormap() table, row 0 — the same row the prop
+ * pass uses.
+ *
+ * Sheets are loaded per call and released again: this is the --actor-sprite
+ * verification path, not a per-frame cache. Returns the number of actors that
+ * wrote at least one pixel.
+ */
+static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
+                             const Scene_ActorSprite *actors, int actorCount)
+{
+    int i;
+    int drawn = 0;
+
+    if (!actors || actorCount <= 0)
+        return 0;
+    Sprite_SetColormap(Tex_Colormap());
+
+    for (i = 0; i < actorCount; i++) {
+        const Scene_ActorSprite *a = &actors[i];
+        char         path[128];
+        const char  *src;
+        char        *dst;
+        Sprite      *s;
+        SpriteFrame  fr;
+        Ren_Texture  tex;
+        Ren_Vec3     pos;
+        float        dx, dy, size;
+        int          wrote;
+
+        if (a->sfdName == NULL || a->sfdName[0] == '\0')
+            continue;
+
+        /* "sprites\<name>.sfd" — the SEQ lane's own construction (Seq_SfdPath),
+         * built without libc: no snprintf in this object's platform surface. */
+        dst = path;
+        for (src = "sprites\\"; *src; src++)
+            *dst++ = *src;
+        for (src = a->sfdName; *src && dst < path + (int)sizeof(path) - 5; src++)
+            *dst++ = *src;
+        for (src = ".sfd"; *src; src++)
+            *dst++ = *src;
+        *dst = '\0';
+
+        s = Sprite_LoadSFD(path);
+        if (s == NULL) {
+            char msg[192];
+            int  p = 0;
+            p = scene_put_str(msg, p, "actor: sprite load failed: ");
+            p = scene_put_str(msg, p, path);
+            p = scene_put_str(msg, p, " (");
+            p = scene_put_str(msg, p, Sprite_LastError());
+            p = scene_put_str(msg, p, ")");
+            msg[p] = '\0';
+            PAL_Log(msg);
+            continue;
+        }
+        if (!Sprite_GetFrame(s, a->frameIndex, &fr) ||
+            !Sprite_FrameToTexture(s, a->frameIndex, &tex)) {
+            Sprite_Free(s);
+            continue;
+        }
+
+        dx = (float)fr.width * 0.5f - (float)fr.originX;
+        dy = (float)fr.originY - (float)fr.height * 0.5f;
+        pos.x = a->origin[0] + v->right.x * dx + v->up.x * dy;
+        pos.y = a->origin[1] + v->right.y * dx + v->up.y * dy;
+        pos.z = a->origin[2] + v->right.z * dx + v->up.z * dy;
+        size = (a->size > 0.0f) ? a->size
+                                : (float)fr.height * SCENE_SPRITE_UNITS_PER_PIXEL;
+
+        wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, v);
+        if (wrote > 0)
+            drawn++;
+        Sprite_Free(s);
+    }
+    return drawn;
+}
+
 static int scene_render(const Map *map, int w, int h, uint8_t *fb,
-                        int *facesDrawn, const Scene_Camera *override)
+                        int *facesDrawn, const Scene_Camera *override,
+                        const Scene_ActorSprite *actors, int actorCount)
 {
     Ren_View        view;
     Ren_Camera      cam;
@@ -723,6 +809,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     int             fallback = 0;
     int             stopOut = 0;
     int             spritesDrawn = 0;
+    int             actorDrawn = 0;
     int             i;
 
     if (facesDrawn)
@@ -882,6 +969,20 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     /* --- world-actor def_sprite pass (after the opaque world) ------------ */
     spritesDrawn = scene_draw_sprites(map, &ds, &view);
 
+    /* --- runtime sprite actors (player/enemy billboards), after the props -- */
+    actorDrawn = scene_draw_actors(&ds, &view, actors, actorCount);
+    if (actorCount > 0) {
+        char msg[96];
+        int  p = 0;
+        p = scene_put_str(msg, p, "actor: ");
+        p = scene_put_int(msg, p, actorDrawn);
+        p = scene_put_str(msg, p, "/");
+        p = scene_put_int(msg, p, actorCount);
+        p = scene_put_str(msg, p, " sprite actors drawn");
+        msg[p] = '\0';
+        PAL_Log(msg);
+    }
+
     /* --- release the frame's textures and scratch ------------------------ */
     if (cache != NULL) {
         for (i = 0; i < (int)map->textureCount; i++)
@@ -900,11 +1001,19 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
 
 int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *facesDrawn)
 {
-    return scene_render(map, w, h, fb, facesDrawn, NULL);
+    return scene_render(map, w, h, fb, facesDrawn, NULL, NULL, 0);
 }
 
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam)
 {
-    return scene_render(map, w, h, fb, facesDrawn, cam);
+    return scene_render(map, w, h, fb, facesDrawn, cam, NULL, 0);
+}
+
+int Scene_RenderMapToIndex8Actors(const Map *map, int w, int h, uint8_t *fb,
+                                  int *facesDrawn, const Scene_Camera *cam,
+                                  const Scene_ActorSprite *actors,
+                                  int actorCount)
+{
+    return scene_render(map, w, h, fb, facesDrawn, cam, actors, actorCount);
 }

@@ -380,6 +380,10 @@ static int eng_parse_pair(const char *s, float *a, float *b)
     return eng_parse_float(p + 1, b);
 }
 
+/* --actor-sprite entries (Phase 3 C11): runtime sprite actors — the player/enemy
+ * billboard path — composited after the world/prop pass. Up to 8. */
+#define ENG_MAX_ACTORS 8
+
 static void eng_usage(const char *prog)
 {
     PAL_Log("usage: tnp_engine [--vpk <path>] [--map <name>] [--zone-mb N] [--frames N] [--dump-frame <out.ppm>] [--help]");
@@ -402,6 +406,11 @@ static void eng_usage(const char *prog)
     PAL_Log("  --fov <deg>    full VERTICAL field of view in DEGREES for the projection (default 58.72,");
     PAL_Log("                 the engine's vp_fov 1.5). Applies to both --camera and --follow; override");
     PAL_Log("                 for FOV calibration against the reference frame.");
+    PAL_Log("  --actor-sprite <sfdName> <frameIndex> <x> <y> <z> <size>");
+    PAL_Log("                 composite one runtime sprite actor (player/enemy billboard) after the");
+    PAL_Log("                 world/prop pass: frame <frameIndex> of sprites\\<sfdName>.sfd drawn");
+    PAL_Log("                 camera-facing at world origin x y z; <size> = world height, 0 = the");
+    PAL_Log("                 frame's pixel height at 1 unit/pixel. Repeatable (max 8).");
     PAL_Log("  --dump-actors  list every spawn point (world actor with polyIndex < 0) of --map with");
     PAL_Log("                 its origin and key/value pairs, then exit (needs --vpk + --map)");
     (void)prog;
@@ -428,6 +437,9 @@ int Engine_Main(int argc, char **argv)
     float follow_height = SCENE_FOLLOW_HEIGHT_DEFAULT;
     float player[4] = { SCENE_SPAWN_X, SCENE_SPAWN_Y, SCENE_SPAWN_Z,
                         SCENE_SPAWN_YAW_DEG };
+    /* --actor-sprite list (runtime sprite actors, e.g. the live player read). */
+    Scene_ActorSprite actors[ENG_MAX_ACTORS];
+    int               actorCount = 0;
 
     /* Sys_InitCommandLine 0x4812c0 analogue: hand the command line to the
      * engine. The two inputs the subsystems need (--vpk, --zone-mb) are parsed
@@ -541,6 +553,36 @@ int Engine_Main(int argc, char **argv)
                 return 2;
             }
             i += 1;
+        } else if (eng_streq(argv[i], "--actor-sprite")) {
+            /* --actor-sprite <sfdName> <frameIndex> <x> <y> <z> <size>:
+             * composite one runtime sprite actor (player/enemy billboard) after
+             * the world/prop pass. <sfdName> is the bare .SFD name (resolved as
+             * sprites\<name>.sfd); <frameIndex> is the frame inside it (the
+             * ANIMS.SEQ frame record's sfdFrameIndex); x y z is the actor origin
+             * in world units; <size> is the world height, 0 = the frame's pixel
+             * height at 1 unit/pixel (the prop convention). Repeatable, max 8. */
+            float v[4];
+            long  fi;
+            int   j;
+            if (i + 6 >= argc || actorCount >= ENG_MAX_ACTORS ||
+                !eng_parse_long(argv[i + 2], &fi) || fi < 0) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            for (j = 0; j < 4; j++) {
+                if (!eng_parse_float(argv[i + 3 + j], &v[j])) {
+                    eng_usage(argv[0]);
+                    return 2;
+                }
+            }
+            actors[actorCount].sfdName    = argv[i + 1];
+            actors[actorCount].frameIndex = (int)fi;
+            actors[actorCount].origin[0]  = v[0];
+            actors[actorCount].origin[1]  = v[1];
+            actors[actorCount].origin[2]  = v[2];
+            actors[actorCount].size       = v[3];
+            actorCount++;
+            i += 6;
         }
 	 else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
                    eng_streq(argv[i], "--map")) {
@@ -638,6 +680,30 @@ int Engine_Main(int argc, char **argv)
             return 1;
         }
 
+        if (actorCount > 0) {
+            int ai;
+            for (ai = 0; ai < actorCount; ai++) {
+                char am[200];
+                int  ap = 0;
+                int  ci;
+                ap = eng_put_str(am, ap, "dump-frame: actor[", 32);
+                ap = eng_put_uint(am, ap, (unsigned)ai);
+                ap = eng_put_str(am, ap, "] ", 32);
+                ap = eng_put_str(am, ap, actors[ai].sfdName, 48);
+                ap = eng_put_str(am, ap, " frame=", 32);
+                ap = eng_put_uint(am, ap, (unsigned)actors[ai].frameIndex);
+                ap = eng_put_str(am, ap, " origin=", 32);
+                for (ci = 0; ci < 3; ci++) {
+                    if (ci) am[ap++] = ',';
+                    ap = eng_put_float(am, ap, actors[ai].origin[ci]);
+                }
+                ap = eng_put_str(am, ap, " size=", 32);
+                ap = eng_put_float(am, ap, actors[ai].size);
+                am[ap] = '\0';
+                PAL_Log(am);
+            }
+        }
+
         if (have_cam) {
             char        cmsg[200];
             int         cp = 0;
@@ -661,7 +727,10 @@ int Engine_Main(int argc, char **argv)
             cp = eng_put_str(cmsg, cp, " deg (override)", 32);
             cmsg[cp] = '\0';
             PAL_Log(cmsg);
-            rc = Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &cam);
+            rc = (actorCount > 0)
+                     ? Scene_RenderMapToIndex8Actors(m, DW, DH, fb, &facesDrawn,
+                                                     &cam, actors, actorCount)
+                     : Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &cam);
         } else {
             /* No --camera: the shipping third-person follow rig. --follow sets
              * boom/height (else the recovered defaults); --player sets the tracked
@@ -707,7 +776,10 @@ int Engine_Main(int argc, char **argv)
             fp = eng_put_str(fmsg, fp, " deg", 16);
             fmsg[fp] = '\0';
             PAL_Log(fmsg);
-            rc = Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &fcam);
+            rc = (actorCount > 0)
+                     ? Scene_RenderMapToIndex8Actors(m, DW, DH, fb, &facesDrawn,
+                                                     &fcam, actors, actorCount)
+                     : Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &fcam);
         }
         pal = Tex_Palette();                 /* 768 B VAMPIRE.PAL, or NULL */
         distinct = eng_count_distinct_colors(fb, DW, DH, pal);
