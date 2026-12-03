@@ -9,7 +9,7 @@ actor→sprite resolution lane; nothing outside this directory was touched.
 | File | Role |
 |---|---|
 | `sprite.h` / `sprite.c` | `.SFD` loader + billboard drawer (evidence map in the headers) |
-| `tests/sprite_selftest.c` | synthetic, asset-less validation (61 checks, exact bytes) |
+| `tests/sprite_selftest.c` | synthetic, asset-less validation (113 checks, exact bytes) |
 | `tests/sfd_probe.c` | loads REAL `.SFD` sheets from a user-supplied VPK |
 | `tests/Makefile` | `make check` / `make probe VPK=…` / `make census VPK=…` |
 
@@ -39,14 +39,26 @@ actor→sprite resolution lane; nothing outside this directory was touched.
 
 ## What is PORT DECISION (documented, revisitable)
 
-- **Orientation math for types 0–3.** Only camera-facing (4) is fully
-  specified: quad axes = view right/up. Decisions here:
-  - `VERTICAL` (1): cylinder billboard — up = world +Z, right =
-    `normalize(cross(forward, Z))` (roll-invariant; verified by test).
-  - `FLOOR` (2): quad flat in the world XY plane (ground decal).
-  - `FULL` (0) / `VECTOR` (3): need actor angles/vectors this API does not
-    carry → draw camera-facing. When the SEQ/actor lane lands, these become
-    parameters, not guesses.
+- **Orientation math.** The decomp `SetupRenderSprite` 0x4909f0 cases 0–4 are
+  transcribed in `Sprite_OrientationBasis` / `Sprite_DrawQuadOriented` (cited
+  per case in `sprite.c`): case 0 FULL and case 1 VERTICAL are full 3-angle
+  Euler rotations of the entity's angles (record floats [3],[4],[5]); case 2
+  FLOOR is flat in the world XY plane (normal +Z) spun by angle[3]; case 3
+  VECTOR orthonormalises about a supplied normal (the decomp adds +0.25 to the
+  normal's Z before normalising — a cited quirk); case 4 CAMERA is cylindrical
+  (up = world +Z, normal = horizontal toward the eye). These need inputs the
+  legacy `Sprite_DrawQuad` does not carry (entity angles / a normal), so the
+  legacy entry point keeps documented fallbacks and the decomp orientation is
+  reached through the oriented entry point:
+  - `FLOOR` (2): flat in world XY, normal +Z — matches decomp case 2 at yaw 0.
+  - `VERTICAL` (1): the port's cylindrical upright (roll-invariant), NOT the
+    decomp case 1 (an entity rotation that is flat at zero angles). Kept
+    because the legacy API has no angles and the existing tests lock it.
+  - `FULL` (0) / `VECTOR` (3): fall back to camera-facing in the legacy entry
+    point (no angle/normal input); the decomp orientation is in the oriented
+    entry point.
+  Note: the decomp cases 0/1 carry **no camera term** — they are entity-frame
+  rotations, so "full/vertical faces the camera" is not what the decomp does.
 - **Size convention**: `size` is the full world-space HEIGHT; width
   preserves the frame aspect. The original's size→world-units mapping is
   not pinned.

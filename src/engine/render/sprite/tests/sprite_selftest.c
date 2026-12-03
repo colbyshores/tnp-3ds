@@ -838,6 +838,182 @@ static void test_compressed_sheet(void)
           "G7 zero-filled stream rejected");
 }
 
+/* ------------------------------------------------------------------ */
+/* Test H — decomp billboard orientations (SetupRenderSprite 0x4909f0) */
+/*                                                                    */
+/* Each spritetype's world-space basis is checked against the geometry */
+/* the decomp case produces, and the previously-stubbed types (FULL,   */
+/* VECTOR, FLOOR) are shown to differ from camera-facing both in the  */
+/* basis and in the projected pixels. Citations are to the SetupRender-*/
+/* Sprite case labels (renderer.md §11).                              */
+/* ------------------------------------------------------------------ */
+
+static int vclose(Ren_Vec3 a, Ren_Vec3 b, float eps)
+{
+    return fabsf(a.x - b.x) < eps && fabsf(a.y - b.y) < eps
+        && fabsf(a.z - b.z) < eps;
+}
+static float vlen(Ren_Vec3 a) { return sqrtf(Ren_V3Dot(a, a)); }
+
+/* Orthonormality of a basis (unit rows, pairwise orthogonal). */
+static int basis_orthonormal(const SpriteBasis *b, float eps)
+{
+    return fabsf(vlen(b->up) - 1.0f) < eps
+        && fabsf(vlen(b->right) - 1.0f) < eps
+        && fabsf(vlen(b->normal) - 1.0f) < eps
+        && fabsf(Ren_V3Dot(b->up, b->right)) < eps
+        && fabsf(Ren_V3Dot(b->up, b->normal)) < eps
+        && fabsf(Ren_V3Dot(b->right, b->normal)) < eps;
+}
+
+static void test_orientations(void)
+{
+    Ren_View v;
+    Ren_Camera cam;
+    Ren_Framebuffer fb;
+    Ren_DrawState ds;
+    Ren_Texture tex;
+    static uint8_t solid[4] = { 0x2A, 0x2A, 0x2A, 0x2A };
+    static uint8_t snapCam[FB_H * FB_W];
+    static uint8_t snapOther[FB_H * FB_W];
+    const Ren_Vec3 pos = { 16.0f, 0.0f, 0.0f };  /* in front of an origin eye */
+    const Ren_Vec3 zero = { 0.0f, 0.0f, 0.0f };
+    const float PIf = 1.5707963f;
+    SpriteBasis b, camB;
+    int ok;
+
+    cm_setup();
+    Ren_TextureInit(&tex, solid, 2, 2, 2);
+
+    /* Identity camera: eye at origin, looking +X, up +Z. */
+    View_Setup(&v, FB_W, FB_H);
+    memset(&cam, 0, sizeof(cam));
+    View_SetCamera(&v, &cam, 1.5707963f);
+
+    /* Reference camera-facing basis (case 4): up = world +Z, normal points
+     * horizontally from the sprite toward the eye (here -X). */
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_CAMERA, zero, zero, &v, pos, &camB);
+    CHECK(ok, "H camera basis returned");
+    CHECK(vclose(camB.up, Ren_V3(0, 0, 1), 1e-4f), "H camera up = world +Z (case 4)");
+    CHECK(vclose(camB.normal, Ren_V3(-1, 0, 0), 1e-4f),
+          "H camera normal points at the eye (case 4)");
+    CHECK(basis_orthonormal(&camB, 1e-4f), "H camera basis orthonormal");
+
+    /* ---- FLOOR (case 2): flat in world XY, normal = world +Z ---- */
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_FLOOR, zero, zero, &v, pos, &b);
+    CHECK(ok && vclose(b.normal, Ren_V3(0, 0, 1), 1e-4f),
+          "H floor normal = +Z at yaw 0 (case 2)");
+    CHECK(fabsf(b.up.z) < 1e-4f && fabsf(b.right.z) < 1e-4f,
+          "H floor axes lie in the XY plane (case 2)");
+    CHECK(basis_orthonormal(&b, 1e-4f), "H floor basis orthonormal");
+    /* yaw rotates the in-plane axes but the normal stays +Z (still horizontal). */
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_FLOOR, Ren_V3(PIf, 0, 0), zero,
+                                 &v, pos, &b);
+    CHECK(ok && vclose(b.normal, Ren_V3(0, 0, 1), 1e-4f),
+          "H floor normal stays +Z under yaw (case 2)");
+
+    /* ---- VECTOR (case 3): normal = supplied, with the decomp +0.25 Z bias ---- */
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_VECTOR, Ren_V3(PIf, 0, 0),
+                                 Ren_V3(0, 0, 1), &v, pos, &b);
+    CHECK(ok && vclose(b.normal, Ren_V3(0, 0, 1), 1e-4f),
+          "H vector normal = supplied +Z (case 3)");
+    CHECK(basis_orthonormal(&b, 1e-4f), "H vector basis orthonormal (case 3)");
+    {
+        Ren_Vec3 sup = Ren_V3(1, 0, 0);
+        float l = sqrtf(1.0f + 0.25f * 0.25f); /* |(1,0,0.25)| */
+        Ren_Vec3 want = Ren_V3(1.0f / l, 0.0f, 0.25f / l);
+        ok = Sprite_OrientationBasis(SPRITE_TYPE_VECTOR, Ren_V3(PIf, 0, 0),
+                                     sup, &v, pos, &b);
+        CHECK(ok && vclose(b.normal, want, 1e-4f),
+              "H vector normal = normalize(supplied + 0.25 Z) (case 3)");
+    }
+
+    /* ---- FULL (case 0): normal tracks the entity pitch ---- */
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_FULL, Ren_V3(PIf, 0.5f, 0), zero,
+                                 &v, pos, &b);
+    CHECK(ok && vclose(b.normal, Ren_V3(0, -sinf(0.5f), cosf(0.5f)), 1e-4f),
+          "H full normal tilts with pitch (case 0)");
+    CHECK(basis_orthonormal(&b, 1e-4f), "H full basis orthonormal (case 0)");
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_FULL, zero, zero, &v, pos, &b);
+    CHECK(ok && vclose(b.up, Ren_V3(1, 0, 0), 1e-4f),
+          "H full up = +X at zero angles (case 0)");
+
+    /* ---- VERTICAL (case 1): alt Euler convention, differs from FULL ---- */
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_VERTICAL, zero, zero, &v, pos, &b);
+    CHECK(ok && vclose(b.up, Ren_V3(-1, 0, 0), 1e-4f),
+          "H vertical up = -X at zero angles (case 1)");
+    CHECK(basis_orthonormal(&b, 1e-4f), "H vertical basis orthonormal (case 1)");
+    ok = Sprite_OrientationBasis(SPRITE_TYPE_VERTICAL, Ren_V3(PIf, 0.5f, 0),
+                                 zero, &v, pos, &b);
+    CHECK(ok && vclose(b.up, Ren_V3(0, cosf(0.5f), sinf(0.5f)), 1e-4f),
+          "H vertical up tilts with pitch (case 1)");
+
+    /* ---- the stubbed types now DIFFER from camera-facing (basis) ---- */
+    {
+        SpriteBasis f, ve, fl;
+        Sprite_OrientationBasis(SPRITE_TYPE_FULL, Ren_V3(PIf, 0.5f, 0), zero,
+                                &v, pos, &f);
+        Sprite_OrientationBasis(SPRITE_TYPE_VECTOR, Ren_V3(PIf, 0, 0),
+                                Ren_V3(1, 0, 0), &v, pos, &ve);
+        Sprite_OrientationBasis(SPRITE_TYPE_FLOOR, zero, zero, &v, pos, &fl);
+        CHECK(!vclose(f.normal, camB.normal, 1e-2f),
+              "H FULL normal differs from camera (case 0 vs 4)");
+        CHECK(!vclose(ve.normal, camB.normal, 1e-2f),
+              "H VECTOR normal differs from camera (case 3 vs 4)");
+        CHECK(!vclose(fl.normal, camB.normal, 1e-2f),
+              "H FLOOR normal differs from camera (case 2 vs 4)");
+    }
+
+    /* ---- projected pixels: each oriented type differs from camera-facing ---- */
+    /* Pitched-down camera so a flat floor quad is clearly distinct from an
+     * upright camera-facing quad. */
+    cam.origin = Ren_V3(0.0f, 0.0f, 10.0f);
+    cam.pitch = -0.7853982f; /* -45 deg */
+    View_Setup(&v, FB_W, FB_H);
+    View_SetCamera(&v, &cam, 1.5707963f);
+
+    fb_setup(&fb);
+    Ren_DrawStateInit(&ds, &fb);
+    ok = Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, SPRITE_TYPE_CAMERA, 0,
+                                 &v, zero, zero);
+    CHECK(ok > 0, "H oriented camera draws");
+    snapshot_fb(&fb, snapCam);
+
+    /* FULL (tilted), VECTOR (supplied normal), FLOOR (flat) each draw and each
+     * produce a different image than the camera-facing reference. */
+    {
+        struct { int type; Ren_Vec3 ang; Ren_Vec3 nrm; const char *name; } t[3] = {
+            { SPRITE_TYPE_FULL,   { PIf, 0.5f, 0 }, { 0, 0, 0 }, "FULL"   },
+            { SPRITE_TYPE_VECTOR, { PIf, 0, 0 },    { 1, 0, 0 }, "VECTOR" },
+            { SPRITE_TYPE_FLOOR,  { 0, 0, 0 },      { 0, 0, 0 }, "FLOOR"  },
+        };
+        int k;
+        for (k = 0; k < 3; k++) {
+            int wrote;
+            fb_setup(&fb);
+            wrote = Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, t[k].type, 0,
+                                            &v, t[k].ang, t[k].nrm);
+            snapshot_fb(&fb, snapOther);
+            CHECK(wrote > 0, t[k].name);
+            CHECK(memcmp(snapCam, snapOther, sizeof(snapCam)) != 0,
+                  t[k].name);
+            CHECK(guards_ok(), t[k].name);
+        }
+    }
+
+    /* Out-of-range spritetype is rejected by the oriented entry point too. */
+    fb_setup(&fb);
+    CHECK(Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, 5, 0, &v, zero, zero) == 0,
+          "H oriented spritetype 5 rejected");
+    CHECK(Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, -1, 0, &v, zero, zero) == 0,
+          "H oriented spritetype -1 rejected");
+    CHECK(Sprite_OrientationBasis(5, zero, zero, &v, pos, &b) == 0,
+          "H orientation basis rejects spritetype 5");
+    CHECK(Sprite_OrientationBasis(0, zero, zero, &v, pos, NULL) == 0,
+          "H orientation basis rejects null out");
+    CHECK(guards_ok(), "H guards intact");
+}
+
 int main(void)
 {
     test_sfd_parse();
@@ -847,6 +1023,7 @@ int main(void)
     test_ztest();
     test_clipping();
     test_spritetypes();
+    test_orientations();
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

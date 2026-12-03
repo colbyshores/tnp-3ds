@@ -550,17 +550,22 @@ static int spr_billboard_axes(int spritetype, const Ren_View *v,
         break;
     }
     case SPRITE_TYPE_FLOOR:
-        /* flat in the world XY plane (a ground decal). In-plane orientation
-         * is not pinned; world axes are the port's choice. */
-        *axRight = Ren_V3(1.0f, 0.0f, 0.0f);
-        *axUp = Ren_V3(0.0f, 1.0f, 0.0f);
+        /* Flat in the world XY plane, normal +Z — SetupRenderSprite case 2 at
+         * yaw 0 (the decomp spins these in-plane axes by angle[3], which this
+         * no-angle API does not carry; Sprite_DrawQuadOriented applies it). */
+        *axRight = Ren_V3(0.0f, -1.0f, 0.0f);
+        *axUp = Ren_V3(1.0f, 0.0f, 0.0f);
         break;
     case SPRITE_TYPE_FULL:
     case SPRITE_TYPE_VECTOR:
     case SPRITE_TYPE_CAMERA:
     default:
-        /* camera-facing (pinned for 4); 0/3 documented fallback — the
-         * angles/vector they need are not in this API. */
+        /* CAMERA (4) is the view-aligned quad. FULL (0) and VECTOR (3) are the
+         * decomp's entity-angle / supplied-normal rotations (cases 0 and 3);
+         * this no-angle API cannot reproduce them, so they fall back to
+         * camera-facing here — use Sprite_DrawQuadOriented / Sprite_OrientationBasis
+         * for the decomp orientation. VERTICAL (1) above is the port's
+         * cylindrical upright, not the decomp case 1 (also an entity rotation). */
         *axRight = v->right;
         *axUp = v->up;
         break;
@@ -568,38 +573,29 @@ static int spr_billboard_axes(int spritetype, const Ren_View *v,
     return 1;
 }
 
-int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
-                    Ren_Vec3 worldPos, float size, int spritetype,
-                    uint8_t colormapRow, const Ren_View *v)
+static Ren_Vec3 spr_vnorm(Ren_Vec3 a)
 {
-    Ren_Vec3 axR, axU;
-    float hw, hh;
+    float l = sqrtf(Ren_V3Dot(a, a));
+    return (l > 0.0f) ? Ren_V3Scale(a, 1.0f / l) : a;
+}
+
+/*
+ * Shared draw tail: build the four world corners from the (unit) width/height
+ * axes and half-extents, near-plane clip in world space (the quad is planar, so
+ * the clip is exact and keeps the texel attributes linear), project with the
+ * corrected engine projection (projection.md §1/§4 — fx = width/vpFov,
+ * fy = fx*aspect, centre offset by -0.5, true 1/w divide; same convention as
+ * project.c / Proj_Face), clip to the draw-state rect in pixel-BOUND space
+ * [clipX0, clipX1+1] x [clipY0, clipY1+1], and scan-fill. Sprite_DrawQuad and
+ * Sprite_DrawQuadOriented differ ONLY in how they choose axR/axU.
+ */
+static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
+                           Ren_Vec3 worldPos, Ren_Vec3 axR, Ren_Vec3 axU,
+                           float hw, float hh, int row, const Ren_View *v)
+{
     SprWVert wv[4];
     SprSVert sv[SPR_MAX_CLIP];
     int n, i;
-    int row;
-
-    if (!ds || !frame || !v || !ds->fb || !ds->fb->pixels)
-        return -1;
-    if (!frame->pixels || frame->width <= 0 || frame->height <= 0
-        || frame->stride < frame->width)
-        return 0;
-    if (!(size > 0.0f) || !spr_finite(size))
-        return 0;
-    if (!spr_finite(worldPos.x) || !spr_finite(worldPos.y)
-        || !spr_finite(worldPos.z))
-        return 0;
-    if (!spr_billboard_axes(spritetype, v,
-                            (float)frame->width / (float)frame->height,
-                            &axR, &axU, &hw, &hh))
-        return 0;
-
-    hw *= size;
-    hh *= size;
-
-    row = (int)colormapRow;
-    if (g_colormap && row > (int)SPRITE_COLORMAP_ROWS - 1)
-        row = (int)SPRITE_COLORMAP_ROWS - 1;
 
     /* Corners TL, TR, BR, BL with texture coords in texel units:
      * u in [0, width], v in [0, height] so u>>0 floor samples texels
@@ -622,22 +618,10 @@ int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
         }
     }
 
-    /* Near-plane clip in world space (the quad is planar, so the world-space
-     * clip is exact and keeps the texel attributes linear). */
     n = spr_clip_world_near(wv, 4, v->origin, v->forward);
     if (n < 3)
         return 0;
 
-    /*
-     * Project with the corrected engine projection (projection.md §1/§4), the
-     * same convention Proj_Face now uses (project.c): fx = width/vpFov,
-     * fy = fx*aspect (the 4:3 factor lands on the Y focal), centre offset by
-     * -0.5, true 1/w divide. vpFov is read from the view (engine default 1.5 ->
-     * hFOV 73.74 / vFOV 58.72 deg); a non-positive divisor falls back to that
-     * default exactly as project.c does. This replaces the old duplicated
-     * centreX + xScale*aspect*(rx/w) form, which put the aspect on the X focal,
-     * omitted the -0.5 centre and ignored the FOV.
-     */
     {
         const float vp = (v->vpFov > 0.0f) ? v->vpFov : 1.5f;
         const float fx = (float)v->width / vp;
@@ -667,12 +651,9 @@ int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
         }
     }
 
-    /* Clip to the draw-state rectangle in pixel-BOUND space [clipX0,
-     * clipX1+1] x [clipY0, clipY1+1]. Coverage is then decided per pixel by
-     * the centre rule in spr_fill_convex (centre inside the extent), and the
-     * integer clamps there guarantee containment — clipping at the centres
-     * themselves would drop the boundary row when maxY lands exactly on a
-     * centre (the half-open edge rule excludes it). */
+    /* Clip to the draw-state rectangle in pixel-BOUND space. Coverage is then
+     * decided per pixel by the centre rule in spr_fill_convex (centre inside
+     * the extent), and the integer clamps there guarantee containment. */
     n = spr_clip_screen_half(sv, n, 0, 1, (float)ds->clipX0);
     if (n < 3) return 0;
     n = spr_clip_screen_half(sv, n, 0, 0, (float)ds->clipX1 + 1.0f);
@@ -683,4 +664,162 @@ int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
     if (n < 3) return 0;
 
     return spr_fill_convex(ds, sv, n, frame, row);
+}
+
+int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
+                    Ren_Vec3 worldPos, float size, int spritetype,
+                    uint8_t colormapRow, const Ren_View *v)
+{
+    Ren_Vec3 axR, axU;
+    float hw, hh;
+    int row;
+
+    if (!ds || !frame || !v || !ds->fb || !ds->fb->pixels)
+        return -1;
+    if (!frame->pixels || frame->width <= 0 || frame->height <= 0
+        || frame->stride < frame->width)
+        return 0;
+    if (!(size > 0.0f) || !spr_finite(size))
+        return 0;
+    if (!spr_finite(worldPos.x) || !spr_finite(worldPos.y)
+        || !spr_finite(worldPos.z))
+        return 0;
+    if (!spr_billboard_axes(spritetype, v,
+                            (float)frame->width / (float)frame->height,
+                            &axR, &axU, &hw, &hh))
+        return 0;
+
+    hw *= size;
+    hh *= size;
+
+    row = (int)colormapRow;
+    if (g_colormap && row > (int)SPRITE_COLORMAP_ROWS - 1)
+        row = (int)SPRITE_COLORMAP_ROWS - 1;
+
+    return spr_render_axes(ds, frame, worldPos, axR, axU, hw, hh, row, v);
+}
+
+/*
+ * SetupRenderSprite 0x4909f0 orientation, transcribed per case (float32; the
+ * original ran x87 80-bit intermediates, so values agree to ~1e-6). ang = the
+ * sprite's three Euler angles (record floats [3],[4],[5]); normal = the
+ * supplied direction for VECTOR; eye/pos aim CAMERA. The out params up, right,
+ * nrm are the three rows of the orientation matrix the decomp writes to
+ * DAT_006b7390..0x006b73b0 (row0 = up, row1 = right, row2 = normal). Each case
+ * is cited to its SetupRenderSprite case label. The rows are unit and mutually
+ * orthogonal for every case (asserted in the lane tests).
+ */
+static void spr_decomp_basis(int spritetype, Ren_Vec3 ang, Ren_Vec3 normal,
+                             Ren_Vec3 eye, Ren_Vec3 pos,
+                             Ren_Vec3 *up, Ren_Vec3 *right, Ren_Vec3 *nrm)
+{
+    const float PI2 = 1.5707964f; /* the decomp's pi/2 offset on angle[3] */
+    float a3 = ang.x, a4 = ang.y, a5 = ang.z;
+
+    switch (spritetype) {
+    case SPRITE_TYPE_FULL: { /* case 0: full 3-angle rotation of the entity */
+        float f14 = cosf(a5), f15 = sinf(a4), f10 = sinf(a5), f11 = cosf(a4);
+        float f12 = sinf(a3 - PI2), f13 = cosf(a3 - PI2);
+        float f6 = f15, f5 = f10 * f6, f1 = f11, f4 = f14 * f1;
+        float f2 = -f12, f3 = f13;
+        *up    = Ren_V3(f2 * f4 - f5, f1 * f3, f2 * (f10 * f1) + (f14 * f6));
+        *right = Ren_V3(f14 * f3, -f2, f10 * f3);
+        *nrm   = Ren_V3(-(-f12 * (f14 * f6)) - (f10 * f1), -(f6 * f3),
+                        f4 - f2 * f5);
+        break;
+    }
+    case SPRITE_TYPE_VERTICAL: { /* case 1: 3-angle rotation, alt convention */
+        float f14 = cosf(a5), f15 = sinf(a5), f10 = sinf(a4);
+        float f11 = sinf(a3 - PI2), f12 = cosf(a3 - PI2), f13 = cosf(a4);
+        float f6 = f14, f1 = f15, f2 = f10, f3 = f12, f4 = -f11, f5 = f13;
+        *up    = Ren_V3(-(f6 * f4) - f12 * (f15 * f2), f5 * f3,
+                        f3 * (f14 * f2) - f1 * f4);
+        *right = Ren_V3(f6 * f3 - (-f11) * (f15 * f2), f5 * f4,
+                        f1 * f3 + f4 * (f14 * f2));
+        *nrm   = Ren_V3(-(f1 * f5), -f2, f6 * f5);
+        break;
+    }
+    case SPRITE_TYPE_FLOOR: { /* case 2: flat in world XY, normal +Z, spun by a3 */
+        float s = sinf(a3 - PI2), c = cosf(a3 - PI2);
+        *up    = Ren_V3(-s, c, 0.0f);
+        *right = Ren_V3(c, s, 0.0f);
+        *nrm   = Ren_V3(0.0f, 0.0f, 1.0f);
+        break;
+    }
+    case SPRITE_TYPE_VECTOR: { /* case 3: orthonormalise about a supplied normal */
+        Ren_Vec3 C = spr_vnorm(Ren_V3(normal.x, normal.y, normal.z + 0.25f));
+        Ren_Vec3 A = Ren_V3(-sinf(a3 - PI2), cosf(a3 - PI2), 0.0f);
+        Ren_Vec3 B = spr_vnorm(Ren_V3Cross(C, A));
+        A = spr_vnorm(Ren_V3Cross(B, C));
+        *up = A; *right = B; *nrm = C;
+        break;
+    }
+    case SPRITE_TYPE_CAMERA:
+    default: { /* case 4: cylindrical — up = world +Z, normal = horizontal to eye */
+        Ren_Vec3 d = Ren_V3(eye.x - pos.x, eye.y - pos.y, 0.0f);
+        float len = sqrtf(Ren_V3Dot(d, d));
+        *up = Ren_V3(0.0f, 0.0f, 1.0f);
+        /* The decomp skips the normalise when the horizontal distance is < 5
+         * (a near-eye degenerate that leaves the width row stale). The port
+         * normalises for any nonzero distance and only special-cases the exact
+         * coincidence, so the basis is always finite. */
+        if (len > 0.0f) {
+            d = Ren_V3Scale(d, 1.0f / len);
+            *nrm   = d;
+            *right = Ren_V3(-d.y, d.x, 0.0f);
+        } else {
+            *nrm   = Ren_V3(0.0f, 0.0f, 0.0f);
+            *right = Ren_V3(1.0f, 0.0f, 0.0f);
+        }
+        break;
+    }
+    }
+}
+
+int Sprite_OrientationBasis(int spritetype, Ren_Vec3 angles, Ren_Vec3 normal,
+                            const Ren_View *v, Ren_Vec3 worldPos,
+                            SpriteBasis *out)
+{
+    if (!v || !out)
+        return 0;
+    if (spritetype < SPRITE_TYPE_MIN || spritetype > SPRITE_TYPE_MAX)
+        return 0;
+    spr_decomp_basis(spritetype, angles, normal, v->origin, worldPos,
+                     &out->up, &out->right, &out->normal);
+    return 1;
+}
+
+int Sprite_DrawQuadOriented(Ren_DrawState *ds, const Ren_Texture *frame,
+                            Ren_Vec3 worldPos, float size, int spritetype,
+                            uint8_t colormapRow, const Ren_View *v,
+                            Ren_Vec3 angles, Ren_Vec3 normal)
+{
+    SpriteBasis b;
+    float hw, hh;
+    int row;
+
+    if (!ds || !frame || !v || !ds->fb || !ds->fb->pixels)
+        return -1;
+    if (!frame->pixels || frame->width <= 0 || frame->height <= 0
+        || frame->stride < frame->width)
+        return 0;
+    if (!(size > 0.0f) || !spr_finite(size))
+        return 0;
+    if (!spr_finite(worldPos.x) || !spr_finite(worldPos.y)
+        || !spr_finite(worldPos.z))
+        return 0;
+    if (spritetype < SPRITE_TYPE_MIN || spritetype > SPRITE_TYPE_MAX)
+        return 0;
+
+    spr_decomp_basis(spritetype, angles, normal, v->origin, worldPos,
+                     &b.up, &b.right, &b.normal);
+
+    hw = 0.5f * ((float)frame->width / (float)frame->height) * size;
+    hh = 0.5f * size;
+
+    row = (int)colormapRow;
+    if (g_colormap && row > (int)SPRITE_COLORMAP_ROWS - 1)
+        row = (int)SPRITE_COLORMAP_ROWS - 1;
+
+    return spr_render_axes(ds, frame, worldPos, b.right, b.up, hw, hh, row, v);
 }

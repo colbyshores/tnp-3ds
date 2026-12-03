@@ -77,15 +77,16 @@ extern "C" {
 
 /* spritetype enum — the render-property cases 0-4 of SetupRenderSprite
  * (renderer.md §11 / sfd.md §2 note: full / vertical / floor / vector /
- * camera-facing). The NAMES are pinned; the orientation math behind cases 0-3
- * is not (README), so FULL and VECTOR — which need actor angles this API does
- * not carry — draw as camera-facing. */
+ * camera-facing). The NAMES are pinned. The orientation math is now transcribed
+ * from the decomp in Sprite_OrientationBasis / Sprite_DrawQuadOriented (see
+ * those and the sprite.c case citations); the legacy Sprite_DrawQuad keeps the
+ * documented no-angle fallbacks below so its existing behaviour is unchanged. */
 enum {
-    SPRITE_TYPE_FULL     = 0, /* "full"     — port: draws camera-facing      */
-    SPRITE_TYPE_VERTICAL = 1, /* "vertical" — upright: up = world +Z         */
-    SPRITE_TYPE_FLOOR    = 2, /* "floor"    — quad flat in the world XY plane */
-    SPRITE_TYPE_VECTOR   = 3, /* "vector"   — port: draws camera-facing      */
-    SPRITE_TYPE_CAMERA   = 4  /* "camera-facing" — axes = view right/up      */
+    SPRITE_TYPE_FULL     = 0, /* "full"     — 3-angle Euler rotation (case 0) */
+    SPRITE_TYPE_VERTICAL = 1, /* "vertical" — 3-angle Euler, alt convention (1)*/
+    SPRITE_TYPE_FLOOR    = 2, /* "floor"    — flat in world XY, normal +Z (2)  */
+    SPRITE_TYPE_VECTOR   = 3, /* "vector"   — aligned to a supplied normal (3) */
+    SPRITE_TYPE_CAMERA   = 4  /* "camera-facing" — cylindrical, faces eye (4)  */
 };
 #define SPRITE_TYPE_MIN 0
 #define SPRITE_TYPE_MAX 4
@@ -201,6 +202,57 @@ const uint8_t *Sprite_Colormap(void);
 int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
                     Ren_Vec3 worldPos, float size, int spritetype,
                     uint8_t colormapRow, const Ren_View *v);
+
+/* ------------------------------------------------------------------ */
+/* Billboard orientation (decomp SetupRenderSprite 0x4909f0)           */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The world-space basis a spritetype builds: the quad's width axis (`right`),
+ * height axis (`up`) and plane `normal`. These are the three rows of the
+ * orientation matrix SetupRenderSprite writes to DAT_006b7390..0x006b73b0
+ * (row0 = up, row1 = right, row2 = normal), transcribed per case in sprite.c.
+ * All three are unit and mutually orthogonal for every case (verified).
+ */
+typedef struct {
+    Ren_Vec3 right;  /* width axis  (decomp row1, _DAT_006b739c..a4) */
+    Ren_Vec3 up;     /* height axis (decomp row0, _DAT_006b7390..98) */
+    Ren_Vec3 normal; /* plane normal (decomp row2, _DAT_006b73a8..b0)*/
+} SpriteBasis;
+
+/*
+ * Sprite_OrientationBasis — the decomp orientation for `spritetype`, exposed
+ * for callers that need the basis (and for the lane's exact tests).
+ *
+ *   angles  the sprite's three Euler angles — the record floats [3],[4],[5]
+ *           (yaw/pitch/roll as the entity stores them). Used by FULL (0),
+ *           VERTICAL (1), FLOOR (2, only angles.x rotates the in-plane axes)
+ *           and VECTOR (3, angles.x is the roll hint about the normal).
+ *   normal  the supplied direction for VECTOR (3). The decomp normalises
+ *           (normal + (0,0,0.25)) — the +0.25 Z bias is a decomp quirk
+ *           (case 3, _DAT_006b73b0 = DAT_0051a388 - -0.25) and is preserved.
+ *           Ignored by the other cases.
+ *   v       the view; only its origin (eye) is read, and only by CAMERA (4).
+ *   worldPos the sprite anchor; read by CAMERA (4) to aim the normal at the eye.
+ *
+ * Returns 1 and fills *out on a valid spritetype/args, 0 otherwise.
+ */
+int Sprite_OrientationBasis(int spritetype, Ren_Vec3 angles, Ren_Vec3 normal,
+                            const Ren_View *v, Ren_Vec3 worldPos,
+                            SpriteBasis *out);
+
+/*
+ * Sprite_DrawQuadOriented — Sprite_DrawQuad but with the decomp orientation
+ * (entity angles + supplied normal) instead of the legacy no-angle fallbacks.
+ * Same target/frame/size/colormap/view contract and return value as
+ * Sprite_DrawQuad; the only difference is that the corner axes come from
+ * Sprite_OrientationBasis (so FULL/VERTICAL/FLOOR/VECTOR render their real
+ * decomp orientation rather than the camera-facing/axis-aligned fallback).
+ */
+int Sprite_DrawQuadOriented(Ren_DrawState *ds, const Ren_Texture *frame,
+                            Ren_Vec3 worldPos, float size, int spritetype,
+                            uint8_t colormapRow, const Ren_View *v,
+                            Ren_Vec3 angles, Ren_Vec3 normal);
 
 #ifdef __cplusplus
 }
