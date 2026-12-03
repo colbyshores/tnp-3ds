@@ -6,6 +6,16 @@
 #   make probe VPK=/path/TNP.VPK   load REAL .SFD sheets through Resource
 #   make census VPK=/path/TNP.VPK  parse EVERY .SFD in the pack and compare
 #                                  against the published census
+#   make pixels VPK=/path/TNP.VPK SHEET='SPRITES\SPRITE1R.SFD' FRAME=0 \
+#                [PNG=out.png] [REF=extracted.sfd]
+#                                  per-frame PIXEL evidence: distinct palette
+#                                  indices, transparency, entropy, opaque bbox,
+#                                  ASCII preview, indexed PNG in VAMPIRE.PAL
+#   make verify VPK=/path/TNP.VPK  assert the compressed (Sprite1r) and stored
+#                                  (Sprite2c) audit cases on shipped data
+#   make coherence VPK=/path/TNP.VPK
+#                                  decode EVERY .SFD and compare the archive-
+#                                  compressed sheets against the stored ones
 #   make clean
 #
 # Nothing is bundled: the pack paths are required arguments (PROJECT-SPEC
@@ -32,12 +42,15 @@ LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 CPPFLAGS := $(CSTD) $(WARN) -I$(SPRITEDIR) -I$(RENDDIR) -I$(ENGD)/resource \
             -I$(PAL) -I$(ASSET)
 
+FRAME ?= 0
+
 SELF  := sprite_selftest
 PROBE := sfd_probe
+PIXELS := sfd_pixels
 
-.PHONY: all check probe census clean
+.PHONY: all check probe census pixels verify coherence clean
 
-all: $(SELF) $(PROBE)
+all: $(SELF) $(PROBE) $(PIXELS)
 
 sprite.o: $(SPRITEDIR)/sprite.c $(SPRITEDIR)/sprite.h
 	$(CC) $(CPPFLAGS) -c $(SPRITEDIR)/sprite.c -o sprite.o
@@ -63,6 +76,11 @@ $(PROBE): sfd_probe.c sprite.o span.o fb.o resource.o $(ASSET)/libasset.a $(PAL)
 	$(CC) $(CPPFLAGS) sfd_probe.c sprite.o span.o fb.o resource.o \
 		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
+$(PIXELS): sfd_pixels.c sprite.o span.o fb.o resource.o \
+           $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) sfd_pixels.c sprite.o span.o fb.o resource.o \
+		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
 check: $(SELF)
 	./$(SELF)
 
@@ -74,5 +92,18 @@ census: $(PROBE)
 	@test -n "$(VPK)" || { echo "usage: make census VPK=/path/TNP.VPK"; exit 2; }
 	./$(PROBE) $(VPK) --all
 
+pixels: $(PIXELS)
+	@test -n "$(VPK)" || { echo "usage: make pixels VPK=/path/TNP.VPK SHEET='SPRITES\\SHEET.SFD' FRAME=0 [PNG=out.png] [REF=extracted.sfd]"; exit 2; }
+	./$(PIXELS) $(VPK) "$(SHEET)" $(FRAME) \
+		$(if $(PNG),--png $(PNG)) $(if $(REF),--ref $(REF))
+
+verify: $(PIXELS)
+	@test -n "$(VPK)" || { echo "usage: make verify VPK=/path/TNP.VPK"; exit 2; }
+	./$(PIXELS) $(VPK) --verify
+
+coherence: $(PIXELS)
+	@test -n "$(VPK)" || { echo "usage: make coherence VPK=/path/TNP.VPK"; exit 2; }
+	./$(PIXELS) $(VPK) --coherence
+
 clean:
-	rm -f $(SELF) $(PROBE) sprite.o span.o fb.o view.o resource.o
+	rm -f $(SELF) $(PROBE) $(PIXELS) sprite.o span.o fb.o view.o resource.o

@@ -16,6 +16,7 @@
 #include "../fb.h"
 #include "../span.h"
 #include "../view/view.h"
+#include "../../../../asset/vpk.h"
 
 static int g_fail;
 static int g_checks;
@@ -716,9 +717,131 @@ static void test_spritetypes(void)
     CHECK(guards_ok(), "F guards intact");
 }
 
+/* ------------------------------------------------------------------ */
+/* Test G — a compressed sheet.                                        */
+/*                                                                     */
+/* The phase-3 sprite/seq audit read "some sheets are RLE-compressed on */
+/* disk" and concluded the loader was missing a per-sheet decoder. The  */
+/* compression is the VPK archive's sentinel RLE (index compresstype   */
+/* byte), which Resource_LoadFile already undoes; the `.SFD` container  */
+/* itself has no magic, version or flags field to carry a second one    */
+/* (formats/sfd.md §1). This test pins that split without assets: the   */
+/* archive codec round-trips a sheet byte-exactly into the plain        */
+/* container the loader parses, and a blob that is STILL compressed is   */
+/* rejected outright rather than sampled as garbage.                    */
+/* ------------------------------------------------------------------ */
+
+#define SHEET_MAX 256
+
+/* Build a two-frame sheet: frame0 6x4 origin(3,2) with horizontal runs so the
+ * RLE codec has something to do, frame1 4x3 origin(-1,0) with a hollow box. */
+static size_t sheet_build(uint8_t *out, size_t cap)
+{
+    size_t p = 0;
+    int r, c;
+    static const uint8_t box[12] = {
+        0, 7, 7, 0,
+        7, 7, 7, 7,
+        0, 7, 7, 0
+    };
+
+#define PUT32(v) do { out[p] = (uint8_t)((v) & 0xFF); \
+    out[p+1] = (uint8_t)(((v) >> 8) & 0xFF); \
+    out[p+2] = (uint8_t)(((v) >> 16) & 0xFF); \
+    out[p+3] = (uint8_t)(((v) >> 24) & 0xFF); p += 4; } while (0)
+#define PUT16(v) do { out[p] = (uint8_t)((v) & 0xFF); \
+    out[p+1] = (uint8_t)(((v) >> 8) & 0xFF); p += 2; } while (0)
+
+    PUT32(2);            /* frameCount                    */
+    PUT32(12);           /* frameOffset[0] = 4 + 4*2      */
+    PUT32(44);           /* frameOffset[1] = 12+8+6*4     */
+    PUT16(6); PUT16(4); PUT16(3); PUT16(2);
+    for (r = 0; r < 4; r++)
+        for (c = 0; c < 6; c++)
+            out[p++] = (uint8_t)((c < 4) ? 0x40 : (0x50 + r));
+    PUT16(4); PUT16(3); PUT16(-1); PUT16(0);
+    for (r = 0; r < 12; r++) out[p++] = box[r];
+#undef PUT32
+#undef PUT16
+    (void)cap;
+    return p;
+}
+
+static void test_compressed_sheet(void)
+{
+    uint8_t sheet[SHEET_MAX];
+    uint8_t comp[SHEET_MAX * 2 + 8];
+    uint8_t back[SHEET_MAX];
+    size_t n = sheet_build(sheet, sizeof(sheet));
+    size_t clen, i;
+    long ulen, dlen;
+    Sprite *plain, *rt;
+    SpriteFrame fp, fr;
+
+    CHECK(n == 64, "G1 synthetic sheet built");
+
+    /* Baseline: the plain container parses. */
+    plain = Sprite_LoadSFDBlob(sheet, n);
+    CHECK(plain != NULL, "G1 plain sheet parses");
+
+    /* The archive codec round-trips it exactly. */
+    clen = vpk_rle_compress(sheet, n, comp, sizeof(comp));
+    CHECK(clen > 0, "G2 archive RLE accepted the sheet");
+    CHECK(clen < n, "G2 the sheet really compressed");
+    ulen = vpk_rle_decompressed_size(comp, clen);
+    CHECK(ulen == (long)n, "G3 stored dword declares the container size");
+    dlen = vpk_rle_decompress(comp, clen, back, sizeof(back));
+    CHECK(dlen == (long)n, "G4 decode length matches");
+    CHECK(dlen == (long)n && memcmp(back, sheet, n) == 0,
+          "G4 decode is byte-identical to the plain container");
+
+    /* The container-size identity the real-data probe asserts: the decoded
+     * blob is exactly header + table + frames, with no room for a second
+     * compression layer. */
+    CHECK((size_t)ulen == 4u + 4u * 2u + (8u + 6u * 4u) + (8u + 4u * 3u),
+          "G4 decoded size == 4 + 4*count + sum(8+w*h)");
+
+    /* The loader sees the decoded bytes and agrees with the baseline frame for
+     * frame, byte for byte. */
+    rt = Sprite_LoadSFDBlob(back, (size_t)dlen);
+    CHECK(rt != NULL, "G5 decoded sheet parses");
+    if (plain && rt) {
+        int k, same = 1;
+        CHECK(Sprite_FrameCount(rt) == Sprite_FrameCount(plain),
+              "G5 frame count survives the codec");
+        for (k = 0; k < Sprite_FrameCount(plain); k++) {
+            if (!Sprite_GetFrame(plain, k, &fp) || !Sprite_GetFrame(rt, k, &fr))
+                { same = 0; break; }
+            if (fp.width != fr.width || fp.height != fr.height ||
+                fp.originX != fr.originX || fp.originY != fr.originY ||
+                fp.pixelBytes != fr.pixelBytes ||
+                memcmp(fp.pixels, fr.pixels, fp.pixelBytes) != 0)
+                same = 0;
+        }
+        CHECK(same, "G5 every frame byte-identical after the codec");
+    }
+    if (plain) Sprite_Free(plain);
+    if (rt) Sprite_Free(rt);
+
+    /* Negative control: a blob that is STILL compressed must be rejected with
+     * a reason, never accepted and sampled as noise. This is the exact failure
+     * the audit feared; the loader's tiling rule catches it. */
+    CHECK(Sprite_LoadSFDBlob(comp, clen) == NULL
+          && Sprite_LastError()[0] != '\0',
+          "G6 still-compressed blob rejected with a reason");
+
+    /* Truncated and empty compressed streams are rejected too. */
+    CHECK(vpk_rle_decompress(comp, clen - 1, back, sizeof(back)) < 0,
+          "G7 stream with its terminator removed is rejected");
+    for (i = 0; i < sizeof(back); i++) back[i] = 0;
+    CHECK(vpk_rle_decompress(back, 6, back, sizeof(back)) < 0,
+          "G7 zero-filled stream rejected");
+}
+
 int main(void)
 {
     test_sfd_parse();
+    test_compressed_sheet();
     test_camera_exact();
     test_transparency();
     test_ztest();
