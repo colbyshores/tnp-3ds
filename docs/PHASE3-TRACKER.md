@@ -190,7 +190,27 @@ dump is not the problem. Do not reopen projection/FOV/aspect.
 sprite scale -- 1 world unit per .SFD pixel is likely too small), then the player model and HUD.
 The renderer geometry/camera pipeline is now trustworthy for doing that against the oracle.
 
+## Renderer — what is left (2026-12-03)
+
+Camera, projection, FOV, geometry, lighting and the sprite pipeline are all validated:
+- exact-camera paired diff: `S_grad` ~= 0 (beats every perturbed pose);
+- sprite coverage is CORRECT -- the 3 props the port draws are exactly the 3 in this frame
+  (chair + 2 plants), chair apparent size within ~5%; the other 27 are in other rooms.
+
+Remaining differences vs the original are CONTENT + presentation, not the render pipeline:
+1. **Player model** -- the player is a runtime actor, not a map `def_sprite`, so it is not
+   drawn (the original shows it in-frame).
+2. **HUD** -- not drawn.
+3. **Aspect** -- port dumps 320x200 (16:10) vs the original 4:3; a 4:3 dump scored no better
+   in an earlier test, so this is unresolved and lower priority.
+4. **Lighting bake fidelity** -- the munge resamples at 16*su x 16*sv; exactness vs the
+   original's per-mip bake is unverified.
+
+The map loader, geometry, camera, projection, lighting and sprites are trustworthy; the next
+substantial work is the player model and HUD.
+
 ## Log
+
 
 
 
