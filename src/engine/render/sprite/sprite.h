@@ -25,9 +25,14 @@
  *
  * WHAT IS PINNED vs PORT DECISION: see sprite/README.md. In short: the `.SFD`
  * layout and index-0 transparency are pinned; the per-spritetype orientation
- * math (cases 0-3), the size→world-units convention, the Z encoding, and the
- * perspective-correct interpolation are port decisions. Camera-facing
- * (spritetype 4) is the fully specified case.
+ * math (cases 0-4) is TRANSCRIBED from SetupRenderSprite 0x4909f0 in
+ * Sprite_OrientationBasis / Sprite_DrawQuadOriented (see the case citations in
+ * sprite.c). Degenerate-input handling (a zero VECTOR normal, eye directly above
+ * a CAMERA sprite) is a PORT DECISION. The size->world-units convention, Z
+ * encoding, and perspective interpolation remain port decisions. The legacy
+ * no-angle Sprite_DrawQuad keeps documented fallbacks (FULL/VECTOR camera-facing,
+ * VERTICAL cylindrical) -- callers needing decomp-faithful orientation must use
+ * the oriented entry point.
  *
  * LAYERING. `.SFD` bytes come from Resource_LoadFile (src/engine/resource) —
  * no paths, no bundled assets (PROJECT-SPEC §0.3). The colormap table is

@@ -749,8 +749,18 @@ static void spr_decomp_basis(int spritetype, Ren_Vec3 ang, Ren_Vec3 normal,
     case SPRITE_TYPE_VECTOR: { /* case 3: orthonormalise about a supplied normal */
         Ren_Vec3 C = spr_vnorm(Ren_V3(normal.x, normal.y, normal.z + 0.25f));
         Ren_Vec3 A = Ren_V3(-sinf(a3 - PI2), cosf(a3 - PI2), 0.0f);
-        Ren_Vec3 B = spr_vnorm(Ren_V3Cross(C, A));
-        A = spr_vnorm(Ren_V3Cross(B, C));
+        Ren_Vec3 B;
+        /* Degenerate guard (audit): if the supplied normal collapses (e.g.
+         * (0,0,-0.25)), fall back to +Z so the basis is not all-zero. */
+        if (Ren_V3Dot(C, C) < 1e-12f) C = Ren_V3(0.0f, 0.0f, 1.0f);
+        B = spr_vnorm(Ren_V3Cross(C, A));
+        if (Ren_V3Dot(B, B) < 1e-12f) {           /* A parallel to C: pick a perpendicular */
+            A = (fabsf(C.x) < 0.9f) ? Ren_V3(1.0f, 0.0f, 0.0f) : Ren_V3(0.0f, 1.0f, 0.0f);
+            B = spr_vnorm(Ren_V3Cross(C, A));
+            A = Ren_V3Cross(B, C);
+        } else {
+            A = spr_vnorm(Ren_V3Cross(B, C));
+        }
         *up = A; *right = B; *nrm = C;
         break;
     }
@@ -768,8 +778,11 @@ static void spr_decomp_basis(int spritetype, Ren_Vec3 ang, Ren_Vec3 normal,
             *nrm   = d;
             *right = Ren_V3(-d.y, d.x, 0.0f);
         } else {
-            *nrm   = Ren_V3(0.0f, 0.0f, 0.0f);
-            *right = Ren_V3(1.0f, 0.0f, 0.0f);
+            /* eye directly above the sprite (audit): horizontal is undefined;
+             * use a valid orthonormal basis (right x up == normal) instead of a
+             * rank-2 zero vector. */
+            *nrm   = Ren_V3(1.0f, 0.0f, 0.0f);
+            *right = Ren_V3(0.0f, 1.0f, 0.0f);
         }
         break;
     }
