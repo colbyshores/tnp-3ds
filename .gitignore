@@ -77,3 +77,4 @@ src/engine/render/munge/tests/lightmap_probe
 src/engine/render/munge/tests/colormap_orient
 src/engine/render/sprite/tests/sprite_selftest
 src/engine/render/sprite/tests/sfd_probe
+src/engine/hud/tests/hud_selftest

@@ -1,0 +1,311 @@
+/*
+ * hud.c — Take No Prisoners (Vampire engine) HUD / status-bar compositor.
+ *
+ * Self-contained: includes only <stdint.h>/<stddef.h>. No PAL, no libc, no other
+ * engine module. Writes into a caller-owned INDEX8 buffer and borrows any glyph
+ * blob the caller supplies. See hud.h for the pinned-vs-open summary and
+ * hud/README.md for the full evidence record.
+ *
+ * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative. The
+ * decompiled tnp.exe bodies cited by address are specification only.
+ */
+#include "hud.h"
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* ------------------------------------------------------------------ */
+/* Built-in placeholder digit font (3x5) — PORT DECISION               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Each digit is 3 wide x 5 tall, row-major, 1 = ink, 0 = transparent. This is a
+ * legible placeholder, NOT the game's font (HLTHFNT.SFD is 6x7). The real glyphs
+ * are installed with Hud_DigitFontFromSFD.
+ */
+#define D0 {1,1,1, 1,0,1, 1,0,1, 1,0,1, 1,1,1}
+#define D1 {0,1,0, 1,1,0, 0,1,0, 0,1,0, 1,1,1}
+#define D2 {1,1,1, 0,0,1, 1,1,1, 1,0,0, 1,1,1}
+#define D3 {1,1,1, 0,0,1, 1,1,1, 0,0,1, 1,1,1}
+#define D4 {1,0,1, 1,0,1, 1,1,1, 0,0,1, 0,0,1}
+#define D5 {1,1,1, 1,0,0, 1,1,1, 0,0,1, 1,1,1}
+#define D6 {1,1,1, 1,0,0, 1,1,1, 1,0,1, 1,1,1}
+#define D7 {1,1,1, 0,0,1, 0,0,1, 0,0,1, 0,0,1}
+#define D8 {1,1,1, 1,0,1, 1,1,1, 1,0,1, 1,1,1}
+#define D9 {1,1,1, 1,0,1, 1,1,1, 0,0,1, 1,1,1}
+
+static const uint8_t hud_builtin_px[10][15] = { D0, D1, D2, D3, D4, D5, D6, D7, D8, D9 };
+
+const Hud_DigitFont HUD_BUILTIN_DIGITS = {
+    {
+        { 3, 5, hud_builtin_px[0] },
+        { 3, 5, hud_builtin_px[1] },
+        { 3, 5, hud_builtin_px[2] },
+        { 3, 5, hud_builtin_px[3] },
+        { 3, 5, hud_builtin_px[4] },
+        { 3, 5, hud_builtin_px[5] },
+        { 3, 5, hud_builtin_px[6] },
+        { 3, 5, hud_builtin_px[7] },
+        { 3, 5, hud_builtin_px[8] },
+        { 3, 5, hud_builtin_px[9] }
+    },
+    4 /* advance: 3px glyph + 1px gap */
+};
+
+/* Active style (module state). Default = built-in font, placeholder inks. */
+static Hud_Style g_style = {
+    NULL,
+    HUD_INK_HEALTH_PLACEHOLDER,
+    HUD_INK_AMMO_PLACEHOLDER,
+    HUD_INK_AMMO_PLACEHOLDER,
+    HUD_PANEL_BORDER_PLACEHOLDER,
+    HUD_PANEL_FILL_PLACEHOLDER
+};
+
+void Hud_SetStyle(const Hud_Style *style)
+{
+    if (style == NULL) {
+        g_style.font        = NULL;
+        g_style.inkHealth   = HUD_INK_HEALTH_PLACEHOLDER;
+        g_style.inkAmmo     = HUD_INK_AMMO_PLACEHOLDER;
+        g_style.inkArmor    = HUD_INK_AMMO_PLACEHOLDER;
+        g_style.panelBorder = HUD_PANEL_BORDER_PLACEHOLDER;
+        g_style.panelFill   = HUD_PANEL_FILL_PLACEHOLDER;
+        return;
+    }
+    g_style = *style;
+}
+
+const Hud_Style *Hud_GetStyle(void)
+{
+    return &g_style;
+}
+
+/* ------------------------------------------------------------------ */
+/* Glyph / digit blitting                                              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Blit one glyph at (x,y). Index 0 is transparent (formats/sfd.md §1.4). If
+ * ink >= 0 every opaque pixel is written with `ink`; if ink < 0 the glyph's own
+ * pixel value is written (the real coloured `.sfd` fonts). Out-of-bounds pixels
+ * are skipped, so a glyph may hang off any edge. Returns pixels written.
+ */
+static int hud_blit_glyph(uint8_t *fb, int w, int h,
+                          const Hud_Glyph *g, int x, int y, int ink)
+{
+    int written = 0;
+    int r, c;
+
+    if (g == NULL || g->pixels == NULL) {
+        return 0;
+    }
+    for (r = 0; r < g->height; r++) {
+        int py = y + r;
+        if (py < 0 || py >= h) {
+            continue;
+        }
+        for (c = 0; c < g->width; c++) {
+            int px = x + c;
+            uint8_t v;
+            if (px < 0 || px >= w) {
+                continue;
+            }
+            v = g->pixels[r * g->width + c];
+            if (v == 0) {
+                continue;
+            }
+            fb[py * w + px] = (uint8_t)((ink >= 0) ? ink : (int)v);
+            written++;
+        }
+    }
+    return written;
+}
+
+int Hud_DrawDigits(uint8_t *fb, int w, int h, int x, int y,
+                   int value, int minDigits,
+                   const Hud_DigitFont *font, int ink)
+{
+    const Hud_DigitFont *f = (font != NULL) ? font : &HUD_BUILTIN_DIGITS;
+    char  buf[16];
+    int   n = 0;
+    int   i, pad, written = 0, px = x, adv;
+
+    if (fb == NULL || w <= 0 || h <= 0) {
+        return 0;
+    }
+    if (value < 0) {
+        value = 0;
+    }
+    if (minDigits < 1) {
+        minDigits = 1;
+    }
+
+    /* Decimal digits, most-significant first (the "%03d" the statbar formats). */
+    if (value == 0) {
+        buf[n++] = '0';
+    } else {
+        char tmp[16];
+        int  t = 0;
+        while (value > 0 && t < (int)sizeof(tmp)) {
+            tmp[t++] = (char)('0' + (value % 10));
+            value /= 10;
+        }
+        while (t > 0) {
+            buf[n++] = tmp[--t];
+        }
+    }
+
+    adv = (f->advance > 0) ? f->advance : (f->digits[0].width > 0 ? f->digits[0].width : 1);
+
+    /* Zero-pad on the left to minDigits (so 22 -> "022", 80 -> "080"). */
+    pad = minDigits - n;
+    for (i = 0; i < pad; i++) {
+        written += hud_blit_glyph(fb, w, h, &f->digits[0], px, y, ink);
+        px += adv;
+    }
+    for (i = 0; i < n; i++) {
+        int d = buf[i] - '0';
+        if (d < 0 || d > 9) {
+            d = 0;
+        }
+        written += hud_blit_glyph(fb, w, h, &f->digits[d], px, y, ink);
+        px += adv;
+    }
+    return written;
+}
+
+/* ------------------------------------------------------------------ */
+/* Placeholder panel                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A framed rectangle: 1px border in `border`, interior in `fill`. This stands in
+ * for the real `statbar\pieces.sfd` / `pdd*.sfd` panel art, which is not loaded
+ * here (PORT DECISION — see README "Open").
+ */
+static void hud_draw_panel(uint8_t *fb, int w, int h,
+                           int x, int y, int ww, int hh,
+                           uint8_t border, uint8_t fill)
+{
+    int r, c;
+    for (r = 0; r < hh; r++) {
+        int py = y + r;
+        if (py < 0 || py >= h) {
+            continue;
+        }
+        for (c = 0; c < ww; c++) {
+            int px = x + c;
+            int edge = (r == 0 || r == hh - 1 || c == 0 || c == ww - 1);
+            if (px < 0 || px >= w) {
+                continue;
+            }
+            fb[py * w + px] = (uint8_t)(edge ? border : fill);
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Composition                                                         */
+/* ------------------------------------------------------------------ */
+
+/* Map a virtual coordinate to the framebuffer (identity at 320x200). */
+static int hud_sx(int v, int w) { return (int)((long)v * w / HUD_VIRT_W); }
+static int hud_sy(int v, int h) { return (int)((long)v * h / HUD_VIRT_H); }
+
+void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st)
+{
+    const Hud_DigitFont *f;
+
+    if (fb == NULL || w <= 0 || h <= 0 || st == NULL) {
+        return;
+    }
+    f = (g_style.font != NULL) ? g_style.font : &HUD_BUILTIN_DIGITS;
+
+    /* Placeholder panels (PORT DECISION — real art is statbar\*.sfd). */
+    hud_draw_panel(fb, w, h,
+                   hud_sx(HUD_PANEL_LEFT_X, w),  hud_sy(HUD_PANEL_LEFT_Y, h),
+                   hud_sx(HUD_PANEL_LEFT_W, w),  hud_sy(HUD_PANEL_LEFT_H, h),
+                   g_style.panelBorder, g_style.panelFill);
+    hud_draw_panel(fb, w, h,
+                   hud_sx(HUD_PANEL_RIGHT_X, w), hud_sy(HUD_PANEL_RIGHT_Y, h),
+                   hud_sx(HUD_PANEL_RIGHT_W, w), hud_sy(HUD_PANEL_RIGHT_H, h),
+                   g_style.panelBorder, g_style.panelFill);
+
+    /* Numeric fields, "%03d" each (pinned format), positions PORT DECISION. */
+    Hud_DrawDigits(fb, w, h, hud_sx(HUD_AMMO_X, w),   hud_sy(HUD_AMMO_Y, h),
+                   st->ammo,   3, f, g_style.inkAmmo);
+    Hud_DrawDigits(fb, w, h, hud_sx(HUD_HEALTH_X, w), hud_sy(HUD_HEALTH_Y, h),
+                   st->health, 3, f, g_style.inkHealth);
+    Hud_DrawDigits(fb, w, h, hud_sx(HUD_ARMOR_X, w),  hud_sy(HUD_ARMOR_Y, h),
+                   st->armor,  3, f, g_style.inkArmor);
+}
+
+/* ------------------------------------------------------------------ */
+/* `.sfd` digit-sheet parser (formats/sfd.md §1/§5)                    */
+/* ------------------------------------------------------------------ */
+
+static int hud_le16(const uint8_t *p)
+{
+    return (int)(uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static int hud_le32(const uint8_t *p)
+{
+    return (int)((uint32_t)p[0]        |
+                 ((uint32_t)p[1] << 8)  |
+                 ((uint32_t)p[2] << 16) |
+                 ((uint32_t)p[3] << 24));
+}
+
+int Hud_DigitFontFromSFD(const void *blob, size_t size,
+                         Hud_DigitFont *out, int firstChar)
+{
+    const uint8_t *b = (const uint8_t *)blob;
+    int count, d, maxw = 0;
+
+    if (b == NULL || out == NULL || size < 8) {
+        return 0;
+    }
+    count = hud_le32(b);
+    if (count < 1 || count > 4096) {
+        return 0;
+    }
+    /* frameCount + the offset table must fit. */
+    if ((size_t)(4 + 4 * count) > size) {
+        return 0;
+    }
+    /* Need frames for '0'..'9' at index (c - firstChar). */
+    if (count <= (0x39 - firstChar)) {   /* 0x39 == '9' */
+        return 0;
+    }
+
+    for (d = 0; d < 10; d++) {
+        int idx = (0x30 + d) - firstChar;   /* 0x30 == '0' */
+        int off, gw, gh;
+        if (idx < 0 || idx >= count) {
+            return 0;
+        }
+        off = hud_le32(b + 4 + 4 * idx);
+        if (off < 0 || (size_t)off + 8 > size) {
+            return 0;
+        }
+        gw = hud_le16(b + off);
+        gh = hud_le16(b + off + 2);
+        if (gw < 0 || gh < 0) {
+            return 0;
+        }
+        if ((size_t)off + 8 + (size_t)gw * (size_t)gh > size) {
+            return 0;
+        }
+        out->digits[d].width  = gw;
+        out->digits[d].height = gh;
+        out->digits[d].pixels = b + off + 8;
+        if (gw > maxw) {
+            maxw = gw;
+        }
+    }
+    /* DR_DrawFont advances by the frame width (formats/sfd.md §3). */
+    out->advance = (maxw > 0) ? maxw : 1;
+    return 1;
+}

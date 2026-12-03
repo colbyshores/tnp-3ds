@@ -1,0 +1,321 @@
+/*
+ * hud_selftest.c — HUD / status-bar lane validation (Phase 3 C11).
+ *
+ *   hud_selftest            run every synthetic check (no game data required)
+ *
+ * The HUD lane is asset-less and self-contained (hud.c pulls in no PAL, no libc,
+ * no other engine module), so this harness needs no pack path. It validates:
+ *
+ *   - the built-in digit blitter produces EXACT bytes for a known number
+ *     ("999", "022", "080") at a known position, including the transparent
+ *     interior pixels and the inter-digit gap;
+ *   - "%03d" zero-padding (22 -> "022", 80 -> "080") and negative clamping;
+ *   - the `.sfd` digit-sheet parser: a synthetic uncompressed sheet laid out
+ *     exactly like fonts\hlthfnt.sfd (10 frames of 6x7, formats/sfd.md §4) parses
+ *     and composites with the glyph's OWN pixel values (ink < 0), and malformed
+ *     sheets are rejected;
+ *   - edge clipping never writes outside [0,w) x [0,h);
+ *   - the full Hud_Draw composes the three fields at the (PORT DECISION) layout.
+ *
+ * This is a test harness, not engine code: it uses stdio for reporting. The
+ * subsystem under test (src/engine/hud/hud.c) does not.
+ */
+#include "hud.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int failures;
+
+static void check(int ok, const char *what)
+{
+    if (ok) {
+        printf("  ok    %s\n", what);
+        return;
+    }
+    failures++;
+    printf("  FAIL  %s\n", what);
+}
+
+#define FB_W 320
+#define FB_H 200
+#define FB_N (FB_W * FB_H)
+#define GUARD 64
+
+/* A framebuffer with a trailing guard region so an out-of-bounds write is caught. */
+typedef struct {
+    uint8_t *fb;
+    uint8_t *raw;
+} Fb;
+
+static void fb_alloc(Fb *f)
+{
+    f->raw = (uint8_t *)malloc(FB_N + GUARD);
+    memset(f->raw, 0, FB_N + GUARD);
+    f->fb = f->raw;
+}
+
+static void fb_free(Fb *f) { free(f->raw); }
+
+static int guard_clean(const Fb *f)
+{
+    size_t i;
+    for (i = FB_N; i < FB_N + GUARD; i++) {
+        if (f->raw[i] != 0) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Built-in digit exact-bytes                                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Built-in '9' (3x5):
+ *   1 1 1
+ *   1 0 1
+ *   1 1 1
+ *   0 0 1
+ *   1 1 1
+ * advance = 4, so three digits occupy x..x+10 (last glyph cols x+8..x+10).
+ */
+static void test_builtin_999(void)
+{
+    Fb f;
+    int x = 100, y = 50, ink = 7, written;
+
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    written = Hud_DrawDigits(f.fb, FB_W, FB_H, x, y, 999, 3, &HUD_BUILTIN_DIGITS, ink);
+
+    check(written == 36, "999 writes 36 ink pixels (12 per '9')");
+    check(f.fb[(y + 0) * FB_W + (x + 0)] == ink, "999 d0 row0 col0 = ink");
+    check(f.fb[(y + 0) * FB_W + (x + 2)] == ink, "999 d0 row0 col2 = ink");
+    check(f.fb[(y + 1) * FB_W + (x + 1)] == 0,   "999 d0 row1 col1 transparent");
+    check(f.fb[(y + 3) * FB_W + (x + 0)] == 0,   "999 d0 row3 col0 transparent");
+    check(f.fb[(y + 4) * FB_W + (x + 0)] == ink, "999 d0 row4 col0 = ink");
+    check(f.fb[(y + 0) * FB_W + (x + 3)] == 0,   "999 gap col (x+3) untouched");
+    check(f.fb[(y + 0) * FB_W + (x + 4)] == ink, "999 d1 row0 col0 = ink");
+    check(f.fb[(y + 0) * FB_W + (x + 8)] == ink, "999 d2 row0 col0 = ink");
+    check(f.fb[(y + 0) * FB_W + (x + 11)] == 0,  "999 nothing past x+10");
+    fb_free(&f);
+}
+
+/*
+ * "022": '0' row1 = 1 0 1 (col0 ink), '2' row1 = 0 0 1 (col0 transparent).
+ * So the first digit's row1 col0 is ink and the second digit's row1 col0 is not.
+ */
+static void test_zero_pad_022(void)
+{
+    Fb f;
+    int x = 40, y = 60, ink = 9, written;
+
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    written = Hud_DrawDigits(f.fb, FB_W, FB_H, x, y, 22, 3, &HUD_BUILTIN_DIGITS, ink);
+
+    check(written == 34, "022 writes 34 ink pixels (12+11+11)");
+    check(f.fb[(y + 1) * FB_W + (x + 0)] == ink, "022 d0 ('0') row1 col0 = ink");
+    check(f.fb[(y + 1) * FB_W + (x + 4)] == 0,   "022 d1 ('2') row1 col0 transparent");
+    check(f.fb[(y + 1) * FB_W + (x + 8)] == 0,   "022 d2 ('2') row1 col0 transparent");
+    fb_free(&f);
+}
+
+/*
+ * "080": '8' row2 = 1 1 1 (col1 ink), '0' row2 = 1 0 1 (col1 transparent).
+ */
+static void test_zero_pad_080(void)
+{
+    Fb f;
+    int x = 286, y = 6, ink = 11, written;
+
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    written = Hud_DrawDigits(f.fb, FB_W, FB_H, x, y, 80, 3, &HUD_BUILTIN_DIGITS, ink);
+
+    check(written == 37, "080 writes 37 ink pixels (12+13+12)");
+    check(f.fb[(y + 2) * FB_W + (x + 1)] == 0,   "080 d0 ('0') row2 col1 transparent");
+    check(f.fb[(y + 2) * FB_W + (x + 5)] == ink, "080 d1 ('8') row2 col1 = ink");
+    check(f.fb[(y + 2) * FB_W + (x + 9)] == 0,   "080 d2 ('0') row2 col1 transparent");
+    fb_free(&f);
+}
+
+static void test_negative_clamp(void)
+{
+    Fb f;
+    int written;
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    /* -5 clamps to 0 -> "000" (3x '0' = 36). */
+    written = Hud_DrawDigits(f.fb, FB_W, FB_H, 10, 10, -5, 3, &HUD_BUILTIN_DIGITS, 5);
+    check(written == 36, "negative value clamps to 000 (36 px)");
+    fb_free(&f);
+}
+
+/* ------------------------------------------------------------------ */
+/* `.sfd` digit-sheet parser                                           */
+/* ------------------------------------------------------------------ */
+
+static void put_le32(uint8_t *p, int v)
+{
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+    p[2] = (uint8_t)((v >> 16) & 0xff);
+    p[3] = (uint8_t)((v >> 24) & 0xff);
+}
+
+static void put_le16(uint8_t *p, int v)
+{
+    p[0] = (uint8_t)(v & 0xff);
+    p[1] = (uint8_t)((v >> 8) & 0xff);
+}
+
+/*
+ * Build an uncompressed `.sfd` digit sheet exactly like fonts\hlthfnt.sfd:
+ * 10 frames of 6x7 (formats/sfd.md §4). Digit d's pixels are all (d+1) except a
+ * transparent centre (row 3, col 3) so the transparency skip is exercised.
+ * Total size = 4 + 4*10 + 10*(8 + 42) = 544 bytes (matches the published ulen).
+ */
+static size_t build_sfd_digits(uint8_t *buf, size_t cap)
+{
+    int count = 10, gw = 6, gh = 7, i, off;
+    size_t need = (size_t)(4 + 4 * count + count * (8 + gw * gh));
+    if (cap < need) {
+        return 0;
+    }
+    put_le32(buf, count);
+    off = 4 + 4 * count;
+    for (i = 0; i < count; i++) {
+        put_le32(buf + 4 + 4 * i, off);
+        put_le16(buf + off + 0, gw);
+        put_le16(buf + off + 2, gh);
+        put_le16(buf + off + 4, 0);   /* originX */
+        put_le16(buf + off + 6, 0);   /* originY */
+        memset(buf + off + 8, (uint8_t)(i + 1), (size_t)(gw * gh));
+        buf[off + 8 + 3 * gw + 3] = 0; /* transparent centre */
+        off += 8 + gw * gh;
+    }
+    return need;
+}
+
+static void test_sfd_font(void)
+{
+    uint8_t blob[600];
+    size_t sz = build_sfd_digits(blob, sizeof(blob));
+    Hud_DigitFont font;
+    Fb f;
+    int x = 100, y = 50, written;
+
+    memset(&font, 0, sizeof(font));
+    check(sz == 544, "synthetic digit sheet is 544 bytes (== hlthfnt ulen)");
+    check(Hud_DigitFontFromSFD(blob, sz, &font, '0') == 1, "digit sheet parses");
+    check(font.digits[9].width == 6 && font.digits[9].height == 7, "digit '9' is 6x7");
+    check(font.advance == 6, "advance == frame width (6)");
+
+    /* ink < 0 -> write the glyph's own pixel value. '9' pixels are 10 (9+1). */
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    written = Hud_DrawDigits(f.fb, FB_W, FB_H, x, y, 999, 3, &font, -1);
+    check(f.fb[(y + 0) * FB_W + (x + 0)] == 10, "sfd '9' row0 col0 = glyph value 10");
+    check(f.fb[(y + 3) * FB_W + (x + 3)] == 0,  "sfd '9' transparent centre skipped");
+    check(f.fb[(y + 0) * FB_W + (x + 6)] == 10, "sfd d1 starts at x+6 (advance 6)");
+    check(f.fb[(y + 0) * FB_W + (x + 18)] == 0, "sfd nothing past 3*6 columns");
+    check(written == 3 * 41, "sfd 999 writes 3*(42-1) pixels (centre transparent)");
+    fb_free(&f);
+
+    /* ink override paints every opaque pixel with the ink index. */
+    fb_alloc(&f);
+    Hud_DrawDigits(f.fb, FB_W, FB_H, x, y, 999, 3, &font, 5);
+    check(f.fb[(y + 0) * FB_W + (x + 0)] == 5, "sfd ink override paints 5");
+    check(f.fb[(y + 3) * FB_W + (x + 3)] == 0, "sfd ink override keeps centre transparent");
+    fb_free(&f);
+}
+
+static void test_sfd_reject(void)
+{
+    uint8_t blob[600];
+    size_t sz = build_sfd_digits(blob, sizeof(blob));
+    Hud_DigitFont font;
+
+    memset(&font, 0, sizeof(font));
+    check(Hud_DigitFontFromSFD(blob, 8, &font, '0') == 0, "reject truncated blob");
+    check(Hud_DigitFontFromSFD(NULL, sz, &font, '0') == 0, "reject NULL blob");
+    blob[0] = 5; /* frameCount 5 < 10 needed for '0'..'9' */
+    check(Hud_DigitFontFromSFD(blob, sz, &font, '0') == 0, "reject too few frames");
+}
+
+/* ------------------------------------------------------------------ */
+/* Clipping                                                            */
+/* ------------------------------------------------------------------ */
+
+static void test_clipping(void)
+{
+    Fb f;
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    /* Off the left edge and off the right edge; guard region must stay clean. */
+    Hud_DrawDigits(f.fb, FB_W, FB_H, -2, 5, 123, 3, &HUD_BUILTIN_DIGITS, 4);
+    Hud_DrawDigits(f.fb, FB_W, FB_H, FB_W - 1, 5, 123, 3, &HUD_BUILTIN_DIGITS, 4);
+    Hud_DrawDigits(f.fb, FB_W, FB_H, 5, FB_H - 1, 123, 3, &HUD_BUILTIN_DIGITS, 4);
+    check(guard_clean(&f), "edge draws never write past the buffer");
+    fb_free(&f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Full composition                                                    */
+/* ------------------------------------------------------------------ */
+
+static void test_full_hud(void)
+{
+    Fb f;
+    Hud_State st;
+
+    Hud_SetStyle(NULL);
+    st.health = 999;
+    st.ammo   = 22;
+    st.armor  = 80;
+    st.weaponIndex = -1;
+
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+
+    /* Health '9' row0 col0 at (HUD_HEALTH_X, HUD_HEALTH_Y) painted with inkHealth. */
+    check(f.fb[HUD_HEALTH_Y * FB_W + HUD_HEALTH_X] == HUD_INK_HEALTH_PLACEHOLDER,
+          "Hud_Draw paints health field at layout position");
+    /* Ammo '0' row0 col0 at (HUD_AMMO_X, HUD_AMMO_Y) painted with inkAmmo. */
+    check(f.fb[HUD_AMMO_Y * FB_W + HUD_AMMO_X] == HUD_INK_AMMO_PLACEHOLDER,
+          "Hud_Draw paints ammo field at layout position");
+    /* Armor '0' row0 col0 at (HUD_ARMOR_X, HUD_ARMOR_Y). */
+    check(f.fb[HUD_ARMOR_Y * FB_W + HUD_ARMOR_X] == HUD_INK_AMMO_PLACEHOLDER,
+          "Hud_Draw paints armor field at layout position");
+    /* Placeholder panel border present at the left-panel corner. */
+    check(f.fb[HUD_PANEL_LEFT_Y * FB_W + HUD_PANEL_LEFT_X] == HUD_PANEL_BORDER_PLACEHOLDER,
+          "Hud_Draw draws the placeholder left panel");
+    check(guard_clean(&f), "Hud_Draw never writes past the buffer");
+    fb_free(&f);
+
+    /* NULL state is a no-op (buffer untouched). */
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, NULL);
+    check(guard_clean(&f), "Hud_Draw(NULL) writes nothing");
+    fb_free(&f);
+}
+
+int main(void)
+{
+    printf("hud_selftest:\n");
+    test_builtin_999();
+    test_zero_pad_022();
+    test_zero_pad_080();
+    test_negative_clamp();
+    test_sfd_font();
+    test_sfd_reject();
+    test_clipping();
+    test_full_hud();
+    printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED",
+           failures, failures == 1 ? "" : "s");
+    return failures ? 1 : 0;
+}
