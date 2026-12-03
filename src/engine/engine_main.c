@@ -360,6 +360,26 @@ static void eng_dump_actors(const Map *m)
     PAL_Log(msg);
 }
 
+/* Parse "a,b" (two floats separated by one comma) into out[0], out[1]. Used by
+ * the --follow boom,height form. Rejects missing/extra fields. */
+static int eng_parse_pair(const char *s, float *a, float *b)
+{
+    char  buf[64];
+    int   n = 0;
+    const char *p = s;
+
+    if (!s)
+        return 0;
+    while (*p && *p != ',' && n < 63)
+        buf[n++] = *p++;
+    if (*p != ',')
+        return 0;
+    buf[n] = '\0';
+    if (!eng_parse_float(buf, a))
+        return 0;
+    return eng_parse_float(p + 1, b);
+}
+
 static void eng_usage(const char *prog)
 {
     PAL_Log("usage: tnp_engine [--vpk <path>] [--map <name>] [--zone-mb N] [--frames N] [--dump-frame <out.ppm>] [--help]");
@@ -371,7 +391,14 @@ static void eng_usage(const char *prog)
     PAL_Log("  --camera x y z yaw pitch [roll]");
     PAL_Log("                 place the --dump-frame eye at world position x y z with yaw/pitch");
     PAL_Log("                 (and optional roll) in DEGREES, r3d.h axes: yaw about +Z, pitch about");
-    PAL_Log("                 the right axis. Without it --dump-frame keeps its exterior AABB camera.");
+    PAL_Log("                 the right axis. Overrides the follow rig.");
+    PAL_Log("  --follow <boom> <height>  (or --follow <boom>,<height>)");
+    PAL_Log("                 third-person boom: eye sits <boom> behind and <height> above the");
+    PAL_Log("                 player, aiming at it (yaw = player yaw, pitch = -atan2(height,boom)).");
+    PAL_Log("                 This is the --dump-frame default when --camera is absent.");
+    PAL_Log("  --player x y z yaw");
+    PAL_Log("                 the player the follow rig tracks, yaw in DEGREES (default: COMPANY spawn");
+    PAL_Log("                 960,-824,48 yaw -90). Used by --follow and by the default follow rig.");
     PAL_Log("  --dump-actors  list every spawn point (world actor with polyIndex < 0) of --map with");
     PAL_Log("                 its origin and key/value pairs, then exit (needs --vpk + --map)");
     (void)prog;
@@ -386,6 +413,14 @@ int Engine_Main(int argc, char **argv)
     int  dump_actors = 0;
     Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f };
     int  have_cam = 0;
+    /* Third-person follow rig (the shipping default). --follow overrides the
+     * boom/height; --player overrides the tracked player. With neither, the
+     * recovered defaults (scene.h) and the COMPANY spawn are used. */
+    int   have_follow = 0;
+    float follow_boom   = SCENE_FOLLOW_BOOM_DEFAULT;
+    float follow_height = SCENE_FOLLOW_HEIGHT_DEFAULT;
+    float player[4] = { SCENE_SPAWN_X, SCENE_SPAWN_Y, SCENE_SPAWN_Z,
+                        SCENE_SPAWN_YAW_DEG };
 
     /* Sys_InitCommandLine 0x4812c0 analogue: hand the command line to the
      * engine. The two inputs the subsystems need (--vpk, --zone-mb) are parsed
@@ -443,8 +478,55 @@ int Engine_Main(int argc, char **argv)
             cam.rollDeg   = (n == 6) ? v[5] : 0.0f;
             have_cam      = 1;
             i += n;
+        } else if (eng_streq(argv[i], "--follow")) {
+            /* --follow <boom> <height>  OR  --follow <boom>,<height>:
+             * third-person boom distance behind the player and height above it. */
+            if (i + 1 >= argc) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            {
+                const char *s = argv[i + 1];
+                const char *c;
+                int comma = 0;
+                for (c = s; *c; c++)
+                    if (*c == ',') { comma = 1; break; }
+                if (comma) {
+                    if (!eng_parse_pair(s, &follow_boom, &follow_height)) {
+                        eng_usage(argv[0]);
+                        return 2;
+                    }
+                    i += 1;
+                } else {
+                    if (i + 2 >= argc ||
+                        !eng_parse_float(argv[i + 1], &follow_boom) ||
+                        !eng_parse_float(argv[i + 2], &follow_height)) {
+                        eng_usage(argv[0]);
+                        return 2;
+                    }
+                    i += 2;
+                }
+            }
+            have_follow = 1;
+        } else if (eng_streq(argv[i], "--player")) {
+            /* --player x y z yaw: the player the follow rig tracks (degrees yaw). */
+            float v[4];
+            int   j;
+            if (i + 4 >= argc) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            for (j = 0; j < 4; j++) {
+                if (!eng_parse_float(argv[i + 1 + j], &v[j])) {
+                    eng_usage(argv[0]);
+                    return 2;
+                }
+            }
+            player[0] = v[0]; player[1] = v[1];
+            player[2] = v[2]; player[3] = v[3];
+            i += 4;
         }
- else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
+	 else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
                    eng_streq(argv[i], "--map")) {
             i++;
         }
@@ -562,8 +644,48 @@ int Engine_Main(int argc, char **argv)
             PAL_Log(cmsg);
             rc = Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &cam);
         } else {
-            PAL_Log("dump-frame: camera = exterior AABB default (no --camera)");
-            rc = Scene_RenderMapToIndex8(m, DW, DH, fb, &facesDrawn);
+            /* No --camera: the shipping third-person follow rig. --follow sets
+             * boom/height (else the recovered defaults); --player sets the tracked
+             * player (else the COMPANY spawn). The camera aims at the player, so
+             * pitch follows height. */
+            Scene_FollowRig rig;
+            Scene_Camera    fcam;
+            char        fmsg[200];
+            int         fp = 0;
+            const char  *fs = "dump-frame: follow rig boom=";
+            int         fi;
+
+            rig.playerOrigin[0] = player[0];
+            rig.playerOrigin[1] = player[1];
+            rig.playerOrigin[2] = player[2];
+            rig.playerYawDeg    = player[3];
+            rig.boom            = follow_boom;
+            rig.height          = follow_height;
+            Scene_FollowCamera(&fcam, &rig);
+
+            while (*fs) fmsg[fp++] = *fs++;
+            fp = eng_put_float(fmsg, fp, follow_boom);
+            fp = eng_put_str(fmsg, fp, " height=", 16);
+            fp = eng_put_float(fmsg, fp, follow_height);
+            fp = eng_put_str(fmsg, fp, have_follow ? " (--follow)" : " (default)", 24);
+            fp = eng_put_str(fmsg, fp, " player=", 16);
+            for (fi = 0; fi < 3; fi++) {
+                if (fi) fmsg[fp++] = ',';
+                fp = eng_put_float(fmsg, fp, player[fi]);
+            }
+            fp = eng_put_str(fmsg, fp, " yaw=", 16);
+            fp = eng_put_float(fmsg, fp, player[3]);
+            fp = eng_put_str(fmsg, fp, " -> eye=", 16);
+            for (fi = 0; fi < 3; fi++) {
+                if (fi) fmsg[fp++] = ',';
+                fp = eng_put_float(fmsg, fp, fcam.origin[fi]);
+            }
+            fp = eng_put_str(fmsg, fp, " pitch=", 16);
+            fp = eng_put_float(fmsg, fp, fcam.pitchDeg);
+            fp = eng_put_str(fmsg, fp, " deg", 16);
+            fmsg[fp] = '\0';
+            PAL_Log(fmsg);
+            rc = Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &fcam);
         }
         pal = Tex_Palette();                 /* 768 B VAMPIRE.PAL, or NULL */
         distinct = eng_count_distinct_colors(fb, DW, DH, pal);

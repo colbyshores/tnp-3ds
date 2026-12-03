@@ -50,6 +50,78 @@ typedef struct {
 } Scene_Camera;
 
 /*
+ * Scene_FollowRig — the third-person height-boom follow camera (Phase 3 C11).
+ *
+ * The shipping camera is NOT a first-person eye: per research/reference/
+ * CAMERA_SWEEP.md the original runs a boom that sits ABOVE and BEHIND the player
+ * and always AIMS AT the player, so pitch follows height (the two are coupled).
+ * The rig is fully described by the player it tracks and two scalars:
+ *
+ *   playerOrigin  world position of the player the boom tracks (the spawn, by
+ *                 default — see SCENE_SPAWN_* below).
+ *   playerYawDeg  the player's heading in DEGREES (r3d.h yaw about +Z).
+ *   boom          horizontal distance the eye sits BEHIND the player, measured
+ *                 along -forward (forward = (cos yaw, sin yaw, 0)).
+ *   height        vertical distance the eye sits ABOVE the player, along +Z.
+ *
+ * The eye pose Scene_FollowCamera derives from this is
+ *   origin = playerOrigin - forward*boom + (0,0,1)*height
+ *   yaw    = playerYawDeg                       (camera faces the same way)
+ *   pitch  = -atan2(height, boom)              (looks down at the player)
+ *   roll   = 0
+ * which points the view axis straight at the player: the camera-to-player vector
+ * is forward*boom - (0,0,1)*height, and -atan2(height,boom) is exactly its
+ * elevation. Larger height / smaller boom => steeper look-down and a nearer,
+ * larger player — the raise/lower sweep direction CAMERA_SWEEP.md §4 measures.
+ */
+typedef struct {
+    float playerOrigin[3];
+    float playerYawDeg;
+    float boom;
+    float height;
+} Scene_FollowRig;
+
+/*
+ * COMPANY single-player spawn (STARTSPOT06), read out of MAPS\COMPANY.VBM
+ * through the port's own loader (tools/renderdiff/README.md §1): origin
+ * (960,-824,48), heading carried by the `roll` key = -90, i.e. yaw -90 (faces
+ * -Y, toward the desk). These are the default player the follow rig tracks.
+ */
+#define SCENE_SPAWN_X       960.0f
+#define SCENE_SPAWN_Y      (-824.0f)
+#define SCENE_SPAWN_Z       48.0f
+#define SCENE_SPAWN_YAW_DEG (-90.0f)
+
+/*
+ * Recovered boom/height for the shipping default follow rig.
+ *
+ * CALIBRATION FROM THE ORACLE — NOT reverse-engineered constants. The original's
+ * follow-camera boom/height are not pinned anywhere in the RE record. These were
+ * recovered by a grid search of the port's --follow render against the captured
+ * reference frame cam_baseline.png (see tools/renderdiff/README.md §7).
+ *
+ * The selection is the framing-calibrated pose, not the raw structural-composite
+ * maximum: boom=192/height=192 (pitch -45 deg) reproduces the reference's
+ * load-bearing framing metrics (floor 0.573 vs 0.553, wall 0.425 vs 0.430, floor/
+ * wall junction y=51 vs 37) and sits in the physically plausible 30-50 deg look-
+ * down band, while still clearing the known-wrong nulls on the renderdiff metric.
+ * The structural-composite maximum (boom=384/height=640, pitch -59 deg) is a
+ * flat-lighting S_lum artifact — its junction sits at y=144, nowhere near the
+ * reference's 37 — and is disclosed but not shipped. No pose reaches a real match:
+ * every candidate sits far below the positive-control floor (the port draws no
+ * lighting, sprites, HUD or player model), so this is a calibration, not a match.
+ */
+#define SCENE_FOLLOW_BOOM_DEFAULT   192.0f
+#define SCENE_FOLLOW_HEIGHT_DEFAULT 192.0f
+
+/*
+ * Scene_FollowCamera — fill `out` with the eye pose for `rig` (see the struct
+ * comment for the exact construction). Angles are written in DEGREES, matching
+ * Scene_Camera, so the result feeds Scene_RenderMapToIndex8Camera unchanged.
+ */
+void Scene_FollowCamera(Scene_Camera *out, const Scene_FollowRig *rig);
+
+/*
  * Scene_RenderMapToIndex8 — render one view of `map` into an INDEX8 buffer.
  *
  *   map        a loaded map (read-only). Its BSP is traversed from the root.

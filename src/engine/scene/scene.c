@@ -56,9 +56,13 @@
  * image still shows geometry. Fallbacks are counted and logged.
  *
  * Platform surface: PAL_Mem_Alloc / PAL_Mem_Free only (plus the map/tex
- * subsystems' own entry points). No libc, no libm.
+ * subsystems' own entry points), plus the float math intrinsics (cosf/atan2f)
+ * that `make boundary` whitelists and render/view/view.c already uses. No other
+ * libc.
  */
 #include "scene.h"
+
+#include <math.h>
 
 #include "pal.h"
 
@@ -89,6 +93,28 @@
  * past the loader's own construction so Map_TexturePath never reports a short
  * buffer on shipped names. */
 #define SCENE_TEXPATH_MAX 128
+
+/*
+ * Scene_FollowCamera — see scene.h. Places the eye above and behind the tracked
+ * player and aims it at the player, so pitch follows height (the coupled
+ * raise/lower axis CAMERA_SWEEP.md measures). forward = (cos yaw, sin yaw, 0)
+ * per r3d.h's Z-up yaw-about-+Z convention.
+ */
+void Scene_FollowCamera(Scene_Camera *out, const Scene_FollowRig *rig)
+{
+    float yawRad = rig->playerYawDeg * SCENE_DEG2RAD;
+    float fx = cosf(yawRad);
+    float fy = sinf(yawRad);
+
+    out->origin[0] = rig->playerOrigin[0] - fx * rig->boom;
+    out->origin[1] = rig->playerOrigin[1] - fy * rig->boom;
+    out->origin[2] = rig->playerOrigin[2] + rig->height;
+    out->yawDeg    = rig->playerYawDeg;
+    /* Look down at the player: the camera->player vector is forward*boom up*height,
+     * so its elevation is -atan2(height, boom). Convert rad -> deg for Scene_Camera. */
+    out->pitchDeg  = -atan2f(rig->height, rig->boom) / SCENE_DEG2RAD;
+    out->rollDeg   = 0.0f;
+}
 
 /* Flat-shade palette index for a face: never 0 (the cleared background). */
 static uint8_t scene_face_color(uint16_t textureId)
