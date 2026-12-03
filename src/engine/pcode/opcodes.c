@@ -14,7 +14,7 @@
  *       cursor advance (`puVar16`), and every "no operand token" row was checked
  *       to advance the cursor by exactly 1 (the opcode byte).
  *
- * The two sources agree on 137 of 139 opcodes. The exceptions, and nothing else,
+ * The two sources agree on 136 of 139 opcodes. The exceptions, and nothing else,
  * are called out inline below: I_EXSE (header token is missing its width),
  * I_JTAB (variable), I_CALLDAS (declared, never dispatched). See README.md.
  */
@@ -314,6 +314,10 @@ static PcodeDecodeResult pcode_walk_jtab(const uint8_t *code, size_t len, size_t
             rec.hi = (int32_t)pcode_rd32(code + at + 5);
             rec.offsetField = at + 9;
             rec.offset = (int32_t)(int16_t)pcode_rd16(code + at + 9);
+            if (rec.hi < rec.lo) {          /* match JT_TABLE's sanity bound */
+                if (out != NULL) { *out = w; }
+                return PCODE_DECODE_BAD_JUMP_TABLE;
+            }
             break;
         case PCODE_JT_TABLE: {
             int64_t entries;

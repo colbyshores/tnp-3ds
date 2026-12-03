@@ -244,8 +244,8 @@ typedef struct ObjectEntry {
                              file). Prims: native identity 0xffff-i.    */
     uint8_t     aux;      /* Prims: declared arity. Nats: OBJECT_VTYPE_*.
                              Otherwise 0 (no third on-disk field).      */
-    uint8_t     reserved; /* always 0 — keeps the record free of padding
-                             surprises if a field is added above it     */
+    uint8_t     isSource; /* 1 for Services/Routines (field2 is a source-file
+                             string index); 0 for Prims/Nats/others          */
 } ObjectEntry;
 
 /* ------------------------------------------------------------------ */

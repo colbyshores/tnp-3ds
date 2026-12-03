@@ -352,7 +352,7 @@ static object_result parse_named_table(Cursor *c, int kind,
         e->codeAddr = 0u;
         e->field2 = 0u;
         e->aux = 0u;
-        e->reserved = 0u;
+        e->isSource = 0u;
 
         if (!cur_name(c, &e->name)) {
             PAL_Mem_Free(entries);
@@ -364,6 +364,7 @@ static object_result parse_named_table(Cursor *c, int kind,
                 return OBJECT_ERR_TRUNCATED;
             }
             e->field2 = u16;
+            e->isSource = 1u;   /* Services/Routines: field2 is a string index */
         } else if (kind == KIND_PRIM) {
             if (!cur_u16(c, &u16) || !cur_u8(c, &u8)) {
                 PAL_Mem_Free(entries);
@@ -852,8 +853,11 @@ const char *Object_String(const PcodeObject *o, int32_t index)
 
 const char *Object_SourceFile(const PcodeObject *o, const ObjectEntry *entry)
 {
-    if (o == NULL || entry == NULL) {
-        return NULL;
+    if (o == NULL || entry == NULL || !entry->isSource) {
+        return NULL;   /* Prim/Nat: field2 is not a string index (contract) */
+    }
+    if ((int16_t)entry->field2 <= 0) {
+        return NULL;   /* no source file recorded */
     }
     return Object_String(o, (int16_t)entry->field2);
 }
