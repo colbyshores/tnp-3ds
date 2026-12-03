@@ -73,7 +73,9 @@
 #include "render/world/world.h"
 #include "render/project/project.h"
 #include "render/munge/munge.h"
+#include "render/sprite/sprite.h"
 #include "tex/tex.h"
+#include "seq/seq.h"
 
 /* Full vertical field of view, radians (90 degrees). A wide interior view. */
 #define SCENE_FOVY_RAD 1.5707963f
@@ -262,7 +264,7 @@ static int scene_put_uint(char *buf, int pos, unsigned v)
 }
 
 static void scene_log_summary(int collected, int opaque, int drawn,
-                              int textured, int lit, int fallback)
+                              int textured, int lit, int fallback, int sprites)
 {
     char        msg[192];
     int         p = 0;
@@ -286,8 +288,220 @@ static void scene_log_summary(int collected, int opaque, int drawn,
     s = " fallback=";
     while (*s) msg[p++] = *s++;
     p = scene_put_uint(msg, p, (unsigned)(fallback < 0 ? 0 : fallback));
+    s = " sprites=";
+    while (*s) msg[p++] = *s++;
+    p = scene_put_uint(msg, p, (unsigned)(sprites < 0 ? 0 : sprites));
     msg[p] = '\0';
     PAL_Log(msg);
+}
+
+/* Append a NUL-terminated literal to buf at pos; return new length. (No libc.) */
+static int scene_put_str(char *buf, int pos, const char *s)
+{
+    while (*s != '\0')
+        buf[pos++] = *s++;
+    return pos;
+}
+
+/* Append a signed decimal to buf at pos; return new length. (No libc.) */
+static int scene_put_int(char *buf, int pos, int v)
+{
+    if (v < 0) {
+        buf[pos++] = '-';
+        v = -v;
+    }
+    return scene_put_uint(buf, pos, (unsigned)v);
+}
+
+/* ASCII case-insensitive equality (the engine's KV/anim lookups are case-insensitive). */
+static int scene_stricmp(const char *a, const char *b)
+{
+    while (*a != '\0' && *b != '\0') {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + 32);
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + 32);
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == *b;
+}
+
+/*
+ * Resolve a world-actor `type` through the SEQ registry to a loaded `.SFD` frame:
+ * type -> state -> start frame -> "sprites\<name>.sfd" -> Sprite_LoadSFD ->
+ * frame at sfdFrameIndex. On success returns 1 and the caller owns *outSprite
+ * (Sprite_Free it); *outFrame and *outSeq are filled. Returns 0 (nothing to free)
+ * on any miss. This is the pinned actor-defs.md §2 chain.
+ */
+static int scene_resolve_sfd(const char *type, Sprite **outSprite,
+                             SpriteFrame *outFrame, SeqFrame *outSeq)
+{
+    SeqFrame fr;
+    char     path[128];
+    int      state;
+    Sprite  *sp;
+
+    if (type == NULL || outSprite == NULL || outFrame == NULL || outSeq == NULL)
+        return 0;
+    state = Seq_StateFromName(type);
+    if (state < 0)
+        return 0;
+    if (!Seq_FrameForState(state, &fr))
+        return 0;
+    if (Seq_SfdPath(&fr, path, sizeof(path)) != SEQ_OK)
+        return 0;
+    sp = Sprite_LoadSFD(path);
+    if (sp == NULL)
+        return 0;
+    if (!Sprite_GetFrame(sp, fr.sfdFrameIndex, outFrame)) {
+        Sprite_Free(sp);
+        return 0;
+    }
+    *outSprite = sp;
+    *outSeq = fr;
+    return 1;
+}
+
+/* Log one resolved sprite: "sprite: <type> -> <sfd> frame <n> (<w>x<h> @<ox>,<oy>)". */
+static void scene_log_sprite(const char *type, const SeqFrame *fr, const SpriteFrame *sf)
+{
+    char msg[256];
+    int  p = 0;
+
+    p = scene_put_str(msg, p, "sprite: ");
+    p = scene_put_str(msg, p, type);
+    p = scene_put_str(msg, p, " -> ");
+    p = scene_put_str(msg, p, Seq_SfdName(fr));
+    p = scene_put_str(msg, p, " frame ");
+    p = scene_put_int(msg, p, fr->sfdFrameIndex);
+    p = scene_put_str(msg, p, " (");
+    p = scene_put_int(msg, p, sf->width);
+    p = scene_put_str(msg, p, "x");
+    p = scene_put_int(msg, p, sf->height);
+    p = scene_put_str(msg, p, " @");
+    p = scene_put_int(msg, p, sf->originX);
+    p = scene_put_str(msg, p, ",");
+    p = scene_put_int(msg, p, sf->originY);
+    p = scene_put_str(msg, p, ")");
+    msg[p] = '\0';
+    PAL_Log(msg);
+}
+
+/*
+ * scene_draw_sprites — the world-actor `def_sprite` pass (Phase 3 C11).
+ *
+ * Loads ANIMS.SEQ, logs its census (validate against the asset tool: retail is
+ * 999 animations / 464 .SFD names / 3922 frames), logs the two pinned acceptance
+ * resolutions (actor-defs.md §3), then walks every world actor whose
+ * `actortype` key is `def_sprite`, resolves its `type` to a `.SFD` frame, and
+ * draws it with Sprite_DrawQuad after the opaque world pass. Returns the number
+ * of sprites that wrote pixels. Releases the SEQ registry before returning so a
+ * single render pass is leak-free.
+ *
+ * PORT DECISIONS (unpinned in the notes, recorded not hidden):
+ *   - Billboard orientation: the exact normal/roll -> spritetype mapping is not
+ *     pinned, so every prop uses SPRITE_TYPE_CAMERA (view-aligned).
+ *   - World scale: 1 world unit per SFD pixel, i.e. the quad height equals the
+ *     frame's pixel height.
+ *   - Lighting: colormap row 0 (full-bright) for unlit static props.
+ *   - Anchor: the frame's originX/originY is placed at the actor origin (the
+ *     sprite.h README contract), offset along the view right/up axes.
+ */
+static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View *view)
+{
+    seq_result sr;
+    uint32_t   a;
+    int        spritesDrawn = 0;
+    int        unresolved = 0;
+    Sprite     *sp;
+    SpriteFrame sf;
+    SeqFrame   fr;
+
+    sr = Seq_Init();
+    if (sr != SEQ_OK) {
+        char msg[160];
+        int  p = 0;
+        p = scene_put_str(msg, p, "seq: not loaded (");
+        p = scene_put_str(msg, p, Seq_StatusText(sr));
+        p = scene_put_str(msg, p, ") - sprites skipped");
+        msg[p] = '\0';
+        PAL_Log(msg);
+        return 0;
+    }
+
+    {
+        char msg[128];
+        int  p = 0;
+        p = scene_put_str(msg, p, "seq: anims=");
+        p = scene_put_int(msg, p, Seq_AnimCount());
+        p = scene_put_str(msg, p, " sfd=");
+        p = scene_put_int(msg, p, Seq_SfdCount());
+        p = scene_put_str(msg, p, " frames=");
+        p = scene_put_int(msg, p, Seq_FrameCount());
+        msg[p] = '\0';
+        PAL_Log(msg);
+    }
+
+    if (scene_resolve_sfd("b_gurney_pillow", &sp, &sf, &fr)) {
+        scene_log_sprite("b_gurney_pillow", &fr, &sf);
+        Sprite_Free(sp);
+    } else {
+        PAL_Log("sprite: b_gurney_pillow UNRESOLVED");
+    }
+    if (scene_resolve_sfd("p_toilet", &sp, &sf, &fr)) {
+        scene_log_sprite("p_toilet", &fr, &sf);
+        Sprite_Free(sp);
+    } else {
+        PAL_Log("sprite: p_toilet UNRESOLVED");
+    }
+
+    Sprite_SetColormap(Tex_Colormap());
+
+    for (a = 0; a < map->worldActorCount; a++) {
+        const MapWorldActor *wa = &map->worldActors[a];
+        const MapKeyValuePair *kvActor;
+        const MapKeyValuePair *kvType;
+        Ren_Texture tex;
+        Ren_Vec3    pos;
+        float       dx, dy;
+        int         wrote;
+
+        kvActor = Map_FindKey(map, a, "actortype");
+        if (kvActor == NULL || !scene_stricmp(kvActor->value, "def_sprite"))
+            continue;
+        kvType = Map_FindKey(map, a, "type");
+        if (kvType == NULL || kvType->value[0] == '\0')
+            continue;
+        if (!scene_resolve_sfd(kvType->value, &sp, &sf, &fr)) {
+            unresolved++;
+            continue;
+        }
+
+        Ren_TextureInit(&tex, sf.pixels, sf.width, sf.height, sf.width);
+        dx = ((float)sf.width  * 0.5f - (float)sf.originX);
+        dy = ((float)sf.originY - (float)sf.height * 0.5f);
+        pos = Ren_V3(wa->origin[0], wa->origin[1], wa->origin[2]);
+        pos = Ren_V3Add(pos, Ren_V3Scale(view->right, dx));
+        pos = Ren_V3Add(pos, Ren_V3Scale(view->up, dy));
+        wrote = Sprite_DrawQuad(ds, &tex, pos, (float)sf.height,
+                                SPRITE_TYPE_CAMERA, 0, view);
+        if (wrote > 0)
+            spritesDrawn++;
+        Sprite_Free(sp);
+    }
+
+    if (unresolved > 0) {
+        char msg[96];
+        int  p = 0;
+        p = scene_put_str(msg, p, "sprite: ");
+        p = scene_put_int(msg, p, unresolved);
+        p = scene_put_str(msg, p, " def_sprite type(s) unresolved");
+        msg[p] = '\0';
+        PAL_Log(msg);
+    }
+
+    Seq_Shutdown();
+    return spritesDrawn;
 }
 
 static int scene_render(const Map *map, int w, int h, uint8_t *fb,
@@ -307,6 +521,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     int             litCount = 0;
     int             fallback = 0;
     int             stopOut = 0;
+    int             spritesDrawn = 0;
     int             i;
 
     if (facesDrawn)
@@ -456,6 +671,9 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         drawn++;
     }
 
+    /* --- world-actor def_sprite pass (after the opaque world) ------------ */
+    spritesDrawn = scene_draw_sprites(map, &ds, &view);
+
     /* --- release the frame's textures and scratch ------------------------ */
     if (cache != NULL) {
         for (i = 0; i < (int)map->textureCount; i++)
@@ -468,7 +686,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     if (facesDrawn)
         *facesDrawn = drawn;
     scene_log_summary(collectedCount, World_LastStats()->opaqueEmitted, drawn,
-                      textured, litCount, fallback);
+                      textured, litCount, fallback, spritesDrawn);
     return drawn;
 }
 
