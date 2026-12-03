@@ -135,8 +135,13 @@ typedef struct {
  * projection convention (fixed FOV, affine/no-perspective-divide) and the missing
  * lighting/sprites/HUD, i.e. a project.c audit and/or the Camera pcode.
  */
-#define SCENE_FOLLOW_BOOM_DEFAULT   192.0f
-#define SCENE_FOLLOW_HEIGHT_DEFAULT 192.0f
+/* Pinned from the LIVE process (research/reference/SPAWN_CAMERA_LIVE.md): the
+ * shipping camera is DIRECTLY ABOVE the player (boom 0) at +384.457 Z, tilted
+ * 25 deg off straight-down (CameraTilt), i.e. pitch -65.294 deg. Not a behind-boom
+ * that aims at the player. */
+#define SCENE_FOLLOW_BOOM_DEFAULT   0.0f
+#define SCENE_FOLLOW_HEIGHT_DEFAULT 384.457f
+#define SCENE_TILT_DEG              25.0f
 
 /*
  * Scene_FollowCamera — fill `out` with the eye pose for `rig` (see the struct

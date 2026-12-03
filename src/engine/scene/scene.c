@@ -124,7 +124,8 @@ void Scene_FollowCamera(Scene_Camera *out, const Scene_FollowRig *rig)
     out->yawDeg    = rig->playerYawDeg;
     /* Look down at the player: the camera->player vector is forward*boom up*height,
      * so its elevation is -atan2(height, boom). Convert rad -> deg for Scene_Camera. */
-    out->pitchDeg  = -atan2f(rig->height, rig->boom) / SCENE_DEG2RAD;
+    /* Pinned spawn camera: fixed 25 deg tilt off straight-down (SPAWN_CAMERA_LIVE). */
+    out->pitchDeg  = -(90.0f - SCENE_TILT_DEG);
     out->rollDeg   = 0.0f;
     /* FOV is not a property of the follow rig; leave it at the scene default (0)
      * so the caller may override it (e.g. --fov) without touching the rig. */
