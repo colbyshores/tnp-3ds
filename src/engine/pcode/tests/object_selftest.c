@@ -224,7 +224,12 @@ static void test_happy_path(void)
     CHECK(strcmp(Object_SourceFile(o, &o->services[0]), "ai.s") == 0);
     CHECK(strcmp(o->routines[1].name, "nocode") == 0);
     CHECK_EQ(o->routines[1].codeAddr, OBJECT_CODEADDR_NONE);
-    CHECK(strcmp(Object_SourceFile(o, &o->routines[1]), "NULL") == 0);
+    /* field2=0 means no source file recorded -> the CONTRACT returns NULL
+     * (object.h), not the literal "NULL" string (audit: the old assertion
+     * encoded the contract violation). */
+    CHECK(Object_SourceFile(o, &o->routines[1]) == NULL);
+    /* a Prim/Nat is not a source record at all -> always NULL */
+    CHECK(Object_SourceFile(o, &o->prims[0]) == NULL);
     CHECK_EQ(o->prims[0].codeAddr, 0u);
     CHECK_EQ(o->prims[0].field2, 0xffffu);
     CHECK_EQ(o->prims[0].aux, 1u);
