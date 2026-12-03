@@ -117,6 +117,9 @@ void Scene_FollowCamera(Scene_Camera *out, const Scene_FollowRig *rig)
      * so its elevation is -atan2(height, boom). Convert rad -> deg for Scene_Camera. */
     out->pitchDeg  = -atan2f(rig->height, rig->boom) / SCENE_DEG2RAD;
     out->rollDeg   = 0.0f;
+    /* FOV is not a property of the follow rig; leave it at the scene default (0)
+     * so the caller may override it (e.g. --fov) without touching the rig. */
+    out->fovDeg    = 0.0f;
 }
 
 /* Flat-shade palette index for a face: never 0 (the cleared background). */
@@ -583,7 +586,14 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
 
     View_Setup(&view, w, h);
     cam.origin = camPos;
-    View_SetCamera(&view, &cam, SCENE_FOVY_RAD);
+    /* Vertical FOV: the scene default unless the explicit camera carries a
+     * calibrated one (fovDeg > 0). This is the only projection quantity the
+     * override can change, and it exists so the FOV can be calibrated against
+     * the reference frame (the original's spawn FOV is not pinned). */
+    View_SetCamera(&view, &cam,
+                   (override != NULL && override->fovDeg > 0.0f)
+                       ? override->fovDeg * SCENE_DEG2RAD
+                       : SCENE_FOVY_RAD);
     /* Proj_Face reads the eye from view.origin (set above); set the projection
      * lane's per-frame origin too so the two cannot drift. */
     Proj_SetCameraOrigin(camPos);

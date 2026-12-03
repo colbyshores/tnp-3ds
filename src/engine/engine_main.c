@@ -399,6 +399,9 @@ static void eng_usage(const char *prog)
     PAL_Log("  --player x y z yaw");
     PAL_Log("                 the player the follow rig tracks, yaw in DEGREES (default: COMPANY spawn");
     PAL_Log("                 960,-824,48 yaw -90). Used by --follow and by the default follow rig.");
+    PAL_Log("  --fov <deg>    full VERTICAL field of view in DEGREES for the projection (default 90).");
+    PAL_Log("                 Applies to both --camera and --follow; for FOV calibration against the");
+    PAL_Log("                 reference frame (the original's spawn FOV is not pinned).");
     PAL_Log("  --dump-actors  list every spawn point (world actor with polyIndex < 0) of --map with");
     PAL_Log("                 its origin and key/value pairs, then exit (needs --vpk + --map)");
     (void)prog;
@@ -411,8 +414,11 @@ int Engine_Main(int argc, char **argv)
     int  i;
     const char *dump_path = NULL;
     int  dump_actors = 0;
-    Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f };
+    Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f, 0.0f };
     int  have_cam = 0;
+    /* Vertical FOV override in DEGREES (full field). 0 = keep the scene default
+     * (90 deg). --fov sets it; it applies to both --camera and --follow poses. */
+    float fovDeg = 0.0f;
     /* Third-person follow rig (the shipping default). --follow overrides the
      * boom/height; --player overrides the tracked player. With neither, the
      * recovered defaults (scene.h) and the COMPANY spawn are used. */
@@ -525,6 +531,15 @@ int Engine_Main(int argc, char **argv)
             player[0] = v[0]; player[1] = v[1];
             player[2] = v[2]; player[3] = v[3];
             i += 4;
+        } else if (eng_streq(argv[i], "--fov")) {
+            /* --fov <deg>: full vertical field of view in DEGREES, overriding the
+             * scene's fixed 90 deg for projection calibration. Applies to both the
+             * --camera and the --follow pose. */
+            if (i + 1 >= argc || !eng_parse_float(argv[i + 1], &fovDeg) || !(fovDeg > 0.0f)) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            i += 1;
         }
 	 else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
                    eng_streq(argv[i], "--map")) {
@@ -623,7 +638,7 @@ int Engine_Main(int argc, char **argv)
         }
 
         if (have_cam) {
-            char        cmsg[160];
+            char        cmsg[200];
             int         cp = 0;
             const char  *cs = "dump-frame: camera origin=";
             int         ci;
@@ -639,6 +654,9 @@ int Engine_Main(int argc, char **argv)
             cp = eng_put_float(cmsg, cp, cam.pitchDeg);
             cp = eng_put_str(cmsg, cp, " roll=", 16);
             cp = eng_put_float(cmsg, cp, cam.rollDeg);
+            cam.fovDeg = fovDeg;
+            cp = eng_put_str(cmsg, cp, " fov=", 16);
+            cp = eng_put_float(cmsg, cp, fovDeg);
             cp = eng_put_str(cmsg, cp, " deg (override)", 32);
             cmsg[cp] = '\0';
             PAL_Log(cmsg);
@@ -650,7 +668,7 @@ int Engine_Main(int argc, char **argv)
              * pitch follows height. */
             Scene_FollowRig rig;
             Scene_Camera    fcam;
-            char        fmsg[200];
+            char        fmsg[256];
             int         fp = 0;
             const char  *fs = "dump-frame: follow rig boom=";
             int         fi;
@@ -662,6 +680,7 @@ int Engine_Main(int argc, char **argv)
             rig.boom            = follow_boom;
             rig.height          = follow_height;
             Scene_FollowCamera(&fcam, &rig);
+            fcam.fovDeg = fovDeg;
 
             while (*fs) fmsg[fp++] = *fs++;
             fp = eng_put_float(fmsg, fp, follow_boom);
@@ -682,6 +701,8 @@ int Engine_Main(int argc, char **argv)
             }
             fp = eng_put_str(fmsg, fp, " pitch=", 16);
             fp = eng_put_float(fmsg, fp, fcam.pitchDeg);
+            fp = eng_put_str(fmsg, fp, " fov=", 16);
+            fp = eng_put_float(fmsg, fp, fovDeg);
             fp = eng_put_str(fmsg, fp, " deg", 16);
             fmsg[fp] = '\0';
             PAL_Log(fmsg);

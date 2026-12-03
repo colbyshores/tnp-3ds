@@ -142,11 +142,21 @@ lighting (MungeTexture bake), sprites, HUD, FOV, 4:3->16:10 scaling.
   (edges do not land together); the composite is carried by `S_lum` 0.62 and the
   spurious `S_orient` 0.997. Visual resemblance is not structural alignment here.
 
-**Open:** the third-person camera pose is still not matched. Two paths: (a) calibrate
-against `S_grad`/`S_density` only (the load-bearing channels) rather than the composite,
-or (b) decompile the `Camera`/`CameraUpdatePosition` pcode for the exact shipping pose
-(native code only has the directly-above debug rig, which is not the shipping camera).
-Remaining: player model + HUD.
+**Camera calibration done, and it is NOT camera-pose-only (2026-12-03).** A search over
+player position/yaw/boom/height/fov, scored on `S_grad`/`S_density`, found `S_grad`
+positive (+0.08) ONLY at poses that destroy the framing (near-empty, oblique, or the room
+rotated to yaw -105 to correlate wallpaper stripes). The upright recognizable office stays
+negative. Those positives are metric artifacts, not alignment.
+
+**Root cause isolated: the projection FOV is hardcoded.** `Proj_Face` projects with a fixed
+focal term `centreX + xScale*aspect*(rx/w)`; `--fov` only builds frustum-CULLING planes and
+never reaches the projection -- best-pose renders are byte-identical at fov 40 vs 110. So FOV
+cannot be calibrated without changing `project.c`.
+
+**Next:** a `project.c` projection-convention audit against the decomp
+(`FUN_0043e720` view matrix + the projection constants), and/or decompile the
+`Camera`/`CameraUpdatePosition` pcode for the exact shipping pose+FOV. Then re-calibrate.
+Remaining content: player model + HUD.
 
 ## Log
 

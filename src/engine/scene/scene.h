@@ -41,12 +41,20 @@ extern "C" {
  * with 0.017453292 = pi/180, so degrees are the on-disk convention). Axis
  * assignment follows r3d.h: yaw about +Z, pitch about the right axis, roll about
  * forward, forward = (cos p cos y, cos p sin y, sin p).
+ *
+ * fovDeg is the FULL vertical field of view in DEGREES used for the projection
+ * (the same quantity View_SetCamera's fovYRadians argument names, in the display
+ * unit the CLI speaks). 0 means "leave the scene default (SCENE_FOVY_RAD, 90 deg)"
+ * so every caller that does not care about FOV is unaffected. It exists so the
+ * projection can be calibrated against the reference frame (the original's spawn
+ * FOV is not pinned in the RE record); see tools/renderdiff/README.md.
  */
 typedef struct {
     float origin[3];
     float yawDeg;
     float pitchDeg;
     float rollDeg;
+    float fovDeg;
 } Scene_Camera;
 
 /*
@@ -110,6 +118,21 @@ typedef struct {
  * reference's 37 — and is disclosed but not shipped. No pose reaches a real match:
  * every candidate sits far below the positive-control floor (the port draws no
  * lighting, sprites, HUD or player model), so this is a calibration, not a match.
+ *
+ * S_grad/S_density calibration (Phase 3, tools/renderdiff/cam_calibrate.py): the
+ * default was NOT moved. A search over player x/y/z, yaw, boom (100-600), height
+ * (200-1200) and --fov (40-110), scored on the load-bearing channels only, pushed
+ * S_grad only marginally positive (max ~0.082 over a null ceiling of -0.028) and
+ * only at poses that do NOT reproduce the reference framing — near-empty frames
+ * (boom 600/height 620, 48% cleared) or a skewed room reached by rotating yaw to
+ * -105 so the wallpaper stripes correlate with the reference's. The upright,
+ * recognisable overhead framing (boom 300/height 900, yaw -90) scores S_grad
+ * NEGATIVE (-0.056). Separately, --fov is inert for the projection: Proj_Face
+ * (render/project) projects with a fixed focal length (effective 90 deg vertical)
+ * and ignores View_SetCamera's FOV, so FOV cannot be calibrated from this lane.
+ * The residual mismatch is therefore not camera-pose-only — it points at the
+ * projection convention (fixed FOV, affine/no-perspective-divide) and the missing
+ * lighting/sprites/HUD, i.e. a project.c audit and/or the Camera pcode.
  */
 #define SCENE_FOLLOW_BOOM_DEFAULT   192.0f
 #define SCENE_FOLLOW_HEIGHT_DEFAULT 192.0f
@@ -142,12 +165,14 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
  * by the caller instead of derived from the map AABB.
  *
  *   cam        explicit camera, or NULL for the exterior default used by
- *              Scene_RenderMapToIndex8.
+ *              Scene_RenderMapToIndex8. Its fovDeg (when > 0) also overrides the
+ *              projection's vertical field of view; 0 keeps the scene default.
  *
- * Everything else (FOV, near/far, collection, painter's-algorithm order, texture
- * resolution and fallback) is identical, so the only difference between a
- * default and an overridden render is the eye pose. That is what makes the
- * differential honest: the override changes the camera and nothing else.
+ * Everything else (near/far, collection, painter's-algorithm order, texture
+ * resolution and fallback) is identical, so the only differences between a
+ * default and an overridden render are the eye pose and (optionally) the FOV.
+ * That is what makes the differential honest: the override changes the camera
+ * and nothing else.
  */
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam);
