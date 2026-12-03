@@ -425,6 +425,7 @@ int Engine_Main(int argc, char **argv)
     int  i;
     const char *dump_path = NULL;
     int         want_hud = 0;
+    float       anim_time = -1.0f;   /* <0 = static */
     int  dump_actors = 0;
     Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f, 0.0f };
     int  have_cam = 0;
@@ -460,6 +461,14 @@ int Engine_Main(int argc, char **argv)
                 eng_usage(argv[0]);
                 return 2;
             }
+            i++;
+        } else if (eng_streq(argv[i], "--anim-time")) {
+            float v;
+            if (i + 1 >= argc || !eng_parse_float(argv[i + 1], &v)) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            anim_time = v;
             i++;
         } else if (eng_streq(argv[i], "--hud")) {
             want_hud = 1;
@@ -676,6 +685,7 @@ int Engine_Main(int argc, char **argv)
             return 1;
         }
 
+        if (anim_time >= 0.0f) Scene_SetAnimTime(anim_time);
         fb = (uint8_t *) PAL_Mem_Alloc((size_t)DW * (size_t)DH);
         if (fb == NULL) {
             PAL_Log("dump-frame: framebuffer allocation failed");

@@ -61,6 +61,7 @@
  * libc.
  */
 #include "scene.h"
+#include "anim/anim.h"
 
 #include <math.h>
 #include <stdlib.h>   /* getenv — diagnostic enablement only (TNP_SPRITES_VERBOSE),
@@ -348,6 +349,13 @@ static int scene_stricmp(const char *a, const char *b)
  * (Sprite_Free it); *outFrame and *outSeq are filled. Returns 0 (nothing to free)
  * on any miss. This is the pinned actor-defs.md §2 chain.
  */
+static float scene_anim_elapsed = -1.0f;   /* <0 => static (start frame) */
+
+void Scene_SetAnimTime(float seconds)
+{
+    scene_anim_elapsed = seconds;
+}
+
 static int scene_resolve_sfd(const char *type, Sprite **outSprite,
                              SpriteFrame *outFrame, SeqFrame *outSeq)
 {
@@ -363,6 +371,13 @@ static int scene_resolve_sfd(const char *type, Sprite **outSprite,
         return 0;
     if (!Seq_FrameForState(state, &fr))
         return 0;
+    /* Animate over time when a clock is set: the state's SFD sheet is fixed by
+     * the start frame; only the frame index advances (Anim_FrameAt). */
+    if (scene_anim_elapsed >= 0.0f) {
+        int af;
+        if (Anim_FrameAt(state, scene_anim_elapsed, &af) && af >= 0)
+            fr.sfdFrameIndex = af;
+    }
     if (Seq_SfdPath(&fr, path, sizeof(path)) != SEQ_OK)
         return 0;
     sp = Sprite_LoadSFD(path);

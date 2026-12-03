@@ -181,6 +181,10 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
  * That is what makes the differential honest: the override changes the camera
  * and nothing else.
  */
+/* Scene_SetAnimTime — drive actor-sprite animation at `seconds` (>=0); <0 = static
+ * (the state's start frame). Applies to the def_sprite pass via Anim_FrameAt. */
+void Scene_SetAnimTime(float seconds);
+
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam);
 
