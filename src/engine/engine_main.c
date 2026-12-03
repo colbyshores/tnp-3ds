@@ -399,9 +399,9 @@ static void eng_usage(const char *prog)
     PAL_Log("  --player x y z yaw");
     PAL_Log("                 the player the follow rig tracks, yaw in DEGREES (default: COMPANY spawn");
     PAL_Log("                 960,-824,48 yaw -90). Used by --follow and by the default follow rig.");
-    PAL_Log("  --fov <deg>    full VERTICAL field of view in DEGREES for the projection (default 90).");
-    PAL_Log("                 Applies to both --camera and --follow; for FOV calibration against the");
-    PAL_Log("                 reference frame (the original's spawn FOV is not pinned).");
+    PAL_Log("  --fov <deg>    full VERTICAL field of view in DEGREES for the projection (default 58.72,");
+    PAL_Log("                 the engine's vp_fov 1.5). Applies to both --camera and --follow; override");
+    PAL_Log("                 for FOV calibration against the reference frame.");
     PAL_Log("  --dump-actors  list every spawn point (world actor with polyIndex < 0) of --map with");
     PAL_Log("                 its origin and key/value pairs, then exit (needs --vpk + --map)");
     (void)prog;
@@ -417,7 +417,8 @@ int Engine_Main(int argc, char **argv)
     Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f, 0.0f };
     int  have_cam = 0;
     /* Vertical FOV override in DEGREES (full field). 0 = keep the scene default
-     * (90 deg). --fov sets it; it applies to both --camera and --follow poses. */
+     * (the engine's 58.72 deg / vpFov 1.5). --fov sets it; it applies to both
+     * the --camera and the --follow poses. */
     float fovDeg = 0.0f;
     /* Third-person follow rig (the shipping default). --follow overrides the
      * boom/height; --player overrides the tracked player. With neither, the

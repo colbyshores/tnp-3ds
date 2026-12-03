@@ -77,8 +77,17 @@
 #include "tex/tex.h"
 #include "seq/seq.h"
 
-/* Full vertical field of view, radians (90 degrees). A wide interior view. */
-#define SCENE_FOVY_RAD 1.5707963f
+/*
+ * Full vertical field of view, radians — the engine's compiled default.
+ *
+ * PINNED (projection.md §1.2/§1.3): the engine derives its focal from the
+ * `vp_fov` cvar (compiled default 1.5), giving vFOV = 2*atan(vp_fov /
+ * (2*aspect_fix)) = 2*atan(0.5625) = 58.72 deg, NOT the 90 deg this lane
+ * previously used as an untuned placeholder. View_SetCamera converts back with
+ * vpFov = 2*aspect_fix*tan(fovY/2), so this literal reproduces vpFov = 1.5
+ * exactly on the no---fov path. --fov still overrides it (see scene_render).
+ */
+#define SCENE_FOVY_RAD 1.0247789f
 
 /* pi, for the yaw/pitch axis poses (no <math.h> in this object). */
 #define SCENE_PI 3.14159265358979f
@@ -586,10 +595,10 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
 
     View_Setup(&view, w, h);
     cam.origin = camPos;
-    /* Vertical FOV: the scene default unless the explicit camera carries a
-     * calibrated one (fovDeg > 0). This is the only projection quantity the
-     * override can change, and it exists so the FOV can be calibrated against
-     * the reference frame (the original's spawn FOV is not pinned). */
+    /* Vertical FOV: the scene default (the engine's pinned vpFov 1.5 / 58.72
+     * deg) unless the explicit camera carries an override (fovDeg > 0). This is
+     * the only projection quantity the override can change; --fov exists so the
+     * FOV can still be swept against the reference frame. */
     View_SetCamera(&view, &cam,
                    (override != NULL && override->fovDeg > 0.0f)
                        ? override->fovDeg * SCENE_DEG2RAD

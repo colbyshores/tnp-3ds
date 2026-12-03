@@ -44,8 +44,9 @@ extern "C" {
  *
  * fovDeg is the FULL vertical field of view in DEGREES used for the projection
  * (the same quantity View_SetCamera's fovYRadians argument names, in the display
- * unit the CLI speaks). 0 means "leave the scene default (SCENE_FOVY_RAD, 90 deg)"
- * so every caller that does not care about FOV is unaffected. It exists so the
+ * unit the CLI speaks). 0 means "leave the scene default (SCENE_FOVY_RAD, the
+ * engine's 58.72 deg / vpFov 1.5)" so every caller that does not care about FOV
+ * is unaffected. It exists so the
  * projection can be calibrated against the reference frame (the original's spawn
  * FOV is not pinned in the RE record); see tools/renderdiff/README.md.
  */

@@ -173,8 +173,9 @@ const uint8_t *Sprite_Colormap(void);
 
 /*
  * Sprite_DrawQuad — build the billboard corners for `spritetype`, project
- * them with the view's projection convention (project.h: sx = centreX +
- * xScale*aspect*(rx/w), sy = centreY - yScale*(ry/w)), clip against the draw
+ * them with the view's projection convention (project.c / projection.md §1:
+ * fx = width/vpFov, fy = fx*aspect, sx = (rx/w)*fx + (centreX-0.5),
+ * sy = (centreY-0.5) - (ry/w)*fy, vpFov from the view), clip against the draw
  * state's clip rectangle, and fill the quad textured with the per-pixel
  * colormap row `colormapRow`.
  *

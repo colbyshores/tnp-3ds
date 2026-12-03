@@ -229,24 +229,57 @@ static void grad_setup(void)
 /*
  * The exact expected rectangle for a square frame of world size 2*half at
  * (depth,0,0) in front of the identity camera, computed with the SAME float
- * expressions the drawer uses (project.h convention, sprite.c):
- *   sx = centreX + xScale*aspect*(rx/w), sy = centreY - yScale*(ry/w)
- * with w = depth (power of two -> every interpolation step is exact).
+ * expressions the drawer uses (the corrected projection, sprite.c / project.c /
+ * projection.md §1):
+ *   fx = width/vpFov, fy = fx*aspect,
+ *   sx = (rx/w)*fx + (centreX-0.5), sy = (centreY-0.5) - (ry/w)*fy
+ * with w = depth (power of two -> every interpolation step is exact). The
+ * rect is derived here rather than hardcoded so the exact-byte checks track the
+ * drawer's float rounding bit-for-bit.
  */
 typedef struct { float sxL, sxR, syT, syB; int x0, x1, y0, y1; } Rect;
 
 static void expected_rect(const Ren_View *v, float depth, float half,
                           Rect *r)
 {
+    float vp = (v->vpFov > 0.0f) ? v->vpFov : 1.5f;
+    float fx = (float)v->width / vp;
+    float fy = fx * v->aspect;
+    float cx = v->centreX - 0.5f;
+    float cy = v->centreY - 0.5f;
     float rw = 1.0f / depth;
-    r->sxR = v->centreX + v->xScale * v->aspect * (half * rw);
-    r->sxL = v->centreX + v->xScale * v->aspect * (-half * rw);
-    r->syT = v->centreY - v->yScale * (half * rw);
-    r->syB = v->centreY - v->yScale * (-half * rw);
+    r->sxR = cx + fx * (half * rw);
+    r->sxL = cx + fx * (-half * rw);
+    r->syT = cy - fy * (half * rw);
+    r->syB = cy - fy * (-half * rw);
+    /* Match spr_fill_convex's coverage exactly: columns span
+     * [ceil(sxL-0.5), floor(sxR-0.5)] (the span fill writes x0..x1 directly),
+     * rows span [ceil(syT-0.5), ceil(syB-0.5)-1] (the per-row crossing test is
+     * half-open, so a bottom bound landing exactly on a pixel centre excludes
+     * that row). The corrected focal makes bounds land on centres, so this
+     * asymmetry is observable and must be reproduced here. */
     r->x0 = (int)ceilf(r->sxL - 0.5f);
     r->x1 = (int)floorf(r->sxR - 0.5f);
     r->y0 = (int)ceilf(r->syT - 0.5f);
-    r->y1 = (int)floorf(r->syB - 0.5f);
+    r->y1 = (int)ceilf(r->syB - 0.5f) - 1;
+}
+
+/* Texel index a pixel centre samples, clamped to [0, n-1] exactly as
+ * spr_draw_span clamps the last column/row to the last texel. */
+static int texel_at(float lo, float hi, int c, int n)
+{
+    int t = (int)(((float)c + 0.5f - lo) / (hi - lo) * (float)n);
+    if (t < 0) t = 0;
+    if (t > n - 1) t = n - 1;
+    return t;
+}
+
+/* Number of pixels a fully-visible rect covers (0 if empty). */
+static int rect_area(const Rect *r)
+{
+    if (r->x1 < r->x0 || r->y1 < r->y0)
+        return 0;
+    return (r->x1 - r->x0 + 1) * (r->y1 - r->y0 + 1);
 }
 
 static void test_camera_exact(void)
@@ -274,17 +307,23 @@ static void test_camera_exact(void)
                             SPRITE_TYPE_CAMERA, 5, &v);
     expected_rect(&v, 16.0f, 4.0f, &r);
 
-    CHECK(r.x0 == 24 && r.x1 == 39 && r.y0 == 18 && r.y1 == 29,
-          "B exact rectangle 24..39 x 18..29");
-    CHECK(wrote == 192, "B wrote 192");
+    /* The corrected projection centres the quad on (centreX-0.5, centreY-0.5)
+     * and is symmetric about it; the exact rect is derived (float rounding),
+     * so pin the centre + non-degeneracy and let the byte loop below pin the
+     * pixels. */
+    CHECK(r.x0 <= r.x1 && r.y0 <= r.y1, "B rect non-empty");
+    CHECK(fabsf((r.sxL + r.sxR) * 0.5f - (v.centreX - 0.5f)) < 1e-3f,
+          "B rect centred on centreX-0.5");
+    CHECK(fabsf((r.syT + r.syB) * 0.5f - (v.centreY - 0.5f)) < 1e-3f,
+          "B rect centred on centreY-0.5");
+    CHECK(wrote == rect_area(&r), "B wrote == rect area");
 
     for (y = 0; y < FB_H; y++)
         for (x = 0; x < FB_W; x++) {
             uint8_t want = CLEAR_IDX;
             uint8_t got = fb.pixels[(size_t)y * fb.stride + x];
             if (x >= r.x0 && x <= r.x1 && y >= r.y0 && y <= r.y1) {
-                int tu = (int)(((float)x + 0.5f - r.sxL)
-                               / (r.sxR - r.sxL) * 8.0f);
+                int tu = texel_at(r.sxL, r.sxR, x, 8);
                 want = (uint8_t)(0x40 + tu + 1); /* colormap row 5 */
             }
             if (got != want) {
@@ -304,12 +343,11 @@ static void test_camera_exact(void)
     bad = 0;
     for (y = r.y0; y <= r.y1; y++)
         for (x = r.x0; x <= r.x1; x++) {
-            int tu = (int)(((float)x + 0.5f - r.sxL)
-                           / (r.sxR - r.sxL) * 8.0f);
+            int tu = texel_at(r.sxL, r.sxR, x, 8);
             if (fb.pixels[(size_t)y * fb.stride + x] != (uint8_t)(tu + 1))
                 bad++;
         }
-    CHECK(bad == 0 && wrote == 192, "B identity row 0");
+    CHECK(bad == 0 && wrote == rect_area(&r), "B identity row 0");
 
     /* No colormap installed: raw texels. */
     fb_setup(&fb);
@@ -319,12 +357,11 @@ static void test_camera_exact(void)
     bad = 0;
     for (y = r.y0; y <= r.y1; y++)
         for (x = r.x0; x <= r.x1; x++) {
-            int tu = (int)(((float)x + 0.5f - r.sxL)
-                           / (r.sxR - r.sxL) * 8.0f);
+            int tu = texel_at(r.sxL, r.sxR, x, 8);
             if (fb.pixels[(size_t)y * fb.stride + x] != (uint8_t)(tu + 1))
                 bad++;
         }
-    CHECK(bad == 0 && wrote == 192, "B raw fallback with no colormap");
+    CHECK(bad == 0 && wrote == rect_area(&r), "B raw fallback with no colormap");
     Sprite_SetColormap(g_cm);
 
     /* colormapRow above the last row clamps to row 63 (constant 0x01). */
@@ -335,7 +372,7 @@ static void test_camera_exact(void)
         Ren_TextureInit(&st, solid, 2, 2, 2);
         wrote = Sprite_DrawQuad(&ds, &st, Ren_V3(16.0f, 0.0f, 0.0f), 8.0f,
                                 SPRITE_TYPE_CAMERA, 200, &v);
-        CHECK(wrote == 192, "H clamp row wrote");
+        CHECK(wrote == rect_area(&r), "H clamp row wrote");
         bad = 0;
         for (y = r.y0; y <= r.y1; y++)
             for (x = r.x0; x <= r.x1; x++)
@@ -357,7 +394,8 @@ static void test_transparency(void)
     Ren_Camera cam;
     Ren_Texture tex;
     uint8_t frame[16];
-    int r, c, wrote, bad = 0;
+    Rect rc;
+    int r, c, wrote, bad = 0, expect_wrote = 0;
 
     fb_setup(&fb);
     cm_setup();
@@ -372,22 +410,28 @@ static void test_transparency(void)
     Ren_TextureInit(&tex, frame, 4, 4, 4);
     Ren_DrawStateInit(&ds, &fb);
 
-    /* size 4 square frame at depth 16 -> rect x 28..35, y 21..26.
-     * Pixel-centre sampling of a quad spanning [28,36]x[21,27] with 4x4
-     * texels: tu = floor(4*(x+0.5-28)/8), tv = floor(4*(y+0.5-21)/6)
-     * (all dyadic -> exact). 8x6 px, half transparent -> 24 writes. */
+    /* size 4 square frame at depth 16: the rect is derived from the corrected
+     * projection (expected_rect). Pixel-centre sampling of the quad with 4x4
+     * texels: tu = floor(4*(x+0.5-sxL)/(sxR-sxL)) clamped to [0,3] (sprite.c
+     * clamps the last column to the last texel), tv likewise on y. A
+     * checkerboard frame -> half the covered pixels are transparent. */
+    expected_rect(&v, 16.0f, 2.0f, &rc);
     wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 0.0f, 0.0f), 4.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
-    CHECK(wrote == 24, "C half the texels transparent");
-    for (r = 0; r < 6; r++)
-        for (c = 0; c < 8; c++) {
-            int x = 28 + c, y = 21 + r;
-            int tu = (int)(4.0f * ((float)c + 0.5f) / 8.0f);
-            int tv = (int)(4.0f * ((float)r + 0.5f) / 6.0f);
-            uint8_t got = fb.pixels[(size_t)y * fb.stride + x];
-            uint8_t want = ((tv + tu) & 1) ? 7 : CLEAR_IDX;
+    for (r = rc.y0; r <= rc.y1; r++)
+        for (c = rc.x0; c <= rc.x1; c++) {
+            int tu = (int)(4.0f * ((float)c + 0.5f - rc.sxL) / (rc.sxR - rc.sxL));
+            int tv = (int)(4.0f * ((float)r + 0.5f - rc.syT) / (rc.syB - rc.syT));
+            uint8_t got = fb.pixels[(size_t)r * fb.stride + c];
+            uint8_t want;
+            if (tu > 3) tu = 3;
+            if (tv > 3) tv = 3;
+            want = ((tv + tu) & 1) ? 7 : CLEAR_IDX;
+            if (want != CLEAR_IDX) expect_wrote++;
             if (got != want) bad++;
         }
+    CHECK(wrote == expect_wrote && expect_wrote > 0,
+          "C wrote == non-transparent pixels");
     CHECK(bad == 0, "C transparent pixels keep background");
     CHECK(guards_ok(), "C guards intact");
 }
@@ -405,6 +449,7 @@ static void test_ztest(void)
     Ren_Texture texA, texB;
     static uint8_t solidA[4] = { 0x2A, 0x2A, 0x2A, 0x2A };
     static uint8_t solidB[4] = { 0x55, 0x55, 0x55, 0x55 };
+    Rect rFar, rNear, rFar32;
     int wrote, x, y, bad = 0;
 
     fb_setup(&fb);
@@ -423,25 +468,31 @@ static void test_ztest(void)
     ds.zTest = 1;
     ds.zWrite = 1;
 
-    /* Far sprite at depth 16: rect half = 4 -> 24..39 x 18..29, z = 16. */
+    /* Rects derived from the corrected projection (expected_rect). The depth-16
+     * and depth-32 rects sit inside the depth-8 rect, so the nearer sprite
+     * covers them. */
+    expected_rect(&v, 16.0f, 4.0f, &rFar);
+    expected_rect(&v, 8.0f, 4.0f, &rNear);
+    expected_rect(&v, 32.0f, 4.0f, &rFar32);
+
+    /* Far sprite at depth 16, z = 16. */
     wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(16.0f, 0.0f, 0.0f), 8.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
-    CHECK(wrote == 192, "D far sprite drawn");
+    CHECK(wrote == rect_area(&rFar), "D far sprite drawn");
 
-    /* Near sprite at depth 8 overwrites it (8 < 16). Its rect is
-     * 16..47 x 12..35 (768 px), z = 8. */
+    /* Near sprite at depth 8 overwrites it (8 < 16), z = 8. */
     wrote = Sprite_DrawQuad(&ds, &texB, Ren_V3(8.0f, 0.0f, 0.0f), 8.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
-    CHECK(wrote == 768, "D near sprite overwrites");
+    CHECK(wrote == rect_area(&rNear), "D near sprite overwrites");
 
-    /* Farther sprite at depth 32 (rect 28..35 x 21..26, inside the near
-     * one) is rejected everywhere (32 < 8 false). */
+    /* Farther sprite at depth 32 (inside the near one) is rejected everywhere
+     * (32 < 8 false). */
     wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(32.0f, 0.0f, 0.0f), 8.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == 0, "D farther sprite rejected (strict <)");
 
-    for (y = 12; y <= 35; y++)
-        for (x = 16; x <= 47; x++) {
+    for (y = rNear.y0; y <= rNear.y1; y++)
+        for (x = rNear.x0; x <= rNear.x1; x++) {
             if (fb.pixels[(size_t)y * fb.stride + x] != 0x55) bad++;
             if (g_zPix[(size_t)y * ZB_STRIDE + x] != 8) bad++;
         }
@@ -450,12 +501,12 @@ static void test_ztest(void)
     CHECK(zguards_ok(), "D zbuf guards intact");
     CHECK(guards_ok(), "D fb guards intact");
 
-    /* zTest off: the same far sprite now draws over the near one. Its rect
-     * at depth 32 is x 28..35, y 21..26 (48 px). */
+    /* zTest off: the same far sprite now draws over the near one. */
     ds.zTest = 0;
     wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(32.0f, 0.0f, 0.0f), 8.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
-    CHECK(wrote == 48 && fb.pixels[21 * fb.stride + 28] == 0x2A,
+    CHECK(wrote == rect_area(&rFar32) &&
+          fb.pixels[(size_t)rFar32.y0 * fb.stride + rFar32.x0] == 0x2A,
           "D zTest=0 draws regardless");
 }
 
@@ -481,16 +532,36 @@ static void test_clipping(void)
     Ren_TextureInit(&tex, solid, 2, 2, 2);
     Ren_DrawStateInit(&ds, &fb);
 
-    /* Centre at y=16 puts the rect at x in [-8, 8]: columns 0..7 visible,
-     * rows 18..29 (same depth/size as test B). */
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 16.0f, 0.0f), 8.0f,
-                            SPRITE_TYPE_CAMERA, 0, &v);
-    CHECK(wrote == 8 * 12, "E straddling clipped to 8x12");
-    for (y = 0; y < FB_H; y++)
-        for (x = 8; x < FB_W; x++)
-            if (fb.pixels[(size_t)y * fb.stride + x] != CLEAR_IDX)
-                touched++;
-    CHECK(touched == 0, "E nothing drawn right of clip");
+    /* Straddle the left edge: a sprite offset in world y so its projected rect
+     * crosses x=0. The visible rect is computed with the same float expressions
+     * sprite.c uses (corrected focal fx=width/vpFov, centre-0.5, true 1/w),
+     * clipped to x>=0. world y=24 (half 4) puts rx in [-28,-20] -> sxL<0. */
+    {
+        float vp = (v.vpFov > 0.0f) ? v.vpFov : 1.5f;
+        float fx = (float)v.width / vp;
+        float fy = fx * v.aspect;
+        float cx = v.centreX - 0.5f, cy = v.centreY - 0.5f;
+        float rw = 1.0f / 16.0f;
+        float sxL = cx + fx * (-28.0f * rw);
+        float sxR = cx + fx * (-20.0f * rw);
+        float syT = cy - fy * (4.0f * rw);
+        float syB = cy - fy * (-4.0f * rw);
+        int x0 = (int)ceilf(sxL - 0.5f), x1 = (int)floorf(sxR - 0.5f);
+        int y0 = (int)ceilf(syT - 0.5f), y1 = (int)ceilf(syB - 0.5f) - 1;
+        int visarea;
+        if (x0 < 0) x0 = 0;                    /* clipped to the left edge */
+        visarea = (x1 >= x0 && y1 >= y0) ? (x1 - x0 + 1) * (y1 - y0 + 1) : 0;
+        CHECK(sxL < 0.0f && x1 >= 0, "E straddle actually crosses x=0");
+        wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 24.0f, 0.0f), 8.0f,
+                                SPRITE_TYPE_CAMERA, 0, &v);
+        CHECK(wrote == visarea && visarea > 0,
+              "E straddling clipped to left edge");
+        for (y = 0; y < FB_H; y++)
+            for (x = x1 + 1; x < FB_W; x++)
+                if (fb.pixels[(size_t)y * fb.stride + x] != CLEAR_IDX)
+                    touched++;
+        CHECK(touched == 0, "E nothing drawn right of clip");
+    }
     CHECK(guards_ok(), "E guards intact");
 
     /* Fully offscreen left. */
@@ -546,7 +617,8 @@ static void test_spritetypes(void)
     static uint8_t snapCam[FB_H * FB_W];
     static uint8_t snapVert[FB_H * FB_W];
     static uint8_t snapVertRoll[FB_H * FB_W];
-    int wrote;
+    Rect rf;
+    int wrote, area;
 
     cm_setup();
     Ren_TextureInit(&tex, solid, 2, 2, 2);
@@ -557,43 +629,59 @@ static void test_spritetypes(void)
     View_Setup(&v, FB_W, FB_H);
     memset(&cam, 0, sizeof(cam));
     View_SetCamera(&v, &cam, 1.5707963f);
-    Ren_DrawStateInit(&ds, &fb);
-
     fb_setup(&fb);
+    Ren_DrawStateInit(&ds, &fb);   /* after fb_setup: clip bounds read fb dims */
+    expected_rect(&v, 16.0f, 4.0f, &rf);
+    area = rect_area(&rf);
+
     wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
-    CHECK(wrote == 192, "F camera draws");
+    CHECK(wrote == area, "F camera draws");
     snapshot_fb(&fb, snapCam);
 
     fb_setup(&fb);
     wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
                             SPRITE_TYPE_VERTICAL, 0, &v);
     snapshot_fb(&fb, snapVert);
-    CHECK(wrote == 192 && memcmp(snapCam, snapVert, sizeof(snapCam)) == 0,
+    CHECK(wrote == area && memcmp(snapCam, snapVert, sizeof(snapCam)) == 0,
           "F vertical == camera at zero pose");
 
     fb_setup(&fb);
     wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
                             SPRITE_TYPE_FULL, 0, &v);
-    CHECK(wrote == 192 && memcmp(snapCam, snapVert, sizeof(snapCam)) == 0,
+    CHECK(wrote == area && memcmp(snapCam, snapVert, sizeof(snapCam)) == 0,
           "F full falls back to camera (documented)");
 
     fb_setup(&fb);
     wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
                             SPRITE_TYPE_VECTOR, 0, &v);
-    CHECK(wrote == 192, "F vector falls back");
+    CHECK(wrote == area, "F vector falls back");
 
-    /* VERTICAL is roll-invariant: rolling the camera 90 deg must not move
-     * an upright billboard. */
+    /* VERTICAL is roll-invariant: rolling the camera 90 deg must not move an
+     * upright billboard. Render at size 6 so the projected bounds land on
+     * integer row/column edges (away from the half-open pixel-centre boundary)
+     * — at size 8 the bottom bound sits exactly on a pixel centre, where a ULP
+     * in the rolled camera basis flips one boundary row in or out. Compare a
+     * roll=0 render against the roll=90 render directly. */
     cam.roll = 1.5707963f;
     View_Setup(&v, FB_W, FB_H);
     View_SetCamera(&v, &cam, 1.5707963f);
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 6.0f,
                             SPRITE_TYPE_VERTICAL, 0, &v);
     snapshot_fb(&fb, snapVertRoll);
-    CHECK(wrote == 192 && memcmp(snapVert, snapVertRoll, sizeof(snapVert)) == 0,
-          "F vertical is roll-invariant");
+    cam.roll = 0.0f;
+    View_Setup(&v, FB_W, FB_H);
+    View_SetCamera(&v, &cam, 1.5707963f);
+    fb_setup(&fb);
+    {
+        int wrote0 = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 6.0f,
+                                     SPRITE_TYPE_VERTICAL, 0, &v);
+        snapshot_fb(&fb, snapVert);
+        CHECK(wrote == wrote0 && wrote > 0 &&
+              memcmp(snapVert, snapVertRoll, sizeof(snapVert)) == 0,
+              "F vertical is roll-invariant");
+    }
 
     /* FLOOR: a flat quad seen from a pitched-down camera draws something
      * inside the clip rect (orientation math is a port decision — the

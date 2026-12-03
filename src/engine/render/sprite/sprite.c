@@ -623,26 +623,43 @@ int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
     if (n < 3)
         return 0;
 
-    /* Project (project.h convention). */
-    for (i = 0; i < n; i++) {
-        Ren_Vec3 d = Ren_V3Sub(wv[i].p, v->origin);
-        float wgt = Ren_V3Dot(d, v->forward);
-        float rx = Ren_V3Dot(d, v->right);
-        float ry = Ren_V3Dot(d, v->up);
-        float r;
+    /*
+     * Project with the corrected engine projection (projection.md §1/§4), the
+     * same convention Proj_Face now uses (project.c): fx = width/vpFov,
+     * fy = fx*aspect (the 4:3 factor lands on the Y focal), centre offset by
+     * -0.5, true 1/w divide. vpFov is read from the view (engine default 1.5 ->
+     * hFOV 73.74 / vFOV 58.72 deg); a non-positive divisor falls back to that
+     * default exactly as project.c does. This replaces the old duplicated
+     * centreX + xScale*aspect*(rx/w) form, which put the aspect on the X focal,
+     * omitted the -0.5 centre and ignored the FOV.
+     */
+    {
+        const float vp = (v->vpFov > 0.0f) ? v->vpFov : 1.5f;
+        const float fx = (float)v->width / vp;
+        const float fy = fx * v->aspect;
+        const float cx = v->centreX - 0.5f;
+        const float cy = v->centreY - 0.5f;
 
-        if (!(wgt > 0.0f))
-            return 0; /* near clip failed numerically — reject the quad */
-        r = 1.0f / wgt;
-        sv[i].x = v->centreX + v->xScale * v->aspect * (rx * r);
-        sv[i].y = v->centreY - v->yScale * (ry * r);
-        sv[i].au = wv[i].u * r;
-        sv[i].av = wv[i].v * r;
-        sv[i].r = r;
-        if (!spr_finite(sv[i].x) || !spr_finite(sv[i].y)
-            || !spr_finite(sv[i].au) || !spr_finite(sv[i].av)
-            || !spr_finite(sv[i].r))
-            return 0;
+        for (i = 0; i < n; i++) {
+            Ren_Vec3 d = Ren_V3Sub(wv[i].p, v->origin);
+            float wgt = Ren_V3Dot(d, v->forward);
+            float rx = Ren_V3Dot(d, v->right);
+            float ry = Ren_V3Dot(d, v->up);
+            float r;
+
+            if (!(wgt > 0.0f))
+                return 0; /* near clip failed numerically — reject the quad */
+            r = 1.0f / wgt;
+            sv[i].x = cx + fx * (rx * r);
+            sv[i].y = cy - fy * (ry * r);
+            sv[i].au = wv[i].u * r;
+            sv[i].av = wv[i].v * r;
+            sv[i].r = r;
+            if (!spr_finite(sv[i].x) || !spr_finite(sv[i].y)
+                || !spr_finite(sv[i].au) || !spr_finite(sv[i].av)
+                || !spr_finite(sv[i].r))
+                return 0;
+        }
     }
 
     /* Clip to the draw-state rectangle in pixel-BOUND space [clipX0,
