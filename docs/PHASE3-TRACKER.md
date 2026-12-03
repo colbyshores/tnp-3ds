@@ -125,7 +125,31 @@ projection pipeline (calibration probes show the same room, desk, keyboard corre
 then re-run `tools/renderdiff` against the captured gameplay frame. Remaining gaps unchanged:
 lighting (MungeTexture bake), sprites, HUD, FOV, 4:3->16:10 scaling.
 
+## Renderer status (2026-12-03)
+
+**Sprite path PROVEN, but the composed frame does not structurally match the original yet.**
+
+- **Sprites resolve 9/9.** A probe of all nine COMPANY prop types resolves cleanly
+  (`b_gurney_pillow`->Sprite2c, `c_officechair`->Sprite1t, `c_potted_plant1`->Sprite1u,
+  `p_toilet`->Sprite1r, ...). So the earlier "only 3 sprites" is NOT a resolution failure.
+- **The camera pose was the cause.** Sprite coverage scales with the follow pose:
+  `--follow 192 192` sees 3 props, `384 640` sees 12, `300 900` sees 21. The earlier
+  calibration (boom 192 / height 192) is far too tight. At `300 900` the frame is a
+  recognizable overhead office (desk/console centred, wood floor grid, walls, props),
+  178 distinct colours vs the reference's 201 -- visually close.
+- **But renderdiff says the views do NOT align.** At `300 900`: composite 0.101,
+  margin 0.183 over the null -- yet `S_grad` -0.09 and `S_density` -0.23 are NEGATIVE
+  (edges do not land together); the composite is carried by `S_lum` 0.62 and the
+  spurious `S_orient` 0.997. Visual resemblance is not structural alignment here.
+
+**Open:** the third-person camera pose is still not matched. Two paths: (a) calibrate
+against `S_grad`/`S_density` only (the load-bearing channels) rather than the composite,
+or (b) decompile the `Camera`/`CameraUpdatePosition` pcode for the exact shipping pose
+(native code only has the directly-above debug rig, which is not the shipping camera).
+Remaining: player model + HUD.
+
 ## Log
+
 
 
 - 2026-12-01 — **Slice 2 complete: engine skeleton + netcode types.** Skeleton proves the PAL boundary (`make boundary` checks engine objects, `nm -u` shows only Engine_*/PAL_*, `__stack_chk_fail`) and runs `--frames N` headless; subsystem order is literal §2.2 with three documented deviations. Netcode types: 14 structs, 118 fields (98 proven / 3 reader-only / 17 open). Two reviews caught: a cross-lane yaw/roll race in the types file (fixed), a false Makefile boundary recipe (fixed), and a set of netcode items left OPEN rather than guessed.
