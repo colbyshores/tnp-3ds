@@ -80,3 +80,4 @@ src/engine/render/sprite/tests/sfd_probe
 src/engine/hud/tests/hud_selftest
 src/engine/anim/tests/anim_selftest
 src/engine/anim/tests/anim_probe
+src/engine/pcode/tests/opcodes_selftest
