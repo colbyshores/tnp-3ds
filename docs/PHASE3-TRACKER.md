@@ -170,7 +170,28 @@ pose search will settle it.
 `Camera`/`CameraUpdatePosition` pcode for the exact shipping pose+FOV. Then re-calibrate.
 Remaining content: player model + HUD.
 
+## Camera/projection VALIDATED; residual is CONTENT (2026-12-03)
+
+Definitive paired capture (frame + camera read at the same instant, private Xvfb):
+eye (960,-824,432.485), forward (-3.7e-8,-0.41796,-0.90847) -> yaw -90.000, pitch -65.294.
+Rendering the port from that EXACT camera lifts `S_grad` from the old ~-0.04 to **-0.007**
+(≈0) and beats every perturbed pose -- so the **camera pose, projection and FOV are all
+correct** and the earlier inconclusive diffs were camera-state mismatch.
+
+`S_density` stays negative and `S_grad` doesn't go positive, so the residual is **content**,
+not camera/projection:
+- only 3 of 30 props drawn (sprites under-represented), no player model, no HUD;
+- lighting bake differs from the original's.
+
+**Aspect ruled out:** a 4:3 (320x240) dump scored WORSE (S_grad -0.037 vs -0.007); the 320x200
+dump is not the problem. Do not reopen projection/FOV/aspect.
+
+**Next (content):** why only 3/30 sprites in frustum at the pinned camera (frustum test vs
+sprite scale -- 1 world unit per .SFD pixel is likely too small), then the player model and HUD.
+The renderer geometry/camera pipeline is now trustworthy for doing that against the oracle.
+
 ## Log
+
 
 
 
