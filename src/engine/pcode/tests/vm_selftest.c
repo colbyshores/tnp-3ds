@@ -32,13 +32,40 @@
 
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "vm.h"
 #include "rccobj.h"
+#include "object.h"   /* Object_Load / Object_Free / Object_String for the bind tests */
+#include "prims.h"    /* PcodePrims_Init / SetLogSink — host prim dispatch */
+#include "pal.h"      /* PAL_Mem_Alloc/Free + PAL_Log — stubbed below, no real PAL */
 
 /* Defined by vm.c; vm.h is not this lane's to edit, so it is declared here. */
 extern const char *PcodeVm_FaultText(int fault);
+
+/* ------------------------------------------------------------------------ */
+/* PAL stubs — object.c needs PAL_Mem_Alloc/Free and prims.c's default sink  */
+/* needs PAL_Log. Linking the real libpal.a would drag in SDL (PAL_Log lives */
+/* in the desktop backend), so the harness supplies minimal stubs instead,    */
+/* exactly as prims_selftest.c does for PAL_Log. PAL_Mem_Alloc zero-fills,   */
+/* matching the PAL contract object.c relies on.                             */
+/* ------------------------------------------------------------------------ */
+
+void *PAL_Mem_Alloc(size_t bytes)
+{
+    return calloc(1u, bytes != 0u ? bytes : 1u);
+}
+
+void PAL_Mem_Free(void *p)
+{
+    free(p);
+}
+
+void PAL_Log(const char *msg)
+{
+    (void)msg;   /* the tests capture through PcodePrims_SetLogSink, not here */
+}
 
 /* Fault names vm.c publishes — asserted by text so the numeric codes are not
  * duplicated in this file. */
@@ -56,6 +83,7 @@ extern const char *PcodeVm_FaultText(int fault);
 #define F_VAR_RANGE "variable-index-out-of-range"
 #define F_FRAME_OVERFLOW "call-frame-overflow"
 #define F_CALL_TARGET_OOB "call-target-out-of-range"
+#define F_PRIM_UNREG   "prim-unregistered"
 
 static int checks;
 static int failures;
@@ -1648,6 +1676,350 @@ static void test_call_indirect_type(void)
     expect_fault(&vm, rc, F_TYPE);
 }
 
+/* ------------------------------------------------------------------------ */
+/* 9. object binding — string resolution + prim dispatch (PD-V21 / PD-V22)    */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * A synthetic .RPC object, built in memory and parsed by the REAL Object_Load so
+ * the string table, the Prims table and the Globals count are produced by the same
+ * code the interpreter will use at runtime. Layout (base-relative):
+ *   0x00 header (magic, major 2, minor 17, infoOffset)
+ *   0x14 16 bytes of filler bytecode
+ *   0x24 string heap "hello" (string index 0)
+ *   info: services 0, routines 0, prims 3, nats 0, entsize 444, globals 3,
+ *         strings 1 + 1 offset
+ * Prims (identity = 0xffff - i, arity = aux):
+ *   0 "sysprint" 0xffff arity 1   -> code value -1  (registered built-in)
+ *   1 "rand"     0xfffe arity 0   -> code value -2  (deliberately unregistered)
+ *   2 "floor"    0xfffd arity 1   -> code value -3  (registered built-in, returns float)
+ */
+typedef struct {
+    uint8_t d[512];
+    size_t  n;
+} ObjBuf;
+
+static void ob_u8(ObjBuf *b, uint8_t v) { b->d[b->n++] = v; }
+static void ob_u16(ObjBuf *b, uint16_t v)
+{
+    ob_u8(b, (uint8_t)(v & 0xffu));
+    ob_u8(b, (uint8_t)(v >> 8));
+}
+static void ob_u32(ObjBuf *b, uint32_t v)
+{
+    ob_u8(b, (uint8_t)(v & 0xffu));
+    ob_u8(b, (uint8_t)((v >> 8) & 0xffu));
+    ob_u8(b, (uint8_t)((v >> 16) & 0xffu));
+    ob_u8(b, (uint8_t)(v >> 24));
+}
+static void ob_str(ObjBuf *b, const char *s)
+{
+    size_t i;
+
+    for (i = 0; s[i] != '\0'; i++) {
+        ob_u8(b, (uint8_t)s[i]);
+    }
+    ob_u8(b, 0u);
+}
+static void ob_patch32(ObjBuf *b, size_t at, uint32_t v)
+{
+    b->d[at]     = (uint8_t)(v & 0xffu);
+    b->d[at + 1] = (uint8_t)((v >> 8) & 0xffu);
+    b->d[at + 2] = (uint8_t)((v >> 16) & 0xffu);
+    b->d[at + 3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+static size_t build_vm_object(ObjBuf *b)
+{
+    size_t   infoField;
+    uint32_t strHello;
+    uint32_t infoOffset;
+    int      i;
+
+    memset(b, 0, sizeof *b);
+    ob_str(b, OBJECT_MAGIC);                       /* 8 bytes incl NUL */
+    ob_u32(b, 2u);                                 /* major */
+    ob_u32(b, OBJECT_MINOR_PREFERRED);             /* minor 17 (no warning) */
+    infoField = b->n;
+    ob_u32(b, 0u);                                 /* infoOffset placeholder */
+
+    for (i = 0; i < 16; i++) {
+        ob_u8(b, 0x90u);                           /* filler bytecode */
+    }
+    strHello = (uint32_t)b->n;                     /* 0x24 */
+    ob_str(b, "hello");
+
+    infoOffset = (uint32_t)b->n;
+    ob_patch32(b, infoField, infoOffset);
+
+    ob_u32(b, 0u);                                 /* services */
+    ob_u32(b, 0u);                                 /* routines */
+    ob_u32(b, 3u);                                 /* prims */
+    ob_str(b, "sysprint"); ob_u16(b, 0xffffu); ob_u8(b, 1u);
+    ob_str(b, "rand");     ob_u16(b, 0xfffeu); ob_u8(b, 0u);
+    ob_str(b, "floor");    ob_u16(b, 0xfffdu); ob_u8(b, 1u);
+    ob_u32(b, 0u);                                 /* nats */
+    ob_u32(b, OBJECT_ENTITY_SIZE_ENGINE);          /* entsize 444 (no warning) */
+    ob_u32(b, 3u);                                 /* globals */
+    ob_u32(b, 1u);                                 /* strings */
+    ob_u32(b, strHello);                           /* string 0 -> "hello" */
+
+    return b->n;
+}
+
+/* Capture sink for the printing prims (PD-P8 seam). Kept small so the CHECKF
+ * messages that embed it cannot overflow the 160-byte diagnostic buffer. */
+static char g_log_buf[64];
+static int  g_log_calls;
+
+static void capture_sink(const char *msg)
+{
+    size_t i = 0;
+
+    while (msg != NULL && msg[i] != '\0' && i + 1u < sizeof g_log_buf) {
+        g_log_buf[i] = msg[i];
+        i++;
+    }
+    g_log_buf[i] = '\0';
+    g_log_calls++;
+}
+
+/* Init + bind + run, with the same sp / fault-consistency checks run() applies. */
+static int run_bound(PcodeVm *vm, const Asm *a, const PcodeObject *o)
+{
+    int rc;
+
+    PcodeVm_Init(vm);
+    PcodeVm_BindObject(vm, o);
+    rc = PcodeVm_Execute(vm, a->code, a->len, 0);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d outside 0..%d",
+           vm->sp, PC_STACK_MAX);
+    CHECKF((rc == 0) == (vm->fault == 0),
+           "return %d and vm->fault %d disagree", rc, vm->fault);
+    return rc;
+}
+
+static void expect_string_top(PcodeVm *vm, const char *want)
+{
+    CHECKF(vm->sp == 1 && vm->stack[0].tag == (uint8_t)PCV_STRING &&
+           vm->stack[0].v.s != NULL && strcmp(vm->stack[0].v.s, want) == 0,
+           "expected PCV_STRING \"%s\", got sp=%d tag=%d s=%s", want, vm->sp,
+           vm->sp > 0 ? vm->stack[0].tag : -1,
+           (vm->sp > 0 && vm->stack[0].tag == (uint8_t)PCV_STRING &&
+            vm->stack[0].v.s) ? vm->stack[0].v.s : "(null)");
+}
+
+/* PD-V22: a bound VM resolves a valid PUSHS index to PCV_STRING; an out-of-range
+ * index stays a raw index; an unbound VM keeps the index (as before). */
+static void test_bind_string_resolution(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    int          rc;
+
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        return;
+    }
+
+    /* Bind sets globalCount from the object's Globals count. */
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    CHECK(vm.object == o, "BindObject stores the object");
+    CHECKF(vm.globalCount == 3, "globalCount from object is %d, expected 3",
+           vm.globalCount);
+
+    /* PUSHS 0 -> PCV_STRING "hello". */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_clean(&vm, rc);
+    expect_string_top(&vm, "hello");
+
+    /* PUSHS 99 (out of range) stays a raw index (never a bogus pointer). */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 99);
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 99u);
+
+    /* Unbound VM: the same valid index stays a raw index (PD-V2 preserved). */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 0u);
+
+    /* The bound globalCount bounds variable access (PD-V15). */
+    asm_reset(&a);
+    asm_var(&a, I_EXGI, 2);                        /* index 2 < 3 -> typed zero */
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 0);
+
+    asm_reset(&a);
+    asm_var(&a, I_EXGI, 5);                        /* index 5 >= 3 -> out of range */
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_fault(&vm, rc, F_VAR_RANGE);
+
+    Object_Free(o);
+}
+
+/* PD-V21: a CALL whose target is a negative code value dispatches the registered
+ * prim (sysprint), consumes its argument, and returns cleanly. */
+static void test_bind_prim_call(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    int          rc;
+
+    PcodePrims_Init();
+    PcodePrims_SetLogSink(capture_sink);
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        PcodePrims_SetLogSink(NULL);
+        return;
+    }
+
+    /* sysprint("hello"): PUSHS 0; PUSHC -1 (prim 0); CALL; RET */
+    g_log_calls = 0;
+    g_log_buf[0] = '\0';
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    asm_b(&a, I_PUSHC); asm_u32(&a, 0xffffffffu);  /* code value -1 -> prim index 0 */
+    asm_b(&a, I_CALL);
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_clean(&vm, rc);
+    CHECKF(g_log_calls == 1, "sysprint invoked %d times, expected 1", g_log_calls);
+    CHECKF(strcmp(g_log_buf, "hello") == 0, "sysprint printed \"%s\", expected \"hello\"",
+           g_log_buf);
+    expect_sp(&vm, 0);                             /* arg consumed, void prim pushes nothing */
+
+    /* The same prim reached through the direct CALLD form. */
+    g_log_calls = 0;
+    g_log_buf[0] = '\0';
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    {
+        size_t calld = asm_calld(&a);
+        asm_patch32(&a, calld, 0xffffffffu);       /* CALLD prim index 0 */
+    }
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_clean(&vm, rc);
+    CHECKF(g_log_calls == 1 && strcmp(g_log_buf, "hello") == 0,
+           "CALLD sysprint printed \"%s\" (%d calls)", g_log_buf, g_log_calls);
+    expect_sp(&vm, 0);
+
+    Object_Free(o);
+    PcodePrims_SetLogSink(NULL);
+}
+
+/* PD-V21: a prim that returns a value pushes it (floor(2.7) -> float 2.0). */
+static void test_bind_prim_return_value(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    int          rc;
+
+    PcodePrims_Init();
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        return;
+    }
+
+    /* floor(2.7): PUSHF 2.7; PUSHC -3 (prim 2); CALL; RET */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 2.7f);
+    asm_b(&a, I_PUSHC); asm_u32(&a, 0xfffffffdu);  /* code value -3 -> prim index 2 */
+    asm_b(&a, I_CALL);
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 2.0f);
+
+    Object_Free(o);
+}
+
+/* PD-V21: a CALL to a declared-but-unregistered prim faults cleanly (rand). */
+static void test_bind_prim_unregistered(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    int          rc;
+
+    PcodePrims_Init();                             /* registers sysprint/sin/... not rand */
+    CHECKF(PcodePrims_FindByName("rand") == NULL, "rand must stay unregistered");
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        return;
+    }
+
+    /* PUSHC -2 (prim 1 = "rand"); CALL; RET -> unregistered fault */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHC); asm_u32(&a, 0xfffffffeu);
+    asm_b(&a, I_CALL);
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_fault(&vm, rc, F_PRIM_UNREG);
+
+    /* With no object bound, a negative target cannot be resolved either. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHC); asm_u32(&a, 0xffffffffu);
+    asm_b(&a, I_CALL);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);                          /* unbound */
+    expect_fault(&vm, rc, F_PRIM_UNREG);
+
+    Object_Free(o);
+}
+
+/* PD-V21: a prim whose declared arity exceeds the values on the stack faults on
+ * underflow WITHOUT partially popping (bounds checked before the pop). */
+static void test_bind_prim_arg_underflow(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    int          rc;
+
+    PcodePrims_Init();
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        return;
+    }
+
+    /* sysprint wants 1 arg but none is pushed: PUSHC -1; CALL -> underflow. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHC); asm_u32(&a, 0xffffffffu);
+    asm_b(&a, I_CALL);
+    asm_ret(&a);
+    rc = run_bound(&vm, &a, o);
+    expect_fault(&vm, rc, F_UNDER);
+
+    Object_Free(o);
+}
+
 int main(void)
 {
     test_init();
@@ -1677,6 +2049,11 @@ int main(void)
     test_call_frame_overflow();
     test_call_target_oob();
     test_call_indirect_type();
+    test_bind_string_resolution();
+    test_bind_prim_call();
+    test_bind_prim_return_value();
+    test_bind_prim_unregistered();
+    test_bind_prim_arg_underflow();
 
     printf("pcode vm: %d checks, %d failures\n", checks, failures);
     if (failures != 0) {

@@ -73,6 +73,45 @@
  *          PCVM_UNIMPLEMENTED, consistent with I_SELF and the M/S ops. The frame
  *          already carries a selfEntity slot for the stage that wires entities.
  *
+ *   PD-V21 prim-call mechanism (PINNED where it matters, PORT DECISION on the
+ *          exact code-value width). A prim is NOT reached by a bytecode address:
+ *          the object's Prims record stores no code address (object.h: codeAddr is
+ *          0, the retail loader zeroes that slot), only a native identity
+ *          `field2 = 0xffff - i` and the declared arity `aux`. PINNED (scripting.md
+ *          §2.2 + object.h): the compiler emits the prim as a NEGATIVE code value
+ *          and "the interpreter maps a negative code value v to table byte offset
+ *          (-1 - v) * 0x10", i.e. prim index = -1 - v; binding to a host function
+ *          is LAZY and CASE-SENSITIVE by name (scripting.md §6), and the call site
+ *          pops `argCount` args off the value stack (`sp -= argc`). So in I_CALL /
+ *          I_CALLD, when the target code value read as int32 is negative, this
+ *          stage: maps it to the bound object's Prims entry (index = -(v+1),
+ *          bounds-checked against primCount), resolves the host fn by that entry's
+ *          NAME via PcodePrims_FindByName (case-sensitive, matching retail), pops
+ *          `aux` args (deepest = args[0], the first/outermost argument), calls via
+ *          PcodePrim_Call, and pushes the return value unless it is void. An
+ *          unregistered prim (no name match) faults PCVM_PRIM_UNREGISTERED — the
+ *          port's equivalent of retail's "Primary (%s) unregistered!". The only
+ *          unpinned detail is the exact 32-bit width the compiler writes for the
+ *          identity: the notes pin the signed value v = -(i+1) and the mapping, and
+ *          the object stores the 16-bit identity 0xffff - i, so the defensible
+ *          reading is the 16-bit identity sign-extended to 32 bits (0xffff - i
+ *          sign-extended == -(i+1) exactly, which reproduces index = -1 - v). A
+ *          non-negative code value is a bytecode address and takes the frame path
+ *          unchanged. With no object bound a negative target faults unresolved.
+ *   PD-V22 string resolution (PORT DECISION on the resolve point). I_PUSHS carries
+ *          a string-table INDEX (PD-V2). When an object is bound, the index is
+ *          resolved through Object_String(obj, index) — the same extended table the
+ *          retail loader builds (heap strings then service names) — and a non-NULL
+ *          result is pushed as PCV_STRING with v.s pointing into the object's blob
+ *          (the blob outlives the VM by the borrow contract). A NULL result (index
+ *          outside the table) keeps the raw PCV_STRING_INDEX rather than faulting,
+ *          so an unbound VM and an out-of-range index behave exactly as before and
+ *          the PD-V2 "never strcmp an integer" guarantee holds: a value only becomes
+ *          PCV_STRING once it names real text. Resolution is at push time (the retail
+ *          I_PUSHS writes tag 3 with the index as the value and the string is read
+ *          lazily by the consumer; resolving here is the port's choice and is
+ *          observable only through the value's tag).
+ *
  *
  * JUMP CONVENTION (pinned in opcodes.c, restated here because the loop depends
  * on it) — a jump's 2-byte operand is an int16 offset relative to the address of
@@ -190,6 +229,8 @@
 #include <string.h>
 
 #include "vm.h"
+#include "object.h"  /* Object_String, Object_GlobalCount, Prims table, Object_FindPrim* */
+#include "prims.h"   /* PcodePrims_FindByName, PcodePrim_Call — host prim dispatch */
 
 /* ------------------------------------------------------------------------ */
 /* Opcode bytes                                                              */
@@ -354,7 +395,9 @@ enum PcodeVmFault {
     PCVM_VAR_RANGE       = 12, /* global/local slot index out of range (PD-V15) */
     PCVM_VAR_UNINIT      = 13, /* ALT/INC/DEC on a never-written slot (audit)      */
     PCVM_FRAME_OVERFLOW  = 14, /* call deeper than PC_FRAME_MAX (PD-V17)           */
-    PCVM_CALL_TARGET_OOB = 15  /* CALL/CALLD code address outside code[0..len)     */
+    PCVM_CALL_TARGET_OOB = 15, /* CALL/CALLD code address outside code[0..len)     */
+    PCVM_PRIM_UNREGISTERED = 16, /* prim target has no registered host fn (PD-V21)  */
+    PCVM_PRIM_FAULT        = 17  /* a registered prim returned a nonzero code       */
 };
 
 static const char *const g_pcodeFaultText[] = {
@@ -373,7 +416,9 @@ static const char *const g_pcodeFaultText[] = {
     "variable-index-out-of-range",
     "variable-uninitialized",
     "call-frame-overflow",
-    "call-target-out-of-range"
+    "call-target-out-of-range",
+    "prim-unregistered",
+    "prim-fault"
 };
 
 #define PCVM_MAX_STEPS 1000000
@@ -646,6 +691,78 @@ static size_t vm_leave_frame(PcodeVm *vm)
     return returnPc;
 }
 
+/*
+ * PD-V21 — dispatch a prim call. `codeValue` is the target read as a signed value
+ * and MUST be negative (the caller has already tested that). It maps to the bound
+ * object's Prims entry by index = -(codeValue + 1) (the retail "(-1 - v)" table
+ * offset, scripting.md §2.2), the host function is resolved by that entry's NAME
+ * through the process-global registry (lazy, case-sensitive — scripting.md §6),
+ * `aux` arguments are popped into source order (args[0] = deepest = first pushed),
+ * and the prim is invoked through PcodePrim_Call. A non-void return is pushed.
+ *
+ * Returns 0 on success (the caller advances pc past the CALL) or -1 with vm->fault
+ * set: PCVM_PRIM_UNREGISTERED when no object is bound, the index is outside the
+ * Prims table, or no host fn is registered under the name; PCVM_STACK_UNDERFLOW
+ * when fewer than `aux` values are on the stack (checked before any pop, so a bad
+ * arity never mutates the stack); PCVM_PRIM_FAULT when the prim itself returns a
+ * nonzero code. None of these can crash: every table read is bounds-checked and the
+ * registry call is null-guarded inside PcodePrim_Call.
+ */
+static int vm_call_prim(PcodeVm *vm, int32_t codeValue)
+{
+    const ObjectEntry *prims;
+    const ObjectEntry *entry;
+    PcodePrim         *prim;
+    PcodeValue         args[PC_STACK_MAX];
+    PcodeValue         ret;
+    uint32_t           primCount;
+    uint32_t           index;
+    int                argc;
+    int                i;
+
+    if (vm->object == NULL) {                  /* no object -> identity is meaningless */
+        vm->fault = PCVM_PRIM_UNREGISTERED;
+        return -1;
+    }
+    index = (uint32_t)(-(codeValue + 1));      /* codeValue < 0, so this cannot overflow */
+    prims = Object_Table(vm->object, OBJECT_TABLE_PRIMS, &primCount);
+    if (prims == NULL || index >= primCount) {
+        vm->fault = PCVM_PRIM_UNREGISTERED;
+        return -1;
+    }
+    entry = &prims[index];
+    prim  = PcodePrims_FindByName(entry->name);/* retail binds the loaded record by name */
+    if (prim == NULL || prim->fn == NULL) {
+        vm->fault = PCVM_PRIM_UNREGISTERED;
+        return -1;
+    }
+    argc = (int)entry->aux;                    /* declared arity from the object record */
+    if (argc < 0 || argc > PC_STACK_MAX) {
+        vm->fault = PCVM_PRIM_UNREGISTERED;
+        return -1;
+    }
+    if (vm->sp < argc) {                       /* bounds before any pop (PD-V14 style) */
+        vm->fault = PCVM_STACK_UNDERFLOW;
+        return -1;
+    }
+    for (i = argc - 1; i >= 0; i--) {          /* top of stack is the last/innermost arg */
+        if (vm_pop(vm, &args[i]) != 0) {
+            return -1;
+        }
+    }
+    memset(&ret, 0, sizeof ret);
+    if (PcodePrim_Call(prim, vm, args, argc, &ret) != 0) {
+        vm->fault = PCVM_PRIM_FAULT;
+        return -1;
+    }
+    if (ret.tag != (uint8_t)PCV_VOID) {        /* a void prim leaves nothing on the stack */
+        if (vm_push(vm, ret) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------------------ */
 /* Variable access (G / L scopes). N faults (PD-V12); M / S fault (entity).   */
 /* ------------------------------------------------------------------------ */
@@ -901,6 +1018,24 @@ void PcodeVm_Init(PcodeVm *vm)
     memset(vm, 0, sizeof *vm);
 }
 
+void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *obj)
+{
+    if (vm == NULL) {
+        return;
+    }
+    vm->object = obj;
+    if (obj != NULL) {
+        uint32_t g = Object_GlobalCount(obj);
+
+        /* A one-byte variable operand can never index past PC_GLOBALS_MAX, so the
+         * clamp only keeps globalCount honest for the PD-V15 bounds check. */
+        vm->globalCount = (g > (uint32_t)PC_GLOBALS_MAX)
+                          ? PC_GLOBALS_MAX : (int)g;
+    } else {
+        vm->globalCount = 0;
+    }
+}
+
 #define PCVM_PUSH(value)   do { if (vm_push(vm, (value)) != 0) { goto finished; } } while (0)
 #define PCVM_POP(dst)      do { if (vm_pop(vm, &(dst)) != 0) { goto finished; } } while (0)
 #define PCVM_SET_FAULT(c)  do { vm->fault = (c); goto finished; } while (0)
@@ -978,10 +1113,23 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             pc = instr.nextPc;
             continue;
 
-        case PC_OP_PUSHS: /* PD-V2: raw index, resolved by the string stage */
-            PCVM_PUSH(pc_string_index((uint32_t)pc_rd16(code + pc + 1)));
+        case PC_OP_PUSHS: {  /* PD-V2 / PD-V22: index, resolved when an object is bound */
+            uint32_t   index = (uint32_t)pc_rd16(code + pc + 1);
+            PcodeValue pushed = pc_string_index(index);
+
+            if (vm->object != NULL) {
+                const char *s = Object_String(vm->object, (int32_t)index);
+
+                if (s != NULL) {               /* valid index -> real string text */
+                    pushed = pc_value((uint8_t)PCV_STRING);
+                    pushed.v.s = s;            /* points into the borrowed blob */
+                }
+                /* else: out of range -> keep the raw index (never deref an int) */
+            }
+            PCVM_PUSH(pushed);
             pc = instr.nextPc;
             continue;
+        }
 
         case PC_OP_PUSHC:
             PCVM_PUSH(pc_code(pc_rd32(code + pc + 1)));
@@ -1231,14 +1379,23 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             continue;
         }
 
-        /* ---- calls (PD-V17/V18) ----------------------------------------- */
+        /* ---- calls (PD-V17/V18/V21) ------------------------------------- */
         case PC_OP_CALL: {         /* indirect: pop a CODE value and call it */
             PcodeValue codeVal;
             size_t     newPc;
+            int32_t    cv;
 
             PCVM_POP(codeVal);
             if (codeVal.tag != (uint8_t)PCV_CODE) {
                 PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            cv = (int32_t)codeVal.v.code;
+            if (cv < 0) {                       /* negative code value = a prim (PD-V21) */
+                if (vm_call_prim(vm, cv) != 0) {
+                    goto finished;
+                }
+                pc = instr.nextPc;
+                continue;
             }
             if (vm_enter_frame(vm, instr.nextPc, (size_t)codeVal.v.code,
                                len, &newPc) != 0) {
@@ -1249,10 +1406,17 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
         }
 
         case PC_OP_CALLD: {        /* direct: 4-byte code-address operand */
-            size_t newPc;
+            size_t  newPc;
+            int32_t cv = (int32_t)pc_rd32(code + pc + 1);
 
-            if (vm_enter_frame(vm, instr.nextPc, (size_t)pc_rd32(code + pc + 1),
-                               len, &newPc) != 0) {
+            if (cv < 0) {                       /* direct call to a prim (PD-V21) */
+                if (vm_call_prim(vm, cv) != 0) {
+                    goto finished;
+                }
+                pc = instr.nextPc;
+                continue;
+            }
+            if (vm_enter_frame(vm, instr.nextPc, (size_t)cv, len, &newPc) != 0) {
                 goto finished;
             }
             pc = newPc;

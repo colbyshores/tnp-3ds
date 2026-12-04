@@ -17,6 +17,7 @@
 
 #include <stdint.h>
 #include "opcodes.h"  /* PcodeOpcode, Pcode_DecodeOne, PcodeInstr */
+#include "object.h"   /* PcodeObject — the bound .RPC object (strings + prims) */
 
 /* Value stack depth: the engine's SP is index 0x100. */
 #define PC_STACK_MAX 256
@@ -100,9 +101,29 @@ typedef struct {
     PcodeFrame frames[PC_FRAME_MAX];
     int        frameDepth;
     int        localsBase;
+    /* Bound .RPC object (NULL until PcodeVm_BindObject). When set, I_PUSHS
+     * resolves its string index against the object's string table (Object_String)
+     * and pushes a real PCV_STRING, and a CALL whose target is a negative code
+     * value (a native/prim identity) dispatches through the PcodePrims registry.
+     * BORROWED, exactly like the object's own pointers: the blob and the parsed
+     * PcodeObject must outlive the VM. NULL keeps the pre-binding behaviour
+     * (PUSHS pushes the raw index; prim calls fault unresolved). */
+    const PcodeObject *object;
 } PcodeVm;
 
 void PcodeVm_Init(PcodeVm *vm);
+
+/*
+ * Bind a loaded .RPC object to the VM so it can resolve strings and call host
+ * prims. Stores `obj` (may be NULL to unbind) and sets globalCount from the
+ * object's Globals count, clamped to PC_GLOBALS_MAX (a one-byte variable operand
+ * can never exceed that bound anyway, so the clamp only keeps the value honest).
+ * The prim registry itself is process-global (PcodePrims_*); binding the object is
+ * what lets a CALL map a negative code value to a Prims-table entry (name + arity)
+ * and then to a registered host function. The object is BORROWED and must outlive
+ * the VM. NULL vm is a no-op.
+ */
+void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *obj);
 
 /* Run bytecode `code[0..len)` starting at `entryPc` until the entry frame's
  * I_RET / I_END, the step cap, or a fault. Returns 0 on clean stop, nonzero on
