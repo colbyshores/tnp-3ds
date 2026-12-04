@@ -10,21 +10,47 @@
  *   The semantics are pinned only where noted; the rest are PORT DECISIONS and are
  *   labelled inline. Only self-contained prims (no entity/netcode/object access)
  *   are implemented; everything else stays unregistered so the interpreter faults.
+ *   The set is ordered by how often shipped scripts actually call each prim
+ *   (tools/pcode/prims_called.py frequency table over SCRIPTS.RPC + DEFAULT.RPC).
  *
- *     name        arity  pinned?            what this port does
- *     sysprint    1      name+arity         emit the string arg via the log sink
- *     dprint      2      name+arity         emit a debug line (arg roles inferred)
- *     sin         1      name+arity         float sin (radians) -> float
- *     cos         1      name+arity         float cos (radians) -> float
- *     floor       1      name+arity         floorf -> float
+ *     name                 arity  pinned?          what this port does
+ *     setAnim-like prims   -      -                (see NOT implemented below)
+ *     dprint3              4      name+arity+body  debug print, 4 args (PD-P4)
+ *     dprint               2      name+arity+body  debug print, 2 args (PD-P4)
+ *     pcprint3             3      name+arity+body  console print, 3 args (PD-P4)
+ *     sysprint             1      name+arity       emit the string arg via the sink
+ *     fabs                 1      PINNED           ABS(float) -> float (0x45a720)
+ *     pcprint              1      name+arity+body  console print, 1 arg (PD-P4)
+ *     sqrt                 1      PINNED           sqrt (libm, not the LUT) -> float
+ *     dprint2              3      name+arity+body  debug print, 3 args (PD-P4)
+ *     pcprint2             2      name+arity+body  console print, 2 args (PD-P4)
+ *     normalizeAngle       1      PINNED           wrap radians to [-pi,pi) -> float
+ *     sin                  1      name+arity       float sin (radians) -> float
+ *     cos                  1      name+arity       float cos (radians) -> float
+ *     floor                1      name+arity       floorf -> float
+ *     atan2                2      PINNED           atan2(y=arg0, x=arg1) -> float
+ *     asin                 1      PINNED           asin (radians) -> float
+ *     addNormalizedAngles  2      PINNED           one-step normalised angle sum
+ *
+ *   PINNED-semantics prims cite their retail body by address in the function
+ *   comment above each implementation. The print prims' names/arities are pinned
+ *   and their bodies are printers, but the exact rendered format is a port
+ *   decision (PD-P4) because there is no console verbosity cvar here.
  *
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
  *   prims the shipped objects DECLARE but the engine never REGISTERS
  *   (scripting.md §7), so a port that registered `rand` would diverge from the
- *   original (which faults "Primary (rand) unregistered!"). Likewise the
- *   entity/netcode prims named in the brief (angleToActor, distToActor,
- *   stuffCmd) are pinned by name+arity but need subsystems this lane cannot
- *   touch, so they are left unregistered.
+ *   original (which faults "Primary (rand) unregistered!"). `frand` (117 calls) is
+ *   registered by retail but draws from the engine RNG (FUN_004aed40, an LCG whose
+ *   seed/state is not pinned here) and returns a non-deterministic value, so it is
+ *   left unregistered rather than inventing a seed. Likewise the entity/netcode
+ *   prims that dominate the call frequency (setAnim, findActorNamed, spawn,
+ *   remove, keyValue, runService, playSound, postMsg, thrust, moveActor, and the
+ *   angleToActor / distToActor family named in the brief) are pinned by name+arity
+ *   but read or mutate the entity table, actor grid, animation, sound, or netcode
+ *   subsystems this lane cannot reach (prims.h: a prim may not touch the entity
+ *   table), so they are left unregistered and the interpreter faults on them
+ *   exactly as an unregistered prim.
  *
  * PORT DECISIONS
  *   PD-P1 calling convention (see prims.h): (vm, args[], argc, ret), 0 = ok.
@@ -60,6 +86,17 @@
 #include <math.h>
 
 #include "pal.h"   /* PAL_Log — the default log sink */
+
+/*
+ * Angle constants, taken as the same float32 values the retail engine uses
+ * (AngleNormalizeRadians / angleToLowestPositive compare against 3.1415927 and
+ * step by 6.2831855). Using the identical literals keeps the port's angle wrap
+ * bit-for-bit aligned with the original for in-range inputs.
+ */
+#define PRIM_PI      3.1415927f
+#define PRIM_TWO_PI  6.2831855f
+/* AngleNormalizeRadians reduces |x| above 30*pi through atan2(sin,cos) first. */
+#define PRIM_30PI    94.24778f
 
 /* ------------------------------------------------------------------ */
 /* Bounded string builder (no libc, no sprintf)                        */
@@ -349,27 +386,89 @@ static int prim_sysprint(PcodeVm *vm, const PcodeValue *args, int argc,
     return PCODE_PRIM_OK;
 }
 
-/* dprint(a, b) — PINNED name+arity; arg roles PD-P4 (render everything). */
-static int prim_dprint(PcodeVm *vm, const PcodeValue *args, int argc,
-                       PcodeValue *ret)
+/*
+ * Shared renderer for the debug/console print prims (PD-P4). It emits
+ * "<tag> arg0 arg1 ..." through the log sink, rendering every argument (string
+ * text, `<str #N>`, decimal int, decimal float). Retail's dprint/pcprint are
+ * variadic printers whose first argument is a verbosity level and whose exact
+ * format is a debug detail; the port renders every argument and does not gate on
+ * a level (there is no d_print_level cvar here), so the format is explicitly not
+ * load-bearing. `want_argc` is the declared arity the VM passes; a mismatch is an
+ * argument fault and emits nothing.
+ */
+static int prim_emit_all(const char *tag, const PcodeValue *args, int argc,
+                         int want_argc, PcodeValue *ret)
 {
     char    buf[256];
     prim_sb s;
     int     i;
 
-    (void)vm;
     ret_void(ret);
-    if (argc != 2) {
+    if (argc != want_argc) {
         return PCODE_PRIM_ERR_ARG;
     }
     sb_init(&s, buf, sizeof buf);
-    sb_puts(&s, "dprint");
+    sb_puts(&s, tag);
     for (i = 0; i < argc; i++) {
         sb_putc(&s, ' ');
         sb_putany_arg(&s, &args[i]);
     }
     g_log_sink(buf);
     return PCODE_PRIM_OK;
+}
+
+/*
+ * dprint / dprint2 / dprint3 — PINNED names+arities (2/3/4). All three bind to
+ * the SAME retail function PC_Prim_dprint (0x452280), which is variadic over its
+ * declared arity; the shipped objects declare the three arities and the engine
+ * registers one implementation under all three names. The port mirrors that with
+ * one renderer and three arities.
+ */
+static int prim_dprint(PcodeVm *vm, const PcodeValue *args, int argc,
+                       PcodeValue *ret)
+{
+    (void)vm;
+    return prim_emit_all("dprint", args, argc, 2, ret);
+}
+
+static int prim_dprint2(PcodeVm *vm, const PcodeValue *args, int argc,
+                        PcodeValue *ret)
+{
+    (void)vm;
+    return prim_emit_all("dprint", args, argc, 3, ret);
+}
+
+static int prim_dprint3(PcodeVm *vm, const PcodeValue *args, int argc,
+                        PcodeValue *ret)
+{
+    (void)vm;
+    return prim_emit_all("dprint", args, argc, 4, ret);
+}
+
+/*
+ * pcprint / pcprint2 / pcprint3 — PINNED names+arities (1/2/3). All bind to
+ * PC_Prim_pcprint (0x452040), the console printer (CON_PrintRaw), variadic over
+ * its declared arity. Same renderer as dprint, tagged "pcprint".
+ */
+static int prim_pcprint(PcodeVm *vm, const PcodeValue *args, int argc,
+                        PcodeValue *ret)
+{
+    (void)vm;
+    return prim_emit_all("pcprint", args, argc, 1, ret);
+}
+
+static int prim_pcprint2(PcodeVm *vm, const PcodeValue *args, int argc,
+                         PcodeValue *ret)
+{
+    (void)vm;
+    return prim_emit_all("pcprint", args, argc, 2, ret);
+}
+
+static int prim_pcprint3(PcodeVm *vm, const PcodeValue *args, int argc,
+                         PcodeValue *ret)
+{
+    (void)vm;
+    return prim_emit_all("pcprint", args, argc, 3, ret);
 }
 
 /* sin(x) — PINNED name+arity; radians + float return PD-P5. */
@@ -418,6 +517,160 @@ static int prim_floor(PcodeVm *vm, const PcodeValue *args, int argc,
     return PCODE_PRIM_OK;
 }
 
+/*
+ * fabs(x) — PINNED name+arity+semantics (PC_Prim_fabs @ 0x45a720): read the arg
+ * as float (int promoted), push ABS(x) as a float (FUN_00455900 = push-float).
+ */
+static int prim_fabs(PcodeVm *vm, const PcodeValue *args, int argc,
+                     PcodeValue *ret)
+{
+    float x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1 || arg_as_float(&args[0], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    ret->tag = PCV_FLOAT;
+    ret->v.f = fabsf(x);
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * sqrt(x) — PINNED name+arity+semantics (PC_Prim_sqrt @ 0x45a640): read arg as
+ * float; if x == 0 push 0.0, else push sqrt(x) as a float. Retail computes the
+ * root with a bit-hack approximation (FUN_0046d100, a reciprocal-sqrt LUT); this
+ * port uses libm sqrtf, which is the same mathematical function to higher
+ * precision (PORT DECISION PD-P9: reproduce the value, not the LUT bits). A
+ * negative argument is undefined in retail (the LUT reads the float bits); the
+ * port returns NaN via sqrtf.
+ */
+static int prim_sqrt(PcodeVm *vm, const PcodeValue *args, int argc,
+                     PcodeValue *ret)
+{
+    float x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1 || arg_as_float(&args[0], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    ret->tag = PCV_FLOAT;
+    ret->v.f = (x == 0.0f) ? 0.0f : sqrtf(x);
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * asin(x) — PINNED name+arity+semantics (PC_Prim_asin @ 0x45bfc0 -> FUN_004aed70,
+ * the CRT asin): read arg as float, push asin(x) (radians) as a float. Domain is
+ * [-1,1]; outside it the CRT (and asinf) yield NaN, matching retail.
+ */
+static int prim_asin(PcodeVm *vm, const PcodeValue *args, int argc,
+                     PcodeValue *ret)
+{
+    float x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1 || arg_as_float(&args[0], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    ret->tag = PCV_FLOAT;
+    ret->v.f = asinf(x);
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * atan2(y, x) — PINNED name+arity+semantics (PC_Prim_atan2 @ 0x45c040): the body
+ * is fpatan(arg0, arg1) = atan(arg0/arg1) with quadrant handling, i.e. atan2 with
+ * arg0 = y (first/leftmost arg) and arg1 = x (second arg). Pushes a float.
+ */
+static int prim_atan2(PcodeVm *vm, const PcodeValue *args, int argc,
+                      PcodeValue *ret)
+{
+    float y, x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 2 || arg_as_float(&args[0], &y) != 0 ||
+        arg_as_float(&args[1], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    ret->tag = PCV_FLOAT;
+    ret->v.f = atan2f(y, x);
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * normalizeAngle(x) — PINNED name+arity+semantics (PC_Prim_normalizeAngle @
+ * 0x46c060 -> AngleNormalizeRadians). Guard: |x| > 1e15 pushes 0. Otherwise the
+ * angle (radians) is wrapped into [-pi, pi): if |x| > 30*pi it is first reduced
+ * through atan2(sin x, cos x), then stepped by 2*pi until it lies in range.
+ * Pushes a float.
+ */
+static int prim_normalize_angle(PcodeVm *vm, const PcodeValue *args, int argc,
+                                PcodeValue *ret)
+{
+    float x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1 || arg_as_float(&args[0], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (fabsf(x) > 1e15f) {
+        ret->tag = PCV_FLOAT;
+        ret->v.f = 0.0f;
+        return PCODE_PRIM_OK;
+    }
+    if (fabsf(x) > PRIM_30PI) {
+        x = atan2f(sinf(x), cosf(x));
+    }
+    while (x < -PRIM_PI) {
+        x += PRIM_TWO_PI;
+    }
+    while (x >= PRIM_PI) {
+        x -= PRIM_TWO_PI;
+    }
+    ret->tag = PCV_FLOAT;
+    ret->v.f = x;
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * addNormalizedAngles(a, b) — PINNED name+arity+semantics (PC_Prim_addNormalizedAngles
+ * @ 0x46c0d0 -> FUN_0043fc70). Adds two radian angles with a SINGLE wrap
+ * adjustment (not a loop): r = a + b; if a < 0 and b < 0 and r < -pi, add 2*pi;
+ * if a >= 0 and b >= 0 and r >= pi, subtract 2*pi. arg0 = a, arg1 = b. Pushes a
+ * float. This is a one-step normalisation and assumes both inputs are already
+ * near-normalised, exactly as retail does.
+ */
+static int prim_add_normalized_angles(PcodeVm *vm, const PcodeValue *args,
+                                      int argc, PcodeValue *ret)
+{
+    float a, b, r;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 2 || arg_as_float(&args[0], &a) != 0 ||
+        arg_as_float(&args[1], &b) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    r = a + b;
+    if (a < 0.0f) {
+        if (b < 0.0f && r < -PRIM_PI) {
+            r += PRIM_TWO_PI;
+        }
+    } else {
+        if (b >= 0.0f && r >= PRIM_PI) {
+            r -= PRIM_TWO_PI;
+        }
+    }
+    ret->tag = PCV_FLOAT;
+    ret->v.f = r;
+    return PCODE_PRIM_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* Built-in table                                                      */
 /* ------------------------------------------------------------------ */
@@ -427,11 +680,22 @@ static const struct {
     int          arity;
     PcodePrimFn  fn;
 } k_builtins[] = {
-    { "sysprint", 1, prim_sysprint },
-    { "dprint",   2, prim_dprint   },
-    { "sin",      1, prim_sin      },
-    { "cos",      1, prim_cos      },
-    { "floor",    1, prim_floor    },
+    { "sysprint",            1, prim_sysprint             },
+    { "dprint",              2, prim_dprint               },
+    { "dprint2",             3, prim_dprint2              },
+    { "dprint3",             4, prim_dprint3              },
+    { "pcprint",             1, prim_pcprint              },
+    { "pcprint2",            2, prim_pcprint2             },
+    { "pcprint3",            3, prim_pcprint3             },
+    { "sin",                 1, prim_sin                  },
+    { "cos",                 1, prim_cos                  },
+    { "floor",               1, prim_floor                },
+    { "fabs",                1, prim_fabs                 },
+    { "sqrt",                1, prim_sqrt                 },
+    { "asin",                1, prim_asin                 },
+    { "atan2",               2, prim_atan2                },
+    { "normalizeAngle",      1, prim_normalize_angle      },
+    { "addNormalizedAngles", 2, prim_add_normalized_angles},
 };
 
 void PcodePrims_Init(void)

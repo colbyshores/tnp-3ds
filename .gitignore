@@ -94,3 +94,4 @@ src/engine/pcode/tests/prims_selftest-asan
 src/engine/entity/tests/entity_selftest
 src/engine/world/tests/world_selftest
 src/engine/world/tests/world_realtest
+src/engine/pcode/tests/prims_realtest

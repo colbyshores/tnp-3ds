@@ -151,14 +151,27 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 5, "Init registers exactly 5 built-ins");
+    CHECK(PcodePrims_Count() == 16, "Init registers exactly 16 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
     p = PcodePrims_FindByName("dprint");   CHECK(p && p->arity == 2, "dprint arity 2");
+    p = PcodePrims_FindByName("dprint2");  CHECK(p && p->arity == 3, "dprint2 arity 3");
+    p = PcodePrims_FindByName("dprint3");  CHECK(p && p->arity == 4, "dprint3 arity 4");
+    p = PcodePrims_FindByName("pcprint");  CHECK(p && p->arity == 1, "pcprint arity 1");
+    p = PcodePrims_FindByName("pcprint2"); CHECK(p && p->arity == 2, "pcprint2 arity 2");
+    p = PcodePrims_FindByName("pcprint3"); CHECK(p && p->arity == 3, "pcprint3 arity 3");
     p = PcodePrims_FindByName("sin");      CHECK(p && p->arity == 1, "sin arity 1");
     p = PcodePrims_FindByName("cos");      CHECK(p && p->arity == 1, "cos arity 1");
     p = PcodePrims_FindByName("floor");    CHECK(p && p->arity == 1, "floor arity 1");
+    p = PcodePrims_FindByName("fabs");     CHECK(p && p->arity == 1, "fabs arity 1");
+    p = PcodePrims_FindByName("sqrt");     CHECK(p && p->arity == 1, "sqrt arity 1");
+    p = PcodePrims_FindByName("asin");     CHECK(p && p->arity == 1, "asin arity 1");
+    p = PcodePrims_FindByName("atan2");    CHECK(p && p->arity == 2, "atan2 arity 2");
+    p = PcodePrims_FindByName("normalizeAngle");
+    CHECK(p && p->arity == 1, "normalizeAngle arity 1");
+    p = PcodePrims_FindByName("addNormalizedAngles");
+    CHECK(p && p->arity == 2, "addNormalizedAngles arity 2");
 
     /* Built-ins start unbound (identity -1), so identity lookup misses. */
     CHECK(PcodePrims_Find(0xffff) == NULL, "unbound built-in not found by identity");
@@ -168,6 +181,8 @@ static void test_registry_basics(void)
     CHECK(PcodePrims_FindByName("rand") == NULL, "rand is not registered");
     CHECK(PcodePrims_FindByName("setFaceFlags") == NULL, "setFaceFlags is not registered");
     CHECK(PcodePrims_FindByName("angleToActor") == NULL, "entity prim not registered");
+    /* frand is registered by retail but draws from an unpinned RNG; not ported. */
+    CHECK(PcodePrims_FindByName("frand") == NULL, "frand is not registered (RNG unpinned)");
 
     /* Case-sensitive binding (PD-P6): retail lazy binding is byte-wise. */
     CHECK(PcodePrims_FindByName("SysPrint") == NULL, "name lookup is case-sensitive");
@@ -175,7 +190,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 5, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 16, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -414,6 +429,187 @@ static void test_math_prims(void)
     CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 5.0f), "floor(int 5)=5");
 }
 
+static void test_math_prims_extra(void)
+{
+    PcodePrim *p;
+    PcodeValue args[2];
+    PcodeValue ret;
+    int rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+
+    /* fabs — PINNED (0x45a720): ABS(float) -> float. */
+    p = PcodePrims_FindByName("fabs");
+    args[0] = vf(-3.5f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && float_eq(ret.v.f, 3.5f), "fabs(-3.5)=3.5");
+    args[0] = vi(-7);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 7.0f), "fabs(int -7)=7");
+    args[0] = vs("x");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG && ret.tag == PCV_VOID, "fabs(string) faults");
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "fabs argc!=1 faults");
+
+    /* sqrt — PINNED (0x45a640): sqrt -> float, 0 for 0. */
+    p = PcodePrims_FindByName("sqrt");
+    args[0] = vf(0.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && float_eq(ret.v.f, 0.0f), "sqrt(0)=0");
+    args[0] = vf(9.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 3.0f), "sqrt(9)=3");
+    args[0] = vi(16);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 4.0f), "sqrt(int 16)=4");
+    args[0] = vs("x");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "sqrt(string) faults");
+
+    /* asin — PINNED (0x45bfc0): asin(radians) -> float. */
+    p = PcodePrims_FindByName("asin");
+    args[0] = vf(0.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && float_eq(ret.v.f, 0.0f), "asin(0)=0");
+    args[0] = vf(1.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 1.5707963f), "asin(1)=pi/2");
+    args[0] = vf(2.0f);                 /* out of domain -> NaN, still success */
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && isnan(ret.v.f), "asin(2)=nan");
+    rc = PcodePrim_Call(p, NULL, args, 0, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "asin argc!=1 faults");
+
+    /* atan2 — PINNED (0x45c040): atan2(y=arg0, x=arg1) -> float. */
+    p = PcodePrims_FindByName("atan2");
+    args[0] = vf(0.0f); args[1] = vf(1.0f);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && float_eq(ret.v.f, 0.0f), "atan2(0,1)=0");
+    args[0] = vf(1.0f); args[1] = vf(0.0f);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 1.5707963f), "atan2(1,0)=pi/2");
+    args[0] = vf(1.0f); args[1] = vf(1.0f);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 0.7853982f), "atan2(1,1)=pi/4");
+    args[0] = vf(0.0f); args[1] = vf(-1.0f);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 3.1415927f), "atan2(0,-1)=pi");
+    args[0] = vs("x"); args[1] = vf(1.0f);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "atan2(string arg) faults");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "atan2 argc!=2 faults");
+
+    /* normalizeAngle — PINNED (0x46c060): wrap radians to [-pi, pi); 0 if |x|>1e15. */
+    p = PcodePrims_FindByName("normalizeAngle");
+    args[0] = vf(0.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && float_eq(ret.v.f, 0.0f), "normalizeAngle(0)=0");
+    args[0] = vf(1.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 1.0f), "normalizeAngle(1)=1 (in range)");
+    args[0] = vf(6.2831855f);           /* 2*pi -> 0 */
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 0.0f), "normalizeAngle(2pi)=0");
+    args[0] = vf(3.1415927f);           /* pi -> -pi (range is [-pi, pi)) */
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, -3.1415927f), "normalizeAngle(pi)=-pi");
+    args[0] = vf(1e18f);                /* |x|>1e15 -> 0 */
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 0.0f), "normalizeAngle(1e18)=0 (guard)");
+    args[0] = vs("x");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "normalizeAngle(string) faults");
+
+    /* addNormalizedAngles — PINNED (0x46c0d0): one-step normalised sum. */
+    p = PcodePrims_FindByName("addNormalizedAngles");
+    args[0] = vf(1.0f); args[1] = vf(1.0f);   /* 2 < pi, no adjust */
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && float_eq(ret.v.f, 2.0f), "add(1,1)=2");
+    args[0] = vf(2.0f); args[1] = vf(2.0f);   /* 4 >= pi -> 4 - 2pi */
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 4.0f - 6.2831855f), "add(2,2)=4-2pi");
+    args[0] = vf(-2.0f); args[1] = vf(-2.0f); /* -4 <= -pi -> -4 + 2pi */
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, -4.0f + 6.2831855f), "add(-2,-2)=-4+2pi");
+    args[0] = vf(0.0f); args[1] = vf(0.0f);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 0.0f), "add(0,0)=0");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "addNormalizedAngles argc!=2 faults");
+}
+
+static void test_print_prims(void)
+{
+    PcodePrim *p;
+    PcodeValue args[4];
+    PcodeValue ret;
+    int rc;
+    int i;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    PcodePrims_SetLogSink(capture_sink);
+
+    /* dprint2 (arity 3) and dprint3 (arity 4) share the dprint renderer. */
+    p = PcodePrims_FindByName("dprint2");
+    reset_capture();
+    for (i = 0; i < 3; i++) args[i] = vi(i + 1);
+    rc = PcodePrim_Call(p, NULL, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_sink_calls == 1, "dprint2 emitted once");
+    CHECK(strstr(g_sink_capture, "dprint") != NULL, "dprint2 tagged dprint");
+    CHECK(strstr(g_sink_capture, "3") != NULL, "dprint2 rendered third arg");
+    CHECK(ret.tag == PCV_VOID, "dprint2 returns void");
+    reset_capture();
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG && g_sink_calls == 0, "dprint2 argc!=3 faults, no emit");
+
+    p = PcodePrims_FindByName("dprint3");
+    reset_capture();
+    args[0] = vi(1); args[1] = vi(2); args[2] = vi(3); args[3] = vs("four");
+    rc = PcodePrim_Call(p, NULL, args, 4, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_sink_calls == 1, "dprint3 emitted once");
+    CHECK(strstr(g_sink_capture, "four") != NULL, "dprint3 rendered string arg");
+    reset_capture();
+    rc = PcodePrim_Call(p, NULL, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG && g_sink_calls == 0, "dprint3 argc!=4 faults");
+
+    /* pcprint family (arity 1/2/3) share the pcprint renderer, tagged pcprint. */
+    p = PcodePrims_FindByName("pcprint");
+    reset_capture();
+    args[0] = vs("hello");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_sink_calls == 1, "pcprint emitted once");
+    CHECK(strstr(g_sink_capture, "pcprint") != NULL, "pcprint tagged");
+    CHECK(strstr(g_sink_capture, "hello") != NULL, "pcprint rendered arg");
+    reset_capture();
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG && g_sink_calls == 0, "pcprint argc!=1 faults");
+
+    p = PcodePrims_FindByName("pcprint2");
+    reset_capture();
+    args[0] = vi(7); args[1] = vs("x");
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && strstr(g_sink_capture, "7") != NULL, "pcprint2 rendered int");
+    reset_capture();
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "pcprint2 argc!=2 faults");
+
+    p = PcodePrims_FindByName("pcprint3");
+    reset_capture();
+    args[0] = vf(1.5f); args[1] = vi(2); args[2] = vsidx(4);
+    rc = PcodePrim_Call(p, NULL, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && strstr(g_sink_capture, "1.5") != NULL, "pcprint3 rendered float");
+    CHECK(strstr(g_sink_capture, "<str #4>") != NULL, "pcprint3 rendered index");
+    reset_capture();
+    rc = PcodePrim_Call(p, NULL, args, 4, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "pcprint3 argc!=3 faults");
+
+    PcodePrims_SetLogSink(NULL);
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -423,6 +619,8 @@ int main(void)
     test_sysprint_emit();
     test_dprint_emit();
     test_math_prims();
+    test_math_prims_extra();
+    test_print_prims();
 
     printf("prims_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
