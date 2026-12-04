@@ -1406,6 +1406,10 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
     vm->frameDepth = 1;
     vm->localsBase = 0;
     vm->localCount  = 0;   /* entry frame has no declared locals (audit) */
+    /* PC_CallScriptFunction sets the value-stack SP=0 before PC_Interpret(
+     * service.codeAddr+1, 0) -- each top-level call starts with an EMPTY value
+     * stack. Not resetting it let a stale sp underflow the next entity. */
+    vm->sp = 0;
 
     for (steps = 0; steps < PCVM_MAX_STEPS; steps++) {
         /*

@@ -296,3 +296,19 @@ writing `research/notes/verification/pcode-calling-audit.md`. This session has n
 tool available, so the pass is outstanding rather than done. No claim here should be read as
 "independently validated"; every PINNED line is a direct citation of the decompilation, and the
 cited line numbers are reproducible against the snapshot.
+
+## 6. Entry-frame SP + the remaining underflow (2026-12-04)
+
+`PC_CallScriptFunction` (decomp 82156-82180) pins the direct service call exactly:
+`service.codeAddr + 1 + objectBase`, `DAT_006d4a64 = entityIndex` (self), and
+**`*(DAT_006d4924 + 0x400) = 0`** (value-stack SP = 0) before `PC_Interpret(..., 0)`. So a
+top-level service call starts with an **empty value stack** and a **1-byte header** at
+`codeAddr` (the `+1`). `PcodeVm_Execute` now sets `vm->sp = 0` at entry to match (audit fix).
+
+**But the real COMPANY spawn still underflows (166-170/258) with SP=0**, so the cause is NOT
+the stack pointer. It is the **entry frame's locals/args**: the service body pops values it
+expects from the routine header's declared reserve/args (or reads locals) but the entry frame
+is given `localCount=0` and no args. The precise open question for the next slice: **what does
+the 1-byte header at `codeAddr` encode (reserve count / flags?), and does the entry frame
+pre-load anything (self on the stack? the object globals?) that the body pops?** Resolve by
+disassembling a minimal real service's header byte + first opcodes and matching our entry state.
