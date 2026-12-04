@@ -14,11 +14,17 @@
  *   RUNS   — pushes (PSHIB/PSHIW/PSHID/PUSHF/PUSHS/PUSHC/PUSHZ/PUSHN1), the
  *            arithmetic / logic / compare / convert set (delegated to values.c),
  *            the stack shufflers (POP1..POP8, POP, POPD, DUP, XCHG, DUPX), every
- *            jump form (JMP, JZ, JNZ, DJNZ, JEQ..JGE, JGTZ..JLEZ), and the
- *            terminators I_RET / I_END.
- *   FAULTS — variable access and alteration (I_EXNI..I_DECL, opcodes 35..102),
- *            calls (I_CALL/I_CALLD/I_CALLAS/I_CALLDAS), I_JTAB, I_SELF, I_RAND.
- *            Each sets vm->fault and stops; none of them can crash the loop.
+ *            jump form (JMP, JZ, JNZ, DJNZ, JEQ..JGE, JGTZ..JLEZ), the
+ *            terminators I_RET / I_END, and GLOBAL (G) / LOCAL (L) variable
+ *            access: extract (I_EXGI..I_EXLE), deposit (I_DPGI..I_DPLE),
+ *            compound alter (I_ALTGA..I_ALTLD) and inc/dec (I_INCG..I_DECL).
+ *   FAULTS — NATURAL (N) variable ops (I_EXNI..I_DECL with an N scope letter):
+ *            PcodeVm backs only globals[] and locals[], so engine "nats" have no
+ *            storage here — they need the Nats-table / natural-variable stage.
+ *            MEMBER (M) and SELF (S) variable ops and I_SELF fault too: they need
+ *            vm->selfEntity, which is NULL until the entity system is wired.
+ *            Also faults: calls (I_CALL/I_CALLD/I_CALLAS/I_CALLDAS), I_JTAB,
+ *            I_RAND. Each sets vm->fault and stops; none can crash the loop.
  *            Process control (I_SUS/I_DLY) and I_ABORT stop too, with their own
  *            codes: they are *stops*, not clean returns, because the process
  *            model they belong to is a later stage.
@@ -88,6 +94,49 @@
  *   PD-V10 stack discipline: `sp` is the number of live slots, 0..PC_STACK_MAX,
  *          and every push/pop is guarded. A runaway is capped at PCVM_MAX_STEPS
  *          instructions rather than hanging.
+ *   PD-V11 variable operand encoding. Every EX/DP/ALT/INC/DEC opcode carries a
+ *          single operand byte (opcodes.c: all of 35..102 are *[v_1] / *[m_1],
+ *          width 1). For the G/L scopes that byte is the slot index into
+ *          globals[] / locals[] — a plain unsigned slot number, exactly as the
+ *          header's `v` legend says. It is read as code[pc+1] (the decoder has
+ *          already bounds-checked the one-byte operand).
+ *   PD-V12 natural (N) scope FAULTS. The header's `v` index for a natural var
+ *          addresses the object's Nats table, which is a third namespace distinct
+ *          from Globals; PcodeVm exposes only globals[]/locals[] and vm.h is not
+ *          this lane to extend, so there is no storage to put a natural var in.
+ *          Every N-scope op (I_EXNI..I_DPNE, I_ALTNA/NS/NM/ND, I_INCN/I_DECN)
+ *          faults PCVM_UNIMPLEMENTED with that note rather than aliasing natural
+ *          onto global (which would silently corrupt two distinct tables).
+ *   PD-V13 extract type check = FAULT on mismatch (not coerce). The opcode's type
+ *          letter is the variable's declared type; the engine fixes a variable's
+ *          type at declaration, so a stored tag that differs from the declared tag
+ *          means malformed bytecode. Two narrow, documented allowances: (a) an
+ *          unwritten slot (tag PCV_VOID, the zeroed initial state) reads back as a
+ *          typed zero of the declared type — a declared-but-unset variable reads
+ *          0/0.0f/NULL/code 0/entity 0, matching the engine zeroing globals at
+ *          load; (b) a PCV_STRING_INDEX stored in a string-typed slot round-trips
+ *          unchanged (PUSHS -> DPGS -> EXGS) so the string stage can resolve it
+ *          later. Any other mismatch (e.g. a string slot read as int) faults
+ *          PCVM_TYPE. Coercion is deliberately NOT done here: promoting a string/
+ *          code slot into a numeric would recreate the raw-index-as-pointer class
+ *          the string audit removed. int<->float aliasing is left to the numeric
+ *          ops (ALT/INC/DEC), which go through values.c's pinned promotion.
+ *   PD-V14 deposit is untyped: it pops the top value and stores it verbatim with
+ *          its own tag; the opcode's type letter is advisory (the compiler emits
+ *          matching DP/EX pairs for a fixed-type variable). Bounds are checked
+ *          before the pop so a bad index faults without mutating the stack.
+ *   PD-V15 bounds. A G/L index must be < PC_GLOBALS_MAX / PC_LOCALS_MAX, and when
+ *          globalCount / localCount is non-zero (i.e. set from the object's table)
+ *          also < that count; otherwise PCVM_VAR_RANGE. (A one-byte operand can
+ *          never exceed PC_GLOBALS_MAX=256, so the global array bound only bites
+ *          via globalCount; the local bound bites at >= 64.)
+ *   PD-V16 compound alter / inc / dec arithmetic is delegated to Pcode_ValueArith
+ *          (ADD/SUB/MUL/DIV), so int/float promotion, the always-float DIV, and the
+ *          wrap-on-overflow int rules match values.c exactly. ALT computes
+ *          slot = slot OP pop() with the slot as the LEFT operand. INC/DEC add or
+ *          subtract a one of the slot's own type (int -> +/-1, float -> +/-1.0f);
+ *          an unwritten slot is treated as int 0 first. A non-numeric slot faults
+ *          PCVM_TYPE.
  */
 
 #include <stddef.h>
@@ -145,7 +194,26 @@ enum {
     PC_OP_SHR      = 34,
 
     PC_OP_VAR_FIRST = 35,  /* I_EXNI  — first variable extract/alter/incdec */
-    PC_OP_VAR_LAST  = 102, /* I_DECL  — last one; all fault in this stage   */
+    PC_OP_VAR_LAST  = 102, /* I_DECL  — last one                            */
+
+    /* Variable-access sub-ranges (contiguous in RCCInstruction_t order). Each
+     * opcode's scope/type letters are recovered arithmetically from its position
+     * in these ranges — see vm_variable_op(). */
+    PC_OP_EX_FIRST  = 35,  /* I_EXNI  .. I_EXSE  (extract)   */
+    PC_OP_EX_LAST   = 59,
+    PC_OP_DP_FIRST  = 60,  /* I_DPNI  .. I_DPSE  (deposit)   */
+    PC_OP_DP_LAST   = 84,
+    PC_OP_ALT_FIRST = 85,  /* I_ALTNA .. I_ALTLD (compound)  */
+    PC_OP_ALT_LAST  = 96,
+    PC_OP_INC_FIRST = 97,  /* I_INCN  .. I_DECL  (inc/dec)   */
+    PC_OP_INC_LAST  = 102,
+
+    /* Scope letters, in the order the enum groups them (N,G,L,M,S). */
+    PC_SCOPE_NATURAL = 0,
+    PC_SCOPE_GLOBAL  = 1,
+    PC_SCOPE_LOCAL   = 2,
+    PC_SCOPE_MEMBER  = 3,
+    PC_SCOPE_SELF    = 4,
 
     PC_OP_POP1     = 103,
     PC_OP_POP2     = 104,
@@ -235,7 +303,8 @@ enum PcodeVmFault {
     PCVM_STEP_LIMIT      = 8,  /* PCVM_MAX_STEPS instructions without stopping */
     PCVM_JUMP_TARGET_OOB = 9,  /* branch target outside code[0..len)           */
     PCVM_SUSPEND         = 10, /* I_SUS / I_DLY: process control, later stage  */
-    PCVM_ABORT           = 11  /* I_ABORT: emitted by the compiler on an error */
+    PCVM_ABORT           = 11, /* I_ABORT: emitted by the compiler on an error */
+    PCVM_VAR_RANGE       = 12  /* global/local slot index out of range (PD-V15) */
 };
 
 static const char *const g_pcodeFaultText[] = {
@@ -250,7 +319,8 @@ static const char *const g_pcodeFaultText[] = {
     "step-limit",
     "jump-target-out-of-range",
     "process-suspend",
-    "abort"
+    "abort",
+    "variable-index-out-of-range"
 };
 
 #define PCVM_MAX_STEPS 1000000
@@ -464,6 +534,215 @@ static int pc_zero_like(const PcodeValue *a, PcodeValue *zero)
         return 0;
     }
     return -1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Variable access (G / L scopes). N faults (PD-V12); M / S fault (entity).   */
+/* ------------------------------------------------------------------------ */
+
+/* Type letter (0=I 1=F 2=S 3=C 4=E) -> the tag the opcode declares. */
+static uint8_t pc_type_tag(int type)
+{
+    switch (type) {
+    case 0:  return (uint8_t)PCV_INT;
+    case 1:  return (uint8_t)PCV_FLOAT;
+    case 2:  return (uint8_t)PCV_STRING;
+    case 3:  return (uint8_t)PCV_CODE;
+    default: return (uint8_t)PCV_ENTITY;   /* 4 */
+    }
+}
+
+/* A freshly-declared (unwritten) variable reads back as a typed zero (PD-V13a). */
+static PcodeValue pc_typed_zero(int type)
+{
+    switch (type) {
+    case 0:  return pc_int(0);
+    case 1:  return pc_float(0.0f);
+    case 2:  return pc_value((uint8_t)PCV_STRING);   /* NULL pointer */
+    case 3:  return pc_code(0);
+    default: return pc_value((uint8_t)PCV_ENTITY);   /* entity index 0 */
+    }
+}
+
+/*
+ * Resolve a G/L slot pointer and bounds-check the index (PD-V15). scope is
+ * PC_SCOPE_GLOBAL or PC_SCOPE_LOCAL (the caller has already rejected N/M/S).
+ * Returns 0 with *slotOut set, or -1 with vm->fault set.
+ */
+static int vm_slot(PcodeVm *vm, int scope, unsigned idx, PcodeValue **slotOut)
+{
+    if (scope == PC_SCOPE_GLOBAL) {
+        if (idx >= (unsigned)PC_GLOBALS_MAX ||
+            (vm->globalCount > 0 && (int)idx >= vm->globalCount)) {
+            vm->fault = PCVM_VAR_RANGE;
+            return -1;
+        }
+        *slotOut = &vm->globals[idx];
+        return 0;
+    }
+    /* PC_SCOPE_LOCAL */
+    if (idx >= (unsigned)PC_LOCALS_MAX ||
+        (vm->localCount > 0 && (int)idx >= vm->localCount)) {
+        vm->fault = PCVM_VAR_RANGE;
+        return -1;
+    }
+    *slotOut = &vm->locals[idx];
+    return 0;
+}
+
+/* True for the scopes this stage can back; N/M/S fault with their own note. */
+static int vm_scope_supported(PcodeVm *vm, int scope)
+{
+    if (scope == PC_SCOPE_GLOBAL || scope == PC_SCOPE_LOCAL) {
+        return 1;
+    }
+    /* natural: no storage in PcodeVm (PD-V12); member/self: need selfEntity. */
+    vm->fault = PCVM_UNIMPLEMENTED;
+    return 0;
+}
+
+/* I_EX<scope><type>: read the slot and push it (PD-V13). */
+static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx)
+{
+    PcodeValue *slot;
+    PcodeValue  pushed;
+    uint8_t     want;
+
+    if (!vm_scope_supported(vm, scope)) {
+        return -1;
+    }
+    if (vm_slot(vm, scope, idx, &slot) != 0) {
+        return -1;
+    }
+    want = pc_type_tag(type);
+    if (slot->tag == want) {
+        pushed = *slot;
+    } else if (slot->tag == (uint8_t)PCV_VOID) {
+        pushed = pc_typed_zero(type);
+    } else if (want == (uint8_t)PCV_STRING &&
+               slot->tag == (uint8_t)PCV_STRING_INDEX) {
+        pushed = *slot;            /* PD-V13b: round-trip an unresolved index */
+    } else {
+        vm->fault = PCVM_TYPE;     /* PD-V13: declared type != stored tag */
+        return -1;
+    }
+    return vm_push(vm, pushed);
+}
+
+/* I_DP<scope><type>: pop the top value and store it verbatim with its tag (PD-V14). */
+static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx)
+{
+    PcodeValue *slot;
+    PcodeValue  val;
+
+    (void)type;                    /* deposit is untyped: stores the popped tag */
+    if (!vm_scope_supported(vm, scope)) {
+        return -1;
+    }
+    if (vm_slot(vm, scope, idx, &slot) != 0) {
+        return -1;                 /* bounds checked before the pop (PD-V14) */
+    }
+    if (vm_pop(vm, &val) != 0) {
+        return -1;
+    }
+    *slot = val;
+    return 0;
+}
+
+/*
+ * I_ALT<scope>{A,S,M,D}: slot = slot OP pop(), slot as the LEFT operand (PD-V16).
+ * altop is 0=add 1=sub 2=mul 3=div, which maps onto the opcode bytes ADD..DIV.
+ */
+static int vm_alter(PcodeVm *vm, int scope, unsigned altop, unsigned idx)
+{
+    PcodeValue *slot;
+    PcodeValue  lhs;
+    PcodeValue  rhs;
+    PcodeValue  out;
+
+    if (!vm_scope_supported(vm, scope)) {
+        return -1;
+    }
+    if (vm_slot(vm, scope, idx, &slot) != 0) {
+        return -1;
+    }
+    if (vm_pop(vm, &rhs) != 0) {
+        return -1;
+    }
+    lhs = (slot->tag == (uint8_t)PCV_VOID) ? pc_int(0) : *slot;
+    if (Pcode_ValueArith(PC_OP_ADD + (int)altop, lhs, rhs, &out) != 0) {
+        vm->fault = PCVM_TYPE;
+        return -1;
+    }
+    *slot = out;
+    return 0;
+}
+
+/*
+ * I_INC<scope> / I_DEC<scope>: slot +/- one of the slot's own type (PD-V16).
+ * incdec is 0=inc 1=dec. An unwritten slot is treated as int 0 first.
+ */
+static int vm_incdec(PcodeVm *vm, int scope, unsigned incdec, unsigned idx)
+{
+    PcodeValue *slot;
+    PcodeValue  cur;
+    PcodeValue  one;
+    PcodeValue  out;
+
+    if (!vm_scope_supported(vm, scope)) {
+        return -1;
+    }
+    if (vm_slot(vm, scope, idx, &slot) != 0) {
+        return -1;
+    }
+    cur = (slot->tag == (uint8_t)PCV_VOID) ? pc_int(0) : *slot;
+    if (cur.tag == (uint8_t)PCV_FLOAT) {
+        one = pc_float(1.0f);
+    } else if (cur.tag == (uint8_t)PCV_INT) {
+        one = pc_int(1);
+    } else {
+        vm->fault = PCVM_TYPE;
+        return -1;
+    }
+    if (Pcode_ValueArith(incdec ? PC_OP_SUB : PC_OP_ADD, cur, one, &out) != 0) {
+        vm->fault = PCVM_TYPE;
+        return -1;
+    }
+    *slot = out;
+    return 0;
+}
+
+/*
+ * Dispatch one variable-access opcode (35..102). The scope and type letters are
+ * recovered from the opcode's position in its contiguous sub-range:
+ *   EX/DP: 5 types per scope, scopes grouped N,G,L,M,S  -> scope = g/5, type = g%5
+ *   ALT:   3 scopes (N,G,L) per op (A,S,M,D)           -> altop = g/3, scope = g%3
+ *   INCDEC:3 scopes (N,G,L) per op (inc,dec)          -> incdec  = g/3, scope = g%3
+ * Returns 0 on success (caller advances pc) or -1 with vm->fault set.
+ */
+static int vm_variable_op(PcodeVm *vm, const uint8_t *code, size_t pc,
+                          const PcodeInstr *instr)
+{
+    unsigned op   = instr->opcode;
+    unsigned vidx = code[pc + 1];   /* the single operand byte (PD-V11) */
+
+    if (op <= (unsigned)PC_OP_EX_LAST) {
+        unsigned g = op - (unsigned)PC_OP_EX_FIRST;
+        return vm_extract(vm, (int)(g / 5u), (int)(g % 5u), vidx);
+    }
+    if (op <= (unsigned)PC_OP_DP_LAST) {
+        unsigned g = op - (unsigned)PC_OP_DP_FIRST;
+        return vm_deposit(vm, (int)(g / 5u), (int)(g % 5u), vidx);
+    }
+    if (op <= (unsigned)PC_OP_ALT_LAST) {
+        unsigned g = op - (unsigned)PC_OP_ALT_FIRST;
+        return vm_alter(vm, (int)(g % 3u), g / 3u, vidx);
+    }
+    /* PC_OP_INC_FIRST .. PC_OP_INC_LAST */
+    {
+        unsigned g = op - (unsigned)PC_OP_INC_FIRST;
+        return vm_incdec(vm, (int)(g % 3u), g / 3u, vidx);
+    }
 }
 
 /* ------------------------------------------------------------------------ */
@@ -827,7 +1106,12 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
         default:
             if (instr.opcode >= PC_OP_VAR_FIRST && instr.opcode <= PC_OP_VAR_LAST) {
-                PCVM_SET_FAULT(PCVM_UNIMPLEMENTED); /* the EX/DP/ALT/INC/DEC family */
+                /* EX/DP/ALT/INC/DEC family: G/L run, N/M/S fault (see helpers). */
+                if (vm_variable_op(vm, code, pc, &instr) != 0) {
+                    goto finished;
+                }
+                pc = instr.nextPc;
+                continue;
             }
             PCVM_SET_FAULT(PCVM_DECODE);
         }

@@ -53,6 +53,7 @@ extern const char *PcodeVm_FaultText(int fault);
 #define F_JUMP_OOB "jump-target-out-of-range"
 #define F_SUSPEND  "process-suspend"
 #define F_ABORT    "abort"
+#define F_VAR_RANGE "variable-index-out-of-range"
 
 static int checks;
 static int failures;
@@ -884,10 +885,14 @@ static void test_stops(void)
 
 static void test_unimplemented(void)
 {
+    /* Only opcodes that still fault this stage: I_SELF, the natural (N) and
+     * member/self (M/S) variable ops (no storage / no selfEntity), and the
+     * call / jump-table / random group. The G/L variable ops that used to be
+     * here (I_EXGF, I_DPGI, I_DPLE, I_ALTLA, I_INCG, I_DECL) now run and are
+     * covered by test_var_* below. */
     static const unsigned unimplemented[] = {
-        I_SELF, I_EXNI, I_EXGF, I_EXMS, I_EXSE, I_DPGI, I_DPLE, I_DPSE,
-        I_ALTNA, I_ALTLA, I_INCG, I_DECL, I_JTAB, I_CALL, I_CALLD, I_CALLAS,
-        I_CALLDAS, I_RAND
+        I_SELF, I_EXNI, I_EXMS, I_EXSE, I_DPSE, I_ALTNA,
+        I_JTAB, I_CALL, I_CALLD, I_CALLAS, I_CALLDAS, I_RAND
     };
     PcodeVm vm;
     Asm a;
@@ -1071,6 +1076,353 @@ static void test_string_index_fault(void)
     CHECK(rc != 0, "PUSHS;PUSHS;TEQ faults on unresolved string index (no pointer deref)");
 }
 
+/* ------------------------------------------------------------------------ */
+/* 7. variable access (G / L scopes)                                         */
+/* ------------------------------------------------------------------------ */
+
+/* Run with the global/local counts preset (the bounds rule uses them when set). */
+static int run_counts(PcodeVm *vm, const Asm *a, int globalCount, int localCount)
+{
+    int rc;
+
+    PcodeVm_Init(vm);
+    vm->globalCount = globalCount;
+    vm->localCount  = localCount;
+    rc = PcodeVm_Execute(vm, a->code, a->len, 0);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d outside 0..%d",
+           vm->sp, PC_STACK_MAX);
+    CHECKF((rc == 0) == (vm->fault == 0),
+           "return %d and vm->fault %d disagree", rc, vm->fault);
+    return rc;
+}
+
+static void expect_global_int(PcodeVm *vm, int idx, int32_t want)
+{
+    CHECKF(vm->globals[idx].tag == (uint8_t)PCV_INT && vm->globals[idx].v.i == want,
+           "global[%d] is tag %d i=%d, expected int %d", idx,
+           vm->globals[idx].tag, vm->globals[idx].v.i, want);
+}
+
+static void expect_local_int(PcodeVm *vm, int idx, int32_t want)
+{
+    CHECKF(vm->locals[idx].tag == (uint8_t)PCV_INT && vm->locals[idx].v.i == want,
+           "local[%d] is tag %d i=%d, expected int %d", idx,
+           vm->locals[idx].tag, vm->locals[idx].v.i, want);
+}
+
+static void expect_global_float(PcodeVm *vm, int idx, float want)
+{
+    CHECKF(vm->globals[idx].tag == (uint8_t)PCV_FLOAT && vm->globals[idx].v.f == want,
+           "global[%d] is tag %d f=%g, expected float %g", idx,
+           vm->globals[idx].tag, (double)vm->globals[idx].v.f, (double)want);
+}
+
+/* Emit "<opcode> <operand-byte>" (a one-byte-operand variable instruction). */
+static void asm_var(Asm *a, unsigned opcode, unsigned slot)
+{
+    asm_b(a, opcode);
+    asm_b(a, slot);
+}
+
+static void test_var_global(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* The brief's exact case: PUSHID 7; DPGI 2; PUSHZ; EXGI 2 -> 7 */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 7);
+    asm_var(&a, I_DPGI, 2);
+    asm_b(&a, I_PUSHZ);
+    asm_var(&a, I_EXGI, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 2);                 /* the PUSHZ 0, then the extracted 7 */
+    expect_int_at(&vm, 1, 7);
+    expect_global_int(&vm, 2, 7);
+
+    /* float deposit / extract keeps the float tag */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 1.5f);
+    asm_var(&a, I_DPGF, 3);
+    asm_var(&a, I_EXGF, 3);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 1.5f);
+    expect_global_float(&vm, 3, 1.5f);
+
+    /* compound alter: global += pop  (ALTGA) */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 7);
+    asm_var(&a, I_DPGI, 2);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_ALTGA, 2);
+    asm_var(&a, I_EXGI, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 12);
+    expect_global_int(&vm, 2, 12);
+
+    /* compound alter: global -= pop (ALTGS), slot is the LEFT operand */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 20);
+    asm_var(&a, I_DPGI, 2);
+    asm_b(&a, I_PSHID); asm_u32(&a, 8);
+    asm_var(&a, I_ALTGS, 2);
+    asm_var(&a, I_EXGI, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 12);           /* 20 - 8, not 8 - 20 */
+
+    /* compound alter: global *= pop (ALTGM) */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 6);
+    asm_var(&a, I_DPGI, 2);
+    asm_b(&a, I_PSHID); asm_u32(&a, 7);
+    asm_var(&a, I_ALTGM, 2);
+    asm_var(&a, I_EXGI, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 42);
+
+    /* compound alter: global /= pop (ALTGD) — DIV is always float (values.c) */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 9);
+    asm_var(&a, I_DPGI, 2);
+    asm_b(&a, I_PSHID); asm_u32(&a, 2);
+    asm_var(&a, I_ALTGD, 2);
+    asm_var(&a, I_EXGF, 2);            /* result is float, so extract as float */
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 4.5f);
+
+    /* INCG: global += 1 (int) */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_DPGI, 2);
+    asm_var(&a, I_INCG, 2);
+    asm_var(&a, I_EXGI, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 6);
+
+    /* DECG: global -= 1 (int) */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_DPGI, 2);
+    asm_var(&a, I_DECG, 2);
+    asm_var(&a, I_EXGI, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 4);
+
+    /* INCG on a float global adds 1.0f and stays float */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 1.5f);
+    asm_var(&a, I_DPGF, 2);
+    asm_var(&a, I_INCG, 2);
+    asm_var(&a, I_EXGF, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 2.5f);
+}
+
+static void test_var_local(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* DPLI / EXLI round trip */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 9);
+    asm_var(&a, I_DPLI, 1);
+    asm_var(&a, I_EXLI, 1);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 9);
+    expect_local_int(&vm, 1, 9);
+
+    /* local compound alter (ALTLA) and inc/dec (INCL / DECL) */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 10);
+    asm_var(&a, I_DPLI, 3);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_ALTLA, 3);           /* 10 + 5 = 15 */
+    asm_var(&a, I_INCL, 3);            /* 16 */
+    asm_var(&a, I_DECL, 3);            /* 15 */
+    asm_var(&a, I_EXLI, 3);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 15);
+    expect_local_int(&vm, 3, 15);
+}
+
+static void test_var_uninitialised(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* An unwritten slot reads back as a typed zero of the declared type. */
+    asm_reset(&a);
+    asm_var(&a, I_EXGI, 5);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 0);
+
+    asm_reset(&a);
+    asm_var(&a, I_EXGF, 5);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 0.0f);
+
+    /* INC on an unwritten slot treats it as int 0 -> 1 */
+    asm_reset(&a);
+    asm_var(&a, I_INCG, 7);
+    asm_var(&a, I_EXGI, 7);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 1);
+}
+
+static void test_var_type_mismatch(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* PD-V13: a slot stored as int, extracted as float, faults (no coercion). */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_DPGI, 2);
+    asm_var(&a, I_EXGF, 2);            /* declared float, stored int */
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_TYPE);
+
+    /* and the reverse: stored float, extracted int */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 2.0f);
+    asm_var(&a, I_DPGF, 2);
+    asm_var(&a, I_EXGI, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_TYPE);
+}
+
+static void test_var_string_roundtrip(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* PD-V13b: PUSHS -> DPGS -> EXGS round-trips the unresolved string index. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 7);
+    asm_var(&a, I_DPGS, 4);
+    asm_var(&a, I_EXGS, 4);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 7u);
+}
+
+static void test_var_bounds(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* local index >= PC_LOCALS_MAX (64) faults on the array bound */
+    asm_reset(&a);
+    asm_var(&a, I_EXLI, 100);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_VAR_RANGE);
+
+    /* deposit bounds-checks BEFORE popping, so the value stays on the stack */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_DPLI, 100);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_VAR_RANGE);
+    CHECKF(vm.sp == 1 && vm.stack[0].v.i == 5,
+           "deposit must not pop on an out-of-range index (sp=%d)", vm.sp);
+
+    /* global index >= globalCount (when set) faults */
+    asm_reset(&a);
+    asm_var(&a, I_EXGI, 5);
+    asm_ret(&a);
+    rc = run_counts(&vm, &a, 4, 0);
+    expect_fault(&vm, rc, F_VAR_RANGE);
+
+    /* the same index is fine once the count covers it (reads typed zero) */
+    asm_reset(&a);
+    asm_var(&a, I_EXGI, 5);
+    asm_ret(&a);
+    rc = run_counts(&vm, &a, 8, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 0);
+
+    /* local index within localCount is fine */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 3);
+    asm_var(&a, I_DPLI, 2);
+    asm_var(&a, I_EXLI, 2);
+    asm_ret(&a);
+    rc = run_counts(&vm, &a, 0, 4);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 3);
+}
+
+static void test_var_scope_faults(void)
+{
+    /* Member (M) and self (S) variable ops fault (need selfEntity); natural (N)
+     * ops fault (no Nats storage). None may touch the stack or crash. */
+    static const unsigned faulting[] = {
+        I_EXMI, I_EXMF, I_EXMS, I_EXME,   /* member extract */
+        I_DPMI, I_DPMS,                    /* member deposit */
+        I_EXSI, I_EXSF, I_EXSE,            /* self extract   */
+        I_DPSI, I_DPSS, I_DPSE,            /* self deposit   */
+        I_EXNI, I_EXNF,                    /* natural extract*/
+        I_DPNI,                            /* natural deposit*/
+        I_ALTNA, I_ALTNS,                  /* natural alter  */
+        I_INCN, I_DECN                     /* natural inc/dec*/
+    };
+    PcodeVm vm;
+    Asm a;
+    size_t i;
+    int rc;
+
+    for (i = 0; i < sizeof faulting / sizeof faulting[0]; i++) {
+        asm_reset(&a);
+        asm_push_int(&a, 7);
+        asm_var(&a, faulting[i], 0);
+        asm_ret(&a);
+        rc = run(&vm, &a, 0);
+        expect_fault(&vm, rc, F_UNIMPL);
+        CHECKF(vm.sp == 1 && vm.stack[0].v.i == 7,
+               "opcode %u faulted but moved the stack (sp=%d)", faulting[i], vm.sp);
+    }
+}
+
 int main(void)
 {
     test_init();
@@ -1086,6 +1438,13 @@ int main(void)
     test_stops();
     test_unimplemented();
     test_bounds_and_decode();
+    test_var_global();
+    test_var_local();
+    test_var_uninitialised();
+    test_var_type_mismatch();
+    test_var_string_roundtrip();
+    test_var_bounds();
+    test_var_scope_faults();
 
     printf("pcode vm: %d checks, %d failures\n", checks, failures);
     if (failures != 0) {
