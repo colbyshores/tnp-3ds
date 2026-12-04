@@ -92,6 +92,9 @@
 #include "map/map.h"
 #include "render/render.h"
 #include "tex/tex.h"
+#include "entity/entity.h"
+#include "pcode/object.h"
+#include "world/world.h"
 
 #include "pal.h"
 
@@ -374,12 +377,160 @@ int  SEQ_Init(void)     { return ENGINE_OK; }
 void SEQ_Shutdown(void) { }
 
 /* ---- 7. Actor / entity model (512 x 444-byte entities) ------------------ */
-int  ENT_Init(void)     { return ENGINE_OK; }
-void ENT_Shutdown(void) { }
+/*
+ * The engine owns ONE EntityPool and ONE World (the runtime tick driver,
+ * src/engine/world). The pool is ~222 KB and the World embeds a PcodeVm plus one
+ * script slot per entity slot (~30 KB), so both live in static storage here —
+ * never on a stack (entity.h PD-E5, world.h PD-W5). ENT_Init creates them;
+ * PC_Init binds SCRIPTS.RPC (below); engine_frame.c drives World_Tick from the
+ * entity-update phase.
+ *
+ * The retail per-frame entry is the entity message pump (PC_RunEntityMessages),
+ * whose handler dispatch is unpinned (research/notes/analysis/pcode-messages.md
+ * §4). So the engine runs the caller-set / pinned spawn-time `actortype` entry
+ * per entity — the documented port convention — not a fabricated message queue.
+ */
+static EntityPool  g_entity_pool;
+static World       g_world;
+static int         g_world_up = 0;
+
+int ENT_Init(void)
+{
+    sub_line_t l;
+
+    EntityPool_Init(&g_entity_pool);
+    World_Init(&g_world, &g_entity_pool, NULL);
+    g_world_up = 1;
+
+    sub_line(&l);
+    sub_put(&l, "ENT: entity pool + world tick driver up, ");
+    sub_put_ulong(&l, (unsigned long)ENTITY_MAX_SLOTS);
+    sub_put(&l, " entity slots");
+    sub_emit(&l);
+    return ENGINE_OK;
+}
+void ENT_Shutdown(void)
+{
+    /* The pool and World are static; nothing to free. Drop the binding so a
+     * later World_Tick (which must not run after shutdown) sees no world. */
+    g_world_up = 0;
+}
 
 /* ---- 8. Scripting VM (PC_Interpret FUN_00455a40) ------------------------ */
-int  PC_Init(void)      { return ENGINE_OK; }
-void PC_Shutdown(void)  { }
+/*
+ * PC_Init loads SCRIPTS.RPC (the retail script object, the one PC_LoadObject
+ * binds as the live object) and points the World's VM at it, so
+ * World_BindActorType can resolve an `actortype` to a Service exactly as
+ * PC_CallScriptFunction does. Like TEX, a missing object is non-fatal: the
+ * engine boots, the entity tick simply has no object to bind entries from.
+ */
+static PcodeObject *g_scripts_rpc = NULL;
+static void        *g_scripts_blob = NULL;   /* Resource_LoadFile buffer, caller-free */
+
+int PC_Init(void)
+{
+    sub_line_t l;
+    void          *blob = NULL;
+    size_t         len = 0;
+    PcodeObject   *obj = NULL;
+    ObjectWarnings warn;
+    object_result  or_;
+
+    if (Resource_MountCount() == 0) {
+        PAL_Log("PC: no pack mounted, SCRIPTS.RPC unavailable");
+        return ENGINE_OK;
+    }
+    if (Resource_LoadFile("SCRIPTS.RPC", &blob, &len) != RESOURCE_OK || blob == NULL) {
+        PAL_Log("PC: SCRIPTS.RPC not found in the mounted packs; entity tick has no object");
+        return ENGINE_OK;
+    }
+    or_ = Object_Load(blob, len, &obj, &warn);
+    if (or_ != OBJECT_OK || obj == NULL) {
+        sub_line(&l);
+        sub_put(&l, "PC: SCRIPTS.RPC failed to parse: ");
+        sub_put(&l, Object_StatusText(or_));
+        sub_emit(&l);
+        Resource_Free(blob);
+        return ENGINE_OK;
+    }
+    g_scripts_blob = blob;
+    g_scripts_rpc  = obj;
+    if (g_world_up)
+        World_SetObject(&g_world, g_scripts_rpc);
+
+    sub_line(&l);
+    sub_put(&l, "PC: SCRIPTS.RPC bound to the world tick driver (");
+    sub_put_ulong(&l, (unsigned long)Object_ServiceCount(g_scripts_rpc));
+    sub_put(&l, " services)");
+    sub_emit(&l);
+    return ENGINE_OK;
+}
+void PC_Shutdown(void)
+{
+    if (g_scripts_rpc != NULL) {
+        if (g_world_up)
+            World_SetObject(&g_world, NULL);
+        Object_Free(g_scripts_rpc);
+        g_scripts_rpc = NULL;
+    }
+    if (g_scripts_blob != NULL) {
+        Resource_Free(g_scripts_blob);
+        g_scripts_blob = NULL;
+    }
+}
+
+/* --- entity tick driver accessors (see engine_subsystems.h) -------------- */
+
+struct World *Engine_World(void)
+{
+    return g_world_up ? &g_world : NULL;
+}
+
+struct EntityPool *Engine_EntityPool(void)
+{
+    return g_world_up ? &g_entity_pool : NULL;
+}
+
+int Engine_SpawnWorldEntities(void)
+{
+    EntityWorldSpawn stats;
+    int              spawned;
+    int              bound = 0;
+    int              slot;
+
+    if (!g_world_up || g_map == NULL || g_scripts_rpc == NULL)
+        return 0;
+
+    spawned = Entity_World_Spawn(&g_entity_pool, g_map, &stats);
+    if (spawned < 0)
+        return 0;
+
+    /* Bind each spawned entity's actortype service — the pinned spawn-time call
+     * (PC_CallScriptFunction, world.h). The entity's +0x134 is its world-actor
+     * index (Entity_World_Spawn), so the actortype KV is read back from the map
+     * exactly as SV_SpawnWorldActors read it at spawn. A polyobj actor with no
+     * actortype KV defaults to "def_polyobj", matching the engine's polyobj path. */
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+        Entity            *e;
+        const char        *atype = NULL;
+        int                wa;
+
+        if (!Entity_IsLive(&g_entity_pool, slot))
+            continue;
+        e  = Entity_At(&g_entity_pool, slot);
+        wa = Entity_KVIndex(e);
+        if (wa >= 0) {
+            const MapKeyValuePair *kv = Map_FindKey(g_map, (uint32_t)wa, "actortype");
+            if (kv != NULL && kv->value[0] != '\0')
+                atype = kv->value;
+        }
+        if (atype == NULL && Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ))
+            atype = "def_polyobj";
+        if (atype != NULL && World_BindActorType(&g_world, slot, atype) == WORLD_OK)
+            bound++;
+    }
+    return bound;
+}
 
 /* ---- 9. Netcode (MSG_RA/MSG_WA 0x42b6e0-0x42c100) ----------------------- */
 int  NET_Init(void)     { return ENGINE_OK; }

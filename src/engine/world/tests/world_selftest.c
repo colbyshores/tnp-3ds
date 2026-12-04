@@ -185,6 +185,20 @@ static void asm_bump_global(Asm *a, int32_t delta, unsigned global)
     asm_b(a, I_RET);   asm_b(a, 0u);
 }
 
+/* `EXSI member; PSHID delta; ADD; DPSI member; RET 0` — read-modify-write the
+ * SELF entity's member: the per-frame counter increment. EXSI pushes the self
+ * member (self scope, no entity pop), DPSI pops the value and stores it back to
+ * the self member — the engine's self-scope pair (entity-members.md §0). */
+static void asm_bump_self_int(Asm *a, int32_t delta, unsigned member)
+{
+    asm_reset(a);
+    asm_b(a, I_EXSI);  asm_b(a, member);
+    asm_b(a, I_PSHID); asm_u32(a, (uint32_t)delta);
+    asm_b(a, I_ADD);
+    asm_b(a, I_DPSI);  asm_b(a, member);
+    asm_b(a, I_RET);   asm_b(a, 0u);
+}
+
 /* ------------------------------------------------------------------------ */
 /* Host prims used by the tests                                              */
 /* ------------------------------------------------------------------------ */
@@ -749,6 +763,145 @@ static void test_knobs_and_validation(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* 7. Per-frame counter: the caller-set entry runs once per World_Tick, and a  */
+/*    faulting entity is isolated across many frames.                         */
+/*                                                                            */
+/* This is the per-frame contract the engine relies on (engine_frame.c drives  */
+/* World_Tick from the entity-update phase). The retail per-frame entry is the */
+/* message pump PC_RunEntityMessages; its handler dispatch is UNPINNED         */
+/* (research/notes/analysis/pcode-messages.md §4 — the dispatch stub bytes are */
+/* in the executable's .data, not the decomp export), so the port drives the   */
+/* caller-set entry instead. A "queued message dispatches to its handler" test */
+/* therefore cannot be written yet: there is no pinned message-id -> handler    */
+/* map to assert against, and world.c deliberately does not fabricate a queue. */
+/* ------------------------------------------------------------------------ */
+
+static void test_counter_advances_across_frames(void)
+{
+    static EntityPool pool;
+    static World      world;
+    int      slots[4];
+    int      i;
+    int      frame;
+    int      runs;
+    int      badSlot;
+    const WorldStats *st;
+    Asm      a;
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, NULL);
+
+    for (i = 0; i < 4; i++) {
+        slots[i] = Entity_Spawn(&pool, (float)i, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        CHECKF(slots[i] >= 0, "spawn %d failed", i);
+    }
+    badSlot = slots[3];
+
+    /* Slots 0..2 increment their own health dword by 1 each frame; slot 3 aborts. */
+    for (i = 0; i < 4; i++) {
+        static uint8_t copy[4][64];
+        size_t n;
+
+        if (i == 3) {
+            asm_abort(&a);
+        } else {
+            asm_bump_self_int(&a, 1, TEST_MEMBER);
+        }
+        n = a.len;
+        memcpy(copy[i], a.code, n);
+        CHECK(World_SetScript(&world, slots[i], copy[i], n, 0,
+                              i == 3 ? "aborter" : "counter") == WORLD_OK);
+        CHECK(Entity_GetInt(Entity_At(&pool, slots[i]), TEST_MEMBER) == 0);
+    }
+
+    for (frame = 1; frame <= 5; frame++) {
+        runs = World_Tick(&world, 1.0f / 60.0f);
+        CHECKF(runs == 4, "frame %d ran %d, want 4 (faulting entity must not stop the sweep)",
+               frame, runs);
+        for (i = 0; i < 3; i++) {
+            int got = Entity_GetInt(Entity_At(&pool, slots[i]), TEST_MEMBER);
+            CHECKF(got == frame, "slot %d counter = %d after frame %d, want %d",
+                   slots[i], got, frame, frame);
+        }
+        /* The faulting entity never advances and never stops the others. */
+        CHECKF(Entity_GetInt(Entity_At(&pool, badSlot), TEST_MEMBER) == 0,
+               "faulting entity advanced its counter (should stay 0)");
+        CHECKF(World_SlotFaults(&world, badSlot) == (uint32_t)frame,
+               "faulting slot fault count = %u after frame %d",
+               World_SlotFaults(&world, badSlot), frame);
+        for (i = 0; i < 3; i++) {
+            CHECKF(World_SlotFaults(&world, slots[i]) == 0u,
+                   "clean slot %d carries a fault at frame %d", slots[i], frame);
+        }
+    }
+
+    st = World_Stats(&world);
+    CHECKF(st != NULL && st->ticks == 5u, "ticks = %u, want 5", st ? st->ticks : 0u);
+    CHECKF(st != NULL && st->runs == 20u, "runs = %u, want 20 (4 per frame x 5)",
+           st ? st->runs : 0u);
+    CHECKF(st != NULL && st->faults == 5u, "faults = %u, want 5 (one per frame)",
+           st ? st->faults : 0u);
+    CHECKF(World_Time(&world) > 5.0f * (1.0f / 60.0f) - 0.001f,
+           "clock did not advance across frames (%g)", (double)World_Time(&world));
+}
+
+/* ------------------------------------------------------------------------ */
+/* 8. The pinned spawn-time service is a valid PER-FRAME entry: World_Tick    */
+/*    re-runs the actortype service every frame, not only once.               */
+/* ------------------------------------------------------------------------ */
+
+static void test_spawn_service_ticks_each_frame(void)
+{
+    static EntityPool pool;
+    static World      world;
+    static ObjBuf     ob;
+    PcodeObject      *obj = NULL;
+    ObjectWarnings    warn;
+    int      s_counter, s_service;
+    Asm      a;
+    int      frame;
+
+    memset(&ob, 0, sizeof ob);
+    (void)build_world_object(&ob, NULL);
+    if (Object_Load(ob.d, ob.n, &obj, &warn) != OBJECT_OK || obj == NULL) {
+        CHECK(0, "object load failed in per-frame service test");
+        return;
+    }
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, obj);
+    s_counter = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s_service = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+
+    /* One entity runs a per-frame counter; the other is bound to the synthetic
+     * def_sprite service, whose entry writes a constant into its member. */
+    {
+        static uint8_t counter[64];
+        size_t n;
+        asm_bump_self_int(&a, 1, TEST_MEMBER);
+        n = a.len; memcpy(counter, a.code, n);
+        CHECK(World_SetScript(&world, s_counter, counter, n, 0, "counter") == WORLD_OK);
+        CHECK(World_BindActorType(&world, s_service, "def_sprite") == WORLD_OK);
+    }
+
+    for (frame = 1; frame <= 4; frame++) {
+        int runs = World_Tick(&world, 0.016f);
+        CHECKF(runs == 2, "frame %d ran %d, want 2", frame, runs);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s_counter), TEST_MEMBER) == frame,
+               "counter entity = %d at frame %d",
+               Entity_GetInt(Entity_At(&pool, s_counter), TEST_MEMBER), frame);
+        /* The service writes the same constant every frame; re-running it is a
+         * no-op on the value but proves the entry is re-entered each tick. */
+        CHECKF(Entity_GetInt(Entity_At(&pool, s_service), TEST_MEMBER) == SVC_WRITTEN_VALUE,
+               "actortype service did not run at frame %d", frame);
+    }
+    CHECKF(World_FaultCount(&world) == 0u, "per-frame service faulted (%u)",
+           World_FaultCount(&world));
+
+    Object_Free(obj);
+}
+
+/* ------------------------------------------------------------------------ */
 
 int main(void)
 {
@@ -758,6 +911,8 @@ int main(void)
     test_prims();
     test_bind_actor_type();
     test_knobs_and_validation();
+    test_counter_advances_across_frames();
+    test_spawn_service_ticks_each_frame();
 
     printf("world_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

@@ -17,6 +17,7 @@
  */
 #include "engine_frame.h"
 #include "engine_subsystems.h"
+#include "world/world.h"
 #include "trace/trace.h"
 
 #include "pal.h"
@@ -61,8 +62,22 @@ static void phase_input(void) { PAL_Input_Pump(); }
 static void phase_client_update(void) { }
 
 /* "SV_Update" marker; server frame step, e.g. SV_RunServerThink 0x44d930,
- * VP_FramePolyobjs 0x478de0 (research/notes/names/hotpath.csv). */
-static void phase_server_update(void) { }
+ * VP_FramePolyobjs 0x478de0 (research/notes/names/hotpath.csv).
+ *
+ * The entity update lives here: in VP_Frame, Actor_TickEntities (FUN_00402b80)
+ * is called right after SV_RunServerThink (decomp:116276), and it is the sweep
+ * that runs each entity's per-frame script. The retail per-frame entry is the
+ * message pump PC_RunEntityMessages, whose handler dispatch is unpinned
+ * (research/notes/analysis/pcode-messages.md §4), so the port drives the World
+ * tick driver over the caller-set / pinned spawn-time entries it can resolve.
+ * World_Tick is fault-isolating and a no-op on an empty pool, so this is safe
+ * headless and with no pack. */
+static void phase_server_update(void)
+{
+    World *w = Engine_World();
+    if (w != NULL)
+        World_Tick(w, (float)fr.frame_time);
+}
 
 /* VID service pair VID_FlipFrame 0x47e630 / VID_ClearPaletteCache 0x4848e0
  * (research/notes/names/hotpath.csv). */
