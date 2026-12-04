@@ -1,0 +1,764 @@
+/*
+ * world_selftest.c — validation for the runtime tick driver (world.c).
+ * Synthetic and asset-less: every script is hand-assembled bytecode, every
+ * entity comes from Entity_Spawn, and the only .RPC object is one built in
+ * memory and parsed by the real Object_Load. `make check` needs no game data.
+ *
+ * What is proven here, in order:
+ *   1. World_Tick runs each live entity's pinned entry with that entity bound as
+ *      self, and each entity's own member changes (the selfIndex half of the
+ *      binding, which is PINNED as DAT_006d4a64 = slot index).
+ *   2. One entity's fault does not stop the others, and the fault is attributed
+ *      to its own slot.
+ *   3. The value stack / call frames do NOT bleed between entities, while script
+ *      globals DO persist — the two halves of PD-W1 (one VM per tick, not one per
+ *      entity).
+ *   4. A prim called from a script bumps a host counter, and a prim that removes
+ *      its own entity is detected after the run.
+ *   5. The pinned actortype -> Services-table entry rule (codeAddr + 1) resolves
+ *      and runs against a real parsed object.
+ *   6. The knobs: unbound slots, the per-tick budget, the think gate, and the
+ *      argument validation on the bind path.
+ */
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "world.h"
+#include "../entity/entity.h"
+#include "../pcode/vm.h"
+#include "../pcode/object.h"
+#include "../pcode/prims.h"
+#include "rccobj.h"   /* the frozen RCCInstruction_t enum the bytecode is assembled from */
+#include "pal.h"      /* PAL_Mem_Alloc/Free + PAL_Log — stubbed below, no real PAL */
+
+/* vm.c exports this without declaring it in vm.h (see world.c). */
+extern const char *PcodeVm_FaultText(int fault);
+
+/* ------------------------------------------------------------------------ */
+/* PAL stubs — object.c needs PAL_Mem_Alloc/Free, prims.c's default sink     */
+/* needs PAL_Log. Same approach as pcode/tests/vm_selftest.c: linking the    */
+/* real libpal.a would drag in SDL for one printf-shaped function.           */
+/* ------------------------------------------------------------------------ */
+
+void *PAL_Mem_Alloc(size_t bytes)
+{
+    return calloc(1u, bytes != 0u ? bytes : 1u);
+}
+
+void PAL_Mem_Free(void *p)
+{
+    free(p);
+}
+
+void PAL_Log(const char *msg)
+{
+    (void)msg;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Harness                                                                   */
+/* ------------------------------------------------------------------------ */
+
+static int checks;
+static int failures;
+
+/* CHECK with a message, or CHECK alone (the condition is stringified). */
+#define CHECK(...) CHECK_PICK(__VA_ARGS__, #__VA_ARGS__)
+#define CHECK_PICK(cond, msg, ...)                                            \
+    do {                                                                      \
+        checks++;                                                             \
+        if (!(cond)) {                                                        \
+            failures++;                                                       \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));           \
+        }                                                                     \
+    } while (0)
+
+#define CHECKF(cond, ...)                                                     \
+    do {                                                                      \
+        char msg_[192];                                                       \
+        snprintf(msg_, sizeof msg_, __VA_ARGS__);                             \
+        CHECK(cond, msg_);                                                    \
+    } while (0)
+
+/* Member used for the per-entity writes: entity+0xec, the pinned health dword
+ * (entity.h ENTITY_O_HEALTH). Any script-visible dword would do; this one has a
+ * name, which makes the assertions readable. */
+#define TEST_MEMBER (ENTITY_O_HEALTH / 4u)
+
+/* ------------------------------------------------------------------------ */
+/* Bytecode assembler                                                        */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+    uint8_t code[512];
+    size_t  len;
+} Asm;
+
+static void asm_reset(Asm *a)
+{
+    memset(a->code, 0, sizeof a->code);
+    a->len = 0;
+}
+
+static void asm_b(Asm *a, unsigned byte)
+{
+    a->code[a->len++] = (uint8_t)byte;
+}
+
+static void asm_u32(Asm *a, uint32_t u)
+{
+    a->code[a->len++] = (uint8_t)(u & 0xffu);
+    a->code[a->len++] = (uint8_t)((u >> 8) & 0xffu);
+    a->code[a->len++] = (uint8_t)((u >> 16) & 0xffu);
+    a->code[a->len++] = (uint8_t)(u >> 24);
+}
+
+/* `PSHID value; DPSI member; RET 0` — write one int into the self entity. */
+static void asm_write_self_int(Asm *a, int32_t value, unsigned member)
+{
+    asm_reset(a);
+    asm_b(a, I_PSHID); asm_u32(a, (uint32_t)value);
+    asm_b(a, I_DPSI);  asm_b(a, member);
+    asm_b(a, I_RET);   asm_b(a, 0u);
+}
+
+/* `RET 0` — a routine that does nothing and stops cleanly. */
+static void asm_noop(Asm *a)
+{
+    asm_reset(a);
+    asm_b(a, I_RET); asm_b(a, 0u);
+}
+
+/* `ABORT` — the compiler's own error terminator; the VM stops with its own code. */
+static void asm_abort(Asm *a)
+{
+    asm_reset(a);
+    asm_b(a, I_ABORT);
+}
+
+/* `PSHID value; RET 0` — leaves a value on the stack (bleed probe). */
+static void asm_push_and_stop(Asm *a, int32_t value)
+{
+    asm_reset(a);
+    asm_b(a, I_PSHID); asm_u32(a, (uint32_t)value);
+    asm_b(a, I_RET);   asm_b(a, 0u);
+}
+
+/* `DPSI member; RET 0` — faults with a stack underflow unless the driver has
+ * left a foreign value on the stack for it to steal. */
+static void asm_deposit_top(Asm *a, unsigned member)
+{
+    asm_reset(a);
+    asm_b(a, I_DPSI); asm_b(a, member);
+    asm_b(a, I_RET);  asm_b(a, 0u);
+}
+
+/* `PUSHC <codeValue>; CALL; RET 0` — call a prim by object identity. */
+static void asm_call_prim(Asm *a, int32_t codeValue)
+{
+    asm_reset(a);
+    asm_b(a, I_PUSHC); asm_u32(a, (uint32_t)codeValue);
+    asm_b(a, I_CALL);
+    asm_b(a, I_RET);   asm_b(a, 0u);
+}
+
+/* `PSHID 1; DPGI g; RET 0` — write a script global (module state). */
+static void asm_write_global(Asm *a, int32_t value, unsigned global)
+{
+    asm_reset(a);
+    asm_b(a, I_PSHID); asm_u32(a, (uint32_t)value);
+    asm_b(a, I_DPGI);  asm_b(a, global);
+    asm_b(a, I_RET);   asm_b(a, 0u);
+}
+
+/* `EXGI g; PSHID delta; ADD; DPGI g; RET 0` — read-modify-write a global, which
+ * only works if the previous entity's write is still visible. */
+static void asm_bump_global(Asm *a, int32_t delta, unsigned global)
+{
+    asm_reset(a);
+    asm_b(a, I_EXGI);  asm_b(a, global);
+    asm_b(a, I_PSHID); asm_u32(a, (uint32_t)delta);
+    asm_b(a, I_ADD);
+    asm_b(a, I_DPGI);  asm_b(a, global);
+    asm_b(a, I_RET);   asm_b(a, 0u);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Host prims used by the tests                                              */
+/* ------------------------------------------------------------------------ */
+
+static int g_tick_calls;
+static int g_destroy_calls;
+static EntityPool *g_destroy_pool;
+static int         g_destroy_slot = -1;
+
+static int prim_tickcount(PcodeVm *vm, const PcodeValue *args, int argc, PcodeValue *ret)
+{
+    (void)vm; (void)args; (void)argc;
+    ret->tag = PCV_VOID;
+    g_tick_calls++;
+    return 0;
+}
+
+/* Stands in for the engine's `remove` prim: takes the entity out of the pool. */
+static int prim_remove_self(PcodeVm *vm, const PcodeValue *args, int argc, PcodeValue *ret)
+{
+    (void)vm; (void)args; (void)argc;
+    if (g_destroy_pool != NULL && g_destroy_slot >= 0) {
+        Entity_Destroy(g_destroy_pool, g_destroy_slot);
+        g_destroy_calls++;
+    }
+    ret->tag = PCV_VOID;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* A synthetic .RPC object: one service, two prims, four globals.            */
+/*                                                                         */
+/* The service's codeAddr points at real bytecode in the object's own code */
+/* region, so World_BindActorType can resolve it and the VM can run it. The */
+/* first byte of a service entry is the routine's locals reserve, which the */
+/* engine skips by entering at codeAddr + 1 (decomp:82180) — the buffer     */
+/* below reproduces that shape exactly.                                    */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+    uint8_t d[512];
+    size_t  n;
+} ObjBuf;
+
+static void ob_u8(ObjBuf *b, uint8_t v) { b->d[b->n++] = v; }
+
+static void ob_u16(ObjBuf *b, uint16_t v)
+{
+    ob_u8(b, (uint8_t)(v & 0xffu));
+    ob_u8(b, (uint8_t)(v >> 8));
+}
+
+static void ob_u32(ObjBuf *b, uint32_t v)
+{
+    ob_u8(b, (uint8_t)(v & 0xffu));
+    ob_u8(b, (uint8_t)((v >> 8) & 0xffu));
+    ob_u8(b, (uint8_t)((v >> 16) & 0xffu));
+    ob_u8(b, (uint8_t)(v >> 24));
+}
+
+static void ob_str(ObjBuf *b, const char *s)
+{
+    size_t i;
+
+    for (i = 0; s[i] != '\0'; i++) {
+        ob_u8(b, (uint8_t)s[i]);
+    }
+    ob_u8(b, 0u);
+}
+
+static void ob_patch32(ObjBuf *b, size_t at, uint32_t v)
+{
+    b->d[at]     = (uint8_t)(v & 0xffu);
+    b->d[at + 1] = (uint8_t)((v >> 8) & 0xffu);
+    b->d[at + 2] = (uint8_t)((v >> 16) & 0xffu);
+    b->d[at + 3] = (uint8_t)((v >> 24) & 0xffu);
+}
+
+/* The value the in-object service writes into the entity member. */
+#define SVC_WRITTEN_VALUE 46623
+
+static size_t build_world_object(ObjBuf *b, uint32_t *outServiceAddr)
+{
+    size_t   infoField;
+    uint32_t codeAddr;
+    uint32_t strName;
+    uint32_t infoOffset;
+
+    memset(b, 0, sizeof *b);
+    ob_str(b, OBJECT_MAGIC);                    /* 8 bytes incl NUL */
+    ob_u32(b, OBJECT_MAJOR_REQUIRED);           /* major 2 */
+    ob_u32(b, OBJECT_MINOR_PREFERRED);          /* minor 17, no warning */
+    infoField = b->n;
+    ob_u32(b, 0u);                              /* infoOffset placeholder */
+
+    /* --- code region, starting at OBJECT_HEADER_SIZE (0x14) ------------ */
+    codeAddr = (uint32_t)b->n;
+    ob_u8(b, 0u);                               /* service locals reserve (skipped) */
+    ob_u8(b, (uint8_t)I_PSHID); ob_u32(b, (uint32_t)SVC_WRITTEN_VALUE);
+    ob_u8(b, (uint8_t)I_DPSI);  ob_u8(b, (uint8_t)TEST_MEMBER);
+    ob_u8(b, (uint8_t)I_RET);   ob_u8(b, 0u);
+    ob_u8(b, (uint8_t)I_NOP);                   /* keeps the code region past RET's operand */
+
+    /* --- string heap --------------------------------------------------- */
+    strName = (uint32_t)b->n;
+    ob_str(b, "worldtest.s");
+
+    /* --- info table ---------------------------------------------------- */
+    infoOffset = (uint32_t)b->n;
+    ob_patch32(b, infoField, infoOffset);
+
+    ob_u32(b, 1u);                              /* services */
+    ob_str(b, "def_sprite"); ob_u32(b, codeAddr); ob_u16(b, 0u);
+
+    ob_u32(b, 0u);                              /* routines */
+
+    ob_u32(b, 2u);                              /* prims */
+    ob_str(b, "tickcount"); ob_u16(b, 0xffffu); ob_u8(b, 0u);   /* code value -1 */
+    ob_str(b, "remove");    ob_u16(b, 0xfffeu); ob_u8(b, 0u);   /* code value -2 */
+
+    ob_u32(b, 0u);                              /* nats */
+    ob_u32(b, OBJECT_ENTITY_SIZE_ENGINE);       /* entsize 444 */
+    ob_u32(b, 4u);                              /* globals */
+    ob_u32(b, 1u);                              /* strings */
+    ob_u32(b, strName);
+
+    if (outServiceAddr != NULL) {
+        *outServiceAddr = codeAddr;
+    }
+    return b->n;
+}
+
+/* ------------------------------------------------------------------------ */
+/* 1. Each live entity runs its own entry against its own 444 bytes          */
+/* ------------------------------------------------------------------------ */
+
+static void test_per_entity_self_binding(void)
+{
+    static EntityPool pool;
+    static World      world;
+    int      slots[3];
+    int      i;
+    int      runs;
+    const WorldStats *st;
+    Asm      a;
+    int      want[3] = { 111, 222, 333 };
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, NULL);
+
+    for (i = 0; i < 3; i++) {
+        static uint8_t copy[3][64];
+        size_t n;
+
+        slots[i] = Entity_Spawn(&pool, (float)i, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        CHECKF(slots[i] >= 0, "spawn %d failed (%d)", i, slots[i]);
+        asm_write_self_int(&a, want[i], TEST_MEMBER);
+        n = a.len;
+        memcpy(copy[i], a.code, n);   /* the assembler buffer is shared, so each slot owns a copy */
+        CHECKF(World_SetScript(&world, slots[i], copy[i], n, 0, "writer") == WORLD_OK,
+               "bind %d failed", i);
+        CHECK(Entity_GetInt(Entity_At(&pool, slots[i]), TEST_MEMBER) == 0);
+    }
+
+    runs = World_Tick(&world, 1.0f / 60.0f);
+    CHECKF(runs == 3, "expected 3 runs, got %d", runs);
+    for (i = 0; i < 3; i++) {
+        int got = Entity_GetInt(Entity_At(&pool, slots[i]), TEST_MEMBER);
+        CHECKF(got == want[i], "slot %d member = %d, want %d (self was not bound per entity)",
+               slots[i], got, want[i]);
+    }
+    st = World_Stats(&world);
+    CHECK(st != NULL && st->faults == 0u);
+    CHECK(st != NULL && st->runs == 3u);
+    CHECK(st != NULL && st->ticks == 1u);
+    CHECKF(World_Time(&world) > 0.0f && World_Time(&world) < 1.0f,
+           "clock did not advance by dt (%g)", (double)World_Time(&world));
+
+    /* A second tick runs the same entries again — the driver is reentrant. */
+    runs = World_Tick(&world, 1.0f / 60.0f);
+    CHECKF(runs == 3, "second tick ran %d", runs);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 2. Fault isolation                                                        */
+/* ------------------------------------------------------------------------ */
+
+static void test_fault_isolation(void)
+{
+    static EntityPool pool;
+    static World      world;
+    int      slots[4];
+    int      i;
+    int      runs;
+    int      badSlot;
+    Asm      a;
+    const WorldStats *st;
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, NULL);
+
+    for (i = 0; i < 4; i++) {
+        slots[i] = Entity_Spawn(&pool, 0.0f, 0.0f, (float)i, 0.0f, 0.0f, 0.0f);
+        CHECKF(slots[i] >= 0, "spawn %d failed", i);
+    }
+    badSlot = slots[1];
+
+    /* Entity 1 aborts; the other three write their own value. */
+    for (i = 0; i < 4; i++) {
+        static uint8_t copy[4][64];
+        size_t n;
+
+        if (i == 1) {
+            asm_abort(&a);
+        } else {
+            asm_write_self_int(&a, 900 + i, TEST_MEMBER);
+        }
+        n = a.len;
+        memcpy(copy[i], a.code, n);
+        CHECK(World_SetScript(&world, slots[i], copy[i], n, 0, i == 1 ? "aborter" : "writer")
+              == WORLD_OK);
+    }
+
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 4, "the faulting entity must not stop the sweep (runs=%d)", runs);
+    for (i = 0; i < 4; i++) {
+        int got = Entity_GetInt(Entity_At(&pool, slots[i]), TEST_MEMBER);
+        if (i == 1) {
+            CHECKF(got == 0, "faulting entity should be untouched, got %d", got);
+        } else {
+            CHECKF(got == 900 + i, "slot %d member = %d, want %d", slots[i], got, 900 + i);
+        }
+    }
+    st = World_Stats(&world);
+    CHECKF(st != NULL && st->faults == 1u, "expected 1 fault, got %u",
+           st ? st->faults : 0u);
+    CHECKF(World_SlotFaults(&world, badSlot) == 1u, "fault not attributed to its own slot");
+    for (i = 0; i < 4; i++) {
+        if (i != 1) {
+            CHECKF(World_SlotFaults(&world, slots[i]) == 0u,
+                   "clean slot %d carries a fault", slots[i]);
+        }
+    }
+    CHECKF(st != NULL && st->lastFaultSlot == badSlot, "lastFaultSlot not recorded");
+
+    /* And the next tick still runs everything, including the faulting one. */
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 4, "tick after a fault ran %d", runs);
+    CHECKF(World_SlotFaults(&world, badSlot) == 2u, "second fault not counted");
+    CHECKF(World_FaultCount(&world) == 2u, "total faults = %u", World_FaultCount(&world));
+}
+
+/* ------------------------------------------------------------------------ */
+/* 3. PD-W1 — transient state resets, module state persists                  */
+/* ------------------------------------------------------------------------ */
+
+static void test_no_stack_bleed_globals_persist(void)
+{
+    static EntityPool pool;
+    static World      world;
+    int      a1, a2, b1, b2;
+    Asm      code;
+    int      runs;
+
+    /* --- value stack must NOT bleed ------------------------------------ */
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, NULL);
+    a1 = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    a2 = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    {
+        static uint8_t pusher[64], stealer[64];
+        size_t n;
+
+        asm_push_and_stop(&code, 777);
+        n = code.len; memcpy(pusher, code.code, n);
+        CHECK(World_SetScript(&world, a1, pusher, n, 0, "pusher") == WORLD_OK);
+
+        asm_deposit_top(&code, TEST_MEMBER);
+        n = code.len; memcpy(stealer, code.code, n);
+        CHECK(World_SetScript(&world, a2, stealer, n, 0, "stealer") == WORLD_OK);
+    }
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 2, "runs=%d", runs);
+    /* The stealer pops with an empty stack: underflow proves the driver reset it. */
+    CHECKF(World_SlotFaults(&world, a2) == 1u,
+           "second entity stole the first entity's stack value (no reset)");
+    CHECKF(Entity_GetInt(Entity_At(&pool, a2), TEST_MEMBER) == 0,
+           "foreign value was written into the second entity");
+
+    /* --- script globals MUST bleed (module state, PD-W1) --------------- */
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, NULL);
+    b1 = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    b2 = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    {
+        static uint8_t writer[64], bumper[64];
+        size_t n;
+
+        asm_write_global(&code, 10, 0);
+        n = code.len; memcpy(writer, code.code, n);
+        CHECK(World_SetScript(&world, b1, writer, n, 0, "writer") == WORLD_OK);
+
+        asm_bump_global(&code, 5, 0);
+        n = code.len; memcpy(bumper, code.code, n);
+        CHECK(World_SetScript(&world, b2, bumper, n, 0, "bumper") == WORLD_OK);
+    }
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 2, "runs=%d", runs);
+    CHECKF(World_FaultCount(&world) == 0u, "globals test faulted (%u)",
+           World_FaultCount(&world));
+    /* The second entity read 10 and wrote 15: the global survived the boundary. */
+    CHECKF(world.vm.globals[0].v.i == 15,
+           "global 0 = %d, want 15 (globals must persist across entities)",
+           world.vm.globals[0].v.i);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 4. Prims: a counter prim, and a prim that removes its own entity          */
+/* ------------------------------------------------------------------------ */
+
+static void test_prims(void)
+{
+    static EntityPool pool;
+    static World      world;
+    static ObjBuf     ob;
+    PcodeObject      *obj = NULL;
+    ObjectWarnings    warn;
+    object_result     or_;
+    int      s1, s2;
+    Asm      a;
+    int      runs;
+
+    PcodePrims_Reset();
+    CHECK(PcodePrims_Register("tickcount", -1, 0, prim_tickcount) == PCODE_PRIM_OK);
+    CHECK(PcodePrims_Register("remove", -1, 0, prim_remove_self) == PCODE_PRIM_OK);
+
+    {
+        size_t len = build_world_object(&ob, NULL);
+        or_ = Object_Load(ob.d, len, &obj, &warn);
+        CHECKF(or_ == OBJECT_OK, "synthetic object rejected: %s", Object_StatusText(or_));
+        CHECKF(!warn.minorMismatch && !warn.entitySizeMismatch,
+               "synthetic object warned (minor=%d entsize=%d)",
+               warn.minorMismatch, warn.entitySizeMismatch);
+    }
+    if (obj == NULL) {
+        return;
+    }
+
+    /* Two entities each call the prim once per tick. */
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, obj);
+    s1 = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s2 = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    {
+        static uint8_t caller[64];
+        size_t n;
+
+        asm_call_prim(&a, -1);                  /* prim index 0 = "tickcount" */
+        n = a.len; memcpy(caller, a.code, n);
+        CHECK(World_SetScript(&world, s1, caller, n, 0, "tick") == WORLD_OK);
+        CHECK(World_SetScript(&world, s2, caller, n, 0, "tick") == WORLD_OK);
+    }
+    g_tick_calls = 0;
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 2, "runs=%d", runs);
+    CHECKF(g_tick_calls == 2, "prim ran %d times, want 2 (one per entity)", g_tick_calls);
+    CHECKF(World_FaultCount(&world) == 0u, "prim tick faulted (%u)", World_FaultCount(&world));
+    g_tick_calls = 0;
+    (void)World_Tick(&world, 0.016f);
+    CHECKF(g_tick_calls == 2, "prim must run again on the next tick, got %d", g_tick_calls);
+
+    /* A prim that removes its own entity is detected after the run. */
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, obj);
+    s1 = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s2 = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    {
+        static uint8_t caller[64], plain[64];
+        size_t n;
+
+        asm_call_prim(&a, -2);                  /* prim index 1 = "remove" */
+        n = a.len; memcpy(caller, a.code, n);
+        CHECK(World_SetScript(&world, s1, caller, n, 0, "remover") == WORLD_OK);
+
+        asm_noop(&a);
+        n = a.len; memcpy(plain, a.code, n);
+        CHECK(World_SetScript(&world, s2, plain, n, 0, "plain") == WORLD_OK);
+
+        g_destroy_pool = &pool;
+        g_destroy_slot = s1;
+        g_destroy_calls = 0;
+    }
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 2, "runs=%d", runs);
+    CHECKF(g_destroy_calls == 1, "remove prim ran %d times", g_destroy_calls);
+    CHECKF(!Entity_IsLive(&pool, s1), "entity removed by its own script is still live");
+    CHECKF(World_Stats(&world) != NULL && World_Stats(&world)->destroyedDuringRun == 1u,
+           "self-destroy not counted");
+    CHECKF(World_FaultCount(&world) == 0u, "a self-destroy is not a fault (%u)",
+           World_FaultCount(&world));
+    /* The surviving entity is still driven on the next tick. */
+    g_destroy_slot = -1;
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 1, "after a destroy the sweep ran %d, want 1", runs);
+
+    Object_Free(obj);
+    obj = NULL;
+    PcodePrims_Reset();
+}
+
+/* ------------------------------------------------------------------------ */
+/* 5. The pinned actortype -> Services entry rule                            */
+/* ------------------------------------------------------------------------ */
+
+static void test_bind_actor_type(void)
+{
+    static EntityPool pool;
+    static World      world;
+    static ObjBuf     ob;
+    PcodeObject      *obj = NULL;
+    ObjectWarnings    warn;
+    uint32_t          svcAddr = 0;
+    int               slot;
+    int               rc;
+    const WorldScript *s;
+
+    memset(&ob, 0, sizeof ob);
+    (void)build_world_object(&ob, &svcAddr);
+    if (Object_Load(ob.d, ob.n, &obj, &warn) != OBJECT_OK || obj == NULL) {
+        CHECK(0, "object load failed in bind test");
+        return;
+    }
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, obj);
+    slot = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+
+    rc = World_BindActorType(&world, slot, "def_sprite");
+    CHECKF(rc == WORLD_OK, "World_BindActorType: %s", World_StatusText((world_result)rc));
+    s = World_ScriptAt(&world, slot);
+    CHECK(s != NULL && s->bound);
+    if (s != NULL && s->bound) {
+        /* The retail entry rule: PC_Interpret(codeAddr + 1 + objbase, 0). The
+         * driver's entryPc is that +1, expressed inside the object's code region. */
+        size_t want = (size_t)(svcAddr - OBJECT_HEADER_SIZE) + 1u;
+        CHECKF(s->entryPc == want, "entryPc = %zu, want %zu (codeAddr + 1)",
+               s->entryPc, want);
+        CHECKF(s->code == obj->code && s->len == obj->codeSize,
+               "the code window must be the object's whole code region");
+        CHECKF(s->code[s->entryPc] == (uint8_t)I_PSHID,
+               "entryPc does not point at the first instruction after the locals byte");
+    }
+
+    /* Case-insensitive, like the engine's __strcmpi scan. */
+    CHECK(World_BindActorType(&world, slot, "DEF_SPRITE") == WORLD_OK);
+    CHECK(World_BindActorType(&world, slot, "no_such_service") == WORLD_ERR_NOTFOUND);
+
+    /* World_RunActorType is the spawn-time call: bind + run once. */
+    rc = World_RunActorType(&world, slot, "def_sprite");
+    CHECKF(rc == 0, "World_RunActorType returned %d", rc);
+    CHECKF(Entity_GetInt(Entity_At(&pool, slot), TEST_MEMBER) == SVC_WRITTEN_VALUE,
+           "service did not write its entity: got %d want %d",
+           Entity_GetInt(Entity_At(&pool, slot), TEST_MEMBER), SVC_WRITTEN_VALUE);
+
+    /* With no object bound the lookup refuses rather than guessing. */
+    World_SetObject(&world, NULL);
+    CHECK(World_BindActorType(&world, slot, "def_sprite") == WORLD_ERR_NOOBJ);
+
+    Object_Free(obj);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 6. Knobs and argument validation                                          */
+/* ------------------------------------------------------------------------ */
+
+static void test_knobs_and_validation(void)
+{
+    static EntityPool pool;
+    static World      world;
+    Asm      a;
+    int      s[3];
+    int      i;
+    int      runs;
+    const WorldStats *st;
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, NULL);
+    CHECKF(World_Stats(&world) != NULL && World_Stats(&world)->lastFaultSlot == -1,
+           "a fresh World must report no faulting slot");
+    for (i = 0; i < 3; i++) {
+        s[i] = Entity_Spawn(&pool, (float)i, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    }
+
+    /* NULL / out-of-range arguments. */
+    CHECK(World_Tick(NULL, 0.016f) == WORLD_ERR_ARG);
+    CHECK(World_Tick(&world, 0.016f) >= 0);
+    CHECK(World_SetScript(NULL, 0, (const uint8_t *)"\x7c\x00", 2, 0, NULL) == WORLD_ERR_ARG);
+    CHECK(World_SetScript(&world, -1, (const uint8_t *)"\x7c\x00", 2, 0, NULL) == WORLD_ERR_ARG);
+    CHECK(World_SetScript(&world, WORLD_MAX_SCRIPTS, (const uint8_t *)"\x7c\x00", 2, 0, NULL)
+          == WORLD_ERR_ARG);
+    CHECK(World_SetScript(&world, s[0], NULL, 4, 0, NULL) == WORLD_ERR_ARG);
+    CHECK(World_SetScript(&world, s[0], (const uint8_t *)"\x7c\x00", 2, 2, NULL) == WORLD_ERR_ARG);
+    CHECK(World_ScriptAt(&world, -1) == NULL);
+    CHECK(World_SlotFaults(&world, -1) == 0u);
+
+    /* Unbound live entities are skipped and counted, not faulted. */
+    World_ResetStats(&world);   /* the validation tick above already swept these slots */
+    runs = World_Tick(&world, 0.016f);
+    st = World_Stats(&world);
+    CHECKF(runs == 0, "unbound entities ran %d", runs);
+    CHECKF(st != NULL && st->skippedNoScript == 3u, "skippedNoScript = %u",
+           st ? st->skippedNoScript : 0u);
+    CHECKF(st != NULL && st->faults == 0u, "unbound slots faulted");
+
+    /* Bind all three, then cap the tick with a budget. */
+    for (i = 0; i < 3; i++) {
+        static uint8_t copy[3][64];
+        size_t n;
+
+        asm_write_self_int(&a, 50 + i, TEST_MEMBER);
+        n = a.len; memcpy(copy[i], a.code, n);
+        CHECK(World_SetScript(&world, s[i], copy[i], n, 0, "w") == WORLD_OK);
+    }
+    World_ResetStats(&world);
+    World_SetEntityBudget(&world, 2u);
+    CHECK(World_EntityBudget(&world) == 2u);
+    runs = World_Tick(&world, 0.016f);
+    st = World_Stats(&world);
+    CHECKF(runs == 2, "budget ignored: runs=%d", runs);
+    CHECKF(st != NULL && st->skippedBudget == 1u, "skippedBudget = %u",
+           st ? st->skippedBudget : 0u);
+    World_SetEntityBudget(&world, 0u);
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 3, "budget not lifted: runs=%d", runs);
+
+    /* Think gate (PD-W4): +0x64 in the future is not due, negative is stopped. */
+    World_ResetStats(&world);
+    World_SetThinkGate(&world, 1);
+    CHECK(World_ThinkGate(&world) == 1);
+    Entity_SetFloat(Entity_At(&pool, s[0]), WORLD_MEMBER_NEXT_THINK, 100.0f);
+    Entity_SetFloat(Entity_At(&pool, s[1]), WORLD_MEMBER_NEXT_THINK, -1.0f);
+    Entity_SetFloat(Entity_At(&pool, s[2]), WORLD_MEMBER_NEXT_THINK, 0.0f);
+    runs = World_Tick(&world, 0.016f);
+    st = World_Stats(&world);
+    CHECKF(runs == 1, "think gate ran %d, want 1 (only the due entity)", runs);
+    CHECKF(st != NULL && st->skippedNotDue == 2u, "skippedNotDue = %u",
+           st ? st->skippedNotDue : 0u);
+    /* Advance past the deadline: the gated entity becomes due. */
+    runs = World_Tick(&world, 200.0f);
+    CHECKF(runs == 2, "after the clock passed the deadline runs=%d, want 2", runs);
+    World_SetThinkGate(&world, 0);
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 3, "gate off: runs=%d", runs);
+
+    /* ClearScript unbinds one slot. */
+    World_ResetStats(&world);
+    CHECK(World_ClearScript(&world, s[0]) == WORLD_OK);
+    CHECK(World_ScriptAt(&world, s[0]) != NULL && !World_ScriptAt(&world, s[0])->bound);
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 2, "after ClearScript runs=%d, want 2", runs);
+    CHECK(World_ClearScript(&world, -1) == WORLD_ERR_ARG);
+}
+
+/* ------------------------------------------------------------------------ */
+
+int main(void)
+{
+    test_per_entity_self_binding();
+    test_fault_isolation();
+    test_no_stack_bleed_globals_persist();
+    test_prims();
+    test_bind_actor_type();
+    test_knobs_and_validation();
+
+    printf("world_selftest: %d checks, %d failures\n", checks, failures);
+    return failures == 0 ? 0 : 1;
+}

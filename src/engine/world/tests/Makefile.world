@@ -1,0 +1,70 @@
+# src/engine/world/tests — tick-driver (world.c) validation harness
+#
+# Builds one harness, world_selftest, and nothing else. Like the pcode lane's
+# Makefile.vm it is its own makefile so it neither clobbers nor depends on the
+# other lanes' objects.
+#
+#   world_selftest  synthetic and asset-less. Entities come from Entity_Spawn,
+#                   every script is hand-assembled bytecode from the frozen
+#                   rccobj.h opcode names, and the one .RPC object is built in
+#                   memory and parsed by the real Object_Load. `make check`
+#                   needs no game data, no pack and no SDL.
+#
+#   make            build the selftest
+#   make check      build and run it
+#   make asan       rebuild + run under ASan/UBSan
+#   make clean
+#
+# Link set: world.c needs the entity pool (entity.c), the interpreter (vm.c and
+# everything it delegates to: opcodes.c, values.c, object.c, prims.c) and nothing
+# else. entity.c references no Map_* symbol (Entity_World_Spawn reads the map
+# structs through map.h only), so the map/resource/zone layers are not needed —
+# which is what keeps this harness asset-free. object.c needs PAL_Mem_Alloc/Free
+# and prims.c needs PAL_Log; linking libpal.a would drag in SDL for those three
+# functions, so the harness supplies stubs, exactly as pcode/tests/vm_selftest.c
+# does.
+
+CC      ?= cc
+CSTD    := -std=c11
+WARN    := -Wall -Wextra -Wno-unused-parameter
+
+WORLD   := ..
+ENT     := ../../entity
+PCODE   := ../../pcode
+MAP     := ../../map
+ENGINE  := ../..
+ASSET   := ../../../asset
+PAL     := ../../../pal
+# The recovered compiler header the test assembles its bytecode from.
+RCCDIR  ?= ../../../../research/sources/rtsource/rcc-freeze
+
+# entity.h includes ../map/map.h, so the map/resource/zone/asset include paths
+# are needed to COMPILE entity.c even though none of those layers is linked.
+CPPFLAGS := $(CSTD) $(WARN) -I$(WORLD) -I$(ENT) -I$(PCODE) -I$(MAP) -I$(ENGINE) \
+            -I$(ENGINE)/resource -I$(ENGINE)/zone -I$(ASSET) -I$(PAL) -I$(RCCDIR)
+# values.c uses fmodf/lrintf, so libm is linked (same as the pcode harnesses).
+LDLIBS  := -lm
+
+SELF := world_selftest
+SRCS  = world_selftest.c $(WORLD)/world.c $(ENT)/entity.c \
+        $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
+        $(PCODE)/object.c $(PCODE)/prims.c
+HDRS  = $(WORLD)/world.h $(ENT)/entity.h \
+        $(PCODE)/vm.h $(PCODE)/opcodes.h $(PCODE)/object.h $(PCODE)/prims.h
+
+.PHONY: all check asan clean
+
+all: $(SELF)
+
+$(SELF): $(SRCS) $(HDRS)
+	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
+
+check: $(SELF)
+	./$(SELF)
+
+asan: $(SRCS) $(HDRS)
+	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
+	./$(SELF)-asan
+
+clean:
+	rm -f $(SELF) $(SELF)-asan
