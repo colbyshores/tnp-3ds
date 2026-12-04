@@ -987,7 +987,7 @@ static int pool_member_dword(const PcodeVm *vm, int index, unsigned off, int32_t
     const unsigned char *p;
 
     if (vm == NULL || vm->entityPoolBase == NULL ||
-        index < 0 || index >= PC_ENTITY_MAX_SLOTS) {
+        index < 0 || index >= (vm->selfPoolCount > 0 ? vm->selfPoolCount : PC_ENTITY_MAX_SLOTS)) {
         return -1;
     }
     p = (const unsigned char *)vm->entityPoolBase

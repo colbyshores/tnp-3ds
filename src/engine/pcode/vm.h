@@ -187,6 +187,7 @@ typedef struct {
      * BORROWED (caller-owned): the pool must outlive the VM. */
     void      *entityPoolBase;
     int        selfIndex;
+    int        selfPoolCount;  /* real pool size for index bounds (0 = unbound) */
     void      *selfEntity;
     /* Call / exec frames. frameDepth counts the active frames INCLUDING the entry
      * frame (PcodeVm_Execute sets it to 1 on entry); localsBase is the current

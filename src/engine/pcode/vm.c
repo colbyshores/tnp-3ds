@@ -1672,10 +1672,12 @@ void PcodeVm_SetSelf(PcodeVm *vm, void *poolBase, int index)
         vm->entityPoolBase = NULL;
         vm->selfEntity     = NULL;
         vm->selfIndex      = 0;
+        vm->selfPoolCount  = 0;
         return;
     }
     vm->entityPoolBase = poolBase;
     vm->selfIndex      = index;
+    vm->selfPoolCount  = PC_ENTITY_MAX_SLOTS;
     vm->selfEntity     = (uint8_t *)poolBase + (size_t)index * (size_t)PC_ENTITY_SIZE_BYTES;
 }
 
@@ -1686,6 +1688,9 @@ void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity)
      * as the earlier single-entity model did. PcodeVm_SetSelf is the engine-faithful
      * path (real pool base + slot index, cross-entity addressing). */
     PcodeVm_SetSelf(vm, entity, 0);
+    if (vm != NULL && vm->entityPoolBase != NULL) {
+        vm->selfPoolCount = 1;   /* one-slot shim: only index 0 is valid (audit F7) */
+    }
 }
 
 #define PCVM_PUSH(value)   do { if (vm_push(vm, (value)) != 0) { goto finished; } } while (0)
