@@ -181,8 +181,14 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
  * That is what makes the differential honest: the override changes the camera
  * and nothing else.
  */
-/* Scene_SetAnimTime — drive actor-sprite animation at `seconds` (>=0); <0 = static
- * (the state's start frame). Applies to the def_sprite pass via Anim_FrameAt. */
+/* Scene_SetAnimTime — drive sprite animation at `seconds` of elapsed level time
+ * (>=0); <0 = static (the state's start frame). This is the caller-provided clock:
+ * the scene lane owns no clock of its own, so the caller accumulates the frame dt
+ * into it (retail keeps its own global float clock DAT_006bc64c advanced by
+ * DAT_006bc684 per frame, animation.md §1 — not modelled here, see the PD note in
+ * scene.c). It drives BOTH the def_sprite prop pass and the runtime-entity pass
+ * through Anim_FrameAt / Anim_FrameAtFrame, so props and actors animate on one
+ * clock. */
 void Scene_SetAnimTime(float seconds);
 
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
@@ -269,6 +275,18 @@ struct EntityPool;
  *                `.SFD` frame 0: the two differ for 9 of the 10 COMPANY `type`
  *                names (e.g. c_officechair -> state 828 -> frame 3720 ->
  *                Sprite3h frame 0, b_gurney_pillow -> state 742 -> frame 3613).
+ *   ANIM         the frame the state's chain shows at the animation clock
+ *                (Scene_SetAnimTime): `Anim_FrameAtFrame(+0x04, elapsed)` walked
+ *                from the state's start frame. This is the ANIMATED frame and it
+ *                takes precedence over FRAME/STATE whenever a clock is set
+ *                (elapsed >= 0) AND the entity carries a real, non-polyobj state,
+ *                because the port has no entity tick to advance the +0x08 cursor
+ *                (retail advances it in FUN_00475c70, animation.md §6.3) so the
+ *                cursor is static here. Polyobj actors are excluded from that
+ *                driver (animation.md §11) and keep their static frame; a state of
+ *                0 (not set) and an unset clock (elapsed < 0) also keep the static
+ *                FRAME/STATE/KV frame, so a static render is byte-identical to the
+ *                pre-animation pass.
  *
  * A state of 0 counts as NOT SET. `.SEQ` animation 0 is the `-NIL-` placeholder
  * (start frame 0, `default.sfd` frame 0, `next` self-loop, duration 0 —
@@ -280,6 +298,7 @@ struct EntityPool;
 #define SCENE_ENTSRC_STATE        1
 #define SCENE_ENTSRC_TYPEKV       2
 #define SCENE_ENTSRC_ACTORTYPEKV  3
+#define SCENE_ENTSRC_ANIM         4   /* state chain advanced by the anim clock  */
 
 /* Per-entity records kept for the census (spot-checks, tests). Bounded: the
  * summary counters always cover every entity. */

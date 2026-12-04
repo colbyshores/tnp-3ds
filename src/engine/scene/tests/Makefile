@@ -63,28 +63,45 @@ SRCS := scene_entity_realtest.c \
         $(wildcard $(ENGINE)/pcode/*.c)
 
 HDRS := $(ENGINE)/scene/scene.h $(ENGINE)/entity/entity.h $(ENGINE)/map/map.h \
-        $(ENGINE)/seq/seq.h $(ENGINE)/tex/tex.h
+        $(ENGINE)/seq/seq.h $(ENGINE)/tex/tex.h $(ENGINE)/anim/anim.h
 
 BIN := scene_entity_realtest
+ANIMBIN := scene_anim_realtest
 
 MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
 MAPNAME ?= MAPS\COMPANY.VBM
 
-.PHONY: all realtest asan clean
+.PHONY: all realtest asan animtest animtest-asan clean
 
-all: $(BIN)
+all: $(BIN) $(ANIMBIN)
 
 $(BIN): $(SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
+# The animation-tick harness compiles the same engine object set with its own
+# main; it reaches the anim clock directly (Anim_FrameAtFrame / Anim_ClassifyChain)
+# to cross-check the frames the pass drew against the clock's own answer.
+ANIM_SRCS := scene_anim_realtest.c $(filter-out scene_entity_realtest.c,$(SRCS))
+
+$(ANIMBIN): $(ANIM_SRCS) $(HDRS)
+	$(CC) $(CPPFLAGS) $(ANIM_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
 realtest: $(BIN)
 	./$(BIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
+
+animtest: $(ANIMBIN)
+	./$(ANIMBIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 
 asan: scene_entity_realtest.c $(HDRS)
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) \
 	    $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $(BIN)-asan
 	./$(BIN)-asan "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 
+animtest-asan: scene_anim_realtest.c $(HDRS)
+	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(ANIM_SRCS) \
+	    $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $(ANIMBIN)-asan
+	./$(ANIMBIN)-asan "$(MAPS)" "$(TNP)" "$(MAPNAME)"
+
 clean:
-	rm -f $(BIN) $(BIN)-asan
+	rm -f $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan

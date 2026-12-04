@@ -70,6 +70,16 @@
  * actortype is itself a `.SEQ` animation name. See scene.h for the frame-source
  * priority and the size port decision.
  *
+ * ANIMATION TICK (Phase 3 C11). When Scene_SetAnimTime has been given a clock
+ * (>= 0), a non-polyobj entity with a real state (+0x04 > 0) is drawn at the frame
+ * its state's chain shows at that elapsed time — `Anim_FrameAtFrame(+0x04,
+ * elapsed)` walked from the state's start frame — so looping animations advance
+ * and terminal ones hold their last frame, instead of freezing on the static
+ * cursor. The renderer queries the clock directly rather than writing a frame
+ * index back into the entity (the pool is const here and +0x08 is the class-keyed
+ * union). With no clock set (the default, elapsed < 0) every entity keeps its
+ * static frame and the pass is byte-identical to the pre-animation behaviour.
+ *
  * Platform surface: PAL_Mem_Alloc / PAL_Mem_Free only (plus the map/tex
  * subsystems' own entry points, the seq/anim/sprite lanes' entry points, and the
  * entity lane's read-only accessors — Entity_IsLive/ConstAt/GetInt/GetFloat/
@@ -367,6 +377,22 @@ static int scene_stricmp(const char *a, const char *b)
  * frame at sfdFrameIndex. On success returns 1 and the caller owns *outSprite
  * (Sprite_Free it); *outFrame and *outSeq are filled. Returns 0 (nothing to free)
  * on any miss. This is the pinned actor-defs.md §2 chain.
+ */
+/*
+ * scene_anim_elapsed — the animation clock, in seconds of elapsed level time.
+ * <0 means "static": every pass draws its state's start frame, which is the
+ * pre-animation behaviour and keeps a static render byte-identical.
+ *
+ * PD (elapsed source UNPINNED). Retail drives animation from a global float clock
+ * DAT_006bc64c that the frame loop advances by DAT_006bc684 once per frame
+ * (animation.md §1); the per-entity deadline then adds speed*duration per frame
+ * (animation.md §6.3). The scene lane owns no clock and runs no tick, so the
+ * elapsed value is caller-provided through Scene_SetAnimTime and the caller is
+ * responsible for accumulating the frame dt into it. The entity's own animation
+ * speed (+0x174, init 1.0) and the state-start jitter (rand()/32767*0.127 s) are
+ * NOT applied here — the anim clock models speed 1.0 with no jitter (anim.h PORT
+ * DECISIONS 1 and 2), so at the default speed 1.0 the frame-vs-time mapping is
+ * unchanged and only crowd desynchronisation is omitted.
  */
 static float scene_anim_elapsed = -1.0f;   /* <0 => static (start frame) */
 
@@ -838,7 +864,11 @@ static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
  *   +0x08  frame cursor: an index into the `.SEQ` frame table that the retail
  *          driver FUN_00475c70 advances (animation.md §6.1/§6.3) — but the
  *          class-keyed union: with +0x11c bit 15 (ENTITY_FLAG_POLYOBJ) it is the
- *          polyobj index instead (entity.h +0x08, actor-entity.md §5).
+ *          polyobj index instead (entity.h +0x08, actor-entity.md §5). The port
+ *          runs no such tick, so when an animation clock is set the renderer
+ *          derives the displayed frame from +0x04 + the clock via Anim_FrameAtFrame
+ *          (SCENE_ENTSRC_ANIM) instead of trusting this static cursor; with no
+ *          clock it is read as before.
  *   +0x0c  float absolute deadline, -1 = stopped (animation.md §6.1/§6.3). It
  *          gates the retail driver's ADVANCE; it does not select a frame, so it
  *          is read here for the diagnostic line only and never used to pick one.
@@ -953,6 +983,32 @@ static int scene_entity_resolve(const Map *map, const Entity *e, SceneEntPick *o
     int polyobj = Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ);
     int start   = -1;
 
+    /* 0. the animated frame. When a clock is set (Scene_SetAnimTime >= 0) and the
+     *    entity carries a real, non-polyobj state, advance that state's frame chain
+     *    by the elapsed clock and draw the frame showing now — the renderer
+     *    queries Anim_FrameAt directly rather than writing a frame index back into
+     *    the entity. That is the cleaner of the two options: the pool is const for
+     *    this read-only pass, and +0x08 is the class-keyed union (polyobj index vs
+     *    frame index, entity.h +0x08), so writing there would both mutate entity
+     *    state during a render and collide with the polyobj arm. Retail advances
+     *    the entity's own +0x08 cursor from the tick driver FUN_00475c70
+     *    (animation.md §6.3); the port runs no such tick, so its cursor is static
+     *    and the clock is the animated frame. Polyobj actors are excluded from that
+     *    driver (animation.md §11) and keep their static frame; a state of 0 (not
+     *    set) and an unset clock (elapsed < 0) also fall through to the static
+     *    FRAME/STATE/KV paths below. Anim_FrameAtFrame resolves the state's start
+     *    frame and walks its chain (bounded), so a looping state wraps and a
+     *    terminal state holds its last frame — the frame's own record supplies the
+     *    .SFD name, so a chain that spans sheets is honoured. */
+    if (scene_anim_elapsed >= 0.0f && state > 0 && !polyobj) {
+        int fi = -1;
+        if (Anim_FrameAtFrame(state, scene_anim_elapsed, &fi, NULL) &&
+            fi >= 0 && Seq_FrameAt(fi, &out->frame)) {
+            out->source     = SCENE_ENTSRC_ANIM;
+            out->frameIndex = fi;
+            return 1;
+        }
+    }
     /* 1. the entity's own frame cursor. Skipped when +0x11c bit 15 makes +0x08
      *    the polyobj arm, or when the index is outside the frame table. */
     if (state > 0 && !polyobj && Seq_FrameAt(cursor, &out->frame)) {
@@ -1019,7 +1075,7 @@ static void scene_entity_stats_reset(Scene_EntityStats *s)
 /* One census line per entity that resolved to a frame (verbose gate). */
 static void scene_log_entity(const Scene_EntityDraw *d, float deadline)
 {
-    static const char *srcs[4] = { "frame", "state", "typeKV", "actortypeKV" };
+    static const char *srcs[5] = { "frame", "state", "typeKV", "actortypeKV", "anim" };
     char msg[384];
     int  p = 0;
 
@@ -1034,8 +1090,8 @@ static void scene_log_entity(const Scene_EntityDraw *d, float deadline)
     p = scene_put_str(msg, p, " polyobj=");
     p = scene_put_int(msg, p, d->polyobj);
     p = scene_put_str(msg, p, " src=");
-    p = scene_put_str(msg, p, (d->source >= 0 && d->source <= 3) ? srcs[d->source]
-                                                                : "?");
+    p = scene_put_str(msg, p, (d->source >= 0 && d->source <= 4) ? srcs[d->source]
+                                                                 : "?");
     p = scene_put_str(msg, p, " frame=");
     p = scene_put_int(msg, p, d->frameIndex);
     p = scene_put_str(msg, p, " sfd=");
