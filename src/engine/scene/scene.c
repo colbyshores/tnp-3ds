@@ -237,6 +237,208 @@ static int scene_build_mip0(const SceneTex *slot, Ren_Texture *out)
     return 1;
 }
 
+/* --- baked-surface cache (live-loop performance) --------------------------
+ * Munge_Bake is O(16*su * 16*sv) per face and dominated a live frame when it
+ * ran for every face every frame (a callgrind pass on the spawn view put it at
+ * ~89% before this cache; the reproducible figure now is cold ~416 ms vs warm
+ * ~24 ms). The baked surface for a map face is deterministic: it depends on the
+ * face's lightmap, its texture pixels, and the colormap. Cache it by face index
+ * and reuse it across frames.
+ *
+ * Working set: COMPANY has 10,539 lit faces totalling 124.5 MB of baked
+ * surfaces; the spawn view draws ~5,266 of them (~62 MB). The budget is 96 MB,
+ * so the spawn working set fits and the cache is populated once; LRU eviction
+ * covers camera moves and never evicts the surface being returned in the same
+ * call. A face whose surface would not fit is baked transiently and freed by
+ * the caller, exactly as before.
+ *
+ * Invalidation: the map and colormap are compared by a content signature (not
+ * just the pointer), so a reload that reuses the same address with different
+ * content flushes the cache. The signatures are recomputed once per render call
+ * (~40k integer ops on COMPANY, sub-0.1 ms); the entry array is rebuilt only
+ * when a signature actually changes. The map signature covers every face's
+ * metadata and the colormap signature covers all 64x256 bytes; a
+ * texture whose pixels change while its textureId stays the same would still be
+ * stale (no such path exists in the mounted-pack engine, but animated-texture
+ * scroll (§9) must add its phase to the key when implemented). The per-frame
+ * mip0 reload is byte-identical for a loaded map/pack. Callers that replace a
+ * map/texture out of band must call Scene_FlushMungeCache().
+ *
+ * Freed at exit and by Scene_FlushMungeCache(); the engine also flushes it at
+ * map/texture teardown. */
+#define SCENE_MUNGE_CACHE_BYTES (96u * 1024u * 1024u)
+
+typedef struct {
+    uint8_t      *surface;
+    int           w, h;
+    size_t        bytes;
+    uint32_t      textureId;   /* key: face's texture mapping */
+    unsigned long stamp;
+} scene_munge_entry;
+
+static const Map     *s_munge_map;
+static const uint8_t *s_munge_colormap;
+static uint32_t       s_munge_map_sig;
+static uint32_t       s_munge_cmap_sig;
+static scene_munge_entry *s_munge_entries;
+static uint32_t       s_munge_count;
+static size_t         s_munge_bytes;
+static unsigned long  s_munge_stamp;
+static int            s_munge_atexit;
+
+static void scene_munge_entry_clear(scene_munge_entry *e)
+{
+    e->surface = NULL;
+    e->w = e->h = 0;
+    e->bytes = 0;
+    e->textureId = 0;
+    e->stamp = 0;
+}
+
+static void scene_munge_cache_free(void)
+{
+    uint32_t i;
+    if (s_munge_entries != NULL) {
+        for (i = 0; i < s_munge_count; i++)
+            if (s_munge_entries[i].surface != NULL)
+                PAL_Mem_Free(s_munge_entries[i].surface);
+        PAL_Mem_Free(s_munge_entries);
+    }
+    s_munge_entries = NULL;
+    s_munge_count = 0;
+    s_munge_bytes = 0;
+    s_munge_map = NULL;
+    s_munge_colormap = NULL;
+    s_munge_map_sig = 0;
+    s_munge_cmap_sig = 0;
+}
+
+void Scene_FlushMungeCache(void)
+{
+    scene_munge_cache_free();
+}
+
+static void scene_munge_cache_atexit(void)
+{
+    scene_munge_cache_free();
+}
+
+static uint32_t scene_hash_u32(uint32_t h, uint32_t v)
+{
+    return (h ^ v) * 16777619u;      /* FNV-1a, 32-bit */
+}
+
+/* Hash the face metadata that the bake depends on. It runs once per render so a
+ * same-address reload cannot be missed, and a full pass is cheap; it cannot miss
+ * a single changed face the way a sampled hash could. */
+static uint32_t scene_map_signature(const Map *map)
+{
+    uint32_t h = 2166136261u;
+    uint32_t i;
+
+    if (map == NULL)
+        return 0;
+    h = scene_hash_u32(h, (uint32_t)map->faceCount);
+    h = scene_hash_u32(h, (uint32_t)map->bspCount);
+    h = scene_hash_u32(h, (uint32_t)map->worldActorCount);
+    for (i = 0; i < map->faceCount; i++) {
+        const MapFace *f = &map->faces[i];
+        h = scene_hash_u32(h, f->textureId);
+        h = scene_hash_u32(h, ((uint32_t)f->lightWidth << 16) | f->lightHeight);
+        h = scene_hash_u32(h, (uint32_t)(uintptr_t)f->lightmap);
+    }
+    return h;
+}
+
+static uint32_t scene_cmap_signature(const uint8_t *colormap)
+{
+    uint32_t h = 2166136261u;
+    size_t   i, n = Tex_ColormapSize();
+
+    if (colormap == NULL || n == 0)
+        return 0;
+    for (i = 0; i < n; i++)             /* all 64x256 colormap bytes */
+        h = scene_hash_u32(h, colormap[i]);
+    return h;
+}
+
+static void scene_munge_cache_ensure(const Map *map, const uint8_t *colormap)
+{
+    uint32_t i;
+    uint32_t msig = scene_map_signature(map);
+    uint32_t csig = scene_cmap_signature(colormap);
+
+    if (s_munge_map == map && s_munge_colormap == colormap &&
+        s_munge_map_sig == msig && s_munge_cmap_sig == csig &&
+        (s_munge_entries != NULL || map == NULL || map->faceCount == 0u))
+        return;
+
+    scene_munge_cache_free();
+    if (map == NULL || map->faceCount == 0u)
+        return;
+    s_munge_entries = (scene_munge_entry *)PAL_Mem_Alloc(
+        (size_t)map->faceCount * sizeof(scene_munge_entry));
+    if (s_munge_entries == NULL)
+        return;                        /* keys stay NULL: a later call retries */
+    for (i = 0; i < map->faceCount; i++)
+        scene_munge_entry_clear(&s_munge_entries[i]);
+    s_munge_count = map->faceCount;
+    s_munge_map = map;
+    s_munge_colormap = colormap;
+    s_munge_map_sig = msig;
+    s_munge_cmap_sig = csig;
+    if (!s_munge_atexit) {
+        atexit(scene_munge_cache_atexit);
+        s_munge_atexit = 1;
+    }
+}
+
+/* Store a baked surface; 1 = cached, 0 = caller keeps/frees it transiently. */
+static int scene_munge_cache_put(uint32_t idx, uint8_t *surface, int w, int h,
+                                 size_t bytes, uint32_t textureId)
+{
+    uint32_t victim, scan;
+    unsigned long oldest;
+
+    if (s_munge_entries == NULL || idx >= s_munge_count)
+        return 0;
+
+    if (s_munge_entries[idx].surface != NULL) {
+        s_munge_bytes -= s_munge_entries[idx].bytes;
+        PAL_Mem_Free(s_munge_entries[idx].surface);
+        scene_munge_entry_clear(&s_munge_entries[idx]);
+    }
+
+    while (s_munge_bytes + bytes > SCENE_MUNGE_CACHE_BYTES) {
+        victim = s_munge_count;
+        oldest = ~0ul;
+        for (scan = 0; scan < s_munge_count; scan++) {
+            if (scan == idx || s_munge_entries[scan].surface == NULL)
+                continue;
+            if (s_munge_entries[scan].stamp < oldest) {
+                oldest = s_munge_entries[scan].stamp;
+                victim = scan;
+            }
+        }
+        if (victim == s_munge_count)
+            break;                     /* nothing left to evict */
+        s_munge_bytes -= s_munge_entries[victim].bytes;
+        PAL_Mem_Free(s_munge_entries[victim].surface);
+        scene_munge_entry_clear(&s_munge_entries[victim]);
+    }
+    if (s_munge_bytes + bytes > SCENE_MUNGE_CACHE_BYTES)
+        return 0;                      /* too large on its own */
+
+    s_munge_entries[idx].surface = surface;
+    s_munge_entries[idx].w = w;
+    s_munge_entries[idx].h = h;
+    s_munge_entries[idx].bytes = bytes;
+    s_munge_entries[idx].textureId = textureId;
+    s_munge_entries[idx].stamp = ++s_munge_stamp;
+    s_munge_bytes += bytes;
+    return 1;
+}
+
 /*
  * scene_try_munge — bake one face's shaded surface (SURFACE-CACHE LIGHTING).
  *
@@ -247,10 +449,12 @@ static int scene_build_mip0(const SceneTex *slot, Ren_Texture *out)
  * over MUNGE_MAX_SURFACE_TEXELS, or an allocation refusal — returns 0 and the
  * caller draws the raw mip0 instead, so a face that cannot be lit still renders.
  *
- * On success returns 1 and hands back a PAL_Mem_Alloc buffer the CALLER frees
- * after the draw (the surface is per-face transient, not cached).
+ * On success returns 2 when the surface is owned by the cache (the caller must
+ * NOT free it) or 1 when it is a transient PAL_Mem_Alloc buffer the caller frees
+ * after the draw. Returns 0 when the face cannot be lit (raw mip0 fallback).
  */
-static int scene_try_munge(const MapFace *face, const Ren_Texture *mip0,
+static int scene_try_munge(const Map *map, const MapFace *face,
+                           const Ren_Texture *mip0,
                            uint8_t **outSurface, int *outW, int *outH)
 {
     const uint8_t *colormap = Tex_Colormap();
@@ -260,11 +464,27 @@ static int scene_try_munge(const MapFace *face, const Ren_Texture *mip0,
     size_t need = (size_t) su * (size_t) sv;
     uint8_t *decoded;
     uint8_t *surface;
+    uint32_t idx = 0;
+    int cacheable = 0;
 
     if (colormap == NULL || face->lightmap == NULL || su <= 0 || sv <= 0)
         return 0;
     if (!Munge_SurfaceDims(su, sv, &w, &h))
         return 0;
+
+    if (map != NULL && s_munge_entries != NULL &&
+        face >= map->faces && face < map->faces + map->faceCount) {
+        idx = (uint32_t)(face - map->faces);
+        if (s_munge_entries[idx].surface != NULL &&
+            s_munge_entries[idx].textureId == face->textureId) {
+            s_munge_entries[idx].stamp = ++s_munge_stamp;
+            *outSurface = s_munge_entries[idx].surface;
+            *outW = s_munge_entries[idx].w;
+            *outH = s_munge_entries[idx].h;
+            return 2;
+        }
+        cacheable = 1;
+    }
 
     decoded = (uint8_t *) PAL_Mem_Alloc(need);
     if (decoded == NULL)
@@ -285,6 +505,13 @@ static int scene_try_munge(const MapFace *face, const Ren_Texture *mip0,
         return 0;
     }
     PAL_Mem_Free(decoded);
+    if (cacheable &&
+        scene_munge_cache_put(idx, surface, w, h, (size_t)w * (size_t)h, face->textureId)) {
+        *outSurface = surface;
+        *outW = w;
+        *outH = h;
+        return 2;
+    }
     *outSurface = surface;
     *outW = w;
     *outH = h;
@@ -1333,6 +1560,9 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     if (map->faceCount == 0u || map->bspCount == 0u)
         return 0;                       /* nothing to traverse */
 
+    /* Reuse baked surfaces across live frames; flushed on map/colormap change. */
+    scene_munge_cache_ensure(map, Tex_Colormap());
+
     /* --- camera ----------------------------------------------------------
      * With an explicit pose (the --camera override), the eye and the angles are
      * the caller's, converted from degrees exactly as the engine converts a
@@ -1454,16 +1684,20 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
 
                 /* Lit surface-cache bake when the face has a usable lightmap;
                  * otherwise the raw mip0 built above. */
-                if (scene_try_munge(face, &tex, &lit, &litW, &litH)) {
-                    Ren_Texture litTex;
+                {
+                    int munged = scene_try_munge(map, face, &tex, &lit, &litW, &litH);
+                    if (munged) {
+                        Ren_Texture litTex;
 
-                    Ren_TextureInit(&litTex, lit, litW, litH, litW);
-                    Proj_DrawFace(&ds, &litTex, sv, n);
-                    PAL_Mem_Free(lit);
-                    litCount++;
-                    textured++;
-                    drawn++;
-                    continue;
+                        Ren_TextureInit(&litTex, lit, litW, litH, litW);
+                        Proj_DrawFace(&ds, &litTex, sv, n);
+                        if (munged == 1)
+                            PAL_Mem_Free(lit);   /* 2 = cache-owned */
+                        litCount++;
+                        textured++;
+                        drawn++;
+                        continue;
+                    }
                 }
                 Proj_DrawFace(&ds, &tex, sv, n);
                 textured++;

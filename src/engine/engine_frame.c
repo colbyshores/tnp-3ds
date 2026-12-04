@@ -5,23 +5,30 @@
  * reconstruction in research/notes/analysis/renderer.md §2 (profile markers
  * FUN_004493d0("...") reveal the intended phase names: "DemoCmds", "Input",
  * "CL_Update", "SV_Update", "Before Render", "Before Blit", "AfterBlit").
- * Every phase below is an empty stub except the time bookkeeping, the two PAL
- * seams the loop is required to drive (input pump, present) and the per-frame
- * stat line — the original prints "%2.2f fps %u/%u/%u  S: %3u L: %3d" behind
- * a display flag (_DAT_006914bc); we log an equivalent line through PAL_Log.
+ * Every phase below is an empty stub except the time bookkeeping, the live
+ * render world pass (phase_render), the two PAL seams the loop is required to
+ * drive (input pump, present) and the per-frame stat line — the original prints
+ * "%2.2f fps %u/%u/%u  S: %3u L: %3d" behind a display flag (_DAT_006914bc);
+ * we log an equivalent line through PAL_Log.
  *
  * Platform effects in this file go through pal.h ONLY: PAL_Time_Seconds,
- * PAL_Input_Pump, PAL_Video_Update, PAL_Log. PAL_Input_Pump and
- * PAL_Video_Update are init-guarded no-ops until their subsystems call
- * PAL_Input_Init / PAL_Video_Init, so the loop is headless-safe today.
+ * PAL_Input_Pump, PAL_Video_GetFramebuffer, PAL_Video_Update, PAL_Log (and the
+ * PAL FPU bracket around the render span). PAL_Input_Pump and PAL_Video_Update
+ * are init-guarded no-ops until their subsystems call PAL_Input_Init /
+ * PAL_Video_Init, so the loop is headless-safe.
  */
 #include "engine_frame.h"
 #include "engine_subsystems.h"
 #include "world/world.h"
 #include "scene/scene.h"
+#include "entity/entity.h"
+#include "input/input.h"
+#include "hud/hud.h"
 #include "trace/trace.h"
 
 #include "pal.h"
+
+#include <string.h>
 
 typedef struct {
     double last_time;   /* clock at previous Engine_Frame entry          */
@@ -39,6 +46,7 @@ typedef struct {
 } engine_frame_state_t;
 
 static engine_frame_state_t fr;
+static int g_player_trace;
 
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
 
@@ -56,7 +64,13 @@ static void phase_tic_pump(void) { }
  * (research/notes/names/hotpath.csv). The PAL seam for the input pump is
  * pal.h §7 PAL_Input_Pump ("called once per frame from the input phase of
  * the frame loop"). No-op until the input subsystem calls PAL_Input_Init. */
-static void phase_input(void) { PAL_Input_Pump(); }
+static void phase_input(void)
+{
+    PAL_Input_Pump();
+    /* Input phase owns the player intent: the entity update (World_Tick) that
+     * follows applies it through the motion/physics hook. */
+    Input_Frame(Engine_EntityPool(), Engine_FindPlayerSlot(), (float)fr.frame_time);
+}
 
 /* "CL_Update" marker; client frame step, e.g. CL_SendMove 0x419d30,
  * CL_PredictMove 0x416600 (research/notes/names/hotpath.csv). */
@@ -102,12 +116,98 @@ static void reset_frame_counters(void)
     fr.texture_munges = 0;
 }
 
-/* R_RenderFrame 0x486670 (zone 0). When the renderer gains behaviour, the
- * x87 control-word bracket PAL_FpuBeginRender/PAL_FpuEndRender
- * (VID_BeginFrame 0x47e360 / VID_EndFrame 0x47e380, renderer.md §3) belongs
- * inside this phase — the PAL decides whether the effect is real (pal.h §2).
- * Not called here: the renderer is a stub, so there is no span to bracket. */
-static void phase_render(void) { }
+/* R_RenderFrame 0x486670 (zone 0): the live world pass. The camera is the
+ * pinned third-person follow rig tracking the COMPANY spawn; the map + the live
+ * entity pass (every live slot with a resolvable .SEQ->.SFD sprite) are
+ * composited into the engine's own 320x200 buffer, then copied into the PAL
+ * surface at its stride. The x87 control-word bracket
+ * PAL_FpuBeginRender/PAL_FpuEndRender (VID_BeginFrame 0x47e360 /
+ * VID_EndFrame 0x47e380, renderer.md §3) wraps the span as the original does.
+ * This phase is the world pass only: HUD/overlay composition is still absent.
+ *
+ * The rig target pitch is -65.0 (SCENE_TILT_DEG 25); the paired live instant
+ * read was -65.294, a 0.294-degree residual documented in
+ * research/reference/SPAWN_CAMERA_LIVE.md.
+ *
+ * Headless: PAL_Video_Init still creates an offscreen INDEX8 surface, so this
+ * runs; only faces_drawn feeds the stat line (visited/spans/munge are not
+ * produced by this pass yet) and PAL_Video_Update is a no-op without a window. */
+#define LIVE_W 320
+#define LIVE_H 200
+static uint8_t live_fb[LIVE_W * LIVE_H];
+
+static void phase_render(void)
+{
+    Map        *map = Engine_Map();
+    uint8_t    *dst = NULL;
+    int         stride = 0, height = 0, drawn = 0, y, pslot = -1;
+    Scene_FollowRig rig;
+    Scene_Camera    cam;
+
+    if (map == NULL)
+        return;
+    if (PAL_Video_GetFramebuffer(&dst, &stride, &height) != PAL_OK || dst == NULL)
+        return;
+    if (stride < LIVE_W || height < LIVE_H)
+        return;
+
+    /* Track the designated player entity when it is live; fall back to the
+     * map's pinned spawn before the world spawns. */
+    {
+        struct EntityPool *pool = Engine_EntityPool();
+
+        pslot = Engine_FindPlayerSlot();
+
+        if (pool != NULL && pslot >= 0 && Entity_IsLive(pool, pslot)) {
+            const Entity *pe = Entity_ConstAt(pool, pslot);
+            float o[3], a[3];
+            Entity_GetOrigin(pe, o);
+            Entity_GetAngles(pe, a);
+            rig.playerOrigin[0] = o[0];
+            rig.playerOrigin[1] = o[1];
+            rig.playerOrigin[2] = o[2];
+            rig.playerYawDeg    = a[0] * 57.29577951308232f;   /* entity is radians */
+        } else {
+            rig.playerOrigin[0] = SCENE_SPAWN_X;
+            rig.playerOrigin[1] = SCENE_SPAWN_Y;
+            rig.playerOrigin[2] = SCENE_SPAWN_Z;
+            rig.playerYawDeg    = SCENE_SPAWN_YAW_DEG;
+        }
+    }
+    rig.boom            = SCENE_FOLLOW_BOOM_DEFAULT;
+    rig.height          = SCENE_FOLLOW_HEIGHT_DEFAULT;
+    Scene_FollowCamera(&cam, &rig);
+
+    PAL_FpuBeginRender();
+    (void)Scene_RenderMapToIndex8Entities(map, LIVE_W, LIVE_H, live_fb, &drawn,
+                                         &cam, NULL, 0, Engine_EntityPool(), NULL);
+    PAL_FpuEndRender();
+
+    /* Live statbar. Health comes from the player entity; ammo/armor are pcode
+     * inventory state the port has not mapped yet, so they stay 0 (the dump
+     * path's richer --hud values are visual placeholders, not live state). */
+    {
+        Hud_State st;
+        st.health = 0;
+        st.ammo = 0;
+        st.armor = 0;
+        st.weaponIndex = -1;
+        if (pslot >= 0 && Entity_IsLive(Engine_EntityPool(), pslot)) {
+            const Entity *pe = Entity_ConstAt(Engine_EntityPool(), pslot);
+            st.health = (int)Entity_Health(pe);
+        }
+        Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
+    }
+
+    fr.faces_drawn = (unsigned long)(drawn > 0 ? drawn : 0);
+    if (stride == LIVE_W) {
+        memcpy(dst, live_fb, sizeof(live_fb));
+    } else {
+        for (y = 0; y < LIVE_H; y++)
+            memcpy(dst + (size_t)y * (size_t)stride,
+                   live_fb + (size_t)y * LIVE_W, LIVE_W);
+    }
+}
 
 /* Network frame close, NET_EndFrame / NET_IdleFrame 0x449830 / 0x449d00
  * (research/notes/names/hotpath.csv, both "1 caller (VP_Frame)"). */
@@ -139,9 +239,18 @@ static size_t fmt_ulong(char *buf, size_t cap, size_t pos, unsigned long v)
     return pos;
 }
 
+static size_t fmt_long(char *buf, size_t cap, size_t pos, long v)
+{
+    if (v < 0) {
+        pos = fmt_append(buf, cap, pos, "-");
+        v = -v;
+    }
+    return fmt_ulong(buf, cap, pos, (unsigned long)v);
+}
+
 static void report_frame_stats(void)
 {
-    char line[128];
+    char line[256];
     size_t p = 0;
     p = fmt_append(line, sizeof(line), p, "frame ");
     p = fmt_ulong(line, sizeof(line), p, (unsigned long)fr.frame_count);
@@ -156,7 +265,28 @@ static void report_frame_stats(void)
     p = fmt_append(line, sizeof(line), p, " spans ");
     p = fmt_ulong(line, sizeof(line), p, fr.spans_drawn);
     p = fmt_append(line, sizeof(line), p, " munge ");
-    fmt_ulong(line, sizeof(line), p, fr.texture_munges);
+    p = fmt_ulong(line, sizeof(line), p, fr.texture_munges);
+    if (g_player_trace) {
+        struct EntityPool *pool = Engine_EntityPool();
+        int ps = Engine_FindPlayerSlot();
+        if (pool != NULL && ps >= 0 && Entity_IsLive(pool, ps)) {
+            const Entity *pe = Entity_ConstAt(pool, ps);
+            float o[3], v[3], a[3];
+            Entity_GetOrigin(pe, o);
+            Entity_GetVelocity(pe, v);
+            Entity_GetAngles(pe, a);
+            p = fmt_append(line, sizeof(line), p, " player (");
+            p = fmt_long(line, sizeof(line), p, (long)o[0]); p = fmt_append(line, sizeof(line), p, ",");
+            p = fmt_long(line, sizeof(line), p, (long)o[1]); p = fmt_append(line, sizeof(line), p, ",");
+            p = fmt_long(line, sizeof(line), p, (long)o[2]); p = fmt_append(line, sizeof(line), p, ") v ");
+            p = fmt_long(line, sizeof(line), p, (long)v[0]); p = fmt_append(line, sizeof(line), p, ",");
+            p = fmt_long(line, sizeof(line), p, (long)v[1]); p = fmt_append(line, sizeof(line), p, ",");
+            p = fmt_long(line, sizeof(line), p, (long)v[2]); p = fmt_append(line, sizeof(line), p, " yaw ");
+            p = fmt_long(line, sizeof(line), p, (long)(a[0] * 57.29577951308232f));
+        } else {
+            p = fmt_append(line, sizeof(line), p, " player none");
+        }
+    }
     PAL_Log(line);
 }
 
@@ -211,3 +341,5 @@ void Engine_Frame(void)
 double Engine_FrameTime(void) { return fr.frame_time; }
 double Engine_TotalTime(void) { return fr.total_time; }
 long   Engine_FrameCount(void) { return fr.frame_count; }
+
+void Engine_Frame_SetPlayerTrace(int on) { g_player_trace = on ? 1 : 0; }

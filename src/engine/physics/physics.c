@@ -34,6 +34,17 @@ const char *Phys_StatusText(phys_result r)
 /* Local helpers (no libc beyond the math intrinsics)                  */
 /* ------------------------------------------------------------------ */
 
+/* Scale-aware resting test: a hit at t~0 is a resting contact when the move is
+ * parallel to or away from the surface. The tolerance scales with |delta| so a
+ * very slow genuine approach is not silently skipped. */
+static int phys_resting_hit(const float d[3], const float n[3])
+{
+    float dl = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+    float dot = d[0] * n[0] + d[1] * n[1] + d[2] * n[2];
+
+    return dot >= -1.0e-5f * (dl + 1.0f);
+}
+
 static void phys_zero(void *p, size_t n)
 {
     unsigned char *q = (unsigned char *) p;
@@ -779,6 +790,15 @@ float Phys_TraceHull(const Map *map, PhysGrids *grids, PhysMoveBlock *block)
                     continue;
                 }
                 if (phys_clip_face(face, c, e, d, &t)) {
+                    /* A coplanar resting contact at t=0 (the mover is standing
+                     * on this face) must not block a move parallel to it. Only
+                     * a hit the mover is actually moving into counts. */
+                    if (t <= PHYS_REST_T) {
+                        float fn[3], fd;
+                        phys_face_plane(face, fn, &fd);
+                        if (phys_resting_hit(d, fn))
+                            continue;
+                    }
                     if (t < bestT) {
                         bestT = t;
                         bestFace = face;
@@ -872,6 +892,12 @@ static void phys_sweep_face_range(const Map *map, uint32_t first, uint32_t count
             continue;
         }
         if (phys_clip_face(face, c, e, d, &t)) {
+            if (t <= PHYS_REST_T) {
+                float fn[3], fd;
+                phys_face_plane(face, fn, &fd);
+                if (phys_resting_hit(d, fn))
+                    continue;      /* resting contact, not a blocker */
+            }
             phys_best_record(best, t, face, type, owner);
         }
     }
@@ -1004,6 +1030,12 @@ float Phys_SweepActorsAndPolyobjs(const Map *map, PhysGrids *grids, PhysMoveBloc
                             continue;
                         }
                         if (phys_clip_face(face, c, e, d, &t)) {
+                            if (t <= PHYS_REST_T) {
+                                float fn[3], fd;
+                                phys_face_plane(face, fn, &fd);
+                                if (phys_resting_hit(d, fn))
+                                    continue;      /* resting contact */
+                            }
                             phys_best_record(&best, t, face, (uint8_t) PHYS_HIT_FACE, NULL);
                         }
                     }

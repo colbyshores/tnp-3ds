@@ -1,0 +1,43 @@
+/*
+ * input.h — keyboard/mouse -> player intent (the port's IN_* analogue).
+ *
+ * PROJECT-SPEC §2.2 puts "input handling" under subsystem 11 (console/config/
+ * parsers), so CON_Init owns PAL_Input_Init and Engine_Frame drives this module
+ * from the "Input" phase, before SV_Update/World_Tick so the motion hook sees
+ * the velocity this frame.
+ *
+ * SCOPE (port decision, not an RE claim): the retail player movement is driven
+ * by pcode + the client move (`CL_SendMove`), and the cvar speeds
+ * (`cl_forwardspeed` etc.) are not pinned in the RE record. This module provides
+ * the smallest playable control seam: WASD/arrows + shift, mouse yaw, applied to
+ * the designated player entity's velocity and yaw. The motion/physics hook then
+ * slides the entity with collision. Speeds and sensitivities are documented
+ * defaults, not reconstructed constants. Movement through the retail scripted
+ * intent is a later fidelity pass.
+ */
+#ifndef TNP_ENGINE_INPUT_H
+#define TNP_ENGINE_INPUT_H
+
+#include "pal.h"
+
+struct EntityPool;
+
+void Input_Init(void);
+void Input_Shutdown(void);
+
+/* Apply held keys/mouse to the player entity. `playerSlot` is the slot found by
+ * Engine_FindPlayerSlot(); a bad/dead slot is a no-op. `dt` is the frame time
+ * in seconds (clamped internally). */
+void Input_Frame(struct EntityPool *pool, int playerSlot, float dt);
+
+/* PAL handler entry points, also callable by tests. */
+void Input_HandleKey(pal_key key, int down);
+void Input_HandleMouse(int dx, int dy, int buttons);
+
+/* Diagnostic: log key events (paired with --trace-player). */
+void Input_SetTrace(int on);
+
+/* Relative mouse capture (best-effort; no-op without a PAL device). */
+void Input_SetGrab(int on);
+
+#endif /* TNP_ENGINE_INPUT_H */

@@ -11,7 +11,7 @@
 #                   needs no game data, no pack and no SDL.
 #
 #   make            build the selftest
-#   make check      build and run it
+#   make check      build and run it, plus the synthetic motion harness
 #   make asan       rebuild + run under ASan/UBSan
 #   make clean
 #
@@ -81,8 +81,9 @@ all: $(SELF)
 $(SELF): $(SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
 
-check: $(SELF)
+check: $(SELF) $(MOTION)
 	./$(SELF)
+	./$(MOTION)
 
 asan: $(SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)

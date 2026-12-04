@@ -1,0 +1,166 @@
+/*
+ * input.c — see input.h. PAL is the only platform surface here; entity setters
+ * are the same ones the motion/physics slice already uses.
+ */
+#include "input.h"
+
+#include "entity/entity.h"
+#include "pal.h"
+
+#include <math.h>
+
+/* PORT DECISIONS (not pinned in the RE record): retail moves the player from
+ * pcode + CL_SendMove with cl_*speed cvars; these values are a playable default
+ * until that path is recovered. Walk/run are per-second world units, key turn is
+ * degrees/second, and mouse sensitivity is degrees/pixel. */
+#define INPUT_WALK_SPEED      200.0f
+#define INPUT_RUN_SPEED       400.0f
+#define INPUT_KEY_TURN_DPS    120.0f
+#define INPUT_MOUSE_DEG_PER_PX 0.25f
+#define INPUT_MAX_DT          0.1f
+#define INPUT_DEG2RAD         0.017453292519943295f
+
+static int          g_inited;
+static unsigned char g_key[PAL_KEY_MAX];
+static int          g_mouse_dx;
+static int          g_mouse_dy;
+static int          g_trace;
+
+static int key_down(pal_key k)
+{
+    if (k <= PAL_KEY_NONE || k >= PAL_KEY_MAX)
+        return 0;
+    return g_key[k] != 0;
+}
+
+void Input_SetTrace(int on)
+{
+    g_trace = on ? 1 : 0;
+}
+
+static void input_log_key(pal_key key, int down)
+{
+    char buf[48];
+    char tmp[8];
+    size_t p = 0;
+    int n = 0;
+    unsigned v = (unsigned)key;
+
+    const char *pre = "IN: key ";
+    while (*pre && p + 1 < sizeof(buf)) buf[p++] = *pre++;
+    if (!down) { if (p + 1 < sizeof(buf)) buf[p++] = '-'; }
+    if (v == 0) tmp[n++] = '0';
+    while (v > 0) { tmp[n++] = (char)('0' + (v % 10)); v /= 10; }
+    while (n > 0 && p + 1 < sizeof(buf)) buf[p++] = tmp[--n];
+    buf[p] = '\0';
+    PAL_Log(buf);
+}
+
+void Input_HandleKey(pal_key key, int down)
+{
+    if (key <= PAL_KEY_NONE || key >= PAL_KEY_MAX)
+        return;
+    if (g_trace)
+        input_log_key(key, down);
+    g_key[key] = down ? 1 : 0;
+}
+
+void Input_HandleMouse(int dx, int dy, int buttons)
+{
+    (void)buttons;
+    g_mouse_dx += dx;
+    g_mouse_dy += dy;
+}
+
+void Input_SetGrab(int on)
+{
+    if (g_inited)
+        PAL_Input_SetGrab(on ? 1 : 0);
+}
+
+void Input_Init(void)
+{
+    int i;
+    for (i = 0; i < PAL_KEY_MAX; i++)
+        g_key[i] = 0;
+    g_mouse_dx = 0;
+    g_mouse_dy = 0;
+    if (PAL_Input_Init() != PAL_OK) {
+        g_inited = 0;
+        PAL_Log("IN: input device unavailable; keyboard/mouse control disabled");
+        return;
+    }
+    PAL_Input_SetKeyHandler(Input_HandleKey);
+    PAL_Input_SetMouseHandler(Input_HandleMouse);
+    g_inited = 1;
+}
+
+void Input_Shutdown(void)
+{
+    if (!g_inited)
+        return;
+    PAL_Input_SetKeyHandler(NULL);
+    PAL_Input_SetMouseHandler(NULL);
+    PAL_Input_Shutdown();
+    g_inited = 0;
+}
+
+void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
+{
+    Entity *e;
+    float   angles[3];
+    float   vel[3];
+    float   yawRad;
+    float   fwd = 0.0f, strafe = 0.0f, speed;
+    float   turn = 0.0f;
+    int     mdx = g_mouse_dx;
+
+    /* Consume mouse motion even when there is no live player, so it does not
+     * burst into the first frame after a respawn. */
+    g_mouse_dx = 0;
+    g_mouse_dy = 0;
+
+    if (!g_inited || pool == NULL)
+        return;
+    if (!Entity_IsLive(pool, playerSlot))
+        return;
+    e = Entity_At(pool, playerSlot);
+    if (e == NULL)
+        return;
+
+    if (dt < 0.0f) dt = 0.0f;
+    if (dt > INPUT_MAX_DT) dt = INPUT_MAX_DT;
+
+    Entity_GetAngles(e, angles);
+    Entity_GetVelocity(e, vel);
+
+    /* Entity angle fields are RADIANS (entity lane); the mouse/key rates are
+     * authored in degrees, converted here. Mouse look is frame-independent. */
+    turn += (float)mdx * (INPUT_MOUSE_DEG_PER_PX * INPUT_DEG2RAD);
+    if (key_down(PAL_KEY_LEFT))  turn -= INPUT_KEY_TURN_DPS * INPUT_DEG2RAD * dt;
+    if (key_down(PAL_KEY_RIGHT)) turn += INPUT_KEY_TURN_DPS * INPUT_DEG2RAD * dt;
+    angles[0] += turn;
+
+    if (key_down(PAL_KEY_W) || key_down(PAL_KEY_UP))    fwd += 1.0f;
+    if (key_down(PAL_KEY_S) || key_down(PAL_KEY_DOWN))  fwd -= 1.0f;
+    if (key_down(PAL_KEY_D)) strafe += 1.0f;
+    if (key_down(PAL_KEY_A)) strafe -= 1.0f;
+
+    /* Right/left arrows are turn-only; A/D are the strafe keys. */
+    speed = (key_down(PAL_KEY_LSHIFT) || key_down(PAL_KEY_RSHIFT))
+                ? INPUT_RUN_SPEED : INPUT_WALK_SPEED;
+
+    if (fwd * fwd + strafe * strafe > 1.0f) {
+        float inv = 1.0f / sqrtf(fwd * fwd + strafe * strafe);
+        fwd *= inv;
+        strafe *= inv;
+    }
+
+    yawRad = angles[0];
+    vel[0] = (cosf(yawRad) * fwd - sinf(yawRad) * strafe) * speed;
+    vel[1] = (sinf(yawRad) * fwd + cosf(yawRad) * strafe) * speed;
+    /* vel[2] is left to gravity/the motion hook. */
+
+    Entity_SetVelocity(e, vel[0], vel[1], vel[2]);
+    Entity_SetAngles(e, angles[0], angles[1], angles[2]);
+}

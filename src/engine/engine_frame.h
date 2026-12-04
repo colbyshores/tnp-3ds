@@ -24,4 +24,8 @@ double Engine_TotalTime(void);
 /* Frames executed so far (Engine_Frame increments before returning). */
 long Engine_FrameCount(void);
 
+/* Diagnostic: log the designated player's origin/velocity/yaw with the per-frame
+ * stat line (--trace-player). Off by default. */
+void Engine_Frame_SetPlayerTrace(int on);
+
 #endif /* TNP_ENGINE_FRAME_H */

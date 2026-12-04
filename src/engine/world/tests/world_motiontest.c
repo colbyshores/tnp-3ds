@@ -247,7 +247,7 @@ static void run_motion(Zone *zone)
     slot = Entity_Spawn(&pool, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f, 0.0f);
     set_hull(Entity_At(&pool, slot), 5.0f, 10.0f);
     Entity_SetVelocity(Entity_At(&pool, slot), 1.0f, 0.0f, 0.0f);  /* nonzero -> passes gate */
-    for (i = 0; i < 60; i++) {
+    for (i = 0; i < 70; i++) {
         (void) World_Tick(&world, DT);
     }
     {
@@ -255,9 +255,33 @@ static void run_motion(Zone *zone)
         Entity_GetOrigin(Entity_At(&pool, slot), o);
         Entity_GetVelocity(Entity_At(&pool, slot), v);
         snprintf(detail, sizeof detail, "z=%.4f vz=%.4f", o[2], v[2]);
-        check(o[2] < 100.0f && fabsf(o[2]) < 1.0f, "gravity fell the mover onto the floor", detail);
+        check(o[2] < 100.0f && fabsf(o[2]) <= 0.05f, "gravity fell the mover onto the floor", detail);
         check(fabsf(v[2]) < 1e-2f, "floor killed the downward velocity", detail);
         check(finite3(o) && finite3(v), "falling mover stayed finite", NULL);
+    }
+    Entity_Destroy(&pool, slot);
+
+    /* --- 5. grounded horizontal walk (resting contact must not freeze XY) ---- */
+    World_SetMotionGravity(&world, 1);
+    World_SetMotionFriction(&world, 0);
+    slot = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    set_hull(Entity_At(&pool, slot), 5.0f, 10.0f);
+    Entity_SetVelocity(Entity_At(&pool, slot), 60.0f, 0.0f, 0.0f);
+    for (i = 0; i < 10; i++) {
+        (void) World_Tick(&world, DT);
+    }
+    {
+        float o[3], v[3];
+        Entity_GetOrigin(Entity_At(&pool, slot), o);
+        Entity_GetVelocity(Entity_At(&pool, slot), v);
+        snprintf(detail, sizeof detail,
+                 "x=%.5f expected=%.5f z=%.5f vz=%.5f",
+                 o[0], 10.0f * 60.0f * DT * PHYS_SHRINK_FREE, o[2], v[2]);
+        check(nearf(o[0], 10.0f * 60.0f * DT * PHYS_SHRINK_FREE, 1e-3f)
+              && nearf(o[1], 0.0f, 1e-6f),
+              "grounded mover keeps its horizontal walk", detail);
+        check(fabsf(o[2]) <= 1.0e-3f && fabsf(v[2]) <= 1.0e-3f,
+              "grounded mover rests at its origin height (no epsilon sink)", detail);
     }
     Entity_Destroy(&pool, slot);
 

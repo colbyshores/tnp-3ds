@@ -35,7 +35,7 @@
  * post-collision velocity by removing the component along the hit normal, the
  * slide model's horizontal-contour result).
  *
- * Platform surface: <string.h> (memset) and <math.h> (sqrtf) only, plus the
+ * Platform surface: <string.h> (memset) and <math.h> (fabsf) only, plus the
  * physics/zone/map entry points reached through physics.h. Licensing posture:
  * GPL v2 derivative; decompiled bodies are cited by address as specification
  * only, nothing here is copied from the binary.
@@ -44,6 +44,7 @@
 
 #include "../physics/physics.h"
 
+#include <math.h>     /* fabsf */
 #include <string.h>   /* memset */
 
 /* Member indices (byte offset / 4) for the typed getters that take a dword index. */
@@ -66,6 +67,7 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
     PhysMoveBlock  block;
     float          n[3];
     int            blocked = 0;
+    int            grounded = 0;
     float          g;
 
     if (!world->motionOn || world->map == NULL || world->grids == NULL) {
@@ -92,11 +94,47 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
         return;
     }
 
+    /* --- origin + ground probe ---------------------------------------------
+     * A mover resting exactly on a floor sweeps INTO it at t=0 when gravity is
+     * folded into delta before the sweep, and the horizontal-plane slide branch
+     * then zeroes the whole move. Detect a walkable floor *before* building the
+     * vertical delta and suppress downward velocity/gravity for the tick. The
+     * probe reaches a little below the feet plus this tick's fall distance, so a
+     * mover lands a frame early rather than tunnelling. */
+    Entity_GetOrigin(e, org);
+    {
+        PhysMoveBlock gb;
+        /* A ground *contact* probe, not a landing predictor: 1/32 unit below
+         * the feet. A mover further above the floor falls normally and lands
+         * through the slide; once it is within the skin it is held for the tick
+         * so the all-horizontal sweep cannot collapse into the floor. */
+        const float probe = 0.03125f;
+        memset(&gb, 0, sizeof gb);
+        gb.origin[0] = org[0];
+        gb.origin[1] = org[1];
+        gb.origin[2] = org[2];
+        gb.delta[2] = -probe;
+        gb.radius = Entity_GetFloat(e, WORLD_MEMBER_RADIUS);
+        gb.height = Entity_GetFloat(e, WORLD_MEMBER_HEIGHT);
+        gb.flags0 = Entity_Flags(e);
+        gb.selfIndex = slot;
+        gb.sweepMask = PHYS_MASK_FACES | PHYS_MASK_ACTORS | PHYS_MASK_POLYOBJS;
+        /* NOTE: the physics actor sweep does not yet honour block.selfIndex, so a
+         * mover whose own actor brush overlaps its origin could ground against
+         * itself. COMPANY's player has no actor brush at the spawn (the probe
+         * reports a FACE), so this is latent; see physics-resting-contact.md N1. */
+        (void) Phys_SweepActorsAndPolyobjs(world->map, world->grids, &gb);
+        if (gb.traceA.hit != 0u && Phys_GroundIsWalkable(&gb.traceA) &&
+            vel[2] <= 0.0f) {
+            grounded = 1;
+            vel[2] = 0.0f;             /* grounded: no downward drift this tick */
+        }
+    }
+
     /* --- gravity (PD-W8): velocity.z -= g*dt, so delta.z = velocity.z*dt carries
      * the pinned g·dt² (audit §8 item 1) and free fall accumulates across ticks.
-     * The low-gravity selector is unpinned (note §13.4), so it comes from
-     * params->lowGravity exactly as the physics lane expects. */
-    if (world->motionGravity) {
+     * A grounded mover keeps vz=0, so gravity is skipped for that tick. */
+    if (world->motionGravity && !grounded) {
         g = world->params.lowGravity ? world->params.a_lowgravity : world->params.a_gravity;
         vel[2] -= g * dt;
     }
@@ -112,7 +150,6 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
 
     /* --- build the move block from the entity (PINNED sources above) --------- */
     memset(&block, 0, sizeof block);
-    Entity_GetOrigin(e, org);
     block.origin[0]   = org[0];
     block.origin[1]   = org[1];
     block.origin[2]   = org[2];
@@ -167,6 +204,7 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
             vel[2] -= vn * n[2];
         }
     }
+
     Entity_SetVelocity(e, vel[0], vel[1], vel[2]);
 }
 

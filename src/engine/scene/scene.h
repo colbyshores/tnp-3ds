@@ -14,8 +14,9 @@
  * through the map lane's texture-name path to a `.TEX`, whose mip0 is sampled
  * affinely by the projection lane (mip selection is unpinned, so mip0 is used).
  * A face whose texture cannot be resolved falls back to a flat palette index
- * derived from its textureId, so geometry always shows. Lightmaps, dimmers,
- * translucency and the per-16-pixel perspective re-derivation are later slices.
+ * derived from its textureId, so geometry always shows. Per-face lightmaps are
+ * decoded and baked by scene_try_munge; dimmers, translucency, texture
+ * animation and the per-16-pixel perspective re-derivation are later slices.
  * Translucent faces are skipped this slice.
  *
  * Platform surface: PAL only (PAL_Mem_Alloc / PAL_Mem_Free for the transient
@@ -76,12 +77,12 @@ typedef struct {
  * The eye pose Scene_FollowCamera derives from this is
  *   origin = playerOrigin - forward*boom + (0,0,1)*height
  *   yaw    = playerYawDeg                       (camera faces the same way)
- *   pitch  = -atan2(height, boom)              (looks down at the player)
+ *   pitch  = -(90 - SCENE_TILT_DEG)            (fixed calibrated tilt)
  *   roll   = 0
- * which points the view axis straight at the player: the camera-to-player vector
- * is forward*boom - (0,0,1)*height, and -atan2(height,boom) is exactly its
- * elevation. Larger height / smaller boom => steeper look-down and a nearer,
- * larger player — the raise/lower sweep direction CAMERA_SWEEP.md §4 measures.
+ * The pitch is NOT -atan2(height,boom): with boom 0 that would be -90, but the
+ * live camera reads a fixed tilt (rig target -65.0, paired instant -65.294).
+ * The eye therefore looks down along the player's vertical axis at a calibrated
+ * tilt; larger height gives a steeper look-down. See CAMERA_SWEEP.md §4.
  */
 typedef struct {
     float playerOrigin[3];
@@ -150,6 +151,14 @@ typedef struct {
  * Scene_Camera, so the result feeds Scene_RenderMapToIndex8Camera unchanged.
  */
 void Scene_FollowCamera(Scene_Camera *out, const Scene_FollowRig *rig);
+
+/*
+ * Scene_FlushMungeCache — free the baked-surface cache and forget its map /
+ * colormap key. The scene flushes automatically when the map or colormap
+ * signature changes; call this when a caller replaces either out of band
+ * (map reload, texture/palette swap) or at teardown.
+ */
+void Scene_FlushMungeCache(void);
 
 /*
  * Scene_RenderMapToIndex8 — render one view of `map` into an INDEX8 buffer.

@@ -216,6 +216,7 @@ const char *Phys_StatusText(phys_result r);
 #define PHYS_SHRINK_FREE   0.99f   /* PINNED — free-move / slope-slide shrink   */
 #define PHYS_SHRINK_ADVANCE 0.95f  /* PINNED — origin advance before a hit      */
 #define PHYS_MIN_DELTA_SQ  0.01f   /* PINNED — |delta|^2 below which the loop stops */
+#define PHYS_REST_T        1.0e-4f /* parametric t below which a hit is resting  */
 
 /*
  * Slide-loop iteration cap — PINNED (audit #64: the loop counter test

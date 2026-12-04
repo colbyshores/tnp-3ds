@@ -116,10 +116,20 @@ struct World *Engine_World(void);
 /* The engine's EntityPool, or NULL when the world is not up. Borrowed. */
 struct EntityPool *Engine_EntityPool(void);
 
+/* The map loaded by MAP_Init (--map), or NULL when none is loaded. Borrowed;
+ * valid until MAP_Shutdown. Used by the live render phase. */
+struct Map *Engine_Map(void);
+
 /* Spawn the loaded map's world-actor entities into the engine pool and bind
  * each one's pinned spawn-time `actortype` service (the PC_CallScriptFunction
  * rule). No-op unless a map is loaded AND SCRIPTS.RPC is bound. Returns the
  * number of entities whose entry was bound (0 when nothing could be spawned). */
 int Engine_SpawnWorldEntities(void);
+
+/* Locate the player entity by spawn proximity (see engine_subsystems.c) and
+ * return its slot, or -1 when none is within 64 units. Engine_PlayerSlot returns
+ * the last result without rescanning. */
+int Engine_FindPlayerSlot(void);
+int Engine_PlayerSlot(void);
 
 #endif /* TNP_ENGINE_SUBSYSTEMS_H */

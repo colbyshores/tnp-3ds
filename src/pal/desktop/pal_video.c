@@ -129,6 +129,22 @@ void PAL_Video_Shutdown(void)
     vid.inited = 0;
 }
 
+void PAL_Video_Show(int visible)
+{
+    if (!vid.inited)
+        return;
+#ifdef PAL_HAVE_SDL2
+    if (!vid.window)
+        return; /* offscreen/headless: nothing to show */
+    if (visible)
+        SDL_ShowWindow(vid.window);
+    else
+        SDL_HideWindow(vid.window);
+#else
+    (void)visible;
+#endif
+}
+
 int PAL_Video_ListModes(pal_mode *out, int max)
 {
     if (!vid.inited || !out || max <= 0)

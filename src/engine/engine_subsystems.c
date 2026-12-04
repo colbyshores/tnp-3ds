@@ -98,8 +98,12 @@
 #include "audio/engine_audio.h"
 #include "world/world.h"
 #include "physics/physics.h"
+#include "input/input.h"
+#include "scene/scene.h"
 
 #include "pal.h"
+
+#include <string.h>
 
 /* --- boot log lines --------------------------------------------------------
  * Hand-rolled for the same reason engine_frame.c and resource.c hand-roll
@@ -143,6 +147,15 @@ static void sub_put_ulong(sub_line_t *l, unsigned long v)
     while (n > 0 && l->len + 1 < sizeof(l->text))
         l->text[l->len++] = tmp[--n];
     l->text[l->len] = '\0';
+}
+
+static void sub_put_long(sub_line_t *l, long v)
+{
+    if (v < 0) {
+        sub_put(l, "-");
+        v = -v;
+    }
+    sub_put_ulong(l, (unsigned long)v);
 }
 
 static void sub_emit(const sub_line_t *l)
@@ -330,19 +343,49 @@ int MAP_Init(void)
 }
 void MAP_Shutdown(void)
 {
+    /* Baked surfaces key off this map: release them before the map memory. */
+    Scene_FlushMungeCache();
     if (g_map != NULL) {
         Map_Free(g_map);
         g_map = NULL;
     }
 }
 
+struct Map *Engine_Map(void)
+{
+    return g_map;
+}
+
 /* ---- 4. Software renderer (R_RenderFrame 0x486670) ---------------------- */
+static int g_video_up;
+
 int  R_Init(void)
 {
+    const TnpConfig *c = Config_Get();
+
     Ren_Init();
+    /* The engine's 8-bit indexed surface. PAL_Video_Init falls back to an
+     * offscreen surface when there is no display, so the render phase always
+     * has a real framebuffer; the window is hidden unless --window was given. */
+    if (PAL_Video_Init(320, 200, 0) != PAL_OK) {
+        PAL_Log("R: video init failed; live rendering disabled");
+        g_video_up = 0;
+        return ENGINE_OK;
+    }
+    g_video_up = 1;
+    if (c->show_window)
+        PAL_Log("R: video 320x200 (window will be shown after the palette)");
+    else
+        PAL_Log("R: video 320x200 (hidden; pass --window to show)");
     return ENGINE_OK;
 }
-void R_Shutdown(void)   { }
+void R_Shutdown(void)
+{
+    if (g_video_up) {
+        PAL_Video_Shutdown();
+        g_video_up = 0;
+    }
+}
 
 /* ---- 5. Textures and colour (VP_InitSurfaceCache 0x4a0570) -------------- */
 static int g_tex_up;
@@ -364,11 +407,21 @@ int  TEX_Init(void)
         return ENGINE_OK;
     }
     g_tex_up = 1;
+    /* R (4) inits video before TEX (5); upload the shared palette now. If video
+     * is not up the PAL returns NOTREADY and the render phase stays offscreen. */
+    if (Tex_Palette() != NULL)
+        (void)PAL_Video_SetPalette(Tex_Palette());
+    if (Config_Get()->show_window) {
+        PAL_Video_Show(1);
+        PAL_Log("R: video window shown (palette applied)");
+    }
     PAL_Log("TEX: colour tables loaded");
     return ENGINE_OK;
 }
 void TEX_Shutdown(void)
 {
+    /* The cache key includes the colormap; drop it before the tables go. */
+    Scene_FlushMungeCache();
     if (g_tex_up) {
         Tex_Shutdown();
         g_tex_up = 0;
@@ -494,6 +547,121 @@ struct EntityPool *Engine_EntityPool(void)
     return g_world_up ? &g_entity_pool : NULL;
 }
 
+/* The player entity: the port has no P_ConsolePlayer index yet, so the player
+ * spawned at the map's startspot (Engine_SpawnPlayerEntity) is designated by its
+ * slot. The slot is revalidated on demand; a destroyed player is not silently
+ * replaced by whatever entity reuses the slot. */
+static int g_player_slot = -1;
+
+int Engine_FindPlayerSlot(void)
+{
+    if (!g_world_up) {
+        g_player_slot = -1;
+        return -1;
+    }
+    if (g_player_slot >= 0 && Entity_IsLive(&g_entity_pool, g_player_slot))
+        return g_player_slot;
+    g_player_slot = -1;
+    return -1;
+}
+
+/* Parse an integer-degree KV ("-90", "180") without libc atof; the map's
+ * angle/roll keys are integer degree strings (map-geometry.md §6.3). */
+static float player_parse_deg(const char *s)
+{
+    float v = 0.0f;
+    int   sign = 1;
+
+    if (s == NULL)
+        return 0.0f;
+    if (*s == '-') { sign = -1; s++; }
+    else if (*s == '+') { s++; }
+    while (*s >= '0' && *s <= '9') {
+        v = v * 10.0f + (float)(*s - '0');
+        s++;
+    }
+    return sign * v;
+}
+
+/*
+ * The player entity. Startspot actors do not become entities in
+ * Entity_World_Spawn (entity.c records them for the engine's start-spot table);
+ * the retail player is created by the level's spawn path. The port has no
+ * P_ConsolePlayer/spawn-script path yet, so create the local player at
+ * COMPANY's single-player STARTSPOT06 (falling back to the first startspot) and
+ * designate it for input + the follow camera. This is a port convention, not a
+ * claim about the retail spawn service.
+ */
+static int Engine_SpawnPlayerEntity(void)
+{
+    uint32_t i;
+    int      chosen = -1;
+    float    chosen_x = 0.0f, chosen_y = 0.0f, chosen_z = 0.0f, chosen_yaw = 0.0f;
+    int      slot;
+
+    if (!g_world_up || g_map == NULL)
+        return -1;
+
+    for (i = 0; i < g_map->worldActorCount; i++) {
+        const MapWorldActor  *wa = &g_map->worldActors[i];
+        const MapKeyValuePair *at, *nm, *roll;
+        float yaw;
+
+        if (wa->polyIndex >= 0)
+            continue;
+        at = Map_FindKey(g_map, i, "actortype");
+        if (at == NULL || at->value[0] == '\0' || strcmp(at->value, "startspot") != 0)
+            continue;
+        roll = Map_FindKey(g_map, i, "roll");
+        yaw  = player_parse_deg(roll != NULL ? roll->value : NULL);
+
+        nm = Map_FindKey(g_map, i, "name");
+        if (nm != NULL && strcmp(nm->value, "STARTSPOT06") == 0) {
+            chosen = (int)i;
+            chosen_x = wa->origin[0]; chosen_y = wa->origin[1];
+            chosen_z = wa->origin[2]; chosen_yaw = yaw;
+            break;                       /* single-player COMPANY start */
+        }
+        if (chosen < 0) {
+            chosen = (int)i;
+            chosen_x = wa->origin[0]; chosen_y = wa->origin[1];
+            chosen_z = wa->origin[2]; chosen_yaw = yaw;
+        }
+    }
+
+    if (chosen < 0) {
+        PAL_Log("PLAYER: no startspot in this map; movement disabled");
+        return -1;
+    }
+
+    slot = Entity_Spawn(&g_entity_pool, chosen_x, chosen_y, chosen_z,
+                        chosen_yaw * 0.017453292519943295f, 0.0f, 0.0f);
+    if (slot < 0) {
+        PAL_Log("PLAYER: could not spawn the player entity");
+        return -1;
+    }
+    g_player_slot = slot;
+    {
+        sub_line_t l;
+        sub_line(&l);
+        sub_put(&l, "PLAYER: spawned at startspot slot ");
+        sub_put_ulong(&l, (unsigned long)slot);
+        sub_put(&l, " at ");
+        sub_put_long(&l, (long)chosen_x);
+        sub_put(&l, ",");
+        sub_put_long(&l, (long)chosen_y);
+        sub_put(&l, ",");
+        sub_put_long(&l, (long)chosen_z);
+        sub_emit(&l);
+    }
+    return slot;
+}
+
+int Engine_PlayerSlot(void)
+{
+    return g_player_slot;
+}
+
 int Engine_SpawnWorldEntities(void)
 {
     EntityWorldSpawn stats;
@@ -539,6 +707,11 @@ int Engine_SpawnWorldEntities(void)
         Phys_DefaultParams(&pp);
         (void)World_SetMotion(&g_world, g_map, &pp);
     }
+    /* Designate the player the follow camera tracks and the input seam drives:
+     * a script-spawned entity at the start if one exists, else the port's own
+     * startspot player. */
+    if (Engine_FindPlayerSlot() < 0)
+        (void)Engine_SpawnPlayerEntity();
     return bound;
 }
 
@@ -571,8 +744,25 @@ void AUD_Shutdown(void)
 }
 
 /* ---- 11. Console, config, parsers (CON_*, KV_/SC_/PC_) ------------------ */
-int  CON_Init(void)     { return ENGINE_OK; }
-void CON_Shutdown(void) { }
+/*
+ * PROJECT-SPEC §2.2 gives this subsystem "input handling", so CON owns the PAL
+ * input device and the engine's key/mouse seam. The console/cvar parser itself
+ * is still a stub; input is live now because the frame loop needs it.
+ */
+int CON_Init(void)
+{
+    const TnpConfig *c = Config_Get();
+
+    Input_Init();
+    if (c->show_window)
+        Input_SetGrab(1);            /* relative mouse when a window is shown */
+    return ENGINE_OK;
+}
+void CON_Shutdown(void)
+{
+    Input_SetGrab(0);
+    Input_Shutdown();
+}
 
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
 int  MNU_Init(void)     { return ENGINE_OK; }

@@ -31,6 +31,7 @@
 #include "engine.h"
 
 #include "engine_frame.h"
+#include "input/input.h"
 #include "engine_subsystems.h"
 
 #include "config/config.h"
@@ -441,11 +442,13 @@ static int eng_parse_pair(const char *s, float *a, float *b)
 
 static void eng_usage(const char *prog)
 {
-    PAL_Log("usage: tnp_engine [--vpk <path>] [--map <name>] [--zone-mb N] [--frames N] [--dump-frame <out.ppm>] [--help]");
+    PAL_Log("usage: tnp_engine [--vpk <path>] [--map <name>] [--zone-mb N] [--frames N] [--window] [--dump-frame <out.ppm>] [--help]");
     PAL_Log("  --vpk <path> mount a .VPK (repeatable, searched in order; omit to disable resources)");
     PAL_Log("  --map <name> load this .VBM after resources+zone come up");
     PAL_Log("  --zone-mb N  main zone size in whole MiB, 1..4095 (default 16)");
-    PAL_Log("  --frames N   run N no-op frames through the PAL and exit (default 1)");
+    PAL_Log("  --window     show the live 320x200 window (default: hidden/offscreen)");
+    PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
+    PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --dump-frame <out.ppm> render one 320x200 world view of --map to a PPM and exit (needs --vpk + --map)");
     PAL_Log("  --hud        overlay the (prototype) status bar on the dumped frame");
     PAL_Log("  --camera x y z yaw pitch [roll]");
@@ -482,6 +485,7 @@ int Engine_Main(int argc, char **argv)
     int  i;
     const char *dump_path = NULL;
     int         want_hud = 0;
+    int         trace_player = 0;
     float       anim_time = -1.0f;   /* <0 = static */
     int  dump_actors = 0;
     int  no_entities = 0;
@@ -530,6 +534,8 @@ int Engine_Main(int argc, char **argv)
             i++;
         } else if (eng_streq(argv[i], "--hud")) {
             want_hud = 1;
+        } else if (eng_streq(argv[i], "--trace-player")) {
+            trace_player = 1;
         } else if (eng_streq(argv[i], "--no-entities")) {
             /* A/B baseline for the runtime entity pass: spawn nothing and hand
              * the scene a NULL pool, so the same camera renders with and without
@@ -663,7 +669,10 @@ int Engine_Main(int argc, char **argv)
         }
 	 else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
                    eng_streq(argv[i], "--map")) {
-            i++;
+            i++;                         /* consume the flag's value */
+        } else if (eng_streq(argv[i], "--window")) {
+            /* value-less; Config_Load already consumed it. Do not skip the
+             * next argv entry: it may be another flag. */
         }
  else if (eng_streq(argv[i], "-h") || eng_streq(argv[i], "--help")) {
             eng_usage(argv[0]);
@@ -673,6 +682,9 @@ int Engine_Main(int argc, char **argv)
             return 2;
         }
     }
+
+    Engine_Frame_SetPlayerTrace(trace_player);
+    Input_SetTrace(trace_player);
 
     /* pal.h §0: PAL_Init replaces the scattered Win32 entry-point init the
      * original did in WinMain; must precede every other PAL call. */

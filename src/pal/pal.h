@@ -170,6 +170,13 @@ pal_result PAL_Video_Init(int width, int height, int fullscreen);
 void       PAL_Video_Shutdown(void);
 
 /*
+ * PAL_Video_Show — make the window visible/hidden. Init creates it hidden so
+ * automated runs never pop a window; the engine calls Show(1) for --window.
+ * A headless/offscreen video state (no window) is a no-op.
+ */
+void       PAL_Video_Show(int visible);
+
+/*
  * PAL_Video_ListModes — fill `out` (capacity `max`) with available modes and
  * return the count. Replaces VID_EnumModes @ 0x443fc0 (renderer.md §4), which
  * filtered the mode list and emitted "VID_SETMODE %d".

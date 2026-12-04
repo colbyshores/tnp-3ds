@@ -103,17 +103,25 @@ typedef struct TnpConfig {
      * Owned by this module, valid for the process. */
     const char *map_name;
 
+    /* 1 when --window was given: make the renderer's SDL window visible. The
+     * default is off so headless/CI runs (and the dump-frame tools) never pop a
+     * window; the offscreen framebuffer still exists either way. */
+    int show_window;
+
     /* Main zone size in bytes, always >= 1 byte and always < 2^32. */
     size_t zone_bytes;
 } TnpConfig;
 
 /*
- * Config_Load — parse argv. Recognises three flags (--vpk, --map, --zone-mb) and ignores
- * every other argument (the frame count, for instance, belongs to Engine_Main):
+ * Config_Load — parse argv. Recognises four flags (--vpk, --map, --zone-mb,
+ * --window) and ignores every other argument (the frame count, for instance,
+ * belongs to Engine_Main):
  *
  *   --vpk <path>    mount this .VPK at boot; repeatable, mounts stay in the
  *                   order given and that order is the resource search order
+ *   --map <name>    load this .VBM after RES+MM come up
  *   --zone-mb <N>   main zone size in whole MiB, 1 .. CONFIG_MAX_ZONE_MB
+ *   --window        show the renderer's SDL window (default: hidden/offscreen)
  *
  * `--map` keeps last-one-wins behaviour: one map is loaded per run.
  *
