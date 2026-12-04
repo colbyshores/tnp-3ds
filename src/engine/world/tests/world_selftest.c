@@ -19,6 +19,11 @@
  *      and runs against a real parsed object.
  *   6. The knobs: unbound slots, the per-tick budget, the think gate, and the
  *      argument validation on the bind path.
+ *   7. The PINNED per-frame entry: an entity whose member 24 (entity+0x60) is set
+ *      to a routine offset runs that routine every World_Tick (the behaviour loop
+ *      closed by analysis/pcode-dispatch.md), a zero-+0x60 entity is skipped, and
+ *      an out-of-range +0x60 (or one with no object bound) faults cleanly and is
+ *      isolated to its own slot.
  */
 #include <stdint.h>
 #include <stdio.h>
@@ -280,10 +285,13 @@ static void ob_patch32(ObjBuf *b, size_t at, uint32_t v)
 /* The value the in-object service writes into the entity member. */
 #define SVC_WRITTEN_VALUE 46623
 
-static size_t build_world_object(ObjBuf *b, uint32_t *outServiceAddr)
+static size_t build_world_object(ObjBuf *b, uint32_t *outServiceAddr,
+                                 uint32_t *outThinkAddr, uint32_t *outPrimAddr)
 {
     size_t   infoField;
     uint32_t codeAddr;
+    uint32_t thinkAddr;
+    uint32_t primAddr;
     uint32_t strName;
     uint32_t infoOffset;
 
@@ -301,6 +309,27 @@ static size_t build_world_object(ObjBuf *b, uint32_t *outServiceAddr)
     ob_u8(b, (uint8_t)I_DPSI);  ob_u8(b, (uint8_t)TEST_MEMBER);
     ob_u8(b, (uint8_t)I_RET);   ob_u8(b, 0u);
     ob_u8(b, (uint8_t)I_NOP);                   /* keeps the code region past RET's operand */
+
+    /* A per-frame "think" routine: bump the self entity's TEST_MEMBER by 1. The
+     * driver enters a routine at codeAddr + 1 (the pinned entry rule), so the
+     * first byte is a header/locals-reserve placeholder the VM never executes.
+     * Depositing this address into entity+0x60 (member 24) makes it the entity's
+     * per-frame routine — the behaviour loop analysis/pcode-dispatch.md pins. */
+    thinkAddr = (uint32_t)b->n;
+    ob_u8(b, 0u);                               /* routine header (skipped by +1) */
+    ob_u8(b, (uint8_t)I_EXSI);  ob_u8(b, (uint8_t)TEST_MEMBER);
+    ob_u8(b, (uint8_t)I_PSHID); ob_u32(b, 1u);
+    ob_u8(b, (uint8_t)I_ADD);
+    ob_u8(b, (uint8_t)I_DPSI);  ob_u8(b, (uint8_t)TEST_MEMBER);
+    ob_u8(b, (uint8_t)I_RET);   ob_u8(b, 0u);
+
+    /* A per-frame routine that calls the "tickcount" prim (object identity -1),
+     * the "calls a counter prim" variant of the per-frame routine. */
+    primAddr = (uint32_t)b->n;
+    ob_u8(b, 0u);                               /* routine header (skipped by +1) */
+    ob_u8(b, (uint8_t)I_PUSHC); ob_u32(b, 0xffffffffu);  /* code value -1 = tickcount */
+    ob_u8(b, (uint8_t)I_CALL);
+    ob_u8(b, (uint8_t)I_RET);   ob_u8(b, 0u);
 
     /* --- string heap --------------------------------------------------- */
     strName = (uint32_t)b->n;
@@ -327,6 +356,12 @@ static size_t build_world_object(ObjBuf *b, uint32_t *outServiceAddr)
 
     if (outServiceAddr != NULL) {
         *outServiceAddr = codeAddr;
+    }
+    if (outThinkAddr != NULL) {
+        *outThinkAddr = thinkAddr;
+    }
+    if (outPrimAddr != NULL) {
+        *outPrimAddr = primAddr;
     }
     return b->n;
 }
@@ -536,7 +571,7 @@ static void test_prims(void)
     CHECK(PcodePrims_Register("remove", -1, 0, prim_remove_self) == PCODE_PRIM_OK);
 
     {
-        size_t len = build_world_object(&ob, NULL);
+        size_t len = build_world_object(&ob, NULL, NULL, NULL);
         or_ = Object_Load(ob.d, len, &obj, &warn);
         CHECKF(or_ == OBJECT_OK, "synthetic object rejected: %s", Object_StatusText(or_));
         CHECKF(!warn.minorMismatch && !warn.entitySizeMismatch,
@@ -626,7 +661,7 @@ static void test_bind_actor_type(void)
     const WorldScript *s;
 
     memset(&ob, 0, sizeof ob);
-    (void)build_world_object(&ob, &svcAddr);
+    (void)build_world_object(&ob, &svcAddr, NULL, NULL);
     if (Object_Load(ob.d, ob.n, &obj, &warn) != OBJECT_OK || obj == NULL) {
         CHECK(0, "object load failed in bind test");
         return;
@@ -862,7 +897,7 @@ static void test_spawn_service_ticks_each_frame(void)
     int      frame;
 
     memset(&ob, 0, sizeof ob);
-    (void)build_world_object(&ob, NULL);
+    (void)build_world_object(&ob, NULL, NULL, NULL);
     if (Object_Load(ob.d, ob.n, &obj, &warn) != OBJECT_OK || obj == NULL) {
         CHECK(0, "object load failed in per-frame service test");
         return;
@@ -902,6 +937,172 @@ static void test_spawn_service_ticks_each_frame(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* 9. The PINNED per-frame entry: entity+0x60 (member 24) runs each tick.     */
+/*    This closes the per-entity behaviour loop — each frame, each entity runs */
+/*    its own routine (analysis/pcode-dispatch.md: the pump runs               */
+/*    `I_CALLD <entity+0x60>; I_END`). A zero +0x60 entity is skipped.         */
+/* ------------------------------------------------------------------------ */
+
+static void test_entity_script_routine_per_frame(void)
+{
+    static EntityPool pool;
+    static World      world;
+    static ObjBuf     ob;
+    PcodeObject      *obj = NULL;
+    ObjectWarnings    warn;
+    uint32_t          thinkAddr = 0, primAddr = 0;
+    int      s_think0, s_think1, s_zero, s_prim;
+    int      frame;
+    int      runs;
+    const WorldStats *st;
+
+    PcodePrims_Reset();
+    CHECK(PcodePrims_Register("tickcount", -1, 0, prim_tickcount) == PCODE_PRIM_OK);
+
+    memset(&ob, 0, sizeof ob);
+    (void)build_world_object(&ob, NULL, &thinkAddr, &primAddr);
+    if (Object_Load(ob.d, ob.n, &obj, &warn) != OBJECT_OK || obj == NULL) {
+        CHECK(0, "object load failed in entity+0x60 per-frame test");
+        return;
+    }
+    /* The routines live in the object's code region; sanity-check the addresses. */
+    CHECKF(thinkAddr >= OBJECT_HEADER_SIZE && primAddr > thinkAddr,
+           "routine addresses out of order (think=%u prim=%u)", thinkAddr, primAddr);
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, obj);
+    s_think0 = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s_think1 = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s_zero   = Entity_Spawn(&pool, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s_prim   = Entity_Spawn(&pool, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    CHECK(s_think0 >= 0 && s_think1 >= 0 && s_zero >= 0 && s_prim >= 0);
+
+    /* Deposit the routine pointer into member 24 (entity+0x60) — the spawn-time
+     * establish step the engine performs in pcode (the writer is OPEN, so the
+     * test sets it directly). Two entities run the bump routine, one runs the
+     * prim routine, and one keeps +0x60 == 0 with no caller-set entry so it is
+     * skipped. None has a caller-set entry: the entry comes ONLY from +0x60. */
+    Entity_SetInt(Entity_At(&pool, s_think0), WORLD_MEMBER_SCRIPT_ROUTINE, (int32_t)thinkAddr);
+    Entity_SetInt(Entity_At(&pool, s_think1), WORLD_MEMBER_SCRIPT_ROUTINE, (int32_t)thinkAddr);
+    Entity_SetInt(Entity_At(&pool, s_prim),   WORLD_MEMBER_SCRIPT_ROUTINE, (int32_t)primAddr);
+    /* s_zero keeps member 24 == 0. */
+
+    CHECK(Entity_GetInt(Entity_At(&pool, s_think0), TEST_MEMBER) == 0);
+    g_tick_calls = 0;
+
+    for (frame = 1; frame <= 5; frame++) {
+        runs = World_Tick(&world, 1.0f / 60.0f);
+        /* Three entities have a +0x60 routine; the zero-+0x60 entity is skipped. */
+        CHECKF(runs == 3, "frame %d ran %d, want 3 (zero-+0x60 entity skipped)", frame, runs);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s_think0), TEST_MEMBER) == frame,
+               "think entity 0 member = %d at frame %d, want %d",
+               Entity_GetInt(Entity_At(&pool, s_think0), TEST_MEMBER), frame, frame);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s_think1), TEST_MEMBER) == frame,
+               "think entity 1 member = %d at frame %d, want %d",
+               Entity_GetInt(Entity_At(&pool, s_think1), TEST_MEMBER), frame, frame);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s_zero), TEST_MEMBER) == 0,
+               "zero-+0x60 entity ran at frame %d", frame);
+        CHECKF(g_tick_calls == frame, "prim routine ran %d times at frame %d, want %d",
+               g_tick_calls, frame, frame);
+    }
+    st = World_Stats(&world);
+    CHECKF(st != NULL && st->faults == 0u, "entity+0x60 routines faulted (%u)",
+           st ? st->faults : 0u);
+    CHECKF(st != NULL && st->skippedNoScript == 5u,
+           "zero-+0x60 entity not counted as skipped each frame (%u)",
+           st ? st->skippedNoScript : 0u);
+    CHECKF(st != NULL && st->runs == 15u, "runs = %u, want 15 (3 per frame x 5)",
+           st ? st->runs : 0u);
+
+    Object_Free(obj);
+    PcodePrims_Reset();
+}
+
+/* ------------------------------------------------------------------------ */
+/* 10. Fault isolation across entities via entity+0x60: an out-of-range        */
+/*     routine pointer faults cleanly (no crash), is isolated to its own slot,  */
+/*     and the other entities' routines still run each frame.                   */
+/* ------------------------------------------------------------------------ */
+
+static void test_entity_script_fault_isolation(void)
+{
+    static EntityPool pool;
+    static World      world;
+    static ObjBuf     ob;
+    PcodeObject      *obj = NULL;
+    ObjectWarnings    warn;
+    uint32_t          thinkAddr = 0;
+    int      s_ok, s_bad, s_ok2;
+    int      runs;
+    const WorldStats *st;
+
+    memset(&ob, 0, sizeof ob);
+    (void)build_world_object(&ob, NULL, &thinkAddr, NULL);
+    if (Object_Load(ob.d, ob.n, &obj, &warn) != OBJECT_OK || obj == NULL) {
+        CHECK(0, "object load failed in +0x60 fault-isolation test");
+        return;
+    }
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, obj);
+    s_ok  = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s_bad = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s_ok2 = Entity_Spawn(&pool, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+
+    Entity_SetInt(Entity_At(&pool, s_ok),  WORLD_MEMBER_SCRIPT_ROUTINE, (int32_t)thinkAddr);
+    /* An out-of-range routine pointer (far past the object's code region). The
+     * driver must fault cleanly and isolate it to this slot. */
+    Entity_SetInt(Entity_At(&pool, s_bad), WORLD_MEMBER_SCRIPT_ROUTINE, 0x7fffffff);
+    Entity_SetInt(Entity_At(&pool, s_ok2), WORLD_MEMBER_SCRIPT_ROUTINE, (int32_t)thinkAddr);
+
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 2, "runs=%d, want 2 (the out-of-range entity is a fault, not a run)", runs);
+    CHECKF(Entity_GetInt(Entity_At(&pool, s_ok),  TEST_MEMBER) == 1, "good entity 0 did not run");
+    CHECKF(Entity_GetInt(Entity_At(&pool, s_ok2), TEST_MEMBER) == 1, "good entity 1 did not run");
+    CHECKF(Entity_GetInt(Entity_At(&pool, s_bad), TEST_MEMBER) == 0, "faulting entity advanced");
+    st = World_Stats(&world);
+    CHECKF(st != NULL && st->faults == 1u, "expected 1 fault, got %u", st ? st->faults : 0u);
+    CHECKF(World_SlotFaults(&world, s_bad) == 1u, "fault not attributed to the bad slot");
+    CHECKF(World_SlotFaults(&world, s_ok) == 0u && World_SlotFaults(&world, s_ok2) == 0u,
+           "clean slots carry a fault");
+    CHECKF(st != NULL && st->lastFaultSlot == s_bad, "lastFaultSlot not the bad slot");
+
+    /* The next tick still runs the good ones and re-faults the bad one. */
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 2, "tick after a fault ran %d", runs);
+    CHECKF(World_SlotFaults(&world, s_bad) == 2u, "second fault not counted");
+    CHECKF(Entity_GetInt(Entity_At(&pool, s_ok), TEST_MEMBER) == 2,
+           "good entity did not advance on the second tick");
+
+    Object_Free(obj);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 11. A non-zero +0x60 with no object bound faults cleanly (the routine cannot */
+/*     be resolved against any code region) and is isolated.                    */
+/* ------------------------------------------------------------------------ */
+
+static void test_entity_script_no_object_faults(void)
+{
+    static EntityPool pool;
+    static World      world;
+    int      slot;
+    int      runs;
+    const WorldStats *st;
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, NULL);          /* no object bound */
+    slot = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    Entity_SetInt(Entity_At(&pool, slot), WORLD_MEMBER_SCRIPT_ROUTINE, (int32_t)OBJECT_HEADER_SIZE);
+
+    runs = World_Tick(&world, 0.016f);
+    CHECKF(runs == 0, "runs=%d, want 0 (no object to resolve +0x60 against)", runs);
+    st = World_Stats(&world);
+    CHECKF(st != NULL && st->faults == 1u, "expected 1 fault, got %u", st ? st->faults : 0u);
+    CHECKF(World_SlotFaults(&world, slot) == 1u, "fault not attributed to the slot");
+}
+
+/* ------------------------------------------------------------------------ */
 
 int main(void)
 {
@@ -913,6 +1114,9 @@ int main(void)
     test_knobs_and_validation();
     test_counter_advances_across_frames();
     test_spawn_service_ticks_each_frame();
+    test_entity_script_routine_per_frame();
+    test_entity_script_fault_isolation();
+    test_entity_script_no_object_faults();
 
     printf("world_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

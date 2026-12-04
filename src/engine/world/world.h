@@ -52,43 +52,57 @@
  *   That last one is the two-level distinction: `actortype` selects the service,
  *   `type` is a string the service reads from inside (actor-defs.md §1.2, §4.2).
  *
- *   OPEN — the PER-FRAME entry. The engine does NOT re-run the actor's service
- *   each frame. Its per-frame driver is `Actor_TickEntities` (FUN_00402b80, 1
- *   caller = VP_Frame, decomp:1375-1426):
+ *   PINNED — the PER-FRAME entry is `entity+0x60` (member 24). The engine does
+ *   NOT re-run the actor's service each frame. Its per-frame driver is
+ *   `Actor_TickEntities` (FUN_00402b80, 1 caller = VP_Frame, decomp:1375-1426):
  *
  *       for slot in 0..511:
  *         if (entity+0x11c & 0x80000000)                 // in use
- *           if (0 < *(int *)(entity + 0x60))             // pending message count
+ *           if (0 < *(int *)(entity + 0x60))             // has a per-frame routine
  *             if (PC_RunEntityMessages(entityPtr, slot) == 0) skip the rest;
  *           ... animation / collider recompute ...
  *
- *   and `PC_RunEntityMessages` (FUN_00459510, decomp:82291-82430) runs the VM
- *   from one of two places, neither of which is the service routine:
+ *   The dispatch hop that `pcode-messages.md` §4 left OPEN is now closed by
+ *   `analysis/pcode-dispatch.md`: the engine-resident stub at `DAT_005154f8` is
+ *   six bytes of pcode — `I_CALLD <dword @ 0x5154f9>; I_END` — and the pump
+ *   patches `entity+0x60` into that operand dword before each
+ *   `PC_Interpret(&DAT_005154f8, 0)` (decomp:82361, 82372). So the per-frame
+ *   entry is literally `call <entity+0x60>; end`: `entity+0x60` is an
+ *   object-relative code address (a routine in `[0x14, object_size)`, the same
+ *   kind of code pointer a Services record holds, pcode-dispatch.md §3.2/§3.3),
+ *   NOT a queue count and NOT a switch. The message id and its four args are
+ *   delivered to that routine as pcode globals, and the routine does its own
+ *   per-message switch in SCRIPTS.RPC. There is no engine message-id -> handler
+ *   table to recover (pcode-dispatch.md §4).
  *
- *     - no suspended coroutine (`entity+0x1b0 == 0`): exec SP = 0, value SP = 0,
- *       `PC_Interpret(&DAT_005154f8, 0)` — an engine-resident dispatch stub that
- *       reads the queued message id and its four args from the pcode argument
- *       globals (DAT_006d494c / 9cc / 98c / a4c / a0c, plus DAT_005154f9 =
- *       entity+0x60). The stub itself is ~8 bytes of pcode in .data and has not
- *       been disassembled.
- *     - suspended coroutine: restore 0x101 dwords of exec stack and 0x101 dwords
- *       of value stack from the `PCsav` block at `entity+0x1b0`, then
- *       `PC_Interpret(savedPc + objbase, savedFrameBase)` — a coroutine resume.
+ *   So the per-tick pair is now derivable: `selfIndex` is the slot index (always,
+ *   the global DAT_006d4a64) and `entryPc` is the routine at `entity+0x60`,
+ *   resolved against the bound object's code region. `World_Tick` reads member 24
+ *   per live entity and runs it (PD-W6).
  *
- *   So the per-tick `(entryPc, selfIndex)` is NOT derivable from the actortype:
- *   `selfIndex` is pinned (the slot index, always) but `entryPc` is either the
- *   message-dispatch stub or a per-entity saved resume point, and the message
- *   queue layout (entity+0x60 count, +0x120 head, +0x1ac/+0x1ae links, the
- *   0x18-byte records in the DAT_0052b5d8 pool) is unrecovered — it is open
- *   question 6 of analysis/actor-entity.md. `I_SUS`/`I_DLY` are also not
- *   implemented in the port's VM (vm.c stops them with PCVM_SUSPEND).
- *
- *   CONSEQUENCE, and the shape of this API: the driver runs a CALLER-SET
- *   per-entity `entryPc` (`World_SetScript`). The pinned actortype->service
- *   mapping is exposed as `World_BindActorType` / `World_RunActorType` because
- *   it is the real spawn-time call, but running a service every frame is a port
- *   convention, not a retail behaviour, and is labelled as such. What would pin
- *   the retail per-frame entry is listed at the top of world.c.
+ *   STILL OPEN (recorded, not fabricated):
+ *     - the WRITER of `entity+0x60`: no C function deposits the routine pointer;
+ *       it is deposited by pcode into member 24 at spawn/establish
+ *       (pcode-dispatch.md §5.1), a spawn/pcode-lane item. Until it is pinned,
+ *       real entities carry +0x60 == 0, so the driver keeps the CALLER-SET entry
+ *       (`World_SetScript` / `World_BindActorType`) as the fallback for a zero
+ *       +0x60 (PD-W6) — running a service every frame is a port convention, not
+ *       a retail behaviour.
+ *     - the ARG-GLOBAL slot mapping: the Amsg id/args live at engine `.data`
+ *       addresses `DAT_006d494c/9cc/98c/a4c/a0c`, which have NO pinned index in
+ *       the VM's `globals[]` array (the object's Globals table is a bare count,
+ *       object.h). The driver therefore runs with the current globals and does
+ *       NOT invent slot indices (PD-W6, `world_load_arg_globals`).
+ *     - the `I_CALLD` routine-header width: retail's CALL epilogue enters a
+ *       routine at `routineAddr + 2` (2-byte frame: locals + arg count,
+ *       decomp:81180-81204); the port's VM entry frame is hardcoded (PD-W3) and
+ *       the driver applies the service-path rule `codeAddr + 1` (decomp:82180).
+ *       The exact +0x60 header width is OPEN and is not asserted beyond that.
+ *     - the message QUEUE itself (the 0x18-byte records in the DAT_0052b5d8 pool,
+ *       the +0x1ac/+0x1ae cursors) and the `PCsav` coroutine resume at +0x1b0
+ *       (with `I_SUS`/`I_DLY`, which vm.c stops with PCVM_SUSPEND) are not
+ *       implemented here; the driver runs the per-frame routine directly rather
+ *       than draining a queue.
  *
  * PORT DECISIONS
  *   PD-W1  one VM per tick, reused, not one per entity. The retail engine has
@@ -129,6 +143,23 @@
  *          likes (static, zone, heap). It embeds a `PcodeVm` and one script slot
  *          per entity slot (~30 KB total), so — like `EntityPool` — never put one
  *          on a stack.
+ *   PD-W6  the per-frame entry is `entity+0x60` (member 24), with a caller-set
+ *          fallback. Per live entity `World_Tick` reads member 24 as an
+ *          object-relative code address and, when it is `> 0` (the retail gate),
+ *          resolves it against the bound object's code region and runs it — this
+ *          is the pinned dispatch (pcode-dispatch.md). Resolution uses
+ *          `Object_CodeAt` and the service entry rule `codeAddr + 1`
+ *          (decomp:82180); an address that is not a valid code offset (no object
+ *          bound, or outside the code region) is a clean per-slot fault, never a
+ *          crash. When member 24 is `<= 0` the driver falls back to the slot's
+ *          caller-set entry (`World_SetScript` / `World_BindActorType`), because
+ *          the writer of +0x60 is still OPEN (spawn/establish deposit) and real
+ *          entities carry +0x60 == 0 until it is pinned; a slot with neither is
+ *          skipped and counted. The Amsg arg globals are NOT loaded: their engine
+ *          `.data` addresses have no pinned `globals[]` slot (the object's Globals
+ *          table is a bare count), so the routines run against the current
+ *          globals and the gap is documented in `world_load_arg_globals` rather
+ *          than filled with invented indices.
  *
  * FAULT ISOLATION
  *   One entity's fault cannot stop the others: `PcodeVm_Execute` returns a nonzero
@@ -167,6 +198,19 @@ extern "C" {
 
 /* entity+0x64 as a dword member index (the think gate's field, PD-W4). */
 #define WORLD_MEMBER_NEXT_THINK (0x64u / 4u)
+
+/*
+ * entity+0x60 as a dword member index — the entity's PER-FRAME script routine
+ * pointer (member 24, since 0x60 = 24*4). PINNED: the message pump patches this
+ * value into the dispatch stub's I_CALLD operand and runs `I_CALLD <entity+0x60>;
+ * I_END` (analysis/pcode-dispatch.md §2/§3.1, decomp:82361/82372), and the
+ * interpreter's I_DPMI member arithmetic `base + (entity*0x6f + member)*4` makes
+ * byte +0x60 exactly member 24 (decomp:80344). The value is an object-relative
+ * code address — the same kind of code pointer a Services record holds — so the
+ * driver reads it as an int and treats `> 0` as "this entity has a per-frame
+ * routine" (the retail gate `0 < *(int*)(entity+0x60)`, decomp:1394).
+ */
+#define WORLD_MEMBER_SCRIPT_ROUTINE (0x60u / 4u)
 
 /* ------------------------------------------------------------------ */
 /* Result codes                                                        */
@@ -292,14 +336,19 @@ const WorldScript *World_ScriptAt(const World *world, int slot);
 /* ------------------------------------------------------------------ */
 
 /*
- * Run every live entity's pinned entry once. Per slot, in pool order:
+ * Run every live entity's per-frame routine once. Per slot, in pool order:
  *
  *   1. skip unless the slot carries ENTITY_FLAG_IN_USE (the same +0x11c bit 31
  *      test Actor_TickEntities uses);
- *   2. skip and count when no entry is pinned;
- *   3. reset the VM's transient state, bind the slot's 444 bytes as self;
- *   4. PcodeVm_Execute; a nonzero return is counted as a fault and the loop
- *      continues with the next slot — one entity cannot stop the others;
+ *   2. resolve the entry: read entity+0x60 (member 24) and, when it is `> 0`,
+ *      use it as the per-frame routine (resolved against the bound object — the
+ *      pinned dispatch, PD-W6); otherwise fall back to the slot's caller-set
+ *      entry, and skip and count when there is neither;
+ *   3. apply the per-tick budget and the opt-in think gate;
+ *   4. reset the VM's transient state, bind the slot's 444 bytes as self, and
+ *      PcodeVm_Execute; a nonzero return — or an unresolvable +0x60 — is counted
+ *      as a fault and the loop continues with the next slot, so one entity cannot
+ *      stop the others;
  *   5. re-read the in-use bit and count a self-destroy.
  *
  * `dt` advances the level clock (World_Time), which the opt-in think gate

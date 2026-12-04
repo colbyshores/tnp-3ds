@@ -3,29 +3,31 @@
  * Phase 3, C11. See world.h for the evidence behind the binding and the port
  * decisions; this file implements exactly that and nothing else.
  *
- * WHAT WOULD PIN THE RETAIL PER-FRAME ENTRY (the open item, restated where the
- * next reader looks for it). The spawn-time binding is pinned and implemented
- * (World_BindActorType). The per-frame entry is not, because retail's per-frame
- * entry is the entity message pump, not the actor's service:
+ * THE PER-FRAME ENTRY (PD-W6). The dispatch hop that pcode-messages.md §4 left
+ * OPEN is closed by analysis/pcode-dispatch.md: the engine's per-frame entry is
+ * the entity's own routine pointer `entity+0x60` (member 24), which the message
+ * pump patches into the dispatch stub's I_CALLD operand and runs as
+ * `I_CALLD <entity+0x60>; I_END` (decomp:82361, 82372). So World_Tick reads
+ * member 24 per live entity and, when it is `> 0` (the retail gate, decomp:1394),
+ * resolves it against the bound object's code region and runs it. That is the
+ * behaviour loop this closes: each frame, each entity runs its own script routine.
  *
- *   1. The message-queue record layout. Records are 0x18 bytes in a pool at
- *      DAT_0052b5d8 (link field at +0x14, -1 = end), the per-entity head is
- *      entity+0x120 with bit 15 selecting a different list, and the per-entity
- *      cursor is the int16 pair at +0x1ac/+0x1ae (decomp:82322-82345). Recovering
- *      this makes `World_PostMessage` possible and is open question 6 of
- *      analysis/actor-entity.md.
- *   2. The dispatch stub at DAT_005154f8, entered as PC_Interpret(&DAT_005154f8, 0)
- *      when the entity has no suspended coroutine (decomp:82372). It is a handful
- *      of bytes of engine-resident pcode that reads the message id from
- *      DAT_006d494c and its four args from DAT_006d49cc/98c/a4c/a0c. Disassembling
- *      it gives the real per-message entryPc.
- *   3. The PCsav resume record at entity+0x1b0: 0x810 bytes, {savedPc, frameBase,
- *      0x101 dwords exec stack, 0x101 dwords value stack} as read at
- *      decomp:82375-82390. Together with I_SUS/I_DLY in vm.c (currently stopped
- *      with PCVM_SUSPEND) this is the coroutine think model.
- *
- * Until then the driver runs a caller-set entryPc, which is what World_SetScript
- * provides and what the tests exercise.
+ * What is still OPEN and therefore NOT implemented here (recorded, not invented):
+ *   1. The WRITER of `entity+0x60`. No C function deposits the routine pointer;
+ *      it is deposited by pcode into member 24 at spawn/establish
+ *      (pcode-dispatch.md §5.1) — a spawn/pcode-lane item. Until it is pinned,
+ *      real entities carry +0x60 == 0, so a zero member 24 falls back to the
+ *      caller-set entry (World_SetScript / World_BindActorType) rather than
+ *      skipping, and a slot with neither is skipped.
+ *   2. The ARG-GLOBAL slot mapping. The Amsg id and its four args are engine
+ *      `.data` globals DAT_006d494c/9cc/98c/a4c/a0c (decomp:82364-82368); the
+ *      object's Globals table is a bare count (object.h), so there is no pinned
+ *      index into the VM's globals[] for them. world_load_arg_globals runs with
+ *      the current globals and documents the gap rather than inventing indices.
+ *   3. The message QUEUE (0x18-byte records in the DAT_0052b5d8 pool, the
+ *      +0x1ac/+0x1ae cursors) and the PCsav coroutine resume at +0x1b0 (with
+ *      I_SUS/I_DLY, which vm.c stops with PCVM_SUSPEND). The driver runs the
+ *      per-frame routine directly rather than draining a queue.
  */
 #include "world.h"
 
@@ -38,6 +40,16 @@ extern const char *PcodeVm_FaultText(int fault);
 
 /* vm.c's own name for the step-cap fault; PCVM_* is vm.c-internal. */
 #define WORLD_FAULT_STEP_LIMIT_TEXT "step-limit"
+
+/*
+ * Driver-detected fault code for an entity whose +0x60 is non-zero but does not
+ * resolve to a valid code offset (no object bound, or the address lies outside
+ * the object's code region). Recorded in stats.lastFault alongside the VM's own
+ * codes. It is negative so it cannot collide with a non-negative PCVM_* code, and
+ * PcodeVm_FaultText names any code it does not know "unknown-fault" rather than
+ * crashing, so passing it through the step-limit probe is safe.
+ */
+#define WORLD_FAULT_ENTRY_RANGE (-1000)
 
 static const char *const world_result_text[] = {
     "ok",
@@ -158,36 +170,67 @@ int World_ClearScript(World *world, int slot)
 }
 
 /*
- * Pin a slot from an ObjectEntry's codeAddr, reproducing the retail entry rule:
- * PC_Interpret is entered at codeAddr + 1 (decomp:82180), the +1 skipping the
- * routine's 1-byte locals reserve, which the engine turns into the entry exec SP
- * (PD-W3: the port's VM cannot take that count yet).
+ * Resolve an object-relative code address to a VM entry, applying the pinned
+ * entry rule "enter at codeAddr + 1" (PC_Interpret is entered at codeAddr + 1,
+ * decomp:82180; the +1 skips the routine's 1-byte locals reserve, which the
+ * engine turns into the entry exec SP — PD-W3: the port's VM cannot take that
+ * count yet). The code window is the object's WHOLE code region, not the
+ * routine's extent: retail code addresses are object-base-relative and a routine
+ * may branch anywhere in the object, so clipping the window to one routine would
+ * turn a legal intra-object branch into PCVM_JUMP_TARGET_OOB.
  *
- * The code window is the object's whole code region, not the routine's extent:
- * retail code addresses are object-base-relative and a routine may branch
- * anywhere in the object, so clipping the window to one routine would turn a
- * legal intra-object branch into PCVM_JUMP_TARGET_OOB.
+ * This is the single resolution seam shared by the spawn-time service binding
+ * (world_bind_entry) and the per-frame entity+0x60 dispatch (World_Tick, PD-W6):
+ * both hold an object-relative code pointer and must enter the VM the same way.
+ *
+ * Returns 1 and fills outCode/outLen/outEntryPc on success, or 0 when the
+ * address is not a valid code offset — no object bound, or Object_CodeAt rejects
+ * it (outside [OBJECT_HEADER_SIZE, stringHeap), or no room for one instruction).
+ * A 0 return is the caller's signal to fault cleanly, never to dereference.
  */
-static int world_bind_entry(World *world, int slot, const ObjectEntry *entry,
-                            const char *label)
+static int world_resolve_entry(const World *world, uint32_t codeAddr,
+                               const uint8_t **outCode, size_t *outLen,
+                               size_t *outEntryPc)
 {
     const uint8_t *p;
     size_t         avail = 0;
     size_t         entryPc;
 
-    if (entry == NULL) {
-        return WORLD_ERR_NOTFOUND;
+    if (world->object == NULL) {
+        return 0;
     }
-    p = Object_CodeAt(world->object, entry->codeAddr, &avail);
+    p = Object_CodeAt(world->object, codeAddr, &avail);
     if (p == NULL || avail == 0) {
-        return WORLD_ERR_NOTFOUND;
+        return 0;
     }
     entryPc = (size_t)(p - world->object->code) + 1u;
     if (entryPc >= world->object->codeSize) {
-        return WORLD_ERR_NOTFOUND;   /* no room for even one instruction */
+        return 0;   /* no room for even one instruction */
     }
-    return World_SetScript(world, slot, world->object->code,
-                           world->object->codeSize, entryPc, label);
+    *outCode    = world->object->code;
+    *outLen     = world->object->codeSize;
+    *outEntryPc = entryPc;
+    return 1;
+}
+
+/*
+ * Pin a slot from an ObjectEntry's codeAddr, reproducing the retail entry rule
+ * via world_resolve_entry (codeAddr + 1, whole object code region as the window).
+ */
+static int world_bind_entry(World *world, int slot, const ObjectEntry *entry,
+                            const char *label)
+{
+    const uint8_t *code;
+    size_t         len;
+    size_t         entryPc;
+
+    if (entry == NULL) {
+        return WORLD_ERR_NOTFOUND;
+    }
+    if (!world_resolve_entry(world, entry->codeAddr, &code, &len, &entryPc)) {
+        return WORLD_ERR_NOTFOUND;
+    }
+    return World_SetScript(world, slot, code, len, entryPc, label);
 }
 
 int World_BindActorType(World *world, int slot, const char *actortype)
@@ -262,6 +305,45 @@ static int world_entity_is_due(const World *world, const Entity *e)
     return 1;
 }
 
+/* Record one fault against a slot and keep sweeping. `rc` is the VM's own return
+ * code (a non-negative PCVM_* value) or WORLD_FAULT_ENTRY_RANGE for a driver-
+ * detected entry fault. The step-cap sub-count is probed only for VM codes. */
+static void world_record_fault(World *world, int slot, int rc)
+{
+    world->stats.faults++;
+    world->slotFaults[slot]++;
+    world->stats.lastFault     = rc;
+    world->stats.lastFaultSlot = slot;
+    if (rc > 0 && world_fault_is_step_limit(rc)) {
+        world->stats.stepLimitFaults++;
+    }
+}
+
+/*
+ * PD-W6 — the Amsg arg globals are an OPEN gap, deliberately NOT loaded.
+ *
+ * In retail the per-frame routine reads the message id and its four args from
+ * five engine globals (DAT_006d494c = id, DAT_006d49cc/98c/a4c/a0c = args 1..4),
+ * which the pump fills from the queued record before each run
+ * (decomp:82364-82368). Those are absolute `.data` addresses in the executable,
+ * NOT indices into the VM's globals[] array. The VM's globals[] is indexed by the
+ * one-byte variable operand in the bytecode, whose meaning is the loaded object's
+ * Globals table — and that table is a bare COUNT with no names or addresses
+ * (object.h: "Global (nothing — the table is a count)"). There is therefore no
+ * pinned mapping from DAT_006d494c to a globals[] slot, and inventing one would
+ * be fabrication. So the per-frame routines run against whatever the VM's globals
+ * already hold (module state, PD-W1) and this seam is left empty on purpose.
+ *
+ * Pinning it needs the SCRIPTS.RPC Globals table resolved to names/addresses (a
+ * pcode-lane item); only then could the driver store the Amsg id/args into the
+ * matching globals[] slots here before each run.
+ */
+static void world_load_arg_globals(const World *world, const Entity *e)
+{
+    (void)world;
+    (void)e;
+}
+
 int World_Tick(World *world, float dt)
 {
     int      slot;
@@ -275,24 +357,41 @@ int World_Tick(World *world, float dt)
     world->stats.ticks++;
 
     for (slot = 0; slot < WORLD_MAX_SCRIPTS; slot++) {
-        const WorldScript *s   = &world->scripts[slot];
+        const WorldScript *s = &world->scripts[slot];
         Entity            *e;
+        int                codePtr;
+        int                fromEntity;   /* 1 when the entry came from entity+0x60 */
+        const uint8_t     *code;
+        size_t             len;
+        size_t             entryPc;
         int                rc;
 
         /* The same liveness test Actor_TickEntities applies to every slot. */
         if (!Entity_IsLive(world->pool, slot)) {
             continue;
         }
-        if (!s->bound) {
+        e = Entity_At(world->pool, slot);
+        if (e == NULL) {
+            continue;
+        }
+
+        /*
+         * Resolve the per-frame entry (PD-W6). entity+0x60 (member 24) is the
+         * pinned per-frame routine pointer and the retail gate is `0 < +0x60`
+         * (decomp:1394): a non-zero value is the entity's own routine. A zero (or
+         * negative) value falls back to the slot's caller-set entry, which stands
+         * in until the +0x60 writer (spawn/establish deposit) is pinned; a slot
+         * with neither is skipped and counted.
+         */
+        codePtr    = Entity_GetInt(e, WORLD_MEMBER_SCRIPT_ROUTINE);
+        fromEntity = (codePtr > 0);
+        if (!fromEntity && !s->bound) {
             world->stats.skippedNoScript++;
             continue;
         }
+
         if (world->budget != 0u && (uint32_t)runs >= world->budget) {
             world->stats.skippedBudget++;
-            continue;
-        }
-        e = Entity_At(world->pool, slot);
-        if (e == NULL) {
             continue;
         }
         if (!world_entity_is_due(world, e)) {
@@ -300,21 +399,31 @@ int World_Tick(World *world, float dt)
             continue;
         }
 
+        if (fromEntity) {
+            /* Resolve the entity's routine against the bound object's code region
+             * (the VM is bound to that same object). An address outside the code
+             * region — or no object bound — is a clean per-slot fault, never a
+             * crash, and the sweep continues with the next entity. */
+            if (!world_resolve_entry(world, (uint32_t)codePtr, &code, &len, &entryPc)) {
+                world_record_fault(world, slot, WORLD_FAULT_ENTRY_RANGE);
+                continue;
+            }
+        } else {
+            code    = s->code;
+            len     = s->len;
+            entryPc = s->entryPc;
+        }
+
         vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, slot));
-        rc = PcodeVm_Execute(&world->vm, s->code, s->len, s->entryPc);
+        world_load_arg_globals(world, e);
+        rc = PcodeVm_Execute(&world->vm, code, len, entryPc);
         runs++;
         world->stats.runs++;
 
         if (rc != 0) {
             /* Fault isolation: record it and move on. Nothing here can stop the
              * loop, and the VM has already unwound its own state. */
-            world->stats.faults++;
-            world->slotFaults[slot]++;
-            world->stats.lastFault     = rc;
-            world->stats.lastFaultSlot = slot;
-            if (world_fault_is_step_limit(rc)) {
-                world->stats.stepLimitFaults++;
-            }
+            world_record_fault(world, slot, rc);
         }
 
         /* A script may remove its own entity (retail re-tests the in-use bit the

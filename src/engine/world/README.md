@@ -17,7 +17,7 @@ tests/         Makefile.world + world_selftest.c (synthetic, asset-less)
 ## Build and test
 
 ```sh
-make -C src/engine/world/tests -f Makefile.world check   # 106 checks, 0 failures
+make -C src/engine/world/tests -f Makefile.world check   # 229 checks, 0 failures
 make -C src/engine/world/tests -f Makefile.world asan    # same under ASan+UBSan
 make -C src/engine                                   # the engine links world.o
 ```
@@ -72,7 +72,7 @@ via `Object_FindService`, entry at `codeAddr + 1`, whole object code region as
 the window so intra-object branches land where retail puts them), and
 `World_RunActorType` is the spawn-time call itself: bind + run once.
 
-### OPEN — per frame: the entry is the message pump, not the service
+### PINNED — per frame: the entry is `entity+0x60` (member 24)
 
 The engine does **not** re-run the actor's service each frame. Its per-frame
 driver is `Actor_TickEntities` (`FUN_00402b80`, 1 caller = `VP_Frame`,
@@ -81,48 +81,54 @@ decomp:1375-1426):
 ```c
 for slot in 0..511:
   if (entity+0x11c & 0x80000000)              // in use
-    if (0 < *(int *)(entity + 0x60))          // pending message count
+    if (0 < *(int *)(entity + 0x60))          // has a per-frame routine
       if (PC_RunEntityMessages(entityPtr, slot) == 0) skip the rest;
     ... animation / collider recompute ...
 ```
 
-and `PC_RunEntityMessages` (`FUN_00459510`, decomp:82291-82430) enters the VM
-from one of two places, neither of them the service routine:
+The dispatch hop that `pcode-messages.md` §4 left **OPEN** is closed by
+`analysis/pcode-dispatch.md`: the engine-resident stub at `DAT_005154f8` is six
+bytes of pcode — `I_CALLD <dword @ 0x5154f9>; I_END` — and the pump patches
+`entity+0x60` into that operand dword before each `PC_Interpret(&DAT_005154f8, 0)`
+(decomp:82361, 82372). So the per-frame entry is literally `call <entity+0x60>;
+end`: **`entity+0x60` is an object-relative code address** (a routine in
+`[0x14, object_size)`, the same kind of code pointer a Services record holds),
+not a queue count and not a switch. The message id and its four args reach that
+routine as pcode globals, and the routine does its own per-message switch in
+`SCRIPTS.RPC`; there is no engine message-id → handler table to recover.
 
-* no suspended coroutine (`entity+0x1b0 == 0`) → `PC_Interpret(&DAT_005154f8, 0)`,
-  an engine-resident dispatch stub that reads the message id and its four args
-  from the pcode argument globals (`DAT_006d494c/9cc/98c/a4c/a0c`, plus
-  `DAT_005154f9 = entity+0x60`);
-* suspended coroutine → restore 0x101 dwords of exec stack and 0x101 of value
-  stack from the `PCsav` block at `entity+0x1b0`, then
-  `PC_Interpret(savedPc + objbase, savedFrameBase)`.
+`World_Tick` therefore reads member 24 per live entity and, when it is `> 0` (the
+retail gate), resolves it against the bound object's code region and runs it —
+this is the per-entity behaviour loop (PD-W6).
 
-So `selfIndex` is pinned (always the slot index) but the per-tick `entryPc` is
-not: it is either the message-dispatch stub or a per-entity saved resume point,
-and the message-queue layout is unrecovered (open question 6 of
-`analysis/actor-entity.md`). **What would pin it**, in order of value:
+**Still OPEN (recorded, not fabricated):**
 
-1. The message-queue record layout — 0x18-byte records in the `DAT_0052b5d8`
-   pool (link at `+0x14`, `-1` = end), per-entity head at `entity+0x120` with
-   bit 15 selecting a different list, per-entity cursor as the int16 pair at
-   `+0x1ac/+0x1ae` (decomp:82322-82345).
-2. A disassembly of the dispatch stub at `DAT_005154f8` (a handful of bytes of
-   engine-resident pcode) — that gives the real per-message `entryPc`.
-3. The `PCsav` resume record at `entity+0x1b0` (`{savedPc, frameBase, 0x101+0x101
-   dwords}`, decomp:82375-82390) together with `I_SUS`/`I_DLY` in `vm.c`, which
-   currently stop with `PCVM_SUSPEND`.
-
-Until then the driver runs a **caller-set per-entity `entryPc`**
-(`World_SetScript`), which is what the tests exercise. Running a service every
-frame is a port convention, not a retail behaviour, and is labelled as such.
+* the **writer** of `entity+0x60` — no C function deposits the routine pointer; it
+  is deposited by pcode into member 24 at spawn/establish (`pcode-dispatch.md`
+  §5.1), a spawn/pcode-lane item. Until it is pinned, real entities carry
+  `+0x60 == 0`, so a zero member 24 falls back to the **caller-set** entry
+  (`World_SetScript` / `World_BindActorType`) rather than skipping; a slot with
+  neither is skipped and counted. Running a service every frame is a port
+  convention, not a retail behaviour.
+* the **arg-global slot mapping** — the Amsg id/args are engine `.data` globals
+  `DAT_006d494c/9cc/98c/a4c/a0c` (decomp:82364-82368) with no pinned index into
+  the VM's `globals[]` (the object's Globals table is a bare count, `object.h`),
+  so the routines run against the current globals and the gap is documented in
+  `world_load_arg_globals` rather than filled with invented indices.
+* the **message queue** (the `0x18`-byte records in the `DAT_0052b5d8` pool, the
+  `+0x1ac/+0x1ae` cursors) and the `PCsav` coroutine resume at `+0x1b0` (with
+  `I_SUS`/`I_DLY`, which `vm.c` stops with `PCVM_SUSPEND`) are not implemented;
+  the driver runs the per-frame routine directly rather than draining a queue.
 
 ## Driver shape
 
 `World_Tick(world, dt)` per slot in pool order: liveness test (the same
-`+0x11c` bit 31 test `Actor_TickEntities` uses) → skip and count when unbound →
-optional think gate → reset the VM's transient state and bind the slot's 444
-bytes → `PcodeVm_Execute` → record the fault and continue → re-read the in-use
-bit and count a self-destroy.
+`+0x11c` bit 31 test `Actor_TickEntities` uses) → resolve the entry (read
+`entity+0x60`/member 24 and use it when `> 0`, else the caller-set entry, else
+skip and count) → optional budget and think gate → reset the VM's transient state
+and bind the slot's 444 bytes → `PcodeVm_Execute` → record the fault (including an
+unresolvable `+0x60`) and continue → re-read the in-use bit and count a
+self-destroy.
 
 **One VM per tick, reused (PD-W1).** The retail engine has exactly one
 interpreter with process-global state: one value stack (`DAT_006d4924`), one exec
