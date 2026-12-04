@@ -77,8 +77,9 @@
  *   default control word: round to nearest, ties to even.
  *
  * PORT DECISIONS (not pinned, or pinned only as a hardware accident)
- *   PD1 CVFI rounding = round to nearest, ties to EVEN (lrintf under the default
- *       rounding mode), matching the retail default control word per the above.
+ *   PD1 CVFI rounding = round to nearest, ties to EVEN (floorf + an explicit tie
+ *       rule, so the mode cannot be changed by a caller's fesetround), matching
+ *       the retail default control word per the above.
  *       This is NOT C's truncation: the retail `(int)` cast (rcc-freeze
  *       Codegen.cpp:1225 emits I_CVFI for TK_INT) rounds, so (int)2.7 == 3 and
  *       (int)2.5 == 2 in the shipped engine. A caller that installs a chop
@@ -102,7 +103,8 @@
  *   PD4 strings are rejected by arithmetic. Retail treats ANY tag != 2 as the
  *       integer path, so it would happily add two string indices. Tightened to a
  *       type error.
- *   PD5 string comparison uses strcmp (byte-wise, signed chars) for all six
+ *   PD5 string comparison is lexicographic on unsigned bytes — strcmp semantics,
+ *       spelled locally so the engine keeps its no-libc-string rule — for all six
  *       relations, per the lane brief. Retail compares the raw string index /
  *       pointer as an int, so retail string ORDER is meaningless and retail
  *       string equality is index equality. For interned strings EQ/NE agree with
@@ -121,7 +123,9 @@
  *       enumerators, so a wrong number here fails the suite.
  *
  * DEPENDENCIES
- *   libm (fmodf, lrintf) — link with -lm.
+ *   libm: fmodf (float MOD) and floorf (CVFI rounding) only — both are already on
+ *   the engine's allowlisted platform surface. No libc string/memory calls, no
+ *   I/O, no globals, no rounding-mode dependence.
  */
 
 #include "vm.h"
@@ -237,6 +241,44 @@ static int32_t i32_sar(int32_t x, unsigned k)
         r |= (uint32_t)~0u << (32u - k);  /* fill with the sign bit */
     }
     return i32_wrap(r);
+}
+
+/* Round to nearest, ties to even, for f already known to be inside
+ * [INT32_MIN, 2^31-128] so both floorf(f) and the answer are representable.
+ * Spelled out instead of calling lrintf so the rounding mode is fixed by the
+ * source rather than inherited from fesetround() state, and so the engine's
+ * platform surface stays at the libm calls it already allowlists.
+ *
+ * floorf + the tie rule is exact here: every float in range with a fractional
+ * part has |f| < 2^24, where x.5 is exactly representable and f - floorf(f) is
+ * exact, so the == 0.5f test really is a tie and not a rounding artefact. */
+static int32_t f32_round_even(float f)
+{
+    float base = floorf(f);
+    float frac = f - base;
+    int32_t r = (int32_t)base;
+
+    if (frac > 0.5f) {
+        r += 1;
+    } else if (frac == 0.5f && (r & 1) != 0) {
+        r += 1;                           /* tie: move to the even neighbour */
+    }
+    return r;
+}
+
+/* strcmp with the C semantics the port decision names (compare as unsigned char,
+ * so high bytes order above ASCII). Local so the engine keeps its no-libc-string
+ * rule; behaviour is identical to strcmp for every input. */
+static int pcv_strcmp(const char *x, const char *y)
+{
+    const unsigned char *a = (const unsigned char *)x;
+    const unsigned char *b = (const unsigned char *)y;
+
+    while (*a != 0u && *a == *b) {
+        a++;
+        b++;
+    }
+    return (int)*a - (int)*b;
 }
 
 /* Pinned TEQ/TNE float arm: |a-b| < 0.01, difference rounded to float first
@@ -444,7 +486,7 @@ int Pcode_ValueCompare(int op, PcodeValue a, PcodeValue b, int *outBool)
         if (a.v.s == NULL || b.v.s == NULL) {
             return PCODE_VALUE_ERR_TYPE;
         }
-        c = strcmp(a.v.s, b.v.s);
+        c = pcv_strcmp(a.v.s, b.v.s);
         switch (op) {
         case PCODE_OPCODE_TEQ: *outBool = (c == 0); break;
         case PCODE_OPCODE_TNE: *outBool = (c != 0); break;
@@ -524,7 +566,7 @@ int Pcode_ValueConvert(int op, PcodeValue in, PcodeValue *out)
             out->v.i = INT32_MIN;
             return PCODE_VALUE_OK;
         }
-        out->v.i = (int32_t)lrintf(in.v.f);
+        out->v.i = f32_round_even(in.v.f);
         return PCODE_VALUE_OK;
 
     default:

@@ -64,7 +64,7 @@ Terminator `PCODE_INSTRUCTION_COUNT` (`:185`).
 > | 9 | `I_SUB` | — |
 > | 0x7c | return (pops the exec frame) | 1 B |
 > | 0x7d | `I_SUS` suspend — snapshots VM state into a `PCsav` block (0x810 B) | — |
-> | 0x7f | `I_DIV` (with div-by-zero guard) | — |
+> | 0x7f | `I_DLY` (delay opcode; **not** `I_DIV` -- `I_DIV` is `0x0b`, corrected 2026-12-04) | — |
 >
 > **Confidence caveat (§0.4):** the head opcodes and the complete `JmpTbl` set are `confirmed`; a per-opcode operand-size table for **all** ~137 opcodes was **not** exhaustively enumerated, so the full enum remains `probable` beyond the sampled cases above.
 

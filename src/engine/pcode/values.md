@@ -108,11 +108,11 @@ selftest so a future change is a deliberate edit.
 
 | id | decision | why |
 |---|---|---|
-| **PD1** | `CVFI` rounds to nearest, ties to even (`lrintf` under the default rounding mode). Out-of-range or NaN → `INT32_MIN`. | Pinned by §2 for the interpreter's actual context. Retail stores the low dword of the x87 integer indefinite, which is `0`; `0` would silently alias a real value, and C's out-of-range float→int cast is UB, so the port picks a value that cannot be mistaken for a plausible result. A caller that installs a chop control word truncates instead — the port has no control word and pins nearest-even. |
+| **PD1** | `CVFI` rounds to nearest, ties to even — `floorf` plus an explicit tie rule, so the mode is fixed by the source and cannot be changed by a caller's `fesetround`. Out-of-range or NaN → `INT32_MIN`. | Pinned by §2 for the interpreter's actual context. Retail stores the low dword of the x87 integer indefinite, which is `0`; `0` would silently alias a real value, and C's out-of-range float→int cast is UB, so the port picks a value that cannot be mistaken for a plausible result. A caller that installs a chop control word truncates instead — the port has no control word and pins nearest-even. |
 | **PD2** | `DIV` by zero is **not** an error: it reproduces the retail result (`FLT_MAX` float, or `0.0f` for `0/0`) and returns 0. | Retail prints and continues; a portable VM has no reason to be stricter. The console message is `vm.c`'s job — this file does no I/O. The guard is on the **raw bits** of the divisor, exactly like retail's `test edx,edx`, so `+0.0f` (bits 0) is caught and yields `FLT_MAX`, while `-0.0f` (bits `0x80000000`) escapes and yields `-inf`. |
 | **PD3** | int `MOD` by zero returns nonzero (`PCODE_VALUE_ERR_MODZERO`). `INT32_MIN % -1` returns 0. | Retail has no guard: `idiv` raises `#DE` and the process dies. That is not reproducible portably, so it becomes a fault the caller can attribute. `INT32_MIN % -1` traps on x86 too but is representable, so the port answers 0. |
 | **PD4** | Strings are rejected by arithmetic. | Retail treats *any* tag != 2 as the integer path, so it happily adds two string indices. Tightened to a type error. |
-| **PD5** | String comparison uses `strcmp` (signed bytes) for all six relations; a string never compares against a number, and a `NULL` string is a type error. | Required by the lane brief. Retail compares the raw string index/pointer as an int, so retail string **order** is meaningless and retail string equality is index equality. For interned strings EQ/NE agree with `strcmp`; two distinct indices holding identical text disagree (retail unequal, port equal). |
+| **PD5** | String comparison is lexicographic on **unsigned** bytes — `strcmp` semantics, spelled locally as `pcv_strcmp` so the engine keeps its no-libc-string rule — for all six relations; a string never compares against a number, and a `NULL` string is a type error. | Required by the lane brief. Retail compares the raw string index/pointer as an int, so retail string **order** is meaningless and retail string equality is index equality. For interned strings EQ/NE agree with `strcmp`; two distinct indices holding identical text disagree (retail unequal, port equal). |
 | **PD6** | Bitwise and shift ops require `PCV_INT`; `LAND`/`LOR`/`LNOT` accept `PCV_INT`, `PCV_FLOAT`, `PCV_STRING`. | Retail applies all of them to raw slot bits with no tag check at all. |
 | **PD7** | Truthiness is value-based: int != 0, float != 0.0f, string != NULL. | Retail tests raw bits != 0, which makes `-0.0f` truthy there and false here. |
 | **PD8** | `op` is the `RCCInstruction_t` value / the opcode byte. | See §1. |
@@ -170,7 +170,7 @@ an unimplemented opcode cannot silently compute something.
 
 Two environment notes:
 
-- Needs libm (`fmodf`, `lrintf`) — `-lm`.
+- Needs libm for `fmodf` (float MOD) and `floorf` (CVFI rounding) only — `-lm`. Both are already on the engine's allowlisted platform surface; `values.o`'s undefined symbols are exactly `fmodf`, `floorf`, `__stack_chk_fail`, so this lane adds no boundary violation and `make -C src/engine boundary` passes with it linked.
 - The float-equality rule stores the difference into a `float` before comparing,
   mirroring retail's `fstp dword`. On an x87 build without SSE2 that only holds
   if the compiler honours the conversion; `-std=c11` implies

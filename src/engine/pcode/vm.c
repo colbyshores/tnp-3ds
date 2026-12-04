@@ -337,7 +337,7 @@ static PcodeValue pc_float(float f)
 /* PD-V2 — the raw string index rides in the union's uint32 slot. */
 static PcodeValue pc_string_index(uint32_t index)
 {
-    PcodeValue v = pc_value((uint8_t)PCV_STRING);
+    PcodeValue v = pc_value((uint8_t)PCV_STRING_INDEX);   /* unresolved */
 
     v.v.code = index;
     return v;

@@ -28,7 +28,11 @@ typedef enum {
     PCV_FLOAT  = 2,
     PCV_STRING = 3,
     PCV_CODE   = 4,
-    PCV_ENTITY = 5
+    PCV_ENTITY = 5,
+    /* INTERNAL: a raw string-table INDEX pushed by I_PUSHS, not yet resolved to a
+     * char*. Treating it as PCV_STRING would strcmp() the integer (a crash). The
+     * string-resolution stage converts index -> PCV_STRING (v.s) later. */
+    PCV_STRING_INDEX = 6
 } PcodeValueType;
 
 typedef struct {

@@ -245,7 +245,7 @@ static void expect_float_top(PcodeVm *vm, float want)
 /* PD-V2: PUSHS carries the raw string index in the union's uint32 slot. */
 static void expect_string_index_top(PcodeVm *vm, uint32_t want)
 {
-    CHECKF(vm->sp == 1 && vm->stack[0].tag == (uint8_t)PCV_STRING &&
+    CHECKF(vm->sp == 1 && vm->stack[0].tag == (uint8_t)PCV_STRING_INDEX &&
            vm->stack[0].v.code == want,
            "expected string index %u, got sp=%d tag=%d code=%u", want, vm->sp,
            vm->sp > 0 ? vm->stack[0].tag : -1,
@@ -1053,10 +1053,29 @@ static void test_init(void)
           "an out-of-range fault code still names itself");
 }
 
+/* Crash regression: two unresolved string indices compared must FAULT, not
+ * strcmp() an integer (audit: PUSHS raw index was treated as a char*). */
+static void test_string_index_fault(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    PcodeVm_Init(&vm);
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 1);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 2);
+    asm_b(&a, I_TEQ);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    CHECK(rc != 0, "PUSHS;PUSHS;TEQ faults on unresolved string index (no pointer deref)");
+}
+
 int main(void)
 {
     test_init();
     test_push_forms();
+    test_string_index_fault();
     test_value_ops();
     test_stack_ops();
     test_jumps();
