@@ -94,6 +94,8 @@
 #include "tex/tex.h"
 #include "entity/entity.h"
 #include "pcode/object.h"
+#include "pcode/prims.h"
+#include "audio/engine_audio.h"
 #include "world/world.h"
 #include "physics/physics.h"
 
@@ -545,8 +547,28 @@ int  NET_Init(void)     { return ENGINE_OK; }
 void NET_Shutdown(void) { }
 
 /* ---- 10. Audio (DS_Init 0x4a5700, MID_Init 0x4a7b30, CD_Init 0x4a19a0) -- */
-int  AUD_Init(void)     { return ENGINE_OK; }
-void AUD_Shutdown(void) { }
+/*
+ * The mixer (audio/audio.c) and the entity-routed provider (audio/engine_audio.c)
+ * are this subsystem. SND_Play's actor-based effect path is pcode -> sound prim
+ * -> provider -> Audio_*; the provider only becomes reachable here, after ENT
+ * (7) has created the pool and PC (8) has bound the scripts. A missing audio
+ * device is not a boot failure: the PAL stays headless and the provider is
+ * inert, matching the platform boundary's headless-safe rule.
+ */
+int AUD_Init(void)
+{
+    if (EngineAudio_Init() != 0)
+        return ENGINE_OK;
+    EngineAudio_SetEntityPool(Engine_EntityPool());
+    PcodePrims_SetSoundProvider(EngineAudio_SoundProvider, NULL);
+    PAL_Log("AUD: mixer up (11025 Hz, 31 voices), entity sound provider wired");
+    return ENGINE_OK;
+}
+void AUD_Shutdown(void)
+{
+    PcodePrims_SetSoundProvider(NULL, NULL);
+    EngineAudio_Shutdown();
+}
 
 /* ---- 11. Console, config, parsers (CON_*, KV_/SC_/PC_) ------------------ */
 int  CON_Init(void)     { return ENGINE_OK; }
@@ -577,7 +599,7 @@ static const engine_subsystem_t g_subsystems[] = {
     { "entity",    ENT_Init, ENT_Shutdown, 0 },  /* §2.2 #7  */
     { "scripting", PC_Init,  PC_Shutdown, 0 },  /* §2.2 #8  */
     { "netcode",   NET_Init, NET_Shutdown, 0 },  /* §2.2 #9  */
-    { "audio",     AUD_Init, AUD_Shutdown, 0 },  /* §2.2 #10 */
+    { "audio",     AUD_Init, AUD_Shutdown, EngineAudio_Update },  /* §2.2 #10 */
     { "console",   CON_Init, CON_Shutdown, 0 },  /* §2.2 #11 */
     { "menu",      MNU_Init, MNU_Shutdown, 0 }   /* §2.2 #12 */
 };

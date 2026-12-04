@@ -86,7 +86,10 @@ static void phase_server_update(void)
 static void phase_vid_service(void) { }
 
 /* "Before Render": SND_Update 0x476390 (10 Hz mixer refresh, audio.csv),
- * HUD_ComposeFrame 0x48bd30, CL_PredictMove 0x416600 (renderer.md §2). */
+ * HUD_ComposeFrame 0x48bd30, CL_PredictMove 0x416600 (renderer.md §2).
+ * In this port the audio subsystem's per-frame reap runs from
+ * Engine_UpdateSubsystems (the g_subsystems audio row, a few phases earlier);
+ * the phase slot is kept for the remaining Before-Render work. */
 static void phase_before_render(void) { }
 
 /* DAT_006b61cc = DAT_006b61d4 = DAT_006b73bc = DAT_006bc60c = 0 in the

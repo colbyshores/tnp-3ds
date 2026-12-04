@@ -525,10 +525,12 @@ void PcodePrims_SetSubactorProvider(PcodePrimSubactorFn fn, void *user);
  * one's distinct retail effect:
  *   - PCODE_PRIM_SOUND_PLAY  — playSound:  retail router receives +soundIndex.
  *   - PCODE_PRIM_SOUND_FORCE — forceSound: the SAME router, but retail passes
- *                               -soundIndex (decomp FUN_00451ef0 negates arg1); the
- *                               downstream meaning of that sign is not pinned
- *                               (audio-subsystem.md §14 open question 3), so the
- *                               provider reproduces retail's negation, not the prim.
+ *                               -soundIndex (decomp FUN_00451ef0 negates arg1).
+ *                               The sign is now pinned: SND_Play stops the
+ *                               matching channels and then falls through to
+ *                               start the positive id, i.e. stop-then-restart
+ *                               (decomp 107972-108032). The provider reproduces
+ *                               retail's negation, not the prim.
  *   - PCODE_PRIM_SOUND_STOP  — stopSound:  the second router (net message 0x29),
  *                               which takes its arguments REVERSED relative to
  *                               the 0x28 router: retail calls

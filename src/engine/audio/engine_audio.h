@@ -1,0 +1,80 @@
+/*
+ * engine_audio.h — end-to-end sound provider for the pcode sound prims.
+ *
+ * This connects the three layers the earlier slices built:
+ *
+ *   playSound/forceSound/stopSound (pcode)
+ *     -> this provider (entity -> origin, sound index -> SEQ SoundRecord)
+ *        -> Audio_* mixer (PAL DirectSound seam)
+ *
+ * EFFECT DECISIONS (SND_Play 0x4766e0, decomp 107935-108090):
+ *   - The emitter is the entity index the prim resolved; its origin is read
+ *     from the entity pool (+0x68).
+ *   - The listener is the camera eye _DAT_006b8090/94/98 and the pan yaw is
+ *     DAT_006b8088 (not the view heading; SPAWN_CAMERA_LIVE.md). At COMPANY
+ *     spawn these are (960,-824,432.457) and -180 degrees.
+ *   - Distance is the Manhattan sum |dx|+|dy|+|dz| (audio-subsystem.md §6).
+ *   - POSITIVE sound id: start the clip unless the same (emitter, sound) is
+ *     already playing (SND_Play's dedup); a duplicate is a no-op.
+ *   - NEGATIVE sound id: stop every channel of that emitter playing the
+ *     absolute id, then FALL THROUGH and start it again. SND_Play is
+ *     stop-then-restart for a negative id (decomp 107972-108032), not
+ *     stop-only — that is what forceSound's negation produces.
+ *   - forceSound negates its argument (PC_Prim_forceSound, decomp 74624), so
+ *     forceSound(positive) restarts that sound and forceSound(0) is an ordinary
+ *     positive play (negation of 0 is 0).
+ *   - stopSound reaches SND_StopInstanceByChannel (msg 0x29): sound -1 stops
+ *     every channel of the emitter; any other id compares literally and does
+ *     not require the entity to still be alive.
+ *   - Priority and instance count come from the SEQ SoundRecord (p0/p1); the
+ *     loop flag is flags bit0 (p2 & 1).
+ *
+ * The sound records are copied into audio-owned storage at load, so the
+ * provider does not depend on the shared SEQ registry staying mounted (the
+ * scene brackets Seq_Init/Seq_Shutdown around its render passes).
+ *
+ * NOT YET MODELLED / DISCLOSED
+ *   - The listener is fixed at the pinned COMPANY spawn pose. There is no
+ *     player/camera actor in the port yet, so EngineAudio_SetListener has no
+ *     production caller; spatialisation is spawn-only until that actor exists.
+ *   - Per-emitter concurrency cap and the 10 Hz positional refresh (audio §6)
+ *     are not modelled; volume/pan are computed once at start.
+ *   - The retail snd_active config gate is represented by EngineAudio_SetActive
+ *     (default on); no cvar is wired to it yet.
+ *
+ * The provider never reads `user`; the pool/listener/active state are
+ * process-wide. EngineAudio_SoundProvider has the PcodePrimSoundFn signature
+ * so engine_subsystems.c can install it with PcodePrims_SetSoundProvider.
+ */
+#ifndef TNP_ENGINE_AUDIO_H
+#define TNP_ENGINE_AUDIO_H
+
+struct EntityPool;
+
+/* Install the entity pool the provider reads emitter origins from. NULL makes
+ * positive/restart events no-ops (stop events still key on the stored ids). */
+void EngineAudio_SetEntityPool(struct EntityPool *pool);
+
+/* Set the listener used for attenuation and pan. The default is the pinned
+ * COMPANY spawn camera: eye (960,-824,432.457), pan yaw -180 degrees. */
+void EngineAudio_SetListener(float x, float y, float z, float panYawRadians);
+
+/* snd_active analogue: 0 makes the provider drop every event. Default on. */
+void EngineAudio_SetActive(int on);
+
+/* Bring up the mixer (11025 Hz, 31 voices) and copy the ANIMS.SEQ sound
+ * records. Returns 0 on success, -1 when the PAL has no usable mixer (the
+ * provider is then inert). Does not install the pcode seam; that is AUD_Init. */
+int  EngineAudio_Init(void);
+void EngineAudio_Shutdown(void);
+
+/* Reap finished voices and stale provider bookkeeping. Called once per frame
+ * from Engine_UpdateSubsystems (retail SND_Update sits in VP_Frame). */
+void EngineAudio_Update(void);
+
+/* PcodePrimSoundFn-compatible provider. Returns the mixer voice (>= 1) when a
+ * sound started/restarted, else 0. `mode` is PCODE_PRIM_SOUND_PLAY/FORCE/STOP. */
+int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
+                              int mode);
+
+#endif /* TNP_ENGINE_AUDIO_H */

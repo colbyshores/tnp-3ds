@@ -21,6 +21,7 @@ CSTD    := -std=c11
 WARN    := -Wall -Wextra -Wno-unused-parameter
 
 AUDIO   := ..
+ENGINE  := ../..
 RESOURCE := ../../resource
 PAL     := ../../../pal
 ASSET   := ../../../asset
@@ -30,14 +31,16 @@ SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
 MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
-CPPFLAGS := $(CSTD) $(WARN) -I$(AUDIO) -I$(RESOURCE) -I$(PAL) -I$(ASSET)
+CPPFLAGS := $(CSTD) $(WARN) -I$(AUDIO) -I$(ENGINE) -I$(ENGINE)/map -I$(ENGINE)/zone \
+            -I$(ENGINE)/render -I$(ENGINE)/tex -I$(RESOURCE) -I$(PAL) -I$(ASSET)
 
 FAKE := audio_fake_test
 VPKT := audio_vpk_test
+REALT := engine_audio_realtest
 
 .PHONY: all test clean
 
-all: $(FAKE) $(VPKT)
+all: $(FAKE) $(VPKT) $(REALT)
 
 # Fake-PAL driver: audio.c + the test's own PAL/Resource stubs. No libpal.a.
 $(FAKE): audio_fake_test.c $(AUDIO)/audio.c $(AUDIO)/audio.h
@@ -49,10 +52,22 @@ $(VPKT): audio_vpk_test.c $(AUDIO)/audio.c $(RESOURCE)/resource.c \
 	$(CC) $(CPPFLAGS) audio_vpk_test.c $(AUDIO)/audio.c $(RESOURCE)/resource.c \
 		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
-test: $(FAKE) $(VPKT)
+test: $(FAKE) $(VPKT) $(REALT)
 	@./$(FAKE)
 	@echo
 	@VPK="$(VPK)" ./$(VPKT)
+	@echo
+	@if [ -n "$(VPK)" ]; then ./$(REALT) "$(VPK)"; else echo "engine_audio_realtest: SKIP (set VPK=)"; fi
+
+# End-to-end provider driver: engine_audio.c + a real entity pool + real
+# resource/SEQ/mixer, against a user-supplied pack.
+$(REALT): engine_audio_realtest.c $(AUDIO)/engine_audio.c $(AUDIO)/audio.c \
+          $(ENGINE)/entity/entity.c $(ENGINE)/seq/seq.c $(RESOURCE)/resource.c \
+          $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) engine_audio_realtest.c $(AUDIO)/engine_audio.c \
+		$(AUDIO)/audio.c $(ENGINE)/entity/entity.c $(ENGINE)/seq/seq.c \
+		$(RESOURCE)/resource.c $(ASSET)/libasset.a $(PAL)/libpal.a \
+		$(LDLIBS) -o $@
 
 clean:
-	rm -f $(FAKE) $(VPKT)
+	rm -f $(FAKE) $(VPKT) $(REALT)

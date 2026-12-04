@@ -222,7 +222,7 @@ int Audio_RegisterPcm(const char *name, const uint8_t *pcm, size_t len,
     return audio_register(name, pcm, len, rate, channels, bits, instances, 0, &f);
 }
 
-int Audio_LoadSound(const char *name)
+int Audio_LoadSoundEx(const char *name, int instances)
 {
     void *buf = NULL;
     size_t len = 0;
@@ -247,9 +247,14 @@ int Audio_LoadSound(const char *name)
     /* Hand the raw `data` payload to the PAL unchanged (audio §5). */
     slot = audio_register(name, (const uint8_t *)buf + f.dataOffset, f.dataLen,
                           f.sampleRate, f.channels, f.bitsPerSample,
-                          AUDIO_DEFAULT_INSTANCES, 1, &f);
+                          instances, 1, &f);
     Resource_Free(buf);
     return slot;
+}
+
+int Audio_LoadSound(const char *name)
+{
+    return Audio_LoadSoundEx(name, AUDIO_DEFAULT_INSTANCES);
 }
 
 void Audio_Unload(int sound)
@@ -484,6 +489,20 @@ int Audio_VoiceSound(int voice)
     if (voice < 1 || voice > aud.maxVoices) return -1;
     if (!aud.voices[voice].active) return -1;
     return aud.voices[voice].sound;
+}
+
+int Audio_VoiceCentibels(int voice)
+{
+    if (voice < 1 || voice > aud.maxVoices) return AUDIO_CB_MIN;
+    if (!aud.voices[voice].active) return AUDIO_CB_MIN;
+    return aud.voices[voice].centibels;
+}
+
+int Audio_VoicePan(int voice)
+{
+    if (voice < 1 || voice > aud.maxVoices) return 0;
+    if (!aud.voices[voice].active) return 0;
+    return aud.voices[voice].pan;
 }
 
 int Audio_SoundCount(void)

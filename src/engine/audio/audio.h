@@ -174,6 +174,15 @@ void         Audio_Shutdown(void);
 int Audio_LoadSound(const char *name);
 
 /*
+ * Audio_LoadSoundEx — Audio_LoadSound with an explicit playback-instance count
+ * (the SEQ sound record's p1, 1..AUDIO_MAX_INSTANCES). The engine's sound
+ * provider uses this so a clip authored with 5 instances can overlap itself.
+ * A repeat call for an already-cached name returns the existing handle
+ * unchanged (the instance count is fixed at first registration).
+ */
+int Audio_LoadSoundEx(const char *name, int instances);
+
+/*
  * Audio_RegisterPcm — register an already-decoded clip (no resource / no WAV
  * header). `pcm` is 8-bit unsigned mono at the init rate. `instances` is the
  * number of playback cursors (1..AUDIO_MAX_INSTANCES). Used by callers that
@@ -280,6 +289,8 @@ int  Audio_IsReady(void);
 int  Audio_ActiveVoices(void);
 int  Audio_IsVoiceActive(int voice);
 int  Audio_VoiceSound(int voice);
+int  Audio_VoiceCentibels(int voice);      /* AUDIO_CB_MIN when voice is free */
+int  Audio_VoicePan(int voice);            /* 0 when voice is free          */
 int  Audio_SoundCount(void);
 int  Audio_SoundFormat(int sound, audio_wavfmt *out);
 int  Audio_SoundFormatMismatch(int sound);   /* 1 if not 8-bit mono (§5 defect) */

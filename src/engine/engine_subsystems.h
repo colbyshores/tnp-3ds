@@ -73,7 +73,11 @@ int  NET_Init(void);
 void NET_Shutdown(void);
 
 /* 10. Audio — DS_Init 0x4a5700, MID_Init 0x4a7b30, CD_Init 0x4a19a0
- *    (research/notes/analysis/audio-subsystem.md). */
+ *    (research/notes/analysis/audio-subsystem.md).
+ *    Wired: AUD_Init brings up the mixer (audio/audio.c) and the entity-routed
+ *    sound provider (audio/engine_audio.c) and installs it as the pcode sound
+ *    seam; EngineAudio_Update reaps voices per frame. No device is not a boot
+ *    failure (headless-safe). */
 int  AUD_Init(void);
 void AUD_Shutdown(void);
 
