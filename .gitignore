@@ -96,3 +96,4 @@ src/engine/world/tests/world_selftest
 src/engine/world/tests/world_realtest
 src/engine/pcode/tests/prims_realtest
 src/engine/pcode/tests/prims_probe
+src/engine/physics/tests/physics_selftest
