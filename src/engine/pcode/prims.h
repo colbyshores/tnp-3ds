@@ -196,6 +196,30 @@ int PcodePrim_Call(const PcodePrim *prim, PcodeVm *vm, const PcodeValue *args,
  */
 void PcodePrims_SetLogSink(void (*sink)(const char *msg));
 
+/* ------------------------------------------------------------------ */
+/* Keyed-value provider seam (entity-bound prims)                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The keyed-value prims (keyValue) read the SELF entity's world-actor index from
+ * selfEntity + 0x134 (PINNED member, entity.h ENTITY_O_KV_INDEX) and resolve a
+ * key name to a value through this host callback. The keyed-value table lives in
+ * the loaded map (Map_FindKey / KV_IndexForWorldActorKey / KV_FloatForKey), which
+ * a self-contained prim cannot reach, so the engine (or a test harness that owns
+ * the map) installs the provider — the same injection pattern as the log sink.
+ *
+ * `kvIndex` is the world-actor index read from the entity (>= 0). `key` is the
+ * resolved key text. On a hit the provider returns 1 and writes *outFloat (the
+ * retail KV_FloatForKey value, i.e. the stored string parsed as a float); on a
+ * miss (key absent) it returns 0 and the prim falls back to its default argument.
+ * The provider must not modify `key`. Passing fn = NULL clears the provider, after
+ * which the keyed-value prims always take the default path (matching retail's
+ * "key not found" branch) rather than faulting.
+ */
+typedef int (*PcodePrimKvFloatFn)(void *user, int kvIndex, const char *key,
+                                  float *outFloat);
+void PcodePrims_SetKvFloatProvider(PcodePrimKvFloatFn fn, void *user);
+
 #ifdef __cplusplus
 }
 #endif

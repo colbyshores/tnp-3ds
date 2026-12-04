@@ -151,7 +151,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 16, "Init registers exactly 16 built-ins");
+    CHECK(PcodePrims_Count() == 17, "Init registers exactly 17 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -172,6 +172,8 @@ static void test_registry_basics(void)
     CHECK(p && p->arity == 1, "normalizeAngle arity 1");
     p = PcodePrims_FindByName("addNormalizedAngles");
     CHECK(p && p->arity == 2, "addNormalizedAngles arity 2");
+    p = PcodePrims_FindByName("keyValue");
+    CHECK(p && p->arity == 2, "keyValue arity 2");
 
     /* Built-ins start unbound (identity -1), so identity lookup misses. */
     CHECK(PcodePrims_Find(0xffff) == NULL, "unbound built-in not found by identity");
@@ -190,7 +192,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 16, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 17, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -610,6 +612,108 @@ static void test_print_prims(void)
     PcodePrims_SetLogSink(NULL);
 }
 
+/* ------------------------------------------------------------------ */
+/* keyValue (entity-bound)                                             */
+/* ------------------------------------------------------------------ */
+
+/* Test KV provider: hits only for key "hit" with the expected kvIndex, returning
+   a fixed float; misses otherwise. Records the kvIndex/key it was called with. */
+static int  g_kv_calls;
+static int  g_kv_last_index;
+static char g_kv_last_key[64];
+
+static int test_kv_provider(void *user, int kvIndex, const char *key, float *outFloat)
+{
+    (void)user;
+    g_kv_calls++;
+    g_kv_last_index = kvIndex;
+    strncpy(g_kv_last_key, key ? key : "", sizeof g_kv_last_key - 1);
+    g_kv_last_key[sizeof g_kv_last_key - 1] = '\0';
+    if (key != NULL && strcmp(key, "hit") == 0) {
+        *outFloat = 42.5f;
+        return 1;
+    }
+    return 0;
+}
+
+static void test_key_value(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[2];
+    PcodeValue  ret;
+    PcodeVm     vm;
+    unsigned char entity[PC_ENTITY_SIZE_BYTES];
+    int rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("keyValue");
+    CHECK(p != NULL, "keyValue registered");
+    if (p == NULL) return;
+
+    memset(entity, 0, sizeof entity);
+    memset(&vm, 0, sizeof vm);
+    vm.selfEntity = entity;
+    /* world-actor KV index (member 77, byte 0x134) = 5, little-endian. */
+    entity[0x134] = 5; entity[0x135] = 0; entity[0x136] = 0; entity[0x137] = 0;
+
+    /* No provider installed: a present key still misses -> default is returned. */
+    PcodePrims_SetKvFloatProvider(NULL, NULL);
+    args[0] = vs("hit"); args[1] = vf(9.0f);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 9.0f,
+          "keyValue no provider -> default");
+
+    /* Provider installed, key present -> the provider's float, and it saw the
+       self entity's kvIndex (5) and the key text. */
+    g_kv_calls = 0;
+    PcodePrims_SetKvFloatProvider(test_kv_provider, NULL);
+    args[0] = vs("hit"); args[1] = vf(9.0f);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 42.5f,
+          "keyValue provider hit -> KV value");
+    CHECK(g_kv_calls == 1 && g_kv_last_index == 5 && strcmp(g_kv_last_key, "hit") == 0,
+          "keyValue passed self kvIndex + key to provider");
+
+    /* Provider installed, key absent -> default. */
+    args[0] = vs("miss"); args[1] = vf(-3.0f);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == -3.0f, "keyValue provider miss -> default");
+
+    /* Non-string key (retail tag != 3) -> -2.0f, provider not consulted. */
+    g_kv_calls = 0;
+    args[0] = vi(7); args[1] = vf(1.0f);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == -2.0f,
+          "keyValue non-string key -> -2.0f");
+    CHECK(g_kv_calls == 0, "keyValue non-string key skips provider");
+
+    /* An int default is widened to float (PD-P10). */
+    args[0] = vs("miss"); args[1] = vi(11);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 11.0f,
+          "keyValue int default widened");
+
+    /* Arity fault. */
+    args[0] = vs("hit");
+    rc = PcodePrim_Call(p, &vm, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "keyValue argc!=2 faults");
+    /* Non-numeric default: retail reads it unconditionally and never faults, so the
+       port falls back to a 0.0 default (PD-P10) instead of faulting. */
+    args[0] = vs("miss"); args[1] = vs("notnum");
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 0.0f,
+          "keyValue non-numeric default -> 0.0 (no fault)");
+
+    /* NULL self entity: no crash, default returned (kvIndex stays -1). */
+    vm.selfEntity = NULL;
+    args[0] = vs("hit"); args[1] = vf(8.0f);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 8.0f, "keyValue NULL self -> default");
+
+    PcodePrims_SetKvFloatProvider(NULL, NULL);
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -621,6 +725,7 @@ int main(void)
     test_math_prims();
     test_math_prims_extra();
     test_print_prims();
+    test_key_value();
 
     printf("prims_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

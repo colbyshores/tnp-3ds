@@ -37,6 +37,19 @@
  *   and their bodies are printers, but the exact rendered format is a port
  *   decision (PD-P4) because there is no console verbosity cvar here.
  *
+ *   ENTITY-BOUND (Phase 3, C11): `keyValue` is the one top-frequency prim whose
+ *   body is pinnable AND self-contained — it reads only the SELF entity's
+ *   world-actor KV index (selfEntity+0x134) and a host KV provider (see prims.h
+ *   PcodePrims_SetKvFloatProvider), and returns a single float, matching the port's
+ *   one-value calling convention. The other top COMPANY-spawn prims stay
+ *   unregistered because their decomp bodies need subsystems or a calling
+ *   convention this lane cannot reach: keyValueFor/keyStringFor call EntityFromIndex
+ *   (entity pool); keyNormalFor/manyKeyValuesFor push multiple values (the port prim
+ *   contract returns one *ret); remove=Actor_Destroy, spawn=Actor_Create,
+ *   linkActor/unlinkActor=Actor_GridLink (entity pool / actor grid); setAnim=
+ *   SEQ_SetNextState (animation); keyString returns a map string-id namespace not
+ *   wired to the VM. Each is cited in the probe's frequency table (tests/prims_probe.c).
+ *
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
  *   prims the shipped objects DECLARE but the engine never REGISTERS
  *   (scripting.md §7), so a port that registered `rand` would diverge from the
@@ -201,6 +214,16 @@ static void (*g_log_sink)(const char *msg) = PAL_Log;
 void PcodePrims_SetLogSink(void (*sink)(const char *msg))
 {
     g_log_sink = sink ? sink : PAL_Log;
+}
+
+/* Keyed-value provider seam (see prims.h). NULL until the engine installs one. */
+static PcodePrimKvFloatFn g_kv_float_fn;
+static void              *g_kv_float_user;
+
+void PcodePrims_SetKvFloatProvider(PcodePrimKvFloatFn fn, void *user)
+{
+    g_kv_float_fn   = fn;
+    g_kv_float_user = user;
 }
 
 /* Case-sensitive name equality (retail lazy binding is byte-wise). */
@@ -672,6 +695,81 @@ static int prim_add_normalized_angles(PcodeVm *vm, const PcodeValue *args,
 }
 
 /* ------------------------------------------------------------------ */
+/* Entity-bound prims (read/write vm->selfEntity members)              */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Read the little-endian dword at byte offset `off` of the self entity. Mirrors
+ * vm.c's member reader (rd32, vm.c:505) so the port reads entity members the same
+ * way the interpreter's M/S ops do. Byte assembly (not a cast) avoids any aliasing
+ * or alignment assumption on the borrowed 444-byte buffer.
+ */
+static int32_t self_member_dword(const PcodeVm *vm, unsigned off)
+{
+    const unsigned char *p = (const unsigned char *)vm->selfEntity + off;
+    return (int32_t)((uint32_t)p[0]
+                   | ((uint32_t)p[1] << 8)
+                   | ((uint32_t)p[2] << 16)
+                   | ((uint32_t)p[3] << 24));
+}
+
+/*
+ * keyValue(key, default) — PINNED name+arity+semantics (PC_Prim_keyValue @
+ * 0x4537f0, decomp tnp_decompiled.c:76860). Reads the SELF entity (retail
+ * EntityFromIndex(DAT_006d4a64)), takes its world-actor keyed-value index from
+ * selfEntity + 0x134 (member 77, entity.h ENTITY_O_KV_INDEX), and resolves the
+ * key in that actor's keyed-value store:
+ *   - arg0 must be a string (retail tests tag == 3); a non-string arg0 pushes
+ *     -2.0f (0xbf800000) — PINNED.
+ *   - key present -> push KV_FloatForKey(kvIndex, key) as a float — PINNED.
+ *   - key absent  -> push the default (arg1) as a float — PINNED.
+ * The keyed-value table lives in the loaded map, so the value is fetched through
+ * the host KV provider (PcodePrims_SetKvFloatProvider); with no provider installed
+ * the lookup always misses and the default is returned — exactly retail's not-found
+ * branch, so the prim is safe to register before the map KV is wired.
+ * PORT DECISION PD-P10: arg1 (the default) is read as a number and widened to a
+ * float when it is numeric; retail reads it as a float unconditionally and never
+ * faults on it, so a non-numeric arg1 is treated as a 0.0 default rather than a
+ * type fault (the port does not reproduce retail's garbage-bits read of a non-number).
+ * An unresolved string index (PCV_STRING_INDEX) in arg0 is treated as the non-string
+ * case (retail resolves the index against the object string table, which a prim
+ * cannot reach), returning -2.0f.
+ */
+static int prim_key_value(PcodeVm *vm, const PcodeValue *args, int argc,
+                          PcodeValue *ret)
+{
+    float def = 0.0f;
+    int   kvIndex = -1;
+
+    ret_void(ret);
+    if (argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    /* PD-P10: numeric default -> float; non-numeric default -> 0.0 (retail never
+     * faults here). */
+    (void)arg_as_float(&args[1], &def);
+    ret->tag = (uint8_t)PCV_FLOAT;
+
+    /* arg0 must be a resolved string key (retail: tag == 3). */
+    if (args[0].tag != (uint8_t)PCV_STRING || args[0].v.s == NULL) {
+        ret->v.f = -2.0f;                 /* PINNED: non-string key -> -2.0f */
+        return PCODE_PRIM_OK;
+    }
+    if (vm != NULL && vm->selfEntity != NULL) {
+        kvIndex = self_member_dword(vm, 0x134u);   /* member 77 */
+    }
+    if (kvIndex >= 0 && g_kv_float_fn != NULL) {
+        float v = 0.0f;
+        if (g_kv_float_fn(g_kv_float_user, kvIndex, args[0].v.s, &v) != 0) {
+            ret->v.f = v;                 /* PINNED: KV_FloatForKey */
+            return PCODE_PRIM_OK;
+        }
+    }
+    ret->v.f = def;                       /* PINNED: key absent -> default */
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* Built-in table                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -696,6 +794,7 @@ static const struct {
     { "atan2",               2, prim_atan2                },
     { "normalizeAngle",      1, prim_normalize_angle      },
     { "addNormalizedAngles", 2, prim_add_normalized_angles},
+    { "keyValue",            2, prim_key_value            },
 };
 
 void PcodePrims_Init(void)
