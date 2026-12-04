@@ -496,6 +496,27 @@ const char *PcodeVm_FaultText(int fault)
     return g_pcodeFaultText[fault];
 }
 
+/*
+ * Fault classification probe (measurement instrumentation).
+ *
+ * A measurement harness (the COMPANY-spawn fault classifier) sets this to tally
+ * every type-error and unimplemented-opcode fault AT ITS SOURCE: the opcode
+ * byte, the fault code, and the two tags involved. `fromTag` is the stored /
+ * first-operand tag and `toTag` the declared / second-operand tag; either is -1
+ * when the fault site has only one tag in play. NULL (the only state a shipped
+ * build ever has) costs one predictable branch on a fault path that already
+ * stops the VM, and nothing else in the tree ever sets it. The hook observes
+ * only — it cannot change execution.
+ */
+void (*PcodeVm_FaultProbe)(unsigned opcode, int fault, int fromTag, int toTag) = NULL;
+
+static void pcvm_probe(unsigned opcode, int fault, int fromTag, int toTag)
+{
+    if (PcodeVm_FaultProbe != NULL) {
+        PcodeVm_FaultProbe(opcode, fault, fromTag, toTag);
+    }
+}
+
 /* ------------------------------------------------------------------------ */
 /* Operand readers (PD-V9: explicit little-endian assembly, no punning)      */
 /* ------------------------------------------------------------------------ */
@@ -1068,7 +1089,7 @@ static int vm_writable(PcodeVm *vm, int scope, unsigned idx)
 }
 
 /* True for the scopes this stage can back; M/S fault with their own note. */
-static int vm_scope_supported(PcodeVm *vm, int scope)
+static int vm_scope_supported(PcodeVm *vm, int scope, unsigned opcode)
 {
     if (scope == PC_SCOPE_NATURAL || scope == PC_SCOPE_GLOBAL ||
         scope == PC_SCOPE_LOCAL) {
@@ -1076,6 +1097,7 @@ static int vm_scope_supported(PcodeVm *vm, int scope)
     }
     /* member/self are handled by vm_extract_member / vm_deposit_member before this
      * is reached; reaching it with M/S means no entity is bound, which faults here. */
+    pcvm_probe(opcode, PCVM_UNIMPLEMENTED, -1, -1);
     vm->fault = PCVM_UNIMPLEMENTED;
     return 0;
 }
@@ -1095,9 +1117,10 @@ static int vm_scope_supported(PcodeVm *vm, int scope)
  * Returns 1 when the access may proceed, 0 with vm->fault set and the stack
  * untouched.
  */
-static int vm_member_precheck(PcodeVm *vm, unsigned member)
+static int vm_member_precheck(PcodeVm *vm, unsigned member, unsigned opcode)
 {
     if (vm->entityPoolBase == NULL) {
+        pcvm_probe(opcode, PCVM_UNIMPLEMENTED, -1, -1);
         vm->fault = PCVM_UNIMPLEMENTED;
         return 0;
     }
@@ -1136,14 +1159,15 @@ static uint8_t *vm_entity_member(PcodeVm *vm, int index, unsigned member)
  * binding are checked before any pop; the popped index is checked after it is read
  * (the engine likewise pops the index before using it).
  */
-static int vm_extract_member(PcodeVm *vm, int scope, int type, unsigned member)
+static int vm_extract_member(PcodeVm *vm, int scope, int type, unsigned member,
+                             unsigned opcode)
 {
     int         index;
     uint8_t    *addr;
     uint32_t    raw;
     PcodeValue  pushed;
 
-    if (!vm_member_precheck(vm, member)) {
+    if (!vm_member_precheck(vm, member, opcode)) {
         return -1;                       /* faulted before touching the stack */
     }
     if (scope == PC_SCOPE_MEMBER) {      /* pop the entity index (top) */
@@ -1182,7 +1206,8 @@ static int vm_extract_member(PcodeVm *vm, int scope, int type, unsigned member)
  * PCVM_TYPE; a PCV_STRING_INDEX round-trips as the index. The pool binding and
  * member operand are checked before any pop; the popped index after it is read.
  */
-static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member)
+static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member,
+                             unsigned opcode)
 {
     int         index;
     uint8_t    *addr;
@@ -1192,7 +1217,7 @@ static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member)
     int         need;
     int         isFloat;
 
-    if (!vm_member_precheck(vm, member)) {
+    if (!vm_member_precheck(vm, member, opcode)) {
         return -1;                       /* pool/member bounds, before any pop */
     }
     need = (scope == PC_SCOPE_MEMBER) ? 2 : 1;   /* entity index + value, or value alone */
@@ -1216,6 +1241,7 @@ static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member)
         return -1;                       /* entity index out of range */
     }
     if (val.tag == (uint8_t)PCV_STRING) {         /* a resolved string is a pointer, not a dword */
+        pcvm_probe(opcode, PCVM_TYPE, (int)val.tag, pc_type_tag(type));
         vm->fault = PCVM_TYPE;
         return -1;
     }
@@ -1234,16 +1260,16 @@ static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member)
 }
 
 /* I_EX<scope><type>: read the slot and push it (PD-V13). */
-static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx)
+static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx, unsigned opcode)
 {
     PcodeValue *slot;
     PcodeValue  pushed;
     uint8_t     want;
 
     if (scope == PC_SCOPE_MEMBER || scope == PC_SCOPE_SELF) {
-        return vm_extract_member(vm, scope, type, idx);
+        return vm_extract_member(vm, scope, type, idx, opcode);
     }
-    if (!vm_scope_supported(vm, scope)) {
+    if (!vm_scope_supported(vm, scope, opcode)) {
         return -1;
     }
     if (vm_slot(vm, scope, idx, &slot) != 0) {
@@ -1258,6 +1284,7 @@ static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx)
                slot->tag == (uint8_t)PCV_STRING_INDEX) {
         pushed = *slot;            /* PD-V13b: round-trip an unresolved index */
     } else {
+        pcvm_probe(opcode, PCVM_TYPE, (int)slot->tag, (int)want);
         vm->fault = PCVM_TYPE;     /* PD-V13: declared type != stored tag */
         return -1;
     }
@@ -1265,16 +1292,16 @@ static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx)
 }
 
 /* I_DP<scope><type>: pop the top value and store it verbatim with its tag (PD-V14). */
-static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx)
+static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx, unsigned opcode)
 {
     PcodeValue *slot;
     PcodeValue  val;
     uint8_t     want;
 
     if (scope == PC_SCOPE_MEMBER || scope == PC_SCOPE_SELF) {
-        return vm_deposit_member(vm, scope, type, idx);
+        return vm_deposit_member(vm, scope, type, idx, opcode);
     }
-    if (!vm_scope_supported(vm, scope)) {
+    if (!vm_scope_supported(vm, scope, opcode)) {
         return -1;                 /* bounds checked before the pop */
     }
     if (vm_slot(vm, scope, idx, &slot) != 0) {
@@ -1300,6 +1327,7 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx)
         } else if (want == (uint8_t)PCV_STRING && val.tag == (uint8_t)PCV_STRING_INDEX) {
             /* unresolved index: keep as-is (round-trip) */
         } else {
+            pcvm_probe(opcode, PCVM_TYPE, (int)val.tag, (int)want);
             vm->fault = PCVM_TYPE;
             return -1;
         }
@@ -1312,14 +1340,15 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx)
  * I_ALT<scope>{A,S,M,D}: slot = slot OP pop(), slot as the LEFT operand (PD-V16).
  * altop is 0=add 1=sub 2=mul 3=div, which maps onto the opcode bytes ADD..DIV.
  */
-static int vm_alter(PcodeVm *vm, int scope, unsigned altop, unsigned idx)
+static int vm_alter(PcodeVm *vm, int scope, unsigned altop, unsigned idx,
+                    unsigned opcode)
 {
     PcodeValue *slot;
     PcodeValue  lhs;
     PcodeValue  rhs;
     PcodeValue  out;
 
-    if (!vm_scope_supported(vm, scope)) {
+    if (!vm_scope_supported(vm, scope, opcode)) {
         return -1;
     }
     if (vm_slot(vm, scope, idx, &slot) != 0) {
@@ -1334,6 +1363,7 @@ static int vm_alter(PcodeVm *vm, int scope, unsigned altop, unsigned idx)
     }
     lhs = *slot;
     if (Pcode_ValueArith(PC_OP_ADD + (int)altop, lhs, rhs, &out) != 0) {
+        pcvm_probe(opcode, PCVM_TYPE, (int)lhs.tag, (int)rhs.tag);
         vm->fault = PCVM_TYPE;
         return -1;
     }
@@ -1345,14 +1375,15 @@ static int vm_alter(PcodeVm *vm, int scope, unsigned altop, unsigned idx)
  * I_INC<scope> / I_DEC<scope>: slot +/- one of the slot's own type (PD-V16).
  * incdec is 0=inc 1=dec. An unwritten slot is treated as int 0 first.
  */
-static int vm_incdec(PcodeVm *vm, int scope, unsigned incdec, unsigned idx)
+static int vm_incdec(PcodeVm *vm, int scope, unsigned incdec, unsigned idx,
+                     unsigned opcode)
 {
     PcodeValue *slot;
     PcodeValue  cur;
     PcodeValue  one;
     PcodeValue  out;
 
-    if (!vm_scope_supported(vm, scope)) {
+    if (!vm_scope_supported(vm, scope, opcode)) {
         return -1;
     }
     if (vm_slot(vm, scope, idx, &slot) != 0) {
@@ -1368,10 +1399,12 @@ static int vm_incdec(PcodeVm *vm, int scope, unsigned incdec, unsigned idx)
     } else if (cur.tag == (uint8_t)PCV_INT) {
         one = pc_int(1);
     } else {
+        pcvm_probe(opcode, PCVM_TYPE, (int)cur.tag, -1);
         vm->fault = PCVM_TYPE;
         return -1;
     }
     if (Pcode_ValueArith(incdec ? PC_OP_SUB : PC_OP_ADD, cur, one, &out) != 0) {
+        pcvm_probe(opcode, PCVM_TYPE, (int)cur.tag, (int)one.tag);
         vm->fault = PCVM_TYPE;
         return -1;
     }
@@ -1395,20 +1428,20 @@ static int vm_variable_op(PcodeVm *vm, const uint8_t *code, size_t pc,
 
     if (op <= (unsigned)PC_OP_EX_LAST) {
         unsigned g = op - (unsigned)PC_OP_EX_FIRST;
-        return vm_extract(vm, (int)(g / 5u), (int)(g % 5u), vidx);
+        return vm_extract(vm, (int)(g / 5u), (int)(g % 5u), vidx, op);
     }
     if (op <= (unsigned)PC_OP_DP_LAST) {
         unsigned g = op - (unsigned)PC_OP_DP_FIRST;
-        return vm_deposit(vm, (int)(g / 5u), (int)(g % 5u), vidx);
+        return vm_deposit(vm, (int)(g / 5u), (int)(g % 5u), vidx, op);
     }
     if (op <= (unsigned)PC_OP_ALT_LAST) {
         unsigned g = op - (unsigned)PC_OP_ALT_FIRST;
-        return vm_alter(vm, (int)(g % 3u), g / 3u, vidx);
+        return vm_alter(vm, (int)(g % 3u), g / 3u, vidx, op);
     }
     /* PC_OP_INC_FIRST .. PC_OP_INC_LAST */
     {
         unsigned g = op - (unsigned)PC_OP_INC_FIRST;
-        return vm_incdec(vm, (int)(g % 3u), g / 3u, vidx);
+        return vm_incdec(vm, (int)(g % 3u), g / 3u, vidx, op);
     }
 }
 
@@ -1620,6 +1653,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
              * index, both as poolBase + index*444 + member*4 (entity-members.md).
              * With no pool bound it faults as before (PCVM_UNIMPLEMENTED). */
             if (vm->entityPoolBase == NULL) {
+                pcvm_probe(instr.opcode, PCVM_UNIMPLEMENTED, -1, -1);
                 PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
             }
             PCVM_PUSH(pc_entity(vm->selfIndex));
@@ -1646,6 +1680,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             PCVM_POP(b);            /* pushed second = right operand */
             PCVM_POP(a);
             if (Pcode_ValueArith(pcode_value_op(instr.opcode), a, b, &out) != 0) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)b.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             PCVM_PUSH(out);
@@ -1661,6 +1696,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
             PCVM_POP(a);
             if (Pcode_ValueArith(pcode_value_op(instr.opcode), a, pc_void(), &out) != 0) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             PCVM_PUSH(out);
@@ -1681,6 +1717,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             PCVM_POP(b);
             PCVM_POP(a);
             if (Pcode_ValueCompare(pcode_value_op(instr.opcode), a, b, &truth) != 0) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)b.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             PCVM_PUSH(pc_int(truth ? 1 : 0));
@@ -1696,6 +1733,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
             PCVM_POP(a);
             if (Pcode_ValueConvert(pcode_value_op(instr.opcode), a, &out) != 0) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             PCVM_PUSH(out);
@@ -1718,6 +1756,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
             PCVM_POP(n);
             if (n.tag != (uint8_t)PCV_INT) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)n.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             if (n.v.i < 0) {
@@ -1791,6 +1830,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             } else if (a.tag == (uint8_t)PCV_FLOAT) {
                 isZero = (a.v.f == 0.0f);
             } else {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             if (isZero == (instr.opcode == PC_OP_JZ)) {
@@ -1809,6 +1849,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             PCVM_POP(b);
             PCVM_POP(a);
             if (Pcode_ValueCompare(pcode_compare_op(instr.opcode), a, b, &truth) != 0) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)b.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             if (truth) {
@@ -1825,9 +1866,11 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
             PCVM_POP(a);
             if (pc_zero_like(&a, &zero) != 0) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             if (Pcode_ValueCompare(pcode_compare_op(instr.opcode), a, zero, &truth) != 0) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)zero.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             if (truth) {
@@ -1846,6 +1889,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
                 goto finished;
             }
             if (top.tag != (uint8_t)PCV_INT) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)top.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             decremented = (uint32_t)top.v.i - 1u;   /* wraps, never UB */
@@ -1867,6 +1911,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
             PCVM_POP(codeVal);
             if (codeVal.tag != (uint8_t)PCV_CODE) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)codeVal.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }
             cv = (int32_t)codeVal.v.code;
@@ -1929,6 +1974,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
         case PC_OP_RAND:           /* needs the process RNG                   */
         case PC_OP_CALLAS:         /* alternate self: needs the entity system  */
         case PC_OP_CALLDAS:        /* (PD-V20) — selfEntity is NULL this stage */
+            pcvm_probe(instr.opcode, PCVM_UNIMPLEMENTED, -1, -1);
             PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
 
         default:

@@ -13,6 +13,12 @@
 
 #include "engine.h"
 
+/* Opaque handles owned by the entity/scripting subsystems. Forward-declared so
+ * this header stays free of the entity/pcode/world headers; callers that want to
+ * drive them include the real header (world/world.h for World_Tick). */
+struct World;
+struct EntityPool;
+
 /* 1. Resource / VPK layer — DISK_Load 0x433660, VPK_LookupFile FUN_00470370,
  *    RES_Init (boot position inside VP_Init 0x4812e0, cited as FUN_00470c00 in
  *    research/notes/verification/console-audit.md).
@@ -87,5 +93,29 @@ void MNU_Shutdown(void);
 engine_result Engine_InitSubsystems(void);
 void          Engine_ShutdownSubsystems(void);
 void          Engine_UpdateSubsystems(void);
+
+/* ------------------------------------------------------------------ */
+/* Entity tick driver (ENT #7 + PC #8)                                 */
+/*                                                                     */
+/* The engine owns ONE World (a PcodeVm + one script slot per entity   */
+/* slot) and ONE EntityPool, created by ENT_Init and bound to          */
+/* SCRIPTS.RPC by PC_Init. engine_frame.c drives World_Tick from the   */
+/* entity-update phase (the SV_Update position where Actor_TickEntities */
+/* sits in VP_Frame, decomp:116276). See research/notes/analysis/      */
+/* pcode-messages.md for what the per-frame entry is and what is open.  */
+/* ------------------------------------------------------------------ */
+
+/* The engine's World, or NULL before ENT_Init / after ENT_Shutdown. Borrowed;
+ * do not free. Include world/world.h to call World_Tick on it. */
+struct World *Engine_World(void);
+
+/* The engine's EntityPool, or NULL when the world is not up. Borrowed. */
+struct EntityPool *Engine_EntityPool(void);
+
+/* Spawn the loaded map's world-actor entities into the engine pool and bind
+ * each one's pinned spawn-time `actortype` service (the PC_CallScriptFunction
+ * rule). No-op unless a map is loaded AND SCRIPTS.RPC is bound. Returns the
+ * number of entities whose entry was bound (0 when nothing could be spawned). */
+int Engine_SpawnWorldEntities(void);
 
 #endif /* TNP_ENGINE_SUBSYSTEMS_H */

@@ -833,6 +833,22 @@ int Engine_Main(int argc, char **argv)
         return (rc >= 0) ? 0 : 1;
     }
 
+    /* Spawn the loaded map's world-actor entities and bind their actortype
+     * services, so the frame loop below has entities to tick. No-op without a
+     * map or SCRIPTS.RPC (the engine still runs). The per-frame tick itself is
+     * the World_Tick hookup in engine_frame.c's entity-update phase. */
+    {
+        int  bound = Engine_SpawnWorldEntities();
+        char msg[96];
+        int  p = 0;
+        p = eng_put_str(msg, p, "world: ", 32);
+        p = eng_put_uint(msg, p, (unsigned)bound);
+        p = eng_put_str(msg, p, " entit", 32);
+        p = eng_put_str(msg, p, (bound == 1) ? "y bound, ticking each frame" : "ies bound, ticking each frame", 64);
+        msg[p] = '\0';
+        PAL_Log(msg);
+    }
+
     /* Timed main loop (WinMain body) -> VP_Frame 0x480a10, bounded. */
     for (f = 0; f < frames; f++) {
         double start = PAL_Time_Seconds();

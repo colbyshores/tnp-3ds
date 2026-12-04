@@ -22,29 +22,39 @@
 # value-semantics lane), so this harness links it. Until values.c exists the
 # build stops with a message rather than silently testing against a stub — pass
 # VALUES=/path/to/values.c to point it somewhere else.
+#
+# Object/prim binding note: vm.c now resolves strings through object.c
+# (Object_String) and dispatches prims through prims.c (PcodePrims_FindByName /
+# PcodePrim_Call), so the harness links both. object.c needs PAL_Mem_Alloc/Free
+# and prims.c needs PAL_Log; the real libpal.a would drag in SDL (PAL_Log lives in
+# the desktop backend), so vm_selftest.c supplies minimal PAL stubs instead — the
+# same approach prims_selftest.c uses. No game data and no SDL are needed.
 
 CC      ?= cc
 CSTD    := -std=c11
 WARN    := -Wall -Wextra -Wno-unused-parameter
 
 PCODE   := ..
+PAL     := ../../../pal
 # The recovered compiler header the test assembles its bytecode from.
 RCCDIR  ?= ../../../../research/sources/rtsource/rcc-freeze
 
 VALUES  ?= $(PCODE)/values.c
 
-CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(RCCDIR)
+CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(RCCDIR) -I$(PAL)
 # values.c uses fmodf/lrintf (its PD notes call this out), so the harness links libm.
+# PAL symbols come from the stubs in vm_selftest.c, not libpal.a.
 LDLIBS  := -lm
 
 SELF := vm_selftest
-SRCS  = vm_selftest.c $(PCODE)/vm.c $(PCODE)/opcodes.c $(VALUES)
+SRCS  = vm_selftest.c $(PCODE)/vm.c $(PCODE)/opcodes.c $(VALUES) \
+        $(PCODE)/object.c $(PCODE)/prims.c
 
 .PHONY: all check asan clean
 
 all: $(SELF)
 
-$(SELF): $(SRCS) $(PCODE)/vm.h $(PCODE)/opcodes.h
+$(SELF): $(SRCS) $(PCODE)/vm.h $(PCODE)/opcodes.h $(PCODE)/object.h $(PCODE)/prims.h
 	@if [ ! -f "$(VALUES)" ]; then \
 		echo "error: $(VALUES) not found — vm.c calls Pcode_ValueArith/Compare/Convert"; \
 		echo "       from values.c, so this harness links it. Re-run with"; \
@@ -56,7 +66,7 @@ $(SELF): $(SRCS) $(PCODE)/vm.h $(PCODE)/opcodes.h
 check: $(SELF)
 	./$(SELF)
 
-asan: $(PCODE)/vm.c $(PCODE)/opcodes.c vm_selftest.c
+asan: $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/object.c $(PCODE)/prims.c vm_selftest.c
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
 	./$(SELF)-asan
 
