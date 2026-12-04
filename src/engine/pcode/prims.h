@@ -118,12 +118,31 @@ enum {
 typedef int (*PcodePrimFn)(PcodeVm *vm, const PcodeValue *args, int argc,
                            PcodeValue *ret);
 
+/*
+ * A MULTI-VALUE host primitive. Some retail natives push more than one value:
+ * `keyNormalFor` pushes three floats (an entity's `normal` vector, or 0,0,1 when
+ * absent) and `manyKeyValuesFor` pushes one float per matching key plus the count
+ * as an int. The single-return PcodePrimFn contract (one *ret) cannot express that,
+ * so a multi-value prim takes no `ret` and pushes its own results directly through
+ * PcodeVm_Push (vm.h), exactly as the retail natives write successive slots into
+ * the shared value stack. The dispatcher (vm.c vm_call_prim) recognises a multi
+ * prim by its registry entry carrying a non-NULL multifn and pushes NOTHING after
+ * it, so the prim owns its full stack effect.
+ *
+ * Bounds: every push goes through PcodeVm_Push, which faults the VM on overflow. A
+ * multi prim must check each push's return and stop (returning a nonzero
+ * PCODE_PRIM_ERR_* code) the moment a push fails, so a prim that would run off the
+ * stack faults rather than corrupting memory. Returns 0 on success, nonzero to fault.
+ */
+typedef int (*PcodePrimMultiFn)(PcodeVm *vm, const PcodeValue *args, int argc);
+
 /* One registry entry. Fields are read directly by the interpreter. */
 typedef struct PcodePrim {
-    const char  *name;     /* script-visible name, borrowed, never NULL         */
-    PcodePrimFn  fn;       /* host implementation, never NULL                   */
-    int          arity;    /* declared arg count (object Prims `aux`), >= 0     */
-    int          nativeId; /* bound object identity (0xffff - i), or -1 unbound */
+    const char      *name;     /* script-visible name, borrowed, never NULL         */
+    PcodePrimFn      fn;       /* single-value impl, or NULL for a multi-value prim */
+    PcodePrimMultiFn multifn;  /* multi-value impl, or NULL for a single-value prim */
+    int              arity;    /* declared arg count (object Prims `aux`), >= 0     */
+    int              nativeId; /* bound object identity (0xffff - i), or -1 unbound */
 } PcodePrim;
 
 /* ------------------------------------------------------------------ */
@@ -155,6 +174,17 @@ void PcodePrims_Reset(void);
 int PcodePrims_Register(const char *name, int nativeId, int arity, PcodePrimFn fn);
 
 /*
+ * Register a MULTI-VALUE prim (PcodePrimMultiFn) under `name`. Identical validation
+ * to PcodePrims_Register (NULL name/fn, negative arity, full table, duplicate
+ * case-sensitive name, or an already-taken nativeId all yield PCODE_PRIM_ERR_STATE),
+ * but the entry's `fn` is NULL and its `multifn` is `fn`, which is how the
+ * interpreter distinguishes a multi prim from a single one. A name may be registered
+ * as at most one kind.
+ */
+int PcodePrims_RegisterMulti(const char *name, int nativeId, int arity,
+                             PcodePrimMultiFn fn);
+
+/*
  * Attach (or change) the object identity of an already-registered prim. The
  * interpreter calls this while walking a loaded object's Prims table so that
  * PcodePrims_Find can resolve the `0xffff - i` value from bytecode. Returns
@@ -184,6 +214,15 @@ int PcodePrims_Count(void);
  */
 int PcodePrim_Call(const PcodePrim *prim, PcodeVm *vm, const PcodeValue *args,
                    int argc, PcodeValue *ret);
+
+/*
+ * Null-safe multi-value dispatch: returns PCODE_PRIM_ERR_STATE if `prim` is NULL or
+ * is not a multi-value prim (its multifn is NULL), otherwise forwards to
+ * prim->multifn(vm, args, argc). The multi prim pushes its own results; there is no
+ * `ret`.
+ */
+int PcodePrim_MultiCall(const PcodePrim *prim, PcodeVm *vm,
+                        const PcodeValue *args, int argc);
 
 /* ------------------------------------------------------------------ */
 /* Log sink seam                                                       */
@@ -228,6 +267,43 @@ void PcodePrims_SetKvFloatProvider(PcodePrimKvFloatFn fn, void *user);
  * No separate seam is needed: the entity is identified by the kvIndex read from the
  * pool, which is exactly what the provider is keyed by.
  */
+
+/*
+ * The `manyKeyValuesFor` prim (0x4535b0) enumerates EVERY keyed-value pair whose
+ * key matches, pushing one float per match and then the count as an int. Retail
+ * drives that with a KV_FindKey loop (KV_FindKey @ 0x4971a0 returns the next key
+ * index >= a cursor whose key matches case-insensitively, or -1; KV_FloatForKey @
+ * 0x497230 parses that pair's value as a float). A self-contained prim cannot reach
+ * the map's keyed-value table, so the engine installs this provider — the same
+ * injection pattern as the KV float provider.
+ *
+ * `kvIndex` is the world-actor index read from the entity (>= 0). `key` is the
+ * resolved key text. The provider writes the float value of every matching pair into
+ * `outFloats` (at most `maxOut` of them, in map order) and sets `*outCount` to how
+ * many it wrote. It must not write past `outFloats[maxOut - 1]`. Returns 0 on
+ * success. Passing fn = NULL clears the provider, after which `manyKeyValuesFor`
+ * finds zero matches and pushes only the count 0 (the same "no matches" shape as a
+ * key that simply does not repeat).
+ */
+typedef int (*PcodePrimKvFindFn)(void *user, int kvIndex, const char *key,
+                                 float *outFloats, int maxOut, int *outCount);
+void PcodePrims_SetKvFindProvider(PcodePrimKvFindFn fn, void *user);
+
+/*
+ * The `keyNormalFor` prim (0x453400) reads an entity's `normal` keyed-value — a
+ * string of three space-separated floats ("%f %f %f") — and pushes the three floats,
+ * or 0,0,1 when the key is absent. Retail finds the key with KV_IndexForWorldActorKey
+ * (0x497130, first case-insensitive match) and parses the value with sscanf "%f %f
+ * %f". A self-contained prim cannot reach the map's keyed-value table nor parse a
+ * float string portably, so the engine installs this provider: given the entity's
+ * `kvIndex` and the key text it fills `out[0..2]` with the three floats IN STRING
+ * ORDER (out[0] = first %f) and returns 1 when the key is present, or returns 0 when
+ * it is absent (leaving `out` untouched). Passing fn = NULL clears the provider,
+ * after which `keyNormalFor` always takes the absent path (0,0,1).
+ */
+typedef int (*PcodePrimKvNormalFn)(void *user, int kvIndex, const char *key,
+                                   float out[3]);
+void PcodePrims_SetKvNormalProvider(PcodePrimKvNormalFn fn, void *user);
 
 /* ------------------------------------------------------------------ */
 /* Entity-destroy seam (remove prim)                                   */

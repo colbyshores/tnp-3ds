@@ -3101,6 +3101,200 @@ static void test_call_object_relative_target(void)
     Object_Free(o);
 }
 
+/* ------------------------------------------------------------------------ */
+/* 9b. multi-value prim dispatch through PcodeVm_Execute (PD-V21 multi path)  */
+/*                                                                            */
+/* A synthetic object whose Prims table names the two multi-value prims, so a */
+/* CALL with a negative code value reaches vm_call_prim's multi branch and the */
+/* prim pushes its OWN results through PcodeVm_Push (the dispatcher pushes no */
+/* *ret). This proves the multi-value dispatch is live, not a dead API.        */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Prims (identity = 0xffff - i, arity = aux):
+ *   0 "keyNormalFor"     0xffff arity 1  -> code value -1
+ *   1 "manyKeyValuesFor" 0xfffe arity 2  -> code value -2
+ * String 0 = "match" (the manyKeyValuesFor key, resolved to PCV_STRING by PUSHS).
+ */
+static size_t build_multi_object(ObjBuf *b)
+{
+    size_t   infoField;
+    uint32_t strMatch;
+    uint32_t infoOffset;
+    int      i;
+
+    memset(b, 0, sizeof *b);
+    ob_str(b, OBJECT_MAGIC);
+    ob_u32(b, 2u);
+    ob_u32(b, OBJECT_MINOR_PREFERRED);
+    infoField = b->n;
+    ob_u32(b, 0u);
+    for (i = 0; i < 16; i++) {
+        ob_u8(b, 0x90u);
+    }
+    strMatch = (uint32_t)b->n;
+    ob_str(b, "match");
+
+    infoOffset = (uint32_t)b->n;
+    ob_patch32(b, infoField, infoOffset);
+    ob_u32(b, 0u);                                 /* services */
+    ob_u32(b, 0u);                                 /* routines */
+    ob_u32(b, 2u);                                 /* prims */
+    ob_str(b, "keyNormalFor");     ob_u16(b, 0xffffu); ob_u8(b, 1u);
+    ob_str(b, "manyKeyValuesFor"); ob_u16(b, 0xfffeu); ob_u8(b, 2u);
+    ob_u32(b, 0u);                                 /* nats */
+    ob_u32(b, OBJECT_ENTITY_SIZE_ENGINE);          /* entsize 444 */
+    ob_u32(b, 0u);                                 /* globals */
+    ob_u32(b, 1u);                                 /* strings */
+    ob_u32(b, strMatch);                           /* string 0 -> "match" */
+    return b->n;
+}
+
+/* Providers keyed on world-actor index 7 (the entity's +0x134 value). */
+static int   g_multi_norm_present;
+static float g_multi_norm[3];
+
+static int multi_norm_provider(void *user, int kvIndex, const char *key, float out[3])
+{
+    (void)user;
+    if (kvIndex == 7 && key != NULL && strcmp(key, "normal") == 0 && g_multi_norm_present) {
+        out[0] = g_multi_norm[0];
+        out[1] = g_multi_norm[1];
+        out[2] = g_multi_norm[2];
+        return 1;
+    }
+    return 0;
+}
+
+static int   g_multi_find_count;
+static float g_multi_find[4];
+
+static int multi_find_provider(void *user, int kvIndex, const char *key,
+                               float *out, int maxOut, int *outCount)
+{
+    int n, i;
+
+    (void)user;
+    *outCount = 0;
+    if (kvIndex != 7 || key == NULL || strcmp(key, "match") != 0) {
+        return 0;
+    }
+    n = g_multi_find_count;
+    if (n > maxOut) {
+        n = maxOut;
+    }
+    for (i = 0; i < n; i++) {
+        out[i] = g_multi_find[i];
+    }
+    *outCount = n;
+    return 0;
+}
+
+/* Init + bind + bind-self-pool + run, with run_bound's sp / fault checks. */
+static int run_bound_pool(PcodeVm *vm, const Asm *a, const PcodeObject *o,
+                          void *pool)
+{
+    int rc;
+
+    PcodeVm_Init(vm);
+    PcodeVm_BindObject(vm, o);
+    PcodeVm_SetSelf(vm, pool, 0);
+    rc = PcodeVm_Execute(vm, a->code, a->len, 0);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d outside 0..%d",
+           vm->sp, PC_STACK_MAX);
+    CHECKF((rc == 0) == (vm->fault == 0),
+           "return %d and vm->fault %d disagree", rc, vm->fault);
+    return rc;
+}
+
+static void test_bind_multi_prims(void)
+{
+    ObjBuf       b;
+    size_t       len;
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    uint8_t      pool[2 * PC_ENTITY_SIZE_BYTES];
+    int          rc;
+
+    PcodePrims_Init();
+    len = build_multi_object(&b);
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "multi object must load");
+    if (o == NULL) {
+        return;
+    }
+
+    memset(pool, 0, sizeof pool);
+    pool[0x134] = 7;                 /* entity 0 world-actor KV index = 7 */
+
+    /* --- keyNormalFor(0), present: 10,20,30 -> pushed reversed (30,20,10). --- */
+    g_multi_norm_present = 1;
+    g_multi_norm[0] = 10.0f; g_multi_norm[1] = 20.0f; g_multi_norm[2] = 30.0f;
+    PcodePrims_SetKvNormalProvider(multi_norm_provider, NULL);
+    asm_reset(&a);
+    asm_push_int(&a, 0);                         /* arg0 = entity index 0 */
+    asm_push_code(&a, 0xffffffffu);              /* code -1 -> keyNormalFor */
+    asm_call(&a);
+    asm_ret(&a);
+    rc = run_bound_pool(&vm, &a, o, pool);
+    expect_clean(&vm, rc);
+    CHECKF(vm.sp == 3, "keyNormalFor via Execute pushes 3 floats (sp=%d)", vm.sp);
+    CHECKF(vm.stack[0].tag == (uint8_t)PCV_FLOAT && vm.stack[0].v.f == 30.0f,
+           "knf[0]=30 (3rd), got tag %d f=%g", vm.stack[0].tag,
+           (double)vm.stack[0].v.f);
+    CHECKF(vm.stack[1].v.f == 20.0f, "knf[1]=20 (2nd)");
+    CHECKF(vm.stack[2].v.f == 10.0f, "knf[2]=10 (1st, top)");
+
+    /* --- keyNormalFor(0), absent -> 0,0,1. --- */
+    g_multi_norm_present = 0;
+    asm_reset(&a);
+    asm_push_int(&a, 0);
+    asm_push_code(&a, 0xffffffffu);
+    asm_call(&a);
+    asm_ret(&a);
+    rc = run_bound_pool(&vm, &a, o, pool);
+    expect_clean(&vm, rc);
+    CHECKF(vm.sp == 3 && vm.stack[0].v.f == 0.0f && vm.stack[1].v.f == 0.0f &&
+           vm.stack[2].v.f == 1.0f, "keyNormalFor absent via Execute -> 0,0,1");
+    PcodePrims_SetKvNormalProvider(NULL, NULL);
+
+    /* --- manyKeyValuesFor(0,"match"), 3 matches -> 3 floats + count int 3. --- */
+    g_multi_find_count = 3;
+    g_multi_find[0] = 1.5f; g_multi_find[1] = 2.5f; g_multi_find[2] = 3.5f;
+    PcodePrims_SetKvFindProvider(multi_find_provider, NULL);
+    asm_reset(&a);
+    asm_push_int(&a, 0);                         /* arg0 = entity index (deepest) */
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);          /* arg1 = "match" (top) */
+    asm_push_code(&a, 0xfffffffeu);              /* code -2 -> manyKeyValuesFor */
+    asm_call(&a);
+    asm_ret(&a);
+    rc = run_bound_pool(&vm, &a, o, pool);
+    expect_clean(&vm, rc);
+    CHECKF(vm.sp == 4, "manyKeyValuesFor via Execute pushes 4 slots (sp=%d)", vm.sp);
+    CHECKF(vm.stack[0].tag == (uint8_t)PCV_FLOAT && vm.stack[0].v.f == 1.5f,
+           "mkvf[0]=1.5");
+    CHECKF(vm.stack[1].v.f == 2.5f, "mkvf[1]=2.5");
+    CHECKF(vm.stack[2].v.f == 3.5f, "mkvf[2]=3.5");
+    CHECKF(vm.stack[3].tag == (uint8_t)PCV_INT && vm.stack[3].v.i == 3,
+           "mkvf[3]=count int 3");
+
+    /* --- manyKeyValuesFor(0,"match"), zero matches -> count int 0 only. --- */
+    g_multi_find_count = 0;
+    asm_reset(&a);
+    asm_push_int(&a, 0);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    asm_push_code(&a, 0xfffffffeu);
+    asm_call(&a);
+    asm_ret(&a);
+    rc = run_bound_pool(&vm, &a, o, pool);
+    expect_clean(&vm, rc);
+    CHECKF(vm.sp == 1 && vm.stack[0].tag == (uint8_t)PCV_INT && vm.stack[0].v.i == 0,
+           "manyKeyValuesFor 0 matches via Execute -> count 0");
+    PcodePrims_SetKvFindProvider(NULL, NULL);
+
+    Object_Free(o);
+}
+
 int main(void)
 {
     test_init();
@@ -3144,6 +3338,7 @@ int main(void)
     test_bind_prim_return_value();
     test_bind_prim_unregistered();
     test_bind_prim_arg_underflow();
+    test_bind_multi_prims();
     test_self_pushes_entity();
     test_member_float_roundtrip();
     test_member_int_roundtrip();

@@ -609,8 +609,18 @@ static PcodeValue pc_void(void)
 /* Stack helpers (PD-V10)                                                    */
 /* ------------------------------------------------------------------------ */
 
-static int vm_push(PcodeVm *vm, PcodeValue value)
+/*
+ * Public push helper (vm.h). The single re-pin point for stack discipline: it is
+ * both the interpreter's internal push and the seam a multi-value host prim uses
+ * to publish several results (PcodePrimMultiFn, prims.h). A push at a full stack
+ * sets the overflow fault and writes nothing, so a multi-value prim that runs off
+ * the end faults rather than corrupting memory.
+ */
+int PcodeVm_Push(PcodeVm *vm, PcodeValue value)
 {
+    if (vm == NULL) {
+        return -1;
+    }
     if (vm->sp >= PC_STACK_MAX) {
         vm->fault = PCVM_STACK_OVERFLOW;
         return -1;
@@ -619,6 +629,11 @@ static int vm_push(PcodeVm *vm, PcodeValue value)
     vm->stack[vm->sp].v = value.v;
     vm->sp++;
     return 0;
+}
+
+static int vm_push(PcodeVm *vm, PcodeValue value)
+{
+    return PcodeVm_Push(vm, value);
 }
 
 static int vm_pop(PcodeVm *vm, PcodeValue *out)
@@ -861,15 +876,24 @@ static size_t vm_leave_frame(PcodeVm *vm)
  * offset, scripting.md §2.2), the host function is resolved by that entry's NAME
  * through the process-global registry (lazy, case-sensitive — scripting.md §6),
  * `aux` arguments are popped into source order (args[0] = deepest = first pushed),
- * and the prim is invoked through PcodePrim_Call. A non-void return is pushed.
+ * and the prim is invoked. Two prim shapes are dispatched here:
+ *   - a SINGLE-value prim (PcodePrimFn) writes one *ret; the dispatcher pushes it
+ *     unless it is void (the port's calling convention, PD-P1).
+ *   - a MULTI-value prim (PcodePrimMultiFn, prims.h) pushes its own results through
+ *     PcodeVm_Push and returns no *ret; the dispatcher pushes NOTHING after it, so
+ *     the prim owns its stack effect exactly as the retail multi-push natives do
+ *     (PC_Prim_keyNormalFor @ 0x453400 pushes three floats, PC_Prim_manyKeyValuesFor
+ *     @ 0x4535b0 pushes N floats then a count). A multi prim is identified by its
+ *     registry entry carrying a non-NULL multifn.
  *
  * Returns 0 on success (the caller advances pc past the CALL) or -1 with vm->fault
  * set: PCVM_PRIM_UNREGISTERED when no object is bound, the index is outside the
  * Prims table, or no host fn is registered under the name; PCVM_STACK_UNDERFLOW
  * when fewer than `aux` values are on the stack (checked before any pop, so a bad
  * arity never mutates the stack); PCVM_PRIM_FAULT when the prim itself returns a
- * nonzero code. None of these can crash: every table read is bounds-checked and the
- * registry call is null-guarded inside PcodePrim_Call.
+ * nonzero code (a multi prim's own PcodeVm_Push overflow instead leaves the
+ * stack-overflow fault the push set). None of these can crash: every table read is
+ * bounds-checked and the registry call is null-guarded inside PcodePrim_*Call.
  */
 static int vm_call_prim(PcodeVm *vm, int32_t codeValue)
 {
@@ -895,7 +919,7 @@ static int vm_call_prim(PcodeVm *vm, int32_t codeValue)
     }
     entry = &prims[index];
     prim  = PcodePrims_FindByName(entry->name);/* retail binds the loaded record by name */
-    if (prim == NULL || prim->fn == NULL) {
+    if (prim == NULL || (prim->fn == NULL && prim->multifn == NULL)) {
         vm->fault = PCVM_PRIM_UNREGISTERED;
         return -1;
     }
@@ -912,6 +936,15 @@ static int vm_call_prim(PcodeVm *vm, int32_t codeValue)
         if (vm_pop(vm, &args[i]) != 0) {
             return -1;
         }
+    }
+    if (prim->multifn != NULL) {               /* multi-value prim: it pushes its own results */
+        if (PcodePrim_MultiCall(prim, vm, args, argc) != 0) {
+            if (vm->fault == PCVM_OK) {        /* keep a stack-overflow the push already set */
+                vm->fault = PCVM_PRIM_FAULT;
+            }
+            return -1;
+        }
+        return 0;                              /* a multi prim leaves no *ret to push */
     }
     memset(&ret, 0, sizeof ret);
     if (PcodePrim_Call(prim, vm, args, argc, &ret) != 0) {

@@ -260,6 +260,24 @@ void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity);
  */
 void PcodeVm_SetNatReadOnly(PcodeVm *vm, unsigned index, int readOnly);
 
+/*
+ * Push one value onto the VM's value stack — the public form of the interpreter's
+ * internal push helper. This is the seam that lets a MULTI-VALUE host prim
+ * (PcodePrimMultiFn, prims.h) publish more than one result: the single-return prim
+ * contract (PcodePrimFn, one *ret) can only ever hand back one value, but prims
+ * such as `keyNormalFor` (three floats) and `manyKeyValuesFor` (N floats + a count)
+ * push several directly, exactly as the retail natives write successive slots into
+ * the shared value stack (PC_Prim_keyNormalFor @ 0x453400, PC_Prim_manyKeyValuesFor
+ * @ 0x4535b0, each advancing DAT_006d4924's stack pointer once per pushed slot).
+ *
+ * Bounds are enforced: a push at a full stack (sp == PC_STACK_MAX) sets the VM's
+ * stack-overflow fault and returns nonzero WITHOUT writing, so a multi-value prim
+ * that runs off the end faults the VM rather than corrupting memory. The prim must
+ * check this return and stop pushing (and return a fault code) when it is nonzero.
+ * Returns 0 on success, nonzero on overflow. A NULL vm is a no-op returning nonzero.
+ */
+int PcodeVm_Push(PcodeVm *vm, PcodeValue value);
+
 /* Run bytecode `code[0..len)` starting at `entryPc` until the entry frame's
  * I_RET / I_END, the step cap, or a fault. Returns 0 on clean stop, nonzero on
  * fault/truncation. Branch targets resolve as: target = address-of-offset-field

@@ -53,6 +53,32 @@ void PAL_Log(const char *msg)
 }
 
 /* ------------------------------------------------------------------ */
+/* PcodeVm_Push stub — prims.c's multi-value prims publish results via  */
+/* PcodeVm_Push, which lives in vm.c. This harness links only prims.c,   */
+/* so it supplies a faithful stand-in with the same bounds contract: a   */
+/* push at a full stack faults (nonzero, no write); otherwise it appends */
+/* to the value stack. The multi-prim tests drive the prims directly     */
+/* against a real PcodeVm (vm.h) through this helper.                    */
+/* ------------------------------------------------------------------ */
+
+#define STUB_STACK_OVERFLOW 4   /* mirrors vm.c's PCVM_STACK_OVERFLOW value */
+
+int PcodeVm_Push(PcodeVm *vm, PcodeValue value)
+{
+    if (vm == NULL) {
+        return -1;
+    }
+    if (vm->sp >= PC_STACK_MAX) {
+        vm->fault = STUB_STACK_OVERFLOW;
+        return -1;
+    }
+    vm->stack[vm->sp].tag = value.tag;
+    vm->stack[vm->sp].v = value.v;
+    vm->sp++;
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Test sink (installed via PcodePrims_SetLogSink)                     */
 /* ------------------------------------------------------------------ */
 
@@ -151,7 +177,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 19, "Init registers exactly 19 built-ins");
+    CHECK(PcodePrims_Count() == 21, "Init registers exactly 21 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -178,6 +204,13 @@ static void test_registry_basics(void)
     CHECK(p && p->arity == 3, "keyValueFor arity 3");
     p = PcodePrims_FindByName("remove");
     CHECK(p && p->arity == 1, "remove arity 1");
+    /* Multi-value prims: registered with a multifn and no single-value fn. */
+    p = PcodePrims_FindByName("keyNormalFor");
+    CHECK(p && p->arity == 1 && p->multifn != NULL && p->fn == NULL,
+          "keyNormalFor arity 1, multi");
+    p = PcodePrims_FindByName("manyKeyValuesFor");
+    CHECK(p && p->arity == 2 && p->multifn != NULL && p->fn == NULL,
+          "manyKeyValuesFor arity 2, multi");
 
     /* Built-ins start unbound (identity -1), so identity lookup misses. */
     CHECK(PcodePrims_Find(0xffff) == NULL, "unbound built-in not found by identity");
@@ -196,7 +229,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 19, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 21, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -881,6 +914,195 @@ static void test_remove(void)
     PcodePrims_SetDestroyProvider(NULL, NULL);
 }
 
+/* ------------------------------------------------------------------ */
+/* Multi-value prims (keyNormalFor / manyKeyValuesFor)                 */
+/*                                                                     */
+/* Driven directly through PcodePrim_MultiCall against a real PcodeVm   */
+/* using the PcodeVm_Push stub above. The stack layout encodes the      */
+/* PINNED push order from the decomp (keyNormalFor reverses the three   */
+/* parsed floats; manyKeyValuesFor pushes N floats then an int count).  */
+/* ------------------------------------------------------------------ */
+
+static int   g_norm_present;
+static float g_norm_vals[3];
+
+static int test_norm_provider(void *user, int kvIndex, const char *key, float out[3])
+{
+    (void)user;
+    if (kvIndex == 5 && key != NULL && strcmp(key, "normal") == 0 && g_norm_present) {
+        out[0] = g_norm_vals[0];
+        out[1] = g_norm_vals[1];
+        out[2] = g_norm_vals[2];
+        return 1;
+    }
+    return 0;
+}
+
+static int   g_find_count;
+static float g_find_vals[8];
+
+static int test_find_provider(void *user, int kvIndex, const char *key,
+                              float *out, int maxOut, int *outCount)
+{
+    int n, i;
+
+    (void)user;
+    *outCount = 0;
+    if (kvIndex != 5 || key == NULL || strcmp(key, "match") != 0) {
+        return 0;
+    }
+    n = g_find_count;
+    if (n > maxOut) {
+        n = maxOut;
+    }
+    for (i = 0; i < n; i++) {
+        out[i] = g_find_vals[i];
+    }
+    *outCount = n;
+    return 0;
+}
+
+static void test_key_normal_for(void)
+{
+    PcodeVm    vm;
+    PcodeValue args[1];
+    PcodePrim *p;
+    uint8_t    pool[2 * PC_ENTITY_SIZE_BYTES];
+    int        rc;
+
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("keyNormalFor");
+    if (p == NULL) {
+        CHECK(0, "keyNormalFor registered");
+        return;
+    }
+
+    memset(pool, 0, sizeof pool);
+    memset(&vm, 0, sizeof vm);
+    vm.entityPoolBase = pool;
+    pool[0x134] = 5;                 /* entity 0 world-actor KV index = 5 */
+
+    /* Present: provider returns 10,20,30 (string order) -> pushed reversed. */
+    g_norm_present = 1;
+    g_norm_vals[0] = 10.0f; g_norm_vals[1] = 20.0f; g_norm_vals[2] = 30.0f;
+    PcodePrims_SetKvNormalProvider(test_norm_provider, NULL);
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0);
+    rc = PcodePrim_MultiCall(p, &vm, args, 1);
+    CHECK(rc == PCODE_PRIM_OK, "keyNormalFor present -> ok");
+    CHECK(vm.sp == 3, "keyNormalFor present pushes 3 floats");
+    CHECK(vm.stack[0].tag == PCV_FLOAT && vm.stack[0].v.f == 30.0f, "knf stack[0]=30 (3rd)");
+    CHECK(vm.stack[1].v.f == 20.0f, "knf stack[1]=20 (2nd)");
+    CHECK(vm.stack[2].v.f == 10.0f, "knf stack[2]=10 (1st, top)");
+
+    /* Absent (provider returns 0) -> 0,0,1. */
+    g_norm_present = 0;
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0);
+    rc = PcodePrim_MultiCall(p, &vm, args, 1);
+    CHECK(rc == PCODE_PRIM_OK, "keyNormalFor absent -> ok");
+    CHECK(vm.sp == 3 && vm.stack[0].v.f == 0.0f && vm.stack[1].v.f == 0.0f &&
+          vm.stack[2].v.f == 1.0f, "keyNormalFor absent -> 0,0,1");
+
+    /* No provider -> absent (0,0,1). */
+    PcodePrims_SetKvNormalProvider(NULL, NULL);
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0);
+    rc = PcodePrim_MultiCall(p, &vm, args, 1);
+    CHECK(vm.sp == 3 && vm.stack[2].v.f == 1.0f, "keyNormalFor no provider -> 0,0,1");
+
+    /* Unresolvable entity (no pool) -> absent (PD-P13). */
+    PcodePrims_SetKvNormalProvider(test_norm_provider, NULL);
+    vm.entityPoolBase = NULL;
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0);
+    rc = PcodePrim_MultiCall(p, &vm, args, 1);
+    CHECK(vm.sp == 3 && vm.stack[2].v.f == 1.0f, "keyNormalFor no pool -> 0,0,1");
+    vm.entityPoolBase = pool;
+
+    /* Bounds guarantee: a multi-push that runs off the end faults and stops at the
+     * stack bound rather than writing past it. sp starts one slot from full, so the
+     * first push fills the stack and the second faults. */
+    g_norm_present = 1;
+    vm.sp = PC_STACK_MAX - 1; vm.fault = 0;
+    args[0] = vi(0);
+    rc = PcodePrim_MultiCall(p, &vm, args, 1);
+    CHECK(rc != PCODE_PRIM_OK, "keyNormalFor stack overflow faults");
+    CHECK(vm.sp == PC_STACK_MAX, "overflow stops at the stack bound");
+    CHECK(vm.fault != 0, "overflow sets the VM fault");
+
+    /* Wrong arity faults. */
+    vm.sp = 0; vm.fault = 0;
+    rc = PcodePrim_MultiCall(p, &vm, args, 2);
+    CHECK(rc != PCODE_PRIM_OK, "keyNormalFor wrong argc faults");
+
+    PcodePrims_SetKvNormalProvider(NULL, NULL);
+}
+
+static void test_many_key_values_for(void)
+{
+    PcodeVm    vm;
+    PcodeValue args[2];
+    PcodePrim *p;
+    uint8_t    pool[2 * PC_ENTITY_SIZE_BYTES];
+    int        rc;
+
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("manyKeyValuesFor");
+    if (p == NULL) {
+        CHECK(0, "manyKeyValuesFor registered");
+        return;
+    }
+
+    memset(pool, 0, sizeof pool);
+    memset(&vm, 0, sizeof vm);
+    vm.entityPoolBase = pool;
+    pool[0x134] = 5;
+
+    /* 3 matches -> 3 floats then the count int 3. */
+    g_find_count = 3;
+    g_find_vals[0] = 1.5f; g_find_vals[1] = 2.5f; g_find_vals[2] = 3.5f;
+    PcodePrims_SetKvFindProvider(test_find_provider, NULL);
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0); args[1] = vs("match");
+    rc = PcodePrim_MultiCall(p, &vm, args, 2);
+    CHECK(rc == PCODE_PRIM_OK, "manyKeyValuesFor 3 matches -> ok");
+    CHECK(vm.sp == 4, "manyKeyValuesFor 3 matches -> 4 slots");
+    CHECK(vm.stack[0].tag == PCV_FLOAT && vm.stack[0].v.f == 1.5f, "mkvf val0=1.5");
+    CHECK(vm.stack[1].v.f == 2.5f, "mkvf val1=2.5");
+    CHECK(vm.stack[2].v.f == 3.5f, "mkvf val2=3.5");
+    CHECK(vm.stack[3].tag == PCV_INT && vm.stack[3].v.i == 3, "mkvf count int 3");
+
+    /* Zero matches -> count 0 only. */
+    g_find_count = 0;
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0); args[1] = vs("match");
+    rc = PcodePrim_MultiCall(p, &vm, args, 2);
+    CHECK(vm.sp == 1 && vm.stack[0].tag == PCV_INT && vm.stack[0].v.i == 0,
+          "manyKeyValuesFor 0 matches -> count 0");
+
+    /* Non-string key -> single 0.0 float (no count). */
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0); args[1] = vi(7);
+    rc = PcodePrim_MultiCall(p, &vm, args, 2);
+    CHECK(vm.sp == 1 && vm.stack[0].tag == PCV_FLOAT && vm.stack[0].v.f == 0.0f,
+          "manyKeyValuesFor non-string key -> 0.0");
+
+    /* No provider -> count 0. */
+    PcodePrims_SetKvFindProvider(NULL, NULL);
+    vm.sp = 0; vm.fault = 0;
+    args[0] = vi(0); args[1] = vs("match");
+    rc = PcodePrim_MultiCall(p, &vm, args, 2);
+    CHECK(vm.sp == 1 && vm.stack[0].v.i == 0, "manyKeyValuesFor no provider -> count 0");
+
+    /* Wrong arity faults. */
+    vm.sp = 0; vm.fault = 0;
+    rc = PcodePrim_MultiCall(p, &vm, args, 1);
+    CHECK(rc != PCODE_PRIM_OK, "manyKeyValuesFor wrong argc faults");
+
+    PcodePrims_SetKvFindProvider(NULL, NULL);
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -895,6 +1117,8 @@ int main(void)
     test_key_value();
     test_key_value_for();
     test_remove();
+    test_key_normal_for();
+    test_many_key_values_for();
 
     printf("prims_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

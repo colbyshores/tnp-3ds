@@ -48,13 +48,15 @@
  *     - `remove(entityIndex)` (0x44ed10) destroys the named entity through a host
  *       destroy seam (PcodePrims_SetDestroyProvider -> Entity_Destroy); void return.
  *   The remaining top COMPANY-spawn prims stay unregistered because their decomp
- *   bodies need a VM push helper or a subsystem this lane cannot reach:
+ *   bodies need a subsystem this lane cannot reach:
  *     - keyNormalFor (0x453400) pushes THREE floats (the entity's `normal` KV, or
  *       0,0,1 when absent) and manyKeyValuesFor (0x4535b0) pushes N floats plus a
- *       count int (every KV matching the key). Both are MULTI-VALUE: the port prim
- *       contract returns one *ret and vm.c's dispatcher pushes only that one value,
- *       and vm.h exposes no stack-push helper, so they cannot be expressed without a
- *       vm.c change (reported, not hacked).
+ *       count int (every KV matching the key). Both are MULTI-VALUE and are now
+ *       implemented through the multi-value prim path added for them: vm.h exposes
+ *       PcodeVm_Push and prims.h a PcodePrimMultiFn that pushes its own results,
+ *       dispatched by vm.c's vm_call_prim without a single *ret. Each reads the
+ *       entity's KV index from the pool (+0x134) and reaches the map's keyed-value
+ *       table through a host seam (PcodePrims_SetKvNormalProvider / SetKvFindProvider).
  *     - keyString (0x453a40) / keyStringFor (0x453b10) return a MAP string-id
  *       (KV_StringIdForKey) tagged as a string; the map string namespace is not
  *       wired to the VM and the port has no tag for a raw map string-id, so they are
@@ -252,6 +254,26 @@ void PcodePrims_SetDestroyProvider(PcodePrimDestroyFn fn, void *user)
     g_destroy_user = user;
 }
 
+/* Find-all-matching-key seam for manyKeyValuesFor (see prims.h). NULL until set. */
+static PcodePrimKvFindFn g_kv_find_fn;
+static void             *g_kv_find_user;
+
+void PcodePrims_SetKvFindProvider(PcodePrimKvFindFn fn, void *user)
+{
+    g_kv_find_fn   = fn;
+    g_kv_find_user = user;
+}
+
+/* 3-float normal seam for keyNormalFor (see prims.h). NULL until set. */
+static PcodePrimKvNormalFn g_kv_normal_fn;
+static void               *g_kv_normal_user;
+
+void PcodePrims_SetKvNormalProvider(PcodePrimKvNormalFn fn, void *user)
+{
+    g_kv_normal_fn   = fn;
+    g_kv_normal_user = user;
+}
+
 /* Case-sensitive name equality (retail lazy binding is byte-wise). */
 static int prim_name_eq(const char *a, const char *b)
 {
@@ -262,11 +284,18 @@ static int prim_name_eq(const char *a, const char *b)
     return *a == *b;
 }
 
-int PcodePrims_Register(const char *name, int nativeId, int arity, PcodePrimFn fn)
+/*
+ * Shared registration path for single- and multi-value prims. Exactly one of `fn` /
+ * `multifn` is non-NULL (the caller guarantees it); the other is stored NULL so the
+ * interpreter can tell the two shapes apart. All validation lives here so both entry
+ * points behave identically.
+ */
+static int prim_register(const char *name, int nativeId, int arity,
+                         PcodePrimFn fn, PcodePrimMultiFn multifn)
 {
     int i;
 
-    if (name == NULL || fn == NULL || arity < 0) {
+    if (name == NULL || arity < 0 || (fn == NULL && multifn == NULL)) {
         return PCODE_PRIM_ERR_STATE;
     }
     if (g_prim_count >= PCODE_PRIMS_MAX) {
@@ -282,10 +311,22 @@ int PcodePrims_Register(const char *name, int nativeId, int arity, PcodePrimFn f
     }
     g_prims[g_prim_count].name     = name;
     g_prims[g_prim_count].fn       = fn;
+    g_prims[g_prim_count].multifn  = multifn;
     g_prims[g_prim_count].arity    = arity;
     g_prims[g_prim_count].nativeId = nativeId;
     g_prim_count++;
     return PCODE_PRIM_OK;
+}
+
+int PcodePrims_Register(const char *name, int nativeId, int arity, PcodePrimFn fn)
+{
+    return prim_register(name, nativeId, arity, fn, NULL);
+}
+
+int PcodePrims_RegisterMulti(const char *name, int nativeId, int arity,
+                             PcodePrimMultiFn fn)
+{
+    return prim_register(name, nativeId, arity, NULL, fn);
 }
 
 int PcodePrims_BindIdentity(const char *name, int nativeId)
@@ -354,6 +395,15 @@ int PcodePrim_Call(const PcodePrim *prim, PcodeVm *vm, const PcodeValue *args,
         return PCODE_PRIM_ERR_STATE;
     }
     return prim->fn(vm, args, argc, ret);
+}
+
+int PcodePrim_MultiCall(const PcodePrim *prim, PcodeVm *vm,
+                        const PcodeValue *args, int argc)
+{
+    if (prim == NULL || prim->multifn == NULL) {
+        return PCODE_PRIM_ERR_STATE;
+    }
+    return prim->multifn(vm, args, argc);
 }
 
 /* ------------------------------------------------------------------ */
@@ -935,6 +985,134 @@ static int prim_remove(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /* ------------------------------------------------------------------ */
+/* Multi-value prims (push their own results via PcodeVm_Push)         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * keyNormalFor(entityIndex) — PINNED name+arity+semantics (PC_Prim_keyNormalFor @
+ * 0x453400, decomp tnp_decompiled.c:76702). MULTI-VALUE: pushes THREE floats.
+ *   - arg0 = entity index (float truncated to int, else int) — PINNED (decomp
+ *     76710-76716: `if (tag==2) CRT_FloatToInteger else read int`).
+ *   - the entity's world-actor keyed-value index is read from the pool at +0x134
+ *     (member 77, entity.h ENTITY_O_KV_INDEX) — PINNED (decomp 76717-76718).
+ *   - KV_IndexForWorldActorKey(kvIndex, "normal") (0x497130) finds the first
+ *     case-insensitive "normal" pair. Absent (== -1) -> push 0.0, 0.0, 1.0 — PINNED
+ *     (decomp 76720-76727, three float-tagged pushes of 0,0,0x3f800000).
+ *   - present -> sscanf(value, "%f %f %f", &a, &b, &c) then push c, b, a — PINNED
+ *     (decomp 76730-76738: FUN_004af930 is sscanf (strlen + MSVC _input core
+ *     FUN_004b7ca0); it writes the 1st/2nd/3rd %f to &local_4/&param_3/&param_2 and
+ *     the pushes read param_2, param_3, local_4 — i.e. the three floats land on the
+ *     stack in REVERSE of their order in the string, top of stack = first parsed).
+ * PORT DECISION PD-P13: the value lookup + float parse run through the host normal
+ * provider (PcodePrims_SetKvNormalProvider), which returns the three floats in STRING
+ * order; the prim applies the pinned reverse push order. An unresolvable entity index
+ * (non-numeric arg0, no pool, or index outside 0..PC_ENTITY_MAX_SLOTS-1) or no
+ * provider is treated as the absent path (0,0,1) rather than reproducing retail's
+ * unchecked EntityFromIndex of a garbage slot — the same convention as keyValueFor's
+ * PD-P11. Each push is bounds-checked; a stack overflow faults (PcodeVm_Push).
+ */
+static int prim_key_normal_for(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    int          entityIndex = -1;
+    int          kvIndex     = -1;
+    int          present     = 0;
+    float        n[3];
+    PcodeValue   v;
+
+    if (vm == NULL || argc != 1) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    (void)arg_as_index(&args[0], &entityIndex);      /* PINNED: float->int or int */
+    if (entityIndex >= 0) {
+        (void)pool_member_dword(vm, entityIndex, 0x134u, &kvIndex);  /* member 77 */
+    }
+    if (kvIndex >= 0 && g_kv_normal_fn != NULL) {
+        present = g_kv_normal_fn(g_kv_normal_user, kvIndex, "normal", n);
+    }
+    v.tag = (uint8_t)PCV_FLOAT;
+    if (present) {
+        /* PINNED reverse push order (decomp 76732-76738). */
+        v.v.f = n[2];
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+        v.v.f = n[1];
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+        v.v.f = n[0];
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    } else {
+        /* PINNED absent default 0,0,1 (decomp 76721-76727). */
+        v.v.f = 0.0f;
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+        v.v.f = 0.0f;
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+        v.v.f = 1.0f;
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    }
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * manyKeyValuesFor(entityIndex, key) — PINNED name+arity+semantics
+ * (PC_Prim_manyKeyValuesFor @ 0x4535b0, decomp tnp_decompiled.c:7755). MULTI-VALUE:
+ * pushes one float per matching key, then the count as an int.
+ *   - arg0 = entity index (float truncated to int, else int) — PINNED (decomp
+ *     76766-76772).
+ *   - arg1 = key. If its tag is NOT 3 (string) -> push a single 0.0 float and return
+ *     — PINNED (decomp 76774, 76790-76793: the else branch pushes one float 0).
+ *   - string key -> enumerate every pair whose key matches via the KV_FindKey loop
+ *     (decomp 76777-76786: cursor starts 0, KV_FindKey(kvIndex, key, cursor) returns
+ *     the next matching key index >= cursor or -1; KV_FloatForKey parses that pair's
+ *     value as a float; cursor = match+1), pushing each value as a float (tag 2),
+ *     then push the count as an int (tag 1) — PINNED (decomp 76787-76788).
+ * PORT DECISION PD-P14: the enumeration runs through the host find provider
+ * (PcodePrims_SetKvFindProvider), which returns the matching float values in map
+ * order (the KV_FindKey + KV_FloatForKey equivalent). An unresolvable entity index or
+ * no provider yields zero matches (count 0, no floats) rather than retail's unchecked
+ * EntityFromIndex of a garbage slot (PD-P11 convention). The count is pushed as an
+ * int (tag 1), distinct from the float values (tag 2). Each push is bounds-checked; a
+ * stack overflow faults (PcodeVm_Push).
+ */
+static int prim_many_key_values_for(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    int          entityIndex = -1;
+    int          kvIndex     = -1;
+    int          count       = 0;
+    int          i;
+    float        vals[PC_STACK_MAX];
+    PcodeValue   v;
+
+    if (vm == NULL || argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    /* arg1 must be a resolved string key (retail: tag == 3). Non-string -> 0.0f. */
+    if (args[1].tag != (uint8_t)PCV_STRING || args[1].v.s == NULL) {
+        v.tag = (uint8_t)PCV_FLOAT;
+        v.v.f = 0.0f;
+        return (PcodeVm_Push(vm, v) == 0) ? PCODE_PRIM_OK : PCODE_PRIM_ERR_STATE;
+    }
+    (void)arg_as_index(&args[0], &entityIndex);      /* PINNED: float->int or int */
+    if (entityIndex >= 0) {
+        (void)pool_member_dword(vm, entityIndex, 0x134u, &kvIndex);  /* member 77 */
+    }
+    if (kvIndex >= 0 && g_kv_find_fn != NULL) {
+        (void)g_kv_find_fn(g_kv_find_user, kvIndex, args[1].v.s,
+                           vals, PC_STACK_MAX, &count);
+        if (count < 0)            { count = 0; }
+        if (count > PC_STACK_MAX) { count = PC_STACK_MAX; }
+    }
+    /* PINNED: push each matching value as a float (tag 2). */
+    for (i = 0; i < count; i++) {
+        v.tag = (uint8_t)PCV_FLOAT;
+        v.v.f = vals[i];
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    }
+    /* PINNED: push the count as an int (tag 1). */
+    v.tag = (uint8_t)PCV_INT;
+    v.v.i = count;
+    if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* Built-in table                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -964,6 +1142,20 @@ static const struct {
     { "remove",              1, prim_remove               },
 };
 
+/*
+ * MULTI-VALUE built-ins (PcodePrimMultiFn): they push their own results through
+ * PcodeVm_Push instead of writing a single *ret. Registered alongside the single
+ * prims so the interpreter dispatches them through the same Prims-table name lookup.
+ */
+static const struct {
+    const char      *name;
+    int              arity;
+    PcodePrimMultiFn fn;
+} k_multi_builtins[] = {
+    { "keyNormalFor",     1, prim_key_normal_for     },
+    { "manyKeyValuesFor", 2, prim_many_key_values_for},
+};
+
 void PcodePrims_Init(void)
 {
     size_t i;
@@ -973,6 +1165,13 @@ void PcodePrims_Init(void)
         if (PcodePrims_FindByName(k_builtins[i].name) == NULL) {
             PcodePrims_Register(k_builtins[i].name, -1, k_builtins[i].arity,
                                 k_builtins[i].fn);
+        }
+    }
+    for (i = 0; i < sizeof k_multi_builtins / sizeof k_multi_builtins[0]; i++) {
+        if (PcodePrims_FindByName(k_multi_builtins[i].name) == NULL) {
+            PcodePrims_RegisterMulti(k_multi_builtins[i].name, -1,
+                                     k_multi_builtins[i].arity,
+                                     k_multi_builtins[i].fn);
         }
     }
 }
