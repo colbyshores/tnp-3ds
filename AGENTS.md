@@ -2,20 +2,26 @@
 
 ## Adversarial verifier policy (standing)
 
-Every subsystem note and every coordinator decision that has not yet had an independent pass must be
-reviewed by an adversarial verifier subagent, not by the agent that drafted it.
+**Every major work step must be adversarially verified after it lands — not batched up.** A
+"major work step" is any of: a subsystem/slice implementation, a coordinator decision, a name/ledger
+apply, a type/struct ruling, or a claim that changes measured behaviour. Do not build the next step
+on top of unverified work.
 
-**Verifier model preference, in order:**
+**Verifier model (mandatory, in order):**
 
-1. `litellm/glm-5.3-flash-nvidia` — preferred. Free endpoint, so it may time out or fail to respond.
-2. `litellm/deepseek-v4.1-flash` — fallback, used when (1) times out, errors, or returns no usable result.
+1. `litellm/deepseek-v4.1-flash` (`variant: "high"`) — the standard adversarial verifier for every
+   major step. Assume it will catch things the drafter missed; make its scope small and adversarial,
+   and require it to WRITE its audit file (verify the file exists — an empty return is not a pass).
+2. `litellm/minimax-m3.1-flash-nvidia` — **escalation**, used when deepseek fails/times out, returns
+   no usable result, or the work is high-stakes enough to warrant a second independent pass.
 
-Use `variant: "high"` unless there is a specific reason not to. When dispatching a verifier, state which
-model actually produced the result; if (1) failed and (2) was used, say so in the audit file header so the
-evidence chain is honest about who reviewed what.
+State in the audit-file header which model actually reviewed it. Do not claim a result was
+"validated by a stronger model" — the verifier is a different model from the drafter, which buys
+independence, not superiority.
 
-Do not claim a result was "validated by a stronger model". The verifier is a different model from the
-drafter, which buys independence, not superiority.
+**Drafters (builder agents):** use up to **three `litellm/qwen` agents** (`variant: "high"`) in
+parallel as draft agents, in disjoint file scopes. Every qwen-drafted output is then adversarially
+verified per the rule above before it is trusted or built upon.
 
 ## Standing constraints
 
