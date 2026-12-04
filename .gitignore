@@ -100,3 +100,6 @@ src/engine/physics/tests/physics_selftest
 src/engine/scene/tests/scene_entity_realtest
 src/engine/scene/tests/scene_anim_realtest
 src/engine/world/tests/world_motiontest
+src/engine/audio/tests/audio_fake_test
+src/engine/audio/tests/audio_vpk_test
+src/engine/audio/tests/engine_audio_realtest

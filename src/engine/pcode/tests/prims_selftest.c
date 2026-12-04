@@ -208,7 +208,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 30, "Init registers exactly 30 built-ins");
+    CHECK(PcodePrims_Count() == 33, "Init registers exactly 33 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -245,6 +245,12 @@ static void test_registry_basics(void)
     CHECK(p && p->arity == 2, "linkSubactor arity 2");
     p = PcodePrims_FindByName("offsetSubactor");
     CHECK(p && p->arity == 4, "offsetSubactor arity 4");
+    p = PcodePrims_FindByName("playSound");
+    CHECK(p && p->arity == 2, "playSound arity 2");
+    p = PcodePrims_FindByName("forceSound");
+    CHECK(p && p->arity == 2, "forceSound arity 2");
+    p = PcodePrims_FindByName("stopSound");
+    CHECK(p && p->arity == 2, "stopSound arity 2");
     /* Multi-value prims: registered with a multifn and no single-value fn. */
     p = PcodePrims_FindByName("keyNormalFor");
     CHECK(p && p->arity == 1 && p->multifn != NULL && p->fn == NULL,
@@ -272,7 +278,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 30, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 33, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -1799,6 +1805,124 @@ static void test_subactors(void)
     PcodePrims_SetSubactorProvider(NULL, NULL);
 }
 
+/* ------------------------------------------------------------------ */
+/* playSound / forceSound / stopSound (audio mixer seam)               */
+/* ------------------------------------------------------------------ */
+
+/* Fake sound provider: records the (entityIndex, soundIndex, mode) it was called
+   with so the test can assert the prim resolved the args and named the right prim.
+   The provider stands in for the engine's Audio_Play / Audio_Stop routing (which
+   reads the emitter's origin from the pool and maps the sound id to a loaded
+   sound); the prim only resolves args + names the operation. */
+static int g_sound_calls;
+static int g_sound_entity;
+static int g_sound_index;
+static int g_sound_mode;
+
+static int test_sound_provider(void *user, int entityIndex, int soundIndex, int mode)
+{
+    (void)user;
+    g_sound_calls++;
+    g_sound_entity = entityIndex;
+    g_sound_index  = soundIndex;
+    g_sound_mode   = mode;
+    return 0;
+}
+
+static void test_sound(void)
+{
+    PcodePrim  *play, *force, *stop;
+    PcodeValue  args[2];
+    PcodeValue  ret;
+    int         rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    play  = PcodePrims_FindByName("playSound");
+    force = PcodePrims_FindByName("forceSound");
+    stop  = PcodePrims_FindByName("stopSound");
+    CHECK(play && play->arity == 2, "playSound registered arity 2");
+    CHECK(force && force->arity == 2, "forceSound registered arity 2");
+    CHECK(stop && stop->arity == 2, "stopSound registered arity 2");
+    if (play == NULL || force == NULL || stop == NULL) return;
+
+    /* No provider: void no-op, no crash (safe to register before audio is wired). */
+    PcodePrims_SetSoundProvider(NULL, NULL);
+    args[0] = vi(3); args[1] = vi(7);
+    rc = PcodePrim_Call(play, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "playSound no provider -> void ok");
+    rc = PcodePrim_Call(force, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "forceSound no provider -> void ok");
+    rc = PcodePrim_Call(stop, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "stopSound no provider -> void ok");
+
+    /* Provider installed: each prim passes (entity, sound) + its own mode. */
+    g_sound_calls = 0; g_sound_entity = -999; g_sound_index = -999; g_sound_mode = -999;
+    PcodePrims_SetSoundProvider(test_sound_provider, NULL);
+    args[0] = vi(3); args[1] = vi(7);
+    rc = PcodePrim_Call(play, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "playSound returns void");
+    CHECK(g_sound_calls == 1 && g_sound_entity == 3 && g_sound_index == 7 &&
+          g_sound_mode == PCODE_PRIM_SOUND_PLAY,
+          "playSound passed entity + sound + PLAY mode");
+
+    g_sound_calls = 0; g_sound_mode = -999;
+    rc = PcodePrim_Call(force, NULL, args, 2, &ret);
+    CHECK(g_sound_calls == 1 && g_sound_entity == 3 && g_sound_index == 7 &&
+          g_sound_mode == PCODE_PRIM_SOUND_FORCE,
+          "forceSound passed entity + sound + FORCE mode");
+
+    g_sound_calls = 0; g_sound_mode = -999;
+    rc = PcodePrim_Call(stop, NULL, args, 2, &ret);
+    CHECK(g_sound_calls == 1 && g_sound_entity == 3 && g_sound_index == 7 &&
+          g_sound_mode == PCODE_PRIM_SOUND_STOP,
+          "stopSound passed entity + sound + STOP mode");
+
+    /* Float args truncated to int on BOTH args (retail CRT_FloatToInteger). */
+    g_sound_calls = 0; g_sound_entity = -999; g_sound_index = -999;
+    args[0] = vf(4.0f); args[1] = vf(9.0f);
+    rc = PcodePrim_Call(play, NULL, args, 2, &ret);
+    CHECK(g_sound_calls == 1 && g_sound_entity == 4 && g_sound_index == 9,
+          "playSound float args truncated to int");
+
+    /* A negative ENTITY index is NOT forwarded (audit F6, as remove/linkActor). */
+    g_sound_calls = 0;
+    args[0] = vi(-1); args[1] = vi(5);
+    rc = PcodePrim_Call(play, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID && g_sound_calls == 0,
+          "playSound negative entity index skipped (audit F6)");
+
+    /* A negative SOUND index IS forwarded (forceSound negates it; not a pool slot). */
+    g_sound_calls = 0; g_sound_index = -999;
+    args[0] = vi(2); args[1] = vi(-6);
+    rc = PcodePrim_Call(force, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_sound_calls == 1 && g_sound_entity == 2 &&
+          g_sound_index == -6,
+          "playSound/forceSound forward a negative sound index");
+
+    /* A non-numeric arg (PD-P21) skips the provider. */
+    g_sound_calls = 0;
+    args[0] = vs("x"); args[1] = vi(3);
+    rc = PcodePrim_Call(play, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID && g_sound_calls == 0,
+          "playSound non-numeric arg0 skips provider (PD-P21)");
+    g_sound_calls = 0;
+    args[0] = vi(2); args[1] = vs("y");
+    rc = PcodePrim_Call(stop, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID && g_sound_calls == 0,
+          "stopSound non-numeric arg1 skips provider (PD-P21)");
+
+    /* Arity faults. */
+    rc = PcodePrim_Call(play, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "playSound argc!=2 faults");
+    rc = PcodePrim_Call(force, NULL, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "forceSound argc!=2 faults");
+    rc = PcodePrim_Call(stop, NULL, args, 0, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "stopSound argc!=2 faults");
+
+    PcodePrims_SetSoundProvider(NULL, NULL);
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -1820,6 +1944,7 @@ int main(void)
     test_spawn();
     test_frand();
     test_subactors();
+    test_sound();
     test_key_normal_for();
     test_many_key_values_for();
 

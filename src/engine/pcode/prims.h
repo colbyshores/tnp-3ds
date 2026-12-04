@@ -497,6 +497,60 @@ typedef int (*PcodePrimSubactorFn)(void *user, int actorIndex, int subactorIndex
 void PcodePrims_SetSubactorProvider(PcodePrimSubactorFn fn, void *user);
 
 /* ------------------------------------------------------------------ */
+/* Sound seam (playSound / forceSound / stopSound prims)               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The three SOUND prims the shipped scripts actually call (tools/pcode/prims_called.py
+ * over SCRIPTS.RPC + DEFAULT.RPC: playSound 129 calls, forceSound 22, stopSound 20;
+ * playSoundPlayer / playSoundsOnSeq / soundIdForName are declared but never called)
+ * route a positional sound effect to the audio mixer. In retail none of them calls
+ * the mixer directly: each resolves the entity index (float truncated to int, else
+ * int) and hands off to a net-message router — playSound and forceSound share one
+ * router (net message 0x28, decomp FUN_00478fd0 @ 0x478fd0) and stopSound uses a
+ * second (net message 0x29, FUN_004791d0 @ 0x4791d0) — which broadcasts the sound
+ * event to every client that can hear it (audio-subsystem.md §8: pcode -> playSound
+ * -> net message -> CL_StartSound -> SND_Play). The prim therefore owns only arg
+ * resolution; the audible effect (and the entity's position, read from the pool) is
+ * the audio lane's job, so it runs through this host callback — the same injection
+ * pattern as the destroy / actor-grid / subactor / spawn providers.
+ *
+ * `entityIndex` is the resolved pool slot the sound is emitted AT (retail reads the
+ * emitter's origin from entity + 0x68, the same origin spawn reads — the sound is
+ * entity-routed, so the provider reads the position from the pool, exactly as the
+ * spawn provider reads the spawner origin). `soundIndex` is the resolved integer
+ * sound id the script named (retail passes it straight to the router; the provider
+ * maps it to a loaded sound via Audio_LoadSound and calls Audio_Play / Audio_Stop).
+ * `mode` names which script-visible prim fired, so the provider can reproduce each
+ * one's distinct retail effect:
+ *   - PCODE_PRIM_SOUND_PLAY  — playSound:  retail router receives +soundIndex.
+ *   - PCODE_PRIM_SOUND_FORCE — forceSound: the SAME router, but retail passes
+ *                               -soundIndex (decomp FUN_00451ef0 negates arg1); the
+ *                               downstream meaning of that sign is not pinned
+ *                               (audio-subsystem.md §14 open question 3), so the
+ *                               provider reproduces retail's negation, not the prim.
+ *   - PCODE_PRIM_SOUND_STOP  — stopSound:  the second router (net message 0x29),
+ *                               which takes its arguments REVERSED relative to
+ *                               the 0x28 router: retail calls
+ *                               FUN_004791d0(soundIndex, entityIndex), so the
+ *                               provider must swap this seam's
+ *                               (entityIndex, soundIndex) order when reproducing
+ *                               that router (decomp 74690-74705).
+ * The provider owns the bounds check (retail passes the index straight to
+ * EntityFromIndex). Passing fn = NULL clears the provider, after which all three
+ * prims are void no-ops that still return void success (retail's always-returns
+ * shape), so they are safe to register before the audio lane is wired.
+ */
+enum {
+    PCODE_PRIM_SOUND_PLAY  = 0,   /* playSound  (net msg 0x28, +soundIndex) */
+    PCODE_PRIM_SOUND_FORCE = 1,   /* forceSound (net msg 0x28, -soundIndex) */
+    PCODE_PRIM_SOUND_STOP  = 2    /* stopSound  (net msg 0x29)              */
+};
+typedef int (*PcodePrimSoundFn)(void *user, int entityIndex, int soundIndex,
+                                int mode);
+void PcodePrims_SetSoundProvider(PcodePrimSoundFn fn, void *user);
+
+/* ------------------------------------------------------------------ */
 /* Unregistered-prim observer (measurement instrumentation)            */
 /* ------------------------------------------------------------------ */
 

@@ -99,6 +99,21 @@
  *       to a fabricated success or left unregistered. With no provider installed
  *       spawn pushes -1 and setAnim is a void no-op, so both are safe to register
  *       before the entity / SEQ lanes are wired.
+ *     - playSound (0x451ea0) / forceSound (0x451ef0) / stopSound (0x451fc0) are the
+ *       three SOUND prims the shipped scripts actually call (prims_called.py: 129 /
+ *       22 / 20 calls). Each resolves the emitter entity index + sound index and
+ *       hands off to a net-message router (playSound/forceSound share net msg 0x28
+ *       FUN_00478fd0, forceSound negating the sound index; stopSound uses net msg
+ *       0x29 FUN_004791d0) that broadcasts to the clients that can hear it — none
+ *       reaches the mixer directly (audio-subsystem.md §8). The mixer + entity pool
+ *       are out of this lane's reach, so the effect runs through the host sound seam
+ *       (PcodePrims_SetSoundProvider -> Audio_Play / Audio_Stop, entity-routed at the
+ *       emitter's origin); with no provider all three are void no-ops. The other three
+ *       sound prims the ledger lists — playSoundPlayer (0x451f50, a player-filtered
+ *       variant), playSoundsOnSeq (0x45dca0 -> SEQ_PlaySounds) and soundIdForName
+ *       (0x45dc70 -> SEQ_SoundIndexFromName) — are declared but NEVER called by the
+ *       shipped scripts (prims_called.py), and the latter two route to the animation-
+ *       owned SEQ sound table rather than the audio mixer, so they stay unregistered.
  *   Each is cited in the probe's frequency table (tests/prims_probe.c).
  *
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
@@ -113,12 +128,12 @@
  *   those with a clean host seam are registered and run through it — keyValue /
  *   keyValueFor / keyString / keyStringFor / keyNormalFor / manyKeyValuesFor (KV
  *   table), remove (destroy), linkActor / unlinkActor (actor grid), linkSubactor /
- *   offsetSubactor (subactor lists), frand (RNG), and setAnim / spawn (SEQ /
- *   Entity_Spawn) — while the rest (findActorNamed, runService, playSound, postMsg,
- *   thrust, moveActor, setIntensityColor, and the angleToActor / distToActor family
- *   named in the brief) stay pinned by name+arity but UNREGISTERED, so the
- *   interpreter faults on them exactly as an unregistered prim rather than
- *   fabricating a subsystem effect.
+ *   offsetSubactor (subactor lists), frand (RNG), setAnim / spawn (SEQ /
+ *   Entity_Spawn), and playSound / forceSound / stopSound (audio mixer) — while the
+ *   rest (findActorNamed, runService, postMsg, thrust, moveActor, setIntensityColor,
+ *   and the angleToActor / distToActor family named in the brief) stay pinned by
+ *   name+arity but UNREGISTERED, so the interpreter faults on them exactly as an
+ *   unregistered prim rather than fabricating a subsystem effect.
  *
  * PORT DECISIONS
  *   PD-P1 calling convention (see prims.h): (vm, args[], argc, ret), 0 = ok.
@@ -379,6 +394,16 @@ void PcodePrims_SetSubactorProvider(PcodePrimSubactorFn fn, void *user)
 {
     g_subactor_fn   = fn;
     g_subactor_user = user;
+}
+
+/* Sound seam for playSound / forceSound / stopSound (see prims.h). NULL until set. */
+static PcodePrimSoundFn g_sound_fn;
+static void            *g_sound_user;
+
+void PcodePrims_SetSoundProvider(PcodePrimSoundFn fn, void *user)
+{
+    g_sound_fn   = fn;
+    g_sound_user = user;
 }
 
 /* Unregistered-prim observer (measurement instrumentation, see prims.h). */
@@ -1394,6 +1419,78 @@ static int prim_offset_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /* ------------------------------------------------------------------ */
+/* Sound prims (playSound / forceSound / stopSound)                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Shared body for the three SOUND prims the shipped scripts call. All three are
+ * PINNED name+arity (scripting.csv, graded V on an explicit PC_RegisterPrim binding)
+ * and PINNED arg resolution: arg0 = the emitter entity index and arg1 = the sound
+ * index, each read as `if (tag == 2) CRT_FloatToInteger() else read raw int` — the
+ * same float-truncated-to-int / int convention every index-taking retail prim uses
+ * (decomp FUN_00451ea0:72324-72337 for playSound, FUN_00451ef0:72357-72370 for
+ * forceSound, FUN_00451fc0:72430-72442 for stopSound). All three return void —
+ * retail pushes nothing.
+ *
+ * The retail bodies differ only in which net-message router they hand the resolved
+ * (entity, sound) pair to and with what sign (see prims.h): playSound and forceSound
+ * both call FUN_00478fd0 (net msg 0x28) with the emitter's origin (entity + 0x68),
+ * forceSound negating the sound index; stopSound calls FUN_004791d0 (net msg 0x29).
+ * None reaches the mixer directly, and the mixer + entity pool are out of this lane's
+ * reach, so the effect runs through the host sound seam (PcodePrims_SetSoundProvider);
+ * with no provider installed all three are void no-ops (the PD-P17 convention),
+ * matching retail's always-returns shape.
+ * PORT DECISION PD-P21: a non-numeric argument (not int/float) is treated as an
+ * invalid index and the provider is skipped (the PD-P12 convention), rather than
+ * reproducing retail's raw read of a non-number's bits. A negative ENTITY index is
+ * likewise skipped (audit F6, as for remove / linkActor); a negative SOUND index is
+ * forwarded unchanged — retail's forceSound negates it and SND_Play uses a negative
+ * index as a stop, so the sound index is not a pool slot and may legitimately be
+ * negative. The provider owns the entity bounds check.
+ */
+static int prim_sound(PcodeVm *vm, const PcodeValue *args, int argc,
+                      PcodeValue *ret, int mode)
+{
+    int entityIndex = -1;
+    int soundIndex  = -1;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (arg_as_index(&args[0], &entityIndex) != 0 ||
+        arg_as_index(&args[1], &soundIndex) != 0) {
+        return PCODE_PRIM_OK;            /* PD-P21: non-numeric arg -> void no-op */
+    }
+    if (entityIndex >= 0 && g_sound_fn != NULL) {
+        (void)g_sound_fn(g_sound_user, entityIndex, soundIndex, mode);
+    }
+    return PCODE_PRIM_OK;
+}
+
+/* playSound(entityIndex, soundIndex) — PINNED name+arity (0x451ea0). */
+static int prim_play_sound(PcodeVm *vm, const PcodeValue *args, int argc,
+                           PcodeValue *ret)
+{
+    return prim_sound(vm, args, argc, ret, PCODE_PRIM_SOUND_PLAY);
+}
+
+/* forceSound(entityIndex, soundIndex) — PINNED name+arity (0x451ef0). */
+static int prim_force_sound(PcodeVm *vm, const PcodeValue *args, int argc,
+                            PcodeValue *ret)
+{
+    return prim_sound(vm, args, argc, ret, PCODE_PRIM_SOUND_FORCE);
+}
+
+/* stopSound(entityIndex, soundIndex) — PINNED name+arity (0x451fc0). */
+static int prim_stop_sound(PcodeVm *vm, const PcodeValue *args, int argc,
+                           PcodeValue *ret)
+{
+    return prim_sound(vm, args, argc, ret, PCODE_PRIM_SOUND_STOP);
+}
+
+/* ------------------------------------------------------------------ */
 /* Animation-state prim (setAnim)                                      */
 /* ------------------------------------------------------------------ */
 
@@ -1647,6 +1744,9 @@ static const struct {
     { "unlinkActor",         1, prim_unlink_actor         },
     { "linkSubactor",        2, prim_link_subactor        },
     { "offsetSubactor",      4, prim_offset_subactor      },
+    { "playSound",           2, prim_play_sound           },
+    { "forceSound",          2, prim_force_sound          },
+    { "stopSound",           2, prim_stop_sound           },
     { "setAnim",             2, prim_set_anim             },
     { "spawn",               1, prim_spawn                },
 };

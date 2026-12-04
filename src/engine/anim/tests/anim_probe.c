@@ -97,6 +97,33 @@ int main(int argc, char **argv)
     check(rings == 207, "207 rings (retail census)");
     check(terms == 792, "792 chains end in -1 (retail census)");
 
+    /* --- sound table (the audio provider's index space) -------------- */
+    {
+        int n = Seq_SoundCount();
+        int bad = 0;
+        check(n == 397, "397 sound records (retail census)");
+        if (n > 0) {
+            uint8_t pr[3];
+            char    path[64];
+            check(strcmp(Seq_SoundName(0), "swim2") == 0, "sound[0] is swim2");
+            check(Seq_SoundParams(0, pr) && pr[0] == 5 && pr[1] == 5 && pr[2] == 2,
+                  "sound[0] params 5/5/2 (priority/instances/flags)");
+            check(Seq_SoundIndexFromName("SWIM2") == 0, "sound lookup is case-insensitive");
+            check(Seq_SoundIndexFromName("no-such-sound") == -1, "sound lookup miss -> -1");
+            check(Seq_SoundPath(0, path, sizeof(path)) == SEQ_OK &&
+                  strcmp(path, "sounds\\swim2.wav") == 0, "sound path is sounds\\<name>.wav");
+            check(Seq_SoundName(-1)[0] == '\0' && Seq_SoundName(n)[0] == '\0',
+                  "sound index range guarded");
+            for (i = 0; i < n; i++) {
+                uint8_t q[3];
+                if (!Seq_SoundParams(i, q) || q[0] < 1 || q[0] > 10 ||
+                    q[1] < 1 || q[1] > 5 || Seq_SoundName(i)[0] == '\0')
+                    bad++;
+            }
+            check(bad == 0, "all sound records named, priority 1-10, instances 1-5");
+        }
+    }
+
     /* --- a known looping animation ---------------------------------- */
     {
         int st = Seq_StateFromName("pdd_bodyarmor");

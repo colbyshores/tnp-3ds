@@ -46,10 +46,30 @@ static struct {
     int maxVoices;
     float master;        /* 0..1 */
     int inited;
+    int has_device;      /* 1 only when a mixer callback is actually running */
 #ifdef PAL_HAVE_SDL2
     SDL_AudioDeviceID dev;
 #endif
 } aud;
+
+/* The SDL callback runs on its own thread and reads every field the public
+ * entry points mutate. All mutations of mixer-visible state take this lock so
+ * a free/rewind cannot race the callback (C11 data race / use-after-free). */
+static void pal_audio_lock(void)
+{
+#ifdef PAL_HAVE_SDL2
+    if (aud.dev)
+        SDL_LockAudioDevice(aud.dev);
+#endif
+}
+
+static void pal_audio_unlock(void)
+{
+#ifdef PAL_HAVE_SDL2
+    if (aud.dev)
+        SDL_UnlockAudioDevice(aud.dev);
+#endif
+}
 
 #ifdef PAL_HAVE_SDL2
 static float centibels_to_linear(int cb)
@@ -119,10 +139,13 @@ pal_result PAL_Audio_Init(int rate, int maxVoices)
     aud.dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (aud.dev == 0) {
         /* No audio device (headless): keep the state model so the interface
-         * stays usable; Play/Stop/IsPlaying still track instance state. */
+         * stays usable, but report instances as finished so the engine's voice
+         * pool reaps them instead of exhausting after maxVoices plays. */
+        aud.has_device = 0;
         aud.inited = 1;
         return PAL_OK;
     }
+    aud.has_device = 1;
     SDL_PauseAudioDevice(aud.dev, 0);
 #endif
     aud.inited = 1;
@@ -133,10 +156,13 @@ void PAL_Audio_Shutdown(void)
 {
 #ifdef PAL_HAVE_SDL2
     if (aud.dev) {
+        /* Stop the callback before any PCM is freed. */
+        SDL_PauseAudioDevice(aud.dev, 1);
         SDL_CloseAudioDevice(aud.dev);
         aud.dev = 0;
     }
 #endif
+    aud.has_device = 0;
     for (int s = 0; s < PAL_MAX_SLOTS; s++) {
         if (aud.slots[s].pcm) {
             free((void *)aud.slots[s].pcm);
@@ -161,6 +187,7 @@ pal_result PAL_Audio_LoadSound(int slot, const uint8_t *pcm, size_t len, int ins
     if (!copy)
         return PAL_ERROR;
     memcpy(copy, pcm, len);
+    pal_audio_lock();
     if (aud.slots[slot].pcm)
         free((void *)aud.slots[slot].pcm);
     aud.slots[slot].pcm = copy;
@@ -168,6 +195,7 @@ pal_result PAL_Audio_LoadSound(int slot, const uint8_t *pcm, size_t len, int ins
     aud.slots[slot].instances = instances;
     for (int i = 0; i < PAL_MAX_INSTANCES; i++)
         memset(&aud.slots[slot].inst[i], 0, sizeof(pal_voice));
+    pal_audio_unlock();
     return PAL_OK;
 }
 
@@ -175,21 +203,30 @@ void PAL_Audio_FreeSound(int slot)
 {
     if (slot < 0 || slot >= PAL_MAX_SLOTS)
         return;
+    pal_audio_lock();
+    for (int i = 0; i < aud.slots[slot].instances && i < PAL_MAX_INSTANCES; i++)
+        aud.slots[slot].inst[i].active = 0;
     if (aud.slots[slot].pcm) {
         free((void *)aud.slots[slot].pcm);
         aud.slots[slot].pcm = NULL;
     }
     aud.slots[slot].len = 0;
     aud.slots[slot].instances = 0;
+    pal_audio_unlock();
 }
 
 pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
 {
     if (outInstance)
         *outInstance = -1;
-    if (!aud.inited || slot < 0 || slot >= PAL_MAX_SLOTS || !aud.slots[slot].pcm)
-        return PAL_ERROR; /* "sound %i doesn't exist" (audio §5) */
+    if (!aud.inited || slot < 0 || slot >= PAL_MAX_SLOTS)
+        return PAL_ERROR;
     pal_slot *sl = &aud.slots[slot];
+    pal_audio_lock();
+    if (!sl->pcm) {
+        pal_audio_unlock();
+        return PAL_ERROR; /* "sound %i doesn't exist" (audio §5) */
+    }
     for (int i = 0; i < sl->instances; i++) {
         if (!sl->inst[i].active) {
             sl->inst[i].active = 1;
@@ -199,9 +236,11 @@ pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
             sl->inst[i].pan = 0;
             if (outInstance)
                 *outInstance = i;
+            pal_audio_unlock();
             return PAL_OK;
         }
     }
+    pal_audio_unlock();
     return PAL_ERROR; /* every instance busy -> -1 (audio §5) */
 }
 
@@ -210,10 +249,14 @@ void PAL_Audio_Stop(int slot, int instance)
     if (slot < 0 || slot >= PAL_MAX_SLOTS)
         return;
     pal_slot *sl = &aud.slots[slot];
-    if (instance < 0 || instance >= sl->instances)
+    pal_audio_lock();
+    if (instance < 0 || instance >= sl->instances) {
+        pal_audio_unlock();
         return;
+    }
     sl->inst[instance].active = 0;
     sl->inst[instance].pos = 0;
+    pal_audio_unlock();
 }
 
 void PAL_Audio_SetVolume(int slot, int instance, int centibels)
@@ -221,11 +264,15 @@ void PAL_Audio_SetVolume(int slot, int instance, int centibels)
     if (slot < 0 || slot >= PAL_MAX_SLOTS)
         return;
     pal_slot *sl = &aud.slots[slot];
-    if (instance < 0 || instance >= sl->instances)
-        return;
     if (centibels < -10000)
         centibels = -10000; /* DS_SetVolume clamp (audio §5) */
+    pal_audio_lock();
+    if (instance < 0 || instance >= sl->instances) {
+        pal_audio_unlock();
+        return;
+    }
     sl->inst[instance].centibels = centibels;
+    pal_audio_unlock();
 }
 
 void PAL_Audio_SetPan(int slot, int instance, int pan)
@@ -233,26 +280,48 @@ void PAL_Audio_SetPan(int slot, int instance, int pan)
     if (slot < 0 || slot >= PAL_MAX_SLOTS)
         return;
     pal_slot *sl = &aud.slots[slot];
-    if (instance < 0 || instance >= sl->instances)
-        return;
     if (pan < -1000) pan = -1000;
     if (pan > 1000)  pan = 1000;
+    pal_audio_lock();
+    if (instance < 0 || instance >= sl->instances) {
+        pal_audio_unlock();
+        return;
+    }
     sl->inst[instance].pan = pan;
+    pal_audio_unlock();
 }
 
 int PAL_Audio_IsPlaying(int slot, int instance)
 {
+    int playing;
     if (slot < 0 || slot >= PAL_MAX_SLOTS)
         return 0;
     pal_slot *sl = &aud.slots[slot];
-    if (instance < 0 || instance >= sl->instances)
+    pal_audio_lock();
+    if (instance < 0 || instance >= sl->instances) {
+        pal_audio_unlock();
         return 0;
-    return sl->inst[instance].active ? 1 : 0;
+    }
+    /* No callback runs without a device, so a started instance can never
+     * finish on its own. Clear it here so the slot is reusable (otherwise a
+     * single-instance clip would exhaust the slot after one play) and report it
+     * finished so the engine reaps the voice. */
+    if (!aud.has_device) {
+        sl->inst[instance].active = 0;
+        sl->inst[instance].pos = 0;
+        pal_audio_unlock();
+        return 0;
+    }
+    playing = sl->inst[instance].active ? 1 : 0;
+    pal_audio_unlock();
+    return playing;
 }
 
 void PAL_Audio_SetMasterVolume(float scalar)
 {
     if (scalar < 0.0f) scalar = 0.0f;
     if (scalar > 1.0f) scalar = 1.0f;
+    pal_audio_lock();
     aud.master = scalar;
+    pal_audio_unlock();
 }

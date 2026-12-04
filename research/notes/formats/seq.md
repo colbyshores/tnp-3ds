@@ -186,7 +186,7 @@ pc[7]  sfd=0(Bodyarm) frame=1  next=8  dur=0.1
 
 ## 5. Open questions
 
-1. **Sound param bytes.** The 3 bytes after each sound name (`05 05 02` in the demo) are passed to `SND_Register`; their meaning (volume / attenuation / channel / flags) is unresolved.
+1. **Sound param bytes — RESOLVED 2026-12-04.** The 3 bytes after each sound name (`05 05 02` in the demo) are the three variadic arguments to `SND_Register(index, resid, p0, p1, p2, name)` at the loader call site (decomp `tnp_decompiled.c:106894`). `SND_Register` stores them at `SoundRecord` `+0x04` (priority, 1–10), `+0x05` (instanceCount, forwarded to `DS_LoadSound`) and `+0x07` (flags; only bit0 is read, as `loop`) (decomp `tnp_decompiled.c:108095`). Retail distribution confirms the ranges: p0 1–10, p1 1–5, p2 ∈ {0,1,2,3} with bit0 distinguishing loop. The earlier "volume / attenuation / channel / flags" reading is superseded.
 2. **Render-flag bits in `+20` low word.** Values 0,2,4,16,64,66,80 and combined high/low (`0x90002`, `0xb0000`) map to sprite render modes; the blitter dispatch that consumes them is not traced. The 15-entry sprtype table (`0x00517fd0`) values `0x48..0x4e` are ASCII 'H'..'N' — likely render-mode enum tags.
 3. **`+8` vs `+12` interaction.** `+8` is a sound id and `+12` is the next-frame link; a frame can carry both. Whether `+8` can also encode a "loop back" or branch (distinct from `+12`) is untested.
 4. **Header size fields.** `sndSize` excludes the 3 param bytes (equals the name-string pool), while `animSize` includes the int32 ids (equals the full table span) — the producer's definition is inconsistent and the loader ignores them; a reader should use `off`+`count` and walk variable-length records instead.

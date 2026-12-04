@@ -27,10 +27,13 @@
 /* Process-wide registry (the engine has exactly one anims.seq). */
 static uint8_t      *g_blob;        /* the ANIMS.SEQ bytes (Resource-owned)     */
 static size_t        g_size;
+static const char  **g_soundNames;  /* sndCount pointers into g_blob            */
+static uint8_t      *g_soundParams; /* sndCount * 3 param bytes                 */
 static const char  **g_sfdNames;    /* sfdCount pointers into g_blob            */
 static const char  **g_animNames;   /* animCount pointers into g_blob           */
 static int32_t      *g_animStart;   /* animCount start-frame indices            */
 static const uint8_t*g_frameTable;  /* g_blob + frameOff, stride 24             */
+static int           g_soundCount;
 static int           g_sfdCount;
 static int           g_animCount;
 static int           g_frameCount;
@@ -89,12 +92,15 @@ static size_t seq_cstr_span(const uint8_t *p, const uint8_t *end)
 
 static void seq_free_tables(void)
 {
+    if (g_soundNames != NULL) { PAL_Mem_Free((void *)g_soundNames); g_soundNames = NULL; }
+    if (g_soundParams!= NULL) { PAL_Mem_Free(g_soundParams);        g_soundParams= NULL; }
     if (g_sfdNames  != NULL) { PAL_Mem_Free((void *)g_sfdNames);  g_sfdNames  = NULL; }
     if (g_animNames != NULL) { PAL_Mem_Free((void *)g_animNames); g_animNames = NULL; }
     if (g_animStart != NULL) { PAL_Mem_Free(g_animStart);         g_animStart = NULL; }
     if (g_blob      != NULL) { Resource_Free(g_blob);             g_blob      = NULL; }
     g_frameTable = NULL;
-    g_size = 0; g_sfdCount = 0; g_animCount = 0; g_frameCount = 0; g_loaded = 0;
+    g_size = 0; g_soundCount = 0; g_sfdCount = 0; g_animCount = 0;
+    g_frameCount = 0; g_loaded = 0;
 }
 
 seq_result Seq_Init(void)
@@ -147,16 +153,31 @@ seq_result Seq_Init(void)
         return SEQ_ERR_FORMAT;
     }
 
-    /* Sound table: name\0 + 3 param bytes (formats/seq.md §1.2). Walked only to
-     * confirm it tiles up to sfdOff; the sprite pass never reads sounds. */
+    /* Sound table: name\0 + 3 param bytes (formats/seq.md §1.2). The 3 bytes are
+     * the SND_Register arguments priority / instanceCount / flags (bit0 = loop),
+     * pinned by the loader call site (tnp_decompiled.c:106894) and SND_Register
+     * itself (tnp_decompiled.c:108095). Keep the authored bytes; the audio
+     * provider interprets them. */
+    g_soundNames  = (const char **)PAL_Mem_Alloc((size_t)(sndCount > 0 ? sndCount : 1) *
+                                                 sizeof(const char *));
+    g_soundParams = (uint8_t *)PAL_Mem_Alloc((size_t)(sndCount > 0 ? sndCount : 1) * 3u);
+    if (g_soundNames == NULL || g_soundParams == NULL) {
+        seq_free_tables(); Resource_Free(blob);
+        seq_seterr("out of memory");
+        return SEQ_ERR_MEMORY;
+    }
     p = base + sndOff; end = base + sfdOff;
     for (i = 0; i < sndCount; i++) {
         size_t span = seq_cstr_span(p, end);
         if (span == 0 || (size_t)(end - p) < span + 3) {
-            Resource_Free(blob);
+            seq_free_tables(); Resource_Free(blob);
             seq_seterr("SEQ sound table does not close");
             return SEQ_ERR_FORMAT;
         }
+        g_soundNames[i]        = (const char *)p;
+        g_soundParams[i * 3]   = p[span];
+        g_soundParams[i * 3+1] = p[span + 1];
+        g_soundParams[i * 3+2] = p[span + 2];
         p += span + 3;
     }
 
@@ -215,6 +236,7 @@ seq_result Seq_Init(void)
 
     g_blob       = (uint8_t *)blob;
     g_size       = size;
+    g_soundCount = sndCount;
     g_sfdCount   = sfdCount;
     g_animCount  = animCount;
     g_frameCount = frameCount;
@@ -299,6 +321,56 @@ seq_result Seq_SfdPath(const SeqFrame *frame, char *out, size_t cap)
     if (frame == NULL || out == NULL || cap == 0)
         return SEQ_ERR_ARG;
     name = Seq_SfdName(frame);
+    if (name[0] == '\0')
+        return SEQ_ERR_ARG;
+
+    for (i = 0; prefix[i] != '\0'; i++) { if (p + 1 >= cap) return SEQ_ERR_ARG; out[p++] = prefix[i]; }
+    for (i = 0; name[i] != '\0'; i++)   { if (p + 1 >= cap) return SEQ_ERR_ARG; out[p++] = name[i]; }
+    for (i = 0; suffix[i] != '\0'; i++) { if (p + 1 >= cap) return SEQ_ERR_ARG; out[p++] = suffix[i]; }
+    out[p] = '\0';
+    return SEQ_OK;
+}
+
+int Seq_SoundCount(void) { return g_loaded ? g_soundCount : 0; }
+
+const char *Seq_SoundName(int index)
+{
+    if (!g_loaded || index < 0 || index >= g_soundCount)
+        return "";
+    return g_soundNames[index];
+}
+
+int Seq_SoundParams(int index, uint8_t out[3])
+{
+    if (!g_loaded || out == NULL || index < 0 || index >= g_soundCount)
+        return 0;
+    out[0] = g_soundParams[index * 3];
+    out[1] = g_soundParams[index * 3 + 1];
+    out[2] = g_soundParams[index * 3 + 2];
+    return 1;
+}
+
+int Seq_SoundIndexFromName(const char *name)
+{
+    int i;
+    if (!g_loaded || name == NULL)
+        return -1;
+    for (i = 0; i < g_soundCount; i++)
+        if (seq_stricmp(g_soundNames[i], name))
+            return i;
+    return -1;
+}
+
+seq_result Seq_SoundPath(int index, char *out, size_t cap)
+{
+    const char *name;
+    const char *prefix = "sounds\\";
+    const char *suffix = ".wav";
+    size_t p = 0, i;
+
+    if (out == NULL || cap == 0)
+        return SEQ_ERR_ARG;
+    name = Seq_SoundName(index);
     if (name[0] == '\0')
         return SEQ_ERR_ARG;
 

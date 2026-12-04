@@ -28,9 +28,10 @@
  * WHAT THIS LANE IS, AND IS NOT.
  *   IN  — load ANIMS.SEQ through Resource_LoadFile, validate the header and the
  *         four-table arithmetic (the same closure the asset tool's seq_validate
- *         checks: 999 animations / 464 `.SFD` names / 3922 frames on retail),
- *         and expose name->state, state->frame, frame->`.SFD` name/path, and the
- *         frame record's `next`.
+ *         checks: 999 animations / 464 `.SFD` names / 397 sounds / 3922 frames
+ *         on retail), and expose name->state, state->frame, frame->`.SFD`
+ *         name/path, the frame record's `next`, and the authored sound records
+ *         (name + the 3 SND_Register parameter bytes) for the audio provider.
  *   OUT — the `.SFD` frame's pixel rect/size/origin. Those live in the `.SFD`,
  *         not in `.SEQ`: the SEQ frame carries only (sfdNameIndex, sfdFrameIndex).
  *         The caller resolves the name through the sprite lane (Sprite_LoadSFD +
@@ -152,6 +153,30 @@ seq_result Seq_SfdPath(const SeqFrame *frame, char *out, size_t cap);
 
 /* The next frame in the chain (frame->next); -1 ends it. -1 for a NULL frame. */
 int Seq_NextFrame(const SeqFrame *frame);
+
+/*
+ * Sound table (the `.SEQ` sound registry). Each record is `name\0` + 3 authored
+ * bytes, which the retail SEQ loader passes straight to
+ * SND_Register(index, resid, p0, p1, p2, name) (tnp_decompiled.c:106894); the
+ * SND_Register body stores them at SoundRecord +0x04 (priority), +0x05
+ * (instanceCount) and +0x07 (flags, bit0 = loop) (tnp_decompiled.c:108095).
+ * The audio provider interprets them; this reader only exposes the authored
+ * values (formats/seq.md §1.2).
+ *
+ *   Seq_SoundCount        — record count (0 when unloaded).
+ *   Seq_SoundName         — bare base name (e.g. "swim2"), "" when out of range.
+ *   Seq_SoundParams       — out[0..2] = p0,p1,p2; 1 on success, 0 on bad args.
+ *   Seq_SoundIndexFromName— case-insensitive scan. Retail SEQ_SoundIndexFromName
+ *                           (FUN_00475f30) returns 0 on a miss; this reader
+ *                           returns -1 so index 0 stays addressable (PD).
+ *   Seq_SoundPath         — the loader's own resource name, "sounds\<name>.wav"
+ *                           (tnp_decompiled.c:106868).
+ */
+int         Seq_SoundCount(void);
+const char *Seq_SoundName(int index);
+int         Seq_SoundParams(int index, uint8_t out[3]);
+int         Seq_SoundIndexFromName(const char *name);
+seq_result  Seq_SoundPath(int index, char *out, size_t cap);
 
 /* Table counts (0 when unloaded) — for validating against the asset tool's
  * census (retail: 999 animations / 464 .SFD names / 3922 frames). */
