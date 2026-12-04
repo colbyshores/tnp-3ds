@@ -20,6 +20,9 @@
 
 /* Value stack depth: the engine's SP is index 0x100. */
 #define PC_STACK_MAX 256
+/* Variable storage (object Globals table + per-call locals). */
+#define PC_GLOBALS_MAX 256
+#define PC_LOCALS_MAX   64
 
 /* Tags match the engine's per-slot tags (rcc-pcode.md, loader-validation §6.1). */
 typedef enum {
@@ -57,6 +60,14 @@ typedef struct {
     PcodeValue stack[PC_STACK_MAX];
     int        sp;               /* number of live slots (0..PC_STACK_MAX) */
     int        fault;            /* set on stack under/overflow or bad op */
+    /* Variable access (G/L scopes). Indices in the bytecode are the slot index. */
+    PcodeValue globals[PC_GLOBALS_MAX];
+    int        globalCount;      /* set from the object Globals table when known */
+    PcodeValue locals[PC_LOCALS_MAX];
+    int        localCount;
+    /* self/entity context: NULL until the entity system is wired; member (M) and
+     * self (S) variable ops and I_SELF FAULT while this is NULL. */
+    void      *selfEntity;
 } PcodeVm;
 
 void PcodeVm_Init(PcodeVm *vm);

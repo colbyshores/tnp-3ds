@@ -304,7 +304,8 @@ enum PcodeVmFault {
     PCVM_JUMP_TARGET_OOB = 9,  /* branch target outside code[0..len)           */
     PCVM_SUSPEND         = 10, /* I_SUS / I_DLY: process control, later stage  */
     PCVM_ABORT           = 11, /* I_ABORT: emitted by the compiler on an error */
-    PCVM_VAR_RANGE       = 12  /* global/local slot index out of range (PD-V15) */
+    PCVM_VAR_RANGE       = 12, /* global/local slot index out of range (PD-V15) */
+    PCVM_VAR_UNINIT      = 13  /* ALT/INC/DEC on a never-written slot (audit)      */
 };
 
 static const char *const g_pcodeFaultText[] = {
@@ -320,7 +321,8 @@ static const char *const g_pcodeFaultText[] = {
     "jump-target-out-of-range",
     "process-suspend",
     "abort",
-    "variable-index-out-of-range"
+    "variable-index-out-of-range",
+    "variable-uninitialized"
 };
 
 #define PCVM_MAX_STEPS 1000000
@@ -634,16 +636,34 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx)
 {
     PcodeValue *slot;
     PcodeValue  val;
+    uint8_t     want;
 
-    (void)type;                    /* deposit is untyped: stores the popped tag */
     if (!vm_scope_supported(vm, scope)) {
         return -1;
     }
     if (vm_slot(vm, scope, idx, &slot) != 0) {
-        return -1;                 /* bounds checked before the pop (PD-V14) */
+        return -1;                 /* bounds checked before the pop */
     }
     if (vm_pop(vm, &val) != 0) {
         return -1;
+    }
+    /* Typed deposit (audit): store AS THE DECLARED TYPE so a later EX<type>
+     * matches. Numeric int<->float coerces; a string INDEX round-trips; an
+     * unwritten value becomes a typed zero. Otherwise it is a type fault. */
+    want = pc_type_tag(type);
+    if (val.tag == (uint8_t)PCV_VOID) {
+        val = pc_typed_zero(type);
+    } else if (val.tag != want) {
+        if (want == (uint8_t)PCV_FLOAT && val.tag == (uint8_t)PCV_INT) {
+            val.v.f = (float) val.v.i; val.tag = (uint8_t)PCV_FLOAT;
+        } else if (want == (uint8_t)PCV_INT && val.tag == (uint8_t)PCV_FLOAT) {
+            val.v.i = (int32_t) val.v.f; val.tag = (uint8_t)PCV_INT;
+        } else if (want == (uint8_t)PCV_STRING && val.tag == (uint8_t)PCV_STRING_INDEX) {
+            /* unresolved index: keep as-is (round-trip) */
+        } else {
+            vm->fault = PCVM_TYPE;
+            return -1;
+        }
     }
     *slot = val;
     return 0;
@@ -669,7 +689,11 @@ static int vm_alter(PcodeVm *vm, int scope, unsigned altop, unsigned idx)
     if (vm_pop(vm, &rhs) != 0) {
         return -1;
     }
-    lhs = (slot->tag == (uint8_t)PCV_VOID) ? pc_int(0) : *slot;
+    if (slot->tag == (uint8_t)PCV_VOID) {   /* uninitialized: do not invent an INT */
+        vm->fault = PCVM_VAR_UNINIT;
+        return -1;
+    }
+    lhs = *slot;
     if (Pcode_ValueArith(PC_OP_ADD + (int)altop, lhs, rhs, &out) != 0) {
         vm->fault = PCVM_TYPE;
         return -1;
@@ -695,7 +719,11 @@ static int vm_incdec(PcodeVm *vm, int scope, unsigned incdec, unsigned idx)
     if (vm_slot(vm, scope, idx, &slot) != 0) {
         return -1;
     }
-    cur = (slot->tag == (uint8_t)PCV_VOID) ? pc_int(0) : *slot;
+    if (slot->tag == (uint8_t)PCV_VOID) {   /* uninitialized: do not invent an INT */
+        vm->fault = PCVM_VAR_UNINIT;
+        return -1;
+    }
+    cur = *slot;
     if (cur.tag == (uint8_t)PCV_FLOAT) {
         one = pc_float(1.0f);
     } else if (cur.tag == (uint8_t)PCV_INT) {

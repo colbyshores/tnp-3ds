@@ -1291,14 +1291,13 @@ static void test_var_uninitialised(void)
     expect_clean(&vm, rc);
     expect_float_top(&vm, 0.0f);
 
-    /* INC on an unwritten slot treats it as int 0 -> 1 */
+    /* INC on an unwritten slot is an UNINITIALIZED use -> FAULT (audit), not a
+     * silent int 0 that would mis-tag a float/entity/code variable. */
     asm_reset(&a);
     asm_var(&a, I_INCG, 7);
-    asm_var(&a, I_EXGI, 7);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_clean(&vm, rc);
-    expect_int_top(&vm, 1);
+    expect_fault(&vm, rc, "variable-uninitialized");
 }
 
 static void test_var_type_mismatch(void)
