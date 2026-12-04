@@ -81,13 +81,20 @@
  *   per live entity and runs it (PD-W6).
  *
  *   STILL OPEN (recorded, not fabricated):
- *     - the WRITER of `entity+0x60`: no C function deposits the routine pointer;
- *       it is deposited by pcode into member 24 at spawn/establish
- *       (pcode-dispatch.md §5.1), a spawn/pcode-lane item. Until it is pinned,
- *       real entities carry +0x60 == 0, so the driver keeps the CALLER-SET entry
- *       (`World_SetScript` / `World_BindActorType`) as the fallback for a zero
- *       +0x60 (PD-W6) — running a service every frame is a port convention, not
- *       a retail behaviour.
+ *     - the WRITER of `entity+0x60` is now PINNED to the spawn service: the
+ *       actor's actortype service deposits its per-frame routine into member 24
+ *       at spawn time (a pcode member-24 deposit, I_DPSI/I_DPSC/I_DPMI with
+ *       member 24). Confirmed two ways: disassembling SCRIPTS.RPC finds 817
+ *       member-24 deposits across its services/routines (def_sprite writes 0 —
+ *       a static prop has no think routine — while doors/platforms/level-scripts/
+ *       items write 1+), and running the real services over MAPS\COMPANY.VBM
+ *       leaves entity+0x60 > 0 on 36 of 258 spawned entities (CompanyScript,
+ *       dummy, AmbientSound, ... — those that deposit before their first
+ *       unimplemented-prim fault). So World_Tick's member-24 dispatch is fed by
+ *       the spawn driver (World_SpawnServices), not by a C function. The
+ *       caller-set entry (World_SetScript / World_BindActorType) remains the
+ *       fallback for a zero +0x60 (PD-W6) — running a service every frame is a
+ *       port convention for entities whose service sets no routine, not retail.
  *     - the ARG-GLOBAL slot mapping: the Amsg id/args live at engine `.data`
  *       addresses `DAT_006d494c/9cc/98c/a4c/a0c`, which have NO pinned index in
  *       the VM's `globals[]` array (the object's Globals table is a bare count,
@@ -364,6 +371,53 @@ int World_Tick(World *world, float dt);
  * return code (0 = clean stop) or a negative world_result.
  */
 int World_RunActorType(World *world, int slot, const char *actortype);
+
+/* ------------------------------------------------------------------ */
+/* Spawn-time service batch                                            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Per-batch tally from World_SpawnServices. This is the spawn-time analogue of
+ * WorldStats: it counts ONLY the runs this batch started, so a caller can report
+ * "N actors' spawn services ran, M faulted, K now have entity+0x60 set" without
+ * subtracting tick history. Faults are ALSO folded into the shared WorldStats
+ * (world->stats.faults / slotFaults) so the per-slot fault view stays accurate.
+ */
+typedef struct WorldSpawnStats {
+    uint32_t attempted;          /* (slot, actortype) pairs handed in          */
+    uint32_t skippedNotLive;     /* slot was not a live entity                 */
+    uint32_t notFound;           /* no service of that name, or entry unresolvable */
+    uint32_t servicesFound;      /* resolved to a service and entered          */
+    uint32_t ran;                /* runs started (== servicesFound)            */
+    uint32_t faults;             /* runs that returned nonzero                 */
+    uint32_t stepLimitFaults;    /* faults that were the VM's step cap (PD-W2) */
+    uint32_t member24Set;        /* entities whose entity+0x60 > 0 after the run */
+    uint32_t destroyedDuringRun; /* the spawn service removed its own entity   */
+    int      lastFault;          /* VM code of the last fault in this batch     */
+    int      lastFaultSlot;      /* and its slot, -1 when no fault happened     */
+} WorldSpawnStats;
+
+/*
+ * Run each spawned actor's actortype service once — the batch form of the
+ * pinned spawn-time call. For every (slots[i], actortypes[i]) pair it resolves
+ * the service exactly as PC_CallScriptFunction does (case-insensitive Services
+ * lookup, entry at codeAddr + 1, self = the slot), runs it once with the slot's
+ * 444 bytes as self, and — because the spawn service is what deposits the
+ * per-frame routine into member 24 — records whether entity+0x60 became > 0.
+ *
+ * Fault isolation is the whole point: a service that aborts, hits an unimplemented
+ * opcode, or trips the VM step cap is counted and the batch continues with the
+ * next actor, so one bad actor cannot stop the level from spawning. A service
+ * that faults AFTER it has already deposited member 24 still counts toward
+ * member24Set — the deposit survives the later fault, which is exactly what the
+ * retail engine relies on (the routine pointer is set early in the constructor).
+ *
+ * `count` may be 0 (no-op). NULL slots/actortypes/world/pool -> WORLD_ERR_ARG.
+ * Per-item results land in *outStats when it is non-NULL. Returns WORLD_OK.
+ */
+int World_SpawnServices(World *world, const int *slots,
+                        const char *const *actortypes, int count,
+                        WorldSpawnStats *outStats);
 
 /* ------------------------------------------------------------------ */
 /* Knobs and reporting                                                 */

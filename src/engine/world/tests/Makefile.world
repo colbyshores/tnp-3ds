@@ -52,7 +52,28 @@ SRCS  = world_selftest.c $(WORLD)/world.c $(ENT)/entity.c \
 HDRS  = $(WORLD)/world.h $(ENT)/entity.h \
         $(PCODE)/vm.h $(PCODE)/opcodes.h $(PCODE)/object.h $(PCODE)/prims.h
 
-.PHONY: all check asan clean
+# world_realtest drives the real spawn services over a real map, so it goes
+# through the resource/zone/map layers and links the real PAL + asset libs
+# (same link set as the map lane's selftest). It needs game packs at run time.
+PKGCONFIG  ?= pkg-config
+SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
+MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
+REAL_LIBS  := $(SDL2_LIBS) $(MIXER_LIBS) -lm
+
+REAL      := world_realtest
+REAL_SRCS = world_realtest.c $(WORLD)/world.c $(ENT)/entity.c \
+            $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
+            $(PCODE)/object.c $(PCODE)/prims.c \
+            $(MAP)/map.c $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
+
+# Pack/map overrides for `make realtest`. Defaults are relative to THIS dir
+# (the harness runs with CWD = src/engine/world/tests), pointing at the shipped
+# TC packs three levels up. MAPNAME is the resource name inside the maps pack.
+MAPS    ?= ../../../../TC/MAPS.VPK
+TNP     ?= ../../../../TC/TNP.VPK
+MAPNAME ?= MAPS\COMPANY.VBM
+
+.PHONY: all check asan realtest clean
 
 all: $(SELF)
 
@@ -66,5 +87,10 @@ asan: $(SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
 	./$(SELF)-asan
 
+# Build and run the real-map spawn reporter. Needs the TC packs present.
+realtest: $(REAL_SRCS) $(HDRS)
+	$(CC) $(CPPFLAGS) $(REAL_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $(REAL)
+	./$(REAL) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
+
 clean:
-	rm -f $(SELF) $(SELF)-asan
+	rm -f $(SELF) $(SELF)-asan $(REAL)

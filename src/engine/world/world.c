@@ -13,12 +13,15 @@
  * behaviour loop this closes: each frame, each entity runs its own script routine.
  *
  * What is still OPEN and therefore NOT implemented here (recorded, not invented):
- *   1. The WRITER of `entity+0x60`. No C function deposits the routine pointer;
- *      it is deposited by pcode into member 24 at spawn/establish
- *      (pcode-dispatch.md §5.1) — a spawn/pcode-lane item. Until it is pinned,
- *      real entities carry +0x60 == 0, so a zero member 24 falls back to the
- *      caller-set entry (World_SetScript / World_BindActorType) rather than
- *      skipping, and a slot with neither is skipped.
+ *   1. The WRITER of `entity+0x60` is the spawn service itself: the actortype
+ *      service deposits its per-frame routine into member 24 (a pcode member-24
+ *      deposit). World_SpawnServices runs those services and observes the result
+ *      (36/258 entities on MAPS\COMPANY.VBM end with +0x60 > 0; def_sprite sets
+ *      none). A zero member 24 still falls back to the caller-set entry
+ *      (World_SetScript / World_BindActorType) rather than skipping, and a slot
+ *      with neither is skipped — the fallback covers entities whose service sets
+ *      no routine (and the not-yet-registered-prim faults that stop some services
+ *      before they deposit).
  *   2. The ARG-GLOBAL slot mapping. The Amsg id and its four args are engine
  *      `.data` globals DAT_006d494c/9cc/98c/a4c/a0c (decomp:82364-82368); the
  *      object's Globals table is a bare count (object.h), so there is no pinned
@@ -436,10 +439,31 @@ int World_Tick(World *world, float dt)
     return runs;
 }
 
+/*
+ * Run one already-bound slot's entry once and fold the result into the shared
+ * stats. This is the single run seam: World_RunActorType (one actor) and
+ * World_SpawnServices (a batch) both enter the VM the same way — reset transient
+ * state, bind the slot's 444 bytes as self, Execute — so a spawn-time run and a
+ * tick run are indistinguishable to the VM. The caller has already checked the
+ * slot is live and bound.
+ */
+static int world_run_bound(World *world, int slot)
+{
+    const WorldScript *s = &world->scripts[slot];
+    int                rc;
+
+    vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, slot));
+    rc = PcodeVm_Execute(&world->vm, s->code, s->len, s->entryPc);
+    world->stats.runs++;
+    if (rc != 0) {
+        world_record_fault(world, slot, rc);
+    }
+    return rc;
+}
+
 int World_RunActorType(World *world, int slot, const char *actortype)
 {
-    int         rc;
-    const WorldScript *s;
+    int rc;
 
     if (world == NULL || world->pool == NULL) {
         return WORLD_ERR_ARG;
@@ -451,20 +475,74 @@ int World_RunActorType(World *world, int slot, const char *actortype)
     if (!Entity_IsLive(world->pool, slot)) {
         return WORLD_ERR_ARG;
     }
-    s = &world->scripts[slot];
-    vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, slot));
-    rc = PcodeVm_Execute(&world->vm, s->code, s->len, s->entryPc);
-    world->stats.runs++;
-    if (rc != 0) {
-        world->stats.faults++;
-        world->slotFaults[slot]++;
-        world->stats.lastFault     = rc;
-        world->stats.lastFaultSlot = slot;
-        if (world_fault_is_step_limit(rc)) {
-            world->stats.stepLimitFaults++;
+    return world_run_bound(world, slot);
+}
+
+int World_SpawnServices(World *world, const int *slots,
+                        const char *const *actortypes, int count,
+                        WorldSpawnStats *outStats)
+{
+    WorldSpawnStats local;
+    int             i;
+
+    if (world == NULL || world->pool == NULL || slots == NULL || actortypes == NULL) {
+        return WORLD_ERR_ARG;
+    }
+    memset(&local, 0, sizeof local);
+    local.lastFaultSlot = -1;
+    if (count < 0) {
+        count = 0;
+    }
+
+    for (i = 0; i < count; i++) {
+        int         slot      = slots[i];
+        const char *actortype = actortypes[i];
+        int         rc;
+        Entity     *e;
+
+        local.attempted++;
+        if (slot < 0 || slot >= WORLD_MAX_SCRIPTS || actortype == NULL) {
+            local.notFound++;
+            continue;
+        }
+        if (!Entity_IsLive(world->pool, slot)) {
+            local.skippedNotLive++;
+            continue;
+        }
+        /* Resolve exactly as PC_CallScriptFunction does (case-insensitive Services
+         * lookup, entry at codeAddr + 1). A miss is a notFound, not a fault. */
+        rc = World_BindActorType(world, slot, actortype);
+        if (rc != WORLD_OK) {
+            local.notFound++;
+            continue;
+        }
+        local.servicesFound++;
+        rc = world_run_bound(world, slot);
+        local.ran++;
+        if (rc != 0) {
+            local.faults++;
+            local.lastFault     = rc;
+            local.lastFaultSlot = slot;
+            if (world_fault_is_step_limit(rc)) {
+                local.stepLimitFaults++;
+            }
+        }
+        /* The spawn service is the writer of entity+0x60 (member 24). A deposit
+         * made before a later fault still stands, so read member 24 after the run
+         * regardless of whether it faulted. */
+        e = Entity_At(world->pool, slot);
+        if (e != NULL && Entity_GetInt(e, WORLD_MEMBER_SCRIPT_ROUTINE) > 0) {
+            local.member24Set++;
+        }
+        if (!Entity_IsLive(world->pool, slot)) {
+            local.destroyedDuringRun++;
         }
     }
-    return rc;
+
+    if (outStats != NULL) {
+        *outStats = local;
+    }
+    return WORLD_OK;
 }
 
 /* ------------------------------------------------------------------ */

@@ -1103,6 +1103,195 @@ static void test_entity_script_no_object_faults(void)
 }
 
 /* ------------------------------------------------------------------------ */
+/* 12. The spawn-time service batch (World_SpawnServices).                     */
+/*                                                                            */
+/*    The spawn service is the writer of entity+0x60 (member 24): a real       */
+/*    SCRIPTS.RPC constructor deposits its per-frame routine into member 24    */
+/*    (disassembly of SCRIPTS.RPC shows 817 member-24 deposits across the      */
+/*    services/routines; def_sprite writes 0 because a static prop has no      */
+/*    think routine, while doors/platforms/level-scripts/items write 1+). This */
+/*    test reproduces that with a synthetic object: an "establish" service     */
+/*    deposits a think routine into member 24, and World_Tick then runs that   */
+/*    routine every frame — the full spawn -> +0x60 -> per-frame loop. It also */
+/*    proves fault isolation in the batch and that a member-24 deposit made    */
+/*    BEFORE a later fault still counts.                                       */
+/* ------------------------------------------------------------------------ */
+
+/* Build an object with a think routine and three services:
+ *   "establish"  -> PSHID thinkAddr; DPSI 24; RET 0   (sets entity+0x60, clean)
+ *   "aborter"    -> ABORT                              (faults, member 24 stays 0)
+ *   "latefault"  -> PSHID thinkAddr; DPSI 24; ABORT   (sets +0x60, THEN faults)
+ * Returns the think routine's code address (the value deposited into member 24). */
+static size_t build_spawn_object(ObjBuf *b, uint32_t *outThinkAddr)
+{
+    size_t   infoField;
+    uint32_t thinkAddr, estAddr, abortAddr, lateAddr;
+    uint32_t strName, infoOffset;
+
+    memset(b, 0, sizeof *b);
+    ob_str(b, OBJECT_MAGIC);
+    ob_u32(b, OBJECT_MAJOR_REQUIRED);
+    ob_u32(b, OBJECT_MINOR_PREFERRED);
+    infoField = b->n;
+    ob_u32(b, 0u);
+
+    /* think routine: bump self TEST_MEMBER by 1 (the per-frame routine). */
+    thinkAddr = (uint32_t)b->n;
+    ob_u8(b, 0u);
+    ob_u8(b, (uint8_t)I_EXSI);  ob_u8(b, (uint8_t)TEST_MEMBER);
+    ob_u8(b, (uint8_t)I_PSHID); ob_u32(b, 1u);
+    ob_u8(b, (uint8_t)I_ADD);
+    ob_u8(b, (uint8_t)I_DPSI);  ob_u8(b, (uint8_t)TEST_MEMBER);
+    ob_u8(b, (uint8_t)I_RET);   ob_u8(b, 0u);
+
+    /* establish service: deposit the think routine into member 24, clean stop. */
+    estAddr = (uint32_t)b->n;
+    ob_u8(b, 0u);
+    ob_u8(b, (uint8_t)I_PSHID); ob_u32(b, thinkAddr);
+    ob_u8(b, (uint8_t)I_DPSI);  ob_u8(b, (uint8_t)WORLD_MEMBER_SCRIPT_ROUTINE);
+    ob_u8(b, (uint8_t)I_RET);   ob_u8(b, 0u);
+
+    /* aborter service: faults immediately, member 24 untouched. */
+    abortAddr = (uint32_t)b->n;
+    ob_u8(b, 0u);
+    ob_u8(b, (uint8_t)I_ABORT);
+
+    /* latefault service: sets member 24, THEN faults — the deposit must survive. */
+    lateAddr = (uint32_t)b->n;
+    ob_u8(b, 0u);
+    ob_u8(b, (uint8_t)I_PSHID); ob_u32(b, thinkAddr);
+    ob_u8(b, (uint8_t)I_DPSI);  ob_u8(b, (uint8_t)WORLD_MEMBER_SCRIPT_ROUTINE);
+    ob_u8(b, (uint8_t)I_ABORT);
+
+    strName = (uint32_t)b->n;
+    ob_str(b, "spawn.s");
+
+    infoOffset = (uint32_t)b->n;
+    ob_patch32(b, infoField, infoOffset);
+
+    ob_u32(b, 3u);
+    ob_str(b, "establish"); ob_u32(b, estAddr);   ob_u16(b, 0u);
+    ob_str(b, "aborter");   ob_u32(b, abortAddr); ob_u16(b, 0u);
+    ob_str(b, "latefault"); ob_u32(b, lateAddr);  ob_u16(b, 0u);
+
+    ob_u32(b, 0u);                                /* routines */
+    ob_u32(b, 0u);                                /* prims */
+    ob_u32(b, 0u);                                /* nats */
+    ob_u32(b, OBJECT_ENTITY_SIZE_ENGINE);         /* entsize 444 */
+    ob_u32(b, 4u);                                /* globals */
+    ob_u32(b, 1u);                                /* strings */
+    ob_u32(b, strName);
+
+    if (outThinkAddr != NULL) {
+        *outThinkAddr = thinkAddr;
+    }
+    return b->n;
+}
+
+static void test_spawn_service_batch(void)
+{
+    static EntityPool pool;
+    static World      world;
+    static ObjBuf     ob;
+    PcodeObject      *obj = NULL;
+    ObjectWarnings    warn;
+    uint32_t          thinkAddr = 0;
+    int      s0, s1, s2, s3;
+    int      slots[4];
+    const char *types[4];
+    WorldSpawnStats  sp;
+    const WorldStats *st;
+    int      frame;
+    int      runs;
+
+    memset(&ob, 0, sizeof ob);
+    (void)build_spawn_object(&ob, &thinkAddr);
+    if (Object_Load(ob.d, ob.n, &obj, &warn) != OBJECT_OK || obj == NULL) {
+        CHECK(0, "object load failed in spawn-batch test");
+        return;
+    }
+
+    EntityPool_Init(&pool);
+    World_Init(&world, &pool, obj);
+    s0 = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s1 = Entity_Spawn(&pool, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s2 = Entity_Spawn(&pool, 2.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    s3 = Entity_Spawn(&pool, 3.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    CHECK(s0 >= 0 && s1 >= 0 && s2 >= 0 && s3 >= 0);
+
+    slots[0] = s0; slots[1] = s1; slots[2] = s2; slots[3] = s3;
+    types[0] = "establish";   /* sets +0x60, clean */
+    types[1] = "establish";   /* sets +0x60, clean */
+    types[2] = "aborter";     /* faults, +0x60 stays 0 */
+    types[3] = "latefault";   /* sets +0x60, then faults */
+
+    memset(&sp, 0xAA, sizeof sp);
+    CHECKF(World_SpawnServices(&world, slots, types, 4, &sp) == WORLD_OK,
+           "World_SpawnServices rejected");
+    CHECKF(sp.attempted == 4u, "attempted=%u", sp.attempted);
+    CHECKF(sp.servicesFound == 4u, "servicesFound=%u, want 4", sp.servicesFound);
+    CHECKF(sp.ran == 4u, "ran=%u, want 4", sp.ran);
+    CHECKF(sp.notFound == 0u, "notFound=%u, want 0", sp.notFound);
+    CHECKF(sp.skippedNotLive == 0u, "skippedNotLive=%u", sp.skippedNotLive);
+    CHECKF(sp.faults == 2u, "faults=%u, want 2 (aborter + latefault)", sp.faults);
+    /* establish x2 + latefault all end with member 24 > 0; aborter does not. */
+    CHECKF(sp.member24Set == 3u, "member24Set=%u, want 3", sp.member24Set);
+    CHECKF(sp.destroyedDuringRun == 0u, "destroyedDuringRun=%u", sp.destroyedDuringRun);
+    CHECKF(sp.lastFaultSlot == s2 || sp.lastFaultSlot == s3,
+           "lastFaultSlot=%d not a faulting slot", sp.lastFaultSlot);
+
+    /* The deposits landed: establish + latefault carry the think routine. */
+    CHECKF(Entity_GetInt(Entity_At(&pool, s0), WORLD_MEMBER_SCRIPT_ROUTINE) == (int32_t)thinkAddr,
+           "establish did not deposit entity+0x60");
+    CHECKF(Entity_GetInt(Entity_At(&pool, s3), WORLD_MEMBER_SCRIPT_ROUTINE) == (int32_t)thinkAddr,
+           "latefault's +0x60 deposit did not survive its fault");
+    CHECKF(Entity_GetInt(Entity_At(&pool, s2), WORLD_MEMBER_SCRIPT_ROUTINE) == 0,
+           "aborter must not have set +0x60");
+
+    /* Faults were folded into the shared stats too. */
+    st = World_Stats(&world);
+    CHECKF(st != NULL && st->faults == 2u, "shared stats faults=%u, want 2",
+           st ? st->faults : 0u);
+    CHECKF(World_SlotFaults(&world, s2) == 1u && World_SlotFaults(&world, s3) == 1u,
+           "spawn faults not attributed to their own slots");
+
+    /* Now the loop the whole thing exists for: World_Tick runs each entity's
+     * +0x60 routine every frame. establish + latefault bump TEST_MEMBER; the
+     * aborter (member 24 == 0) falls back to its bound service and faults again. */
+    World_ResetStats(&world);
+    for (frame = 1; frame <= 3; frame++) {
+        runs = World_Tick(&world, 1.0f / 60.0f);
+        /* 3 entities run via +0x60, the aborter runs via its caller-set fallback. */
+        CHECKF(runs == 4, "frame %d ran %d, want 4", frame, runs);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s0), TEST_MEMBER) == frame,
+               "establish entity 0 think ran %d times at frame %d",
+               Entity_GetInt(Entity_At(&pool, s0), TEST_MEMBER), frame);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s1), TEST_MEMBER) == frame,
+               "establish entity 1 think ran %d times at frame %d",
+               Entity_GetInt(Entity_At(&pool, s1), TEST_MEMBER), frame);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s3), TEST_MEMBER) == frame,
+               "latefault entity think ran %d times at frame %d",
+               Entity_GetInt(Entity_At(&pool, s3), TEST_MEMBER), frame);
+        CHECKF(Entity_GetInt(Entity_At(&pool, s2), TEST_MEMBER) == 0,
+               "aborter entity advanced its think counter (should stay 0)");
+        CHECKF(World_SlotFaults(&world, s2) == (uint32_t)frame,
+               "aborter fault count = %u at frame %d", World_SlotFaults(&world, s2), frame);
+    }
+    st = World_Stats(&world);
+    CHECKF(st != NULL && st->faults == 3u, "tick faults=%u, want 3 (aborter per frame)",
+           st ? st->faults : 0u);
+
+    /* Argument validation: NULL args reject, count 0 is a no-op. */
+    CHECK(World_SpawnServices(NULL, slots, types, 4, &sp) == WORLD_ERR_ARG);
+    CHECK(World_SpawnServices(&world, NULL, types, 4, &sp) == WORLD_ERR_ARG);
+    CHECK(World_SpawnServices(&world, slots, NULL, 4, &sp) == WORLD_ERR_ARG);
+    CHECKF(World_SpawnServices(&world, slots, types, 0, &sp) == WORLD_OK && sp.attempted == 0u,
+           "count 0 must be a no-op");
+
+    Object_Free(obj);
+}
+
+/* ------------------------------------------------------------------------ */
 
 int main(void)
 {
@@ -1117,6 +1306,7 @@ int main(void)
     test_entity_script_routine_per_frame();
     test_entity_script_fault_isolation();
     test_entity_script_no_object_faults();
+    test_spawn_service_batch();
 
     printf("world_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
