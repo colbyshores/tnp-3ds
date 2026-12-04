@@ -108,6 +108,42 @@ static int phys_cell_rect(float lo, float hi, uint32_t n, float origin,
     return 1;
 }
 
+static float phys_length(const float v[3])
+{
+    return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+}
+
+/* ------------------------------------------------------------------ */
+/* Tuning parameters                                                   */
+/* ------------------------------------------------------------------ */
+
+void Phys_DefaultParams(PhysParams *out)
+{
+    if (out == NULL) {
+        return;
+    }
+    out->ph_friction   = PHYS_PH_FRICTION_DEFAULT;
+    out->ph_slopeslide = PHYS_PH_SLOPESLIDE_DEFAULT;
+    out->frametime     = 1.0f / 60.0f;   /* PD-P11: no pinned default          */
+    out->a_gravity     = PHYS_A_GRAVITY_DEFAULT;
+    out->a_lowgravity  = PHYS_A_LOWGRAVITY_DEFAULT;
+    out->a_friction    = PHYS_A_FRICTION_DEFAULT;
+    out->a_momentummin = PHYS_A_MOMENTUMMIN_DEFAULT;
+    out->lowGravity    = 0;
+}
+
+static PhysParams phys_params(const PhysParams *params)
+{
+    PhysParams p;
+
+    if (params != NULL) {
+        p = *params;
+    } else {
+        Phys_DefaultParams(&p);
+    }
+    return p;
+}
+
 /* ------------------------------------------------------------------ */
 /* Grid queries                                                        */
 /* ------------------------------------------------------------------ */
@@ -394,6 +430,19 @@ phys_result Phys_BuildGrids(const Map *map, PhysGrids *out)
         }
         phys_zero(out->faceEpoch, (size_t) map->faceCount * sizeof (uint32_t));
     }
+    /* per-polyobj epoch stamps: the combined sweep clips a brush's own faces, and
+     * the same brush can be reached from both the polyobj grid and an actor, so
+     * polyobjs need their own stamp array (the engine stamps the polyobj, note
+     * §5.2). */
+    if (map->polyobjCount != 0u) {
+        out->polyobjEpoch = (uint32_t *) Zone_TagAlloc(zone,
+                                                       (size_t) map->polyobjCount * sizeof (uint32_t),
+                                                       ZONE_TAG_LEVEL, NULL, "ph_polyepoch");
+        if (out->polyobjEpoch == NULL) {
+            return PHYS_ERR_MEMORY;
+        }
+        phys_zero(out->polyobjEpoch, (size_t) map->polyobjCount * sizeof (uint32_t));
+    }
     out->epoch = 0u;
     out->built = 1;
     return PHYS_OK;
@@ -493,6 +542,38 @@ static void phys_face_plane(const MapFace *face, float n[3], float *dist)
 static float phys_support(const float n[3], const float e[3])
 {
     return fabsf(n[0]) * e[0] + fabsf(n[1]) * e[1] + fabsf(n[2]) * e[2];
+}
+
+/*
+ * The mover hull box (PD-P1): the AABB of the cylinder, centre (ox, oy, oz + h/2),
+ * half-extents (r, r, h/2). Shared by the trace and the movement sweeps so both
+ * agree on what the mover is.
+ */
+static void phys_hull_box(const PhysMoveBlock *block, float c[3], float e[3])
+{
+    c[0] = block->origin[0];
+    c[1] = block->origin[1];
+    c[2] = block->origin[2] + 0.5f * block->height;
+    e[0] = block->radius;
+    e[1] = block->radius;
+    e[2] = 0.5f * block->height;
+}
+
+/*
+ * Face gates shared by every sweep stage (physics-collision.md §6.2): flag
+ * 0x800 is non-solid, flag 0x10000 is solid only for movers carrying entity flag
+ * 0x1000000. The facing test lives in phys_clip_face's plane-approach entry.
+ */
+static int phys_face_solid(const MapFace *face, uint32_t moverFlags0)
+{
+    if ((face->flags & PHYS_FF_NOCLIP) != 0u) {
+        return 0;
+    }
+    if ((face->flags & PHYS_FF_SKIP_UNLESS) != 0u
+        && (moverFlags0 & PHYS_MOVER_FLAG_1000000) == 0u) {
+        return 0;
+    }
+    return 1;
 }
 
 /*
@@ -599,6 +680,28 @@ static void phys_clear_trace(PhysTrace *t)
     t->type = PHYS_HIT_NONE;
 }
 
+/*
+ * Bump the per-query epoch (the original's DAT_006cea60, physics-collision.md
+ * §5.2) and clear the stamp arrays on wrap: a wrap would make every candidate
+ * look already-seen, the hazard §11.4 names.
+ */
+static uint32_t phys_next_epoch(PhysGrids *grids, const Map *map)
+{
+    uint32_t epoch = grids->epoch + 1u;
+
+    if (epoch == 0u) {
+        if (grids->faceEpoch != NULL) {
+            phys_zero(grids->faceEpoch, (size_t) map->faceCount * sizeof (uint32_t));
+        }
+        if (grids->polyobjEpoch != NULL) {
+            phys_zero(grids->polyobjEpoch, (size_t) map->polyobjCount * sizeof (uint32_t));
+        }
+        epoch = 1u;
+    }
+    grids->epoch = epoch;
+    return epoch;
+}
+
 float Phys_TraceHull(const Map *map, PhysGrids *grids, PhysMoveBlock *block)
 {
     PhysTrace *slot;
@@ -633,12 +736,7 @@ float Phys_TraceHull(const Map *map, PhysGrids *grids, PhysMoveBlock *block)
     }
 
     /* mover hull box (PD-P1) */
-    c[0] = block->origin[0];
-    c[1] = block->origin[1];
-    c[2] = block->origin[2] + 0.5f * block->height;
-    e[0] = block->radius;
-    e[1] = block->radius;
-    e[2] = 0.5f * block->height;
+    phys_hull_box(block, c, e);
 
     /* swept AABB for the 2-D grid query */
     (void) Phys_CellBoxFromBlock(block);
@@ -649,14 +747,7 @@ float Phys_TraceHull(const Map *map, PhysGrids *grids, PhysMoveBlock *block)
     }
 
     /* bump the epoch (guard the wrap: a wrap would make every face look seen) */
-    epoch = grids->epoch + 1u;
-    if (epoch == 0u) {
-        if (grids->faceEpoch != NULL) {
-            phys_zero(grids->faceEpoch, (size_t) map->faceCount * sizeof (uint32_t));
-        }
-        epoch = 1u;
-    }
-    grids->epoch = epoch;
+    epoch = phys_next_epoch(grids, map);
 
     bestFace = NULL;
     bestT = 2.0f;
@@ -682,11 +773,7 @@ float Phys_TraceHull(const Map *map, PhysGrids *grids, PhysMoveBlock *block)
                     grids->faceEpoch[fi] = epoch;
                 }
                 face = &map->faces[fi];
-                if (face->flags & PHYS_FF_NOCLIP) {
-                    continue;
-                }
-                if ((face->flags & PHYS_FF_SKIP_UNLESS) != 0u
-                    && (block->flags0 & PHYS_MOVER_FLAG_1000000) == 0u) {
+                if (!phys_face_solid(face, block->flags0)) {
                     continue;
                 }
                 if (phys_clip_face(face, c, e, d, &t)) {
@@ -714,4 +801,561 @@ float Phys_TraceHull(const Map *map, PhysGrids *grids, PhysMoveBlock *block)
     slot->planeDist = bestD;
     slot->owner = NULL;
     return bestT;
+}
+
+/* ------------------------------------------------------------------ */
+/* Mover sweep over all three grids (PH_SweepActorsAndPolyobjs role)   */
+/* ------------------------------------------------------------------ */
+
+/* Nearest-hit accumulator: the mover sweep keeps the nearest candidate across
+ * all three grids (physics-collision.md §5.2: "collects all hits and keeps the
+ * nearest"), unlike PH_TraceAny's early-out. */
+typedef struct PhysBestHit {
+    float          t;          /* parametric fraction in [0,1]                  */
+    const MapFace *face;
+    float          normal[3];
+    float          planeDist;
+    uint8_t        type;
+    void          *owner;
+} PhysBestHit;
+
+static void phys_best_init(PhysBestHit *best)
+{
+    best->t = 2.0f;
+    best->face = NULL;
+    best->normal[0] = 0.0f;
+    best->normal[1] = 0.0f;
+    best->normal[2] = 0.0f;
+    best->planeDist = 0.0f;
+    best->type = PHYS_HIT_NONE;
+    best->owner = NULL;
+}
+
+static void phys_best_record(PhysBestHit *best, float t, const MapFace *face,
+                             uint8_t type, void *owner)
+{
+    if (face == NULL || !(t < best->t)) {
+        return;   /* strict `<`: ties keep the earlier candidate (audit §8 item 4) */
+    }
+    best->t = t;
+    best->face = face;
+    best->type = type;
+    best->owner = owner;
+    phys_face_plane(face, best->normal, &best->planeDist);
+}
+
+/*
+ * Clip a contiguous face range — a polyobj's brush, MapPolyobj.startFace ..
+ * +faceCount (map.h: membership is the range, not the FF_POLYOBJ bit) — against
+ * the swept hull. The range is bounds-checked because the loader only validates
+ * it against the face count at load time.
+ */
+static void phys_sweep_face_range(const Map *map, uint32_t first, uint32_t count,
+                                  const float c[3], const float e[3], const float d[3],
+                                  uint32_t moverFlags0, uint8_t type, void *owner,
+                                  PhysBestHit *best)
+{
+    uint32_t i;
+
+    for (i = 0; i < count; i++) {
+        uint32_t fi = first + i;
+        const MapFace *face;
+        float t;
+
+        if (fi >= map->faceCount) {
+            break;
+        }
+        face = &map->faces[fi];
+        if (!phys_face_solid(face, moverFlags0)) {
+            continue;
+        }
+        if (phys_clip_face(face, c, e, d, &t)) {
+            phys_best_record(best, t, face, type, owner);
+        }
+    }
+}
+
+/*
+ * Sweep one polyobj's brush. `stamp` may be NULL when the epoch array is absent.
+ * `type` distinguishes an actor's brush (PHYS_HIT_ACTOR) from a plain polyobj
+ * (PHYS_HIT_FACE); the owner names the brush either way (PD-P12).
+ */
+static void phys_sweep_polyobj(const Map *map, PhysGrids *grids, uint32_t pi,
+                               uint32_t epoch, const float c[3], const float e[3],
+                               const float d[3], uint32_t moverFlags0, uint8_t type,
+                               PhysBestHit *best)
+{
+    const MapPolyobj *poly;
+    uint32_t *stamp;
+
+    if (pi >= map->polyobjCount) {
+        return;
+    }
+    /* per-candidate dedup: the original stamps the polyobj (note §5.2), so a brush
+     * reached twice in one query — from the polyobj grid and from an actor — is
+     * clipped once. */
+    stamp = grids->polyobjEpoch;
+    if (stamp != NULL) {
+        if (stamp[pi] == epoch) {
+            return;
+        }
+        stamp[pi] = epoch;
+    }
+    poly = &map->polyobjs[pi];
+    if (poly->startFace < 0 || poly->faceCount <= 0) {
+        return;
+    }
+    phys_sweep_face_range(map, (uint32_t) poly->startFace, (uint32_t) poly->faceCount,
+                          c, e, d, moverFlags0, type, (void *) poly, best);
+}
+
+float Phys_SweepActorsAndPolyobjs(const Map *map, PhysGrids *grids, PhysMoveBlock *block)
+{
+    PhysTrace *slot;
+    PhysBestHit best;
+    float c[3];
+    float e[3];
+    float d[3];
+    float dlen;
+    uint32_t mask;
+    uint32_t epoch;
+
+    if (map == NULL || grids == NULL || block == NULL || !grids->built) {
+        return 1.0f;
+    }
+    slot = &block->traceA;
+    phys_clear_trace(slot);
+
+    d[0] = block->delta[0];
+    d[1] = block->delta[1];
+    d[2] = block->delta[2];
+    dlen = phys_length(d);
+    if (!(dlen > 0.0f)) {
+        return 1.0f;
+    }
+    mask = block->sweepMask;
+    phys_hull_box(block, c, e);
+    (void) Phys_CellBoxFromBlock(block);
+    epoch = phys_next_epoch(grids, map);
+    phys_best_init(&best);
+
+    /* stage 1 — polyobjs (mask 0x4), then faces (0x1), then actors (0x2): the
+     * order physics-collision.md §5.2 records for 0x45fec0. */
+    if ((mask & PHYS_MASK_POLYOBJS) != 0u) {
+        PhysCellRange range;
+
+        if (Phys_CellRangeForAABB(&grids->polyobjs, block->sweptMins[0], block->sweptMins[1],
+                                  block->sweptMaxs[0], block->sweptMaxs[1], &range)) {
+            uint32_t row;
+            uint32_t col;
+
+            for (row = range.row0; row <= range.row1; row++) {
+                for (col = range.col0; col <= range.col1; col++) {
+                    uint32_t count = 0u;
+                    const uint32_t *entries = Phys_CellEntries(&grids->polyobjs,
+                                                               row * grids->polyobjs.cols + col,
+                                                               &count);
+                    uint32_t k;
+
+                    for (k = 0; k < count; k++) {
+                        phys_sweep_polyobj(map, grids, entries[k], epoch, c, e, d,
+                                           block->flags0, (uint8_t) PHYS_HIT_FACE, &best);
+                    }
+                }
+            }
+        }
+    }
+
+    /* stage 2 — world faces (mask 0x1), deduped per face (PD-P4) */
+    if ((mask & PHYS_MASK_FACES) != 0u) {
+        PhysCellRange range;
+
+        if (Phys_CellRangeForAABB(&grids->faces, block->sweptMins[0], block->sweptMins[1],
+                                  block->sweptMaxs[0], block->sweptMaxs[1], &range)) {
+            uint32_t row;
+            uint32_t col;
+
+            for (row = range.row0; row <= range.row1; row++) {
+                for (col = range.col0; col <= range.col1; col++) {
+                    uint32_t count = 0u;
+                    const uint32_t *entries = Phys_CellEntries(&grids->faces,
+                                                               row * grids->faces.cols + col,
+                                                               &count);
+                    uint32_t k;
+
+                    for (k = 0; k < count; k++) {
+                        uint32_t fi = entries[k];
+                        const MapFace *face;
+                        float t;
+
+                        if (fi >= map->faceCount) {
+                            continue;
+                        }
+                        if (grids->faceEpoch != NULL) {
+                            if (grids->faceEpoch[fi] == epoch) {
+                                continue;
+                            }
+                            grids->faceEpoch[fi] = epoch;
+                        }
+                        face = &map->faces[fi];
+                        if (!phys_face_solid(face, block->flags0)) {
+                            continue;
+                        }
+                        if (phys_clip_face(face, c, e, d, &t)) {
+                            phys_best_record(&best, t, face, (uint8_t) PHYS_HIT_FACE, NULL);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /* stage 3 — actors (mask 0x2). A world actor is a polyobj index plus an
+     * origin (map.h MapWorldActor); a negative index is a spawn point, not a
+     * brush, and is skipped. The actor is swept as the faces it owns, which is the
+     * shape of the original's actor branch (audit #79). */
+    if ((mask & PHYS_MASK_ACTORS) != 0u) {
+        PhysCellRange range;
+
+        if (Phys_CellRangeForAABB(&grids->actors, block->sweptMins[0], block->sweptMins[1],
+                                  block->sweptMaxs[0], block->sweptMaxs[1], &range)) {
+            uint32_t row;
+            uint32_t col;
+
+            for (row = range.row0; row <= range.row1; row++) {
+                for (col = range.col0; col <= range.col1; col++) {
+                    uint32_t count = 0u;
+                    const uint32_t *entries = Phys_CellEntries(&grids->actors,
+                                                               row * grids->actors.cols + col,
+                                                               &count);
+                    uint32_t k;
+
+                    for (k = 0; k < count; k++) {
+                        uint32_t ai = entries[k];
+                        int32_t polyIndex;
+
+                        if (ai >= map->worldActorCount) {
+                            continue;
+                        }
+                        polyIndex = map->worldActors[ai].polyIndex;
+                        if (polyIndex < 0 || (uint32_t) polyIndex >= map->polyobjCount) {
+                            continue;
+                        }
+                        phys_sweep_polyobj(map, grids, (uint32_t) polyIndex, epoch, c, e, d,
+                                           block->flags0, (uint8_t) PHYS_HIT_ACTOR, &best);
+                    }
+                }
+            }
+        }
+    }
+
+    if (best.face == NULL) {
+        return 1.0f;
+    }
+    slot->hit = 1u;
+    slot->type = best.type;
+    slot->distance = best.t * dlen;   /* hit DISTANCE along the move (audit #41/#53) */
+    slot->face = best.face;
+    slot->normal[0] = best.normal[0];
+    slot->normal[1] = best.normal[1];
+    slot->normal[2] = best.normal[2];
+    slot->planeDist = best.planeDist;
+    slot->owner = best.owner;
+    return best.t;
+}
+
+/* ------------------------------------------------------------------ */
+/* Slide loop (PH_SlideMove 0x460eb0, corrected arithmetic)            */
+/* ------------------------------------------------------------------ */
+
+int Phys_SlideMove(const Map *map, PhysGrids *grids, PhysMoveBlock *block,
+                   const PhysParams *params)
+{
+    PhysParams p = phys_params(params);
+    int hits = 0;
+    int iter;
+
+    if (map == NULL || grids == NULL || block == NULL) {
+        return PHYS_ERR_ARG;
+    }
+    for (iter = 0; iter < PHYS_SLIDE_MAX_ITER; iter++) {
+        float dl = phys_length(block->delta);
+        float f;
+        float n[3];
+        float dir[3];
+        float dirlen;
+        float along;
+        float s;
+        int k;
+
+        /* |delta|^2 < 0.01: zero the slide slot, clear the hit, stop (note §5.3) */
+        if (!(dl * dl >= PHYS_MIN_DELTA_SQ)) {
+            block->slideDelta[0] = 0.0f;
+            block->slideDelta[1] = 0.0f;
+            block->slideDelta[2] = 0.0f;
+            block->traceA.hit = 0u;
+            block->traceA.type = PHYS_HIT_NONE;
+            return hits;
+        }
+        (void) Phys_CellBoxFromBlock(block);
+        (void) Phys_SweepActorsAndPolyobjs(map, grids, block);
+
+        if (block->traceA.hit == 0u) {
+            /* free move: apply it with the 1% anti-jitter shrink (note §5.3) */
+            for (k = 0; k < 3; k++) {
+                block->origin[k] += block->delta[k] * PHYS_SHRINK_FREE;
+            }
+            return hits;
+        }
+        hits++;
+        /* PD-P9: the original pushes the hit face, sends the step event and queues
+         * a PHC_* record unless mask bit 0x800 suppresses messages. The event
+         * pipeline is not in this lane; the hit is recorded in traceA, and hits
+         * block identically either way (note §3). */
+
+        /* +0x80 / traceA.distance is the hit DISTANCE, not a remaining fraction
+         * (audit #41/#53), so f is the parametric hit fraction. */
+        if (block->traceA.distance < 0.0f) {
+            block->slideDelta[0] = 0.0f;
+            block->slideDelta[1] = 0.0f;
+            block->slideDelta[2] = 0.0f;
+            return hits;
+        }
+        f = block->traceA.distance / dl;
+
+        /* advance to just before the surface — the step the draft omitted
+         * (audit §5.2: origin += delta * f * 0.95) */
+        for (k = 0; k < 3; k++) {
+            block->origin[k] += block->delta[k] * f * PHYS_SHRINK_ADVANCE;
+        }
+
+        /* Horizontal remainder: the contour direction perpendicular to the plane's
+         * horizontal gradient, oriented along the move, scaled by (1 - f) and the
+         * ph_friction retention (audit #65/#66). */
+        n[0] = block->traceA.normal[0];
+        n[1] = block->traceA.normal[1];
+        n[2] = block->traceA.normal[2];
+        dir[0] = -n[1];
+        dir[1] = n[0];
+        dir[2] = 0.0f;
+        dirlen = sqrtf(dir[0] * dir[0] + dir[1] * dir[1]);
+        if (dirlen > 1e-6f) {
+            dir[0] /= dirlen;
+            dir[1] /= dirlen;
+        } else {
+            /* a horizontal plane has no contour: the slide collapses to the normal
+             * push-off below, and the loop stops on the next iteration */
+            dir[0] = 0.0f;
+            dir[1] = 0.0f;
+        }
+        along = block->delta[0] * dir[0] + block->delta[1] * dir[1];
+        if (along < 0.0f) {
+            dir[0] = -dir[0];
+            dir[1] = -dir[1];
+            along = -along;
+        }
+        s = (1.0f - f) * along * p.ph_friction;
+
+        block->slideDelta[0] = s * dir[0] + n[0];
+        block->slideDelta[1] = s * dir[1] + n[1];
+        block->slideDelta[2] = 0.0f;   /* delta.z forced to 0 — the slide is horizontal */
+        block->delta[0] = block->slideDelta[0];
+        block->delta[1] = block->slideDelta[1];
+        block->delta[2] = 0.0f;
+    }
+    /* iteration cap reached (audit #64: at most 2); the leftover delta stays */
+    return hits;
+}
+
+/* ------------------------------------------------------------------ */
+/* Slope limit and step-up (audit #70/#71)                             */
+/* ------------------------------------------------------------------ */
+
+int Phys_GroundIsWalkable(const PhysTrace *ground)
+{
+    if (ground == NULL || ground->hit == 0u) {
+        return 0;
+    }
+    if (!(ground->normal[2] > PHYS_SLOPE_LIMIT)) {
+        return 0;
+    }
+    if (ground->face != NULL && (ground->face->flags & PHYS_FF_NO_STEP) != 0u) {
+        return 0;
+    }
+    return 1;
+}
+
+int Phys_StepUp(const Map *map, PhysGrids *grids, PhysMoveBlock *block,
+                const PhysParams *params)
+{
+    const PhysTrace *ground;
+    const MapFace *stepped;
+    float top;
+    float lift;
+    float save;
+
+    (void) params;   /* the step constants are hard-coded in the original (audit #71) */
+    if (map == NULL || grids == NULL || block == NULL) {
+        return PHYS_ERR_ARG;
+    }
+
+    /* Slope source: block+0xd8 is slot B's normal.x (audit #44); slot C is the
+     * vertical/floor pass and is the fallback when the horizontal pass found
+     * nothing. */
+    ground = (block->traceB.hit != 0u) ? &block->traceB : &block->traceC;
+    if (ground->hit == 0u) {
+        return 0;
+    }
+    if (Phys_GroundIsWalkable(ground) == 0) {
+        /* above the 0.707 slope limit: mark the mover steep and refuse the step
+         * (audit #70 — Phys_SlopeSlide is what moves a steep-floor mover) */
+        block->flags0 |= PHYS_MOVER_FLAG_STEEP;
+        return 0;
+    }
+    if (block->traceA.hit == 0u) {
+        return 0;   /* nothing in the way: there is no step to take */
+    }
+
+    /* the 1.0-unit clearance test: the obstacle may not rise more than 1.0 above
+     * the mover's feet (audit #71) */
+    top = (block->traceA.face != NULL) ? block->traceA.face->maxs[2] : block->origin[2];
+    if (top - block->origin[2] > PHYS_STEP_CLEAR) {
+        return 0;
+    }
+    /* the lift: 0.25 normally, 1.0 when standing on an actor (audit #71) */
+    lift = (block->traceC.hit != 0u && block->traceC.type == PHYS_HIT_ACTOR)
+               ? PHYS_STEP_CLEAR
+               : PHYS_STEP_LIFT;
+
+    stepped = block->traceA.face;
+    save = block->origin[2];
+    block->origin[2] = save + lift;
+    if (block->origin[2] < top) {
+        block->origin[2] = top;   /* stand on the obstacle rather than against it */
+    }
+    (void) Phys_SweepActorsAndPolyobjs(map, grids, block);
+    if (block->traceA.hit != 0u && block->traceA.face != NULL && block->traceA.face != stepped) {
+        block->origin[2] = save;   /* no room above the step */
+        return 0;
+    }
+    return 1;
+}
+
+/* ------------------------------------------------------------------ */
+/* Gravity and friction (note §8, audit #100)                          */
+/* ------------------------------------------------------------------ */
+
+void Phys_ApplyGravity(PhysMoveBlock *block, const PhysParams *params)
+{
+    PhysParams p = phys_params(params);
+    float g = p.lowGravity != 0 ? p.a_lowgravity : p.a_gravity;
+
+    if (block == NULL) {
+        return;
+    }
+    /* gravity enters the frame delta as g*dt^2 (audit §8 item 1) */
+    block->delta[2] -= g * p.frametime * p.frametime;
+}
+
+void Phys_ApplyFriction(float velocity[3], const PhysParams *params)
+{
+    PhysParams p = phys_params(params);
+    float speed;
+    float floorSpeed;
+    float newSpeed;
+
+    if (velocity == NULL) {
+        return;
+    }
+    speed = sqrtf(velocity[0] * velocity[0] + velocity[1] * velocity[1]);
+    floorSpeed = (speed > p.a_momentummin) ? speed : p.a_momentummin;
+    newSpeed = speed - floorSpeed * p.a_friction * p.frametime;
+    if (newSpeed > 0.0f) {
+        if (speed > 0.0f) {
+            float scale = newSpeed / speed;
+
+            velocity[0] *= scale;
+            velocity[1] *= scale;
+        }
+    } else {
+        velocity[0] = 0.0f;
+        velocity[1] = 0.0f;
+    }
+    /* velocity[2] is untouched: the law is XY only (note §8, audit #100) */
+}
+
+/* ------------------------------------------------------------------ */
+/* Slope slide (PH_SlopeSlide 0x4612c0, note §5.4)                     */
+/* ------------------------------------------------------------------ */
+
+int Phys_SlopeSlide(const Map *map, PhysGrids *grids, PhysMoveBlock *block,
+                    const PhysParams *params)
+{
+    PhysParams p = phys_params(params);
+    const PhysTrace *ground;
+    float n[3];
+    float t[3];
+    float fall[3];
+    float v[3];
+    float len;
+    float scale;
+    int k;
+
+    if (map == NULL || grids == NULL || block == NULL) {
+        return PHYS_ERR_ARG;
+    }
+    ground = &block->traceB;   /* pinned slope source: block+0xd8 (audit #44) */
+    if (ground->hit == 0u) {
+        return 0;
+    }
+    n[0] = ground->normal[0];
+    n[1] = ground->normal[1];
+    n[2] = ground->normal[2];
+
+    /* Fall line (PD-P7): cross the horizontal contour (-n.y, n.x, 0) with the
+     * normal, normalise, and force it downhill. No division by n.x/n.y, so no
+     * divide-by-zero case to guard beyond the vertical-normal test below. */
+    t[0] = -n[1];
+    t[1] = n[0];
+    t[2] = 0.0f;
+    fall[0] = t[1] * n[2] - t[2] * n[1];
+    fall[1] = t[2] * n[0] - t[0] * n[2];
+    fall[2] = t[0] * n[1] - t[1] * n[0];
+    len = phys_length(fall);
+    if (!(len > 0.0f)) {
+        return 0;   /* vertical normal (horizontal floor): nothing to slide down */
+    }
+    for (k = 0; k < 3; k++) {
+        fall[k] /= len;
+    }
+    if (fall[2] > 0.0f) {
+        for (k = 0; k < 3; k++) {
+            fall[k] = -fall[k];
+        }
+    }
+
+    /* constant speed: ph_slopeslide units/second, scaled by frametime */
+    scale = p.ph_slopeslide * p.frametime;
+    for (k = 0; k < 3; k++) {
+        v[k] = fall[k] * scale;
+        block->delta[k] = v[k];
+    }
+    block->velocity[0] = v[0];
+    block->velocity[1] = v[1];   /* z untouched (audit #68); PD-P14: not a copy of x */
+
+    len = phys_length(v);
+    if (!(len >= PHYS_SLOPESLIDE_MIN_DELTA)) {
+        return 0;   /* PD-P10: the |delta| >= 1.0 gate (audit #68) */
+    }
+    (void) Phys_CellBoxFromBlock(block);
+    (void) Phys_SweepActorsAndPolyobjs(map, grids, block);
+    if (block->traceA.hit == 0u) {
+        scale = PHYS_SHRINK_FREE;                       /* free: the whole vector */
+    } else {
+        scale = (block->traceA.distance / len) * PHYS_SHRINK_FREE;   /* blocked */
+    }
+    for (k = 0; k < 3; k++) {
+        block->origin[k] += v[k] * scale;
+    }
+    return 1;
 }

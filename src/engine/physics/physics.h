@@ -1,16 +1,36 @@
 /*
- * physics.h — Take No Prisoners (Vampire engine) collision cell grids and the
- * swept-hull trace core: subsystem 13 (PHYS) of the port, Phase 3, slice C11.
+ * physics.h — Take No Prisoners (Vampire engine) collision cell grids, the
+ * swept-hull trace core and the SLIDE / STEP / SLOPE movement model: subsystem 13
+ * (PHYS) of the port, Phase 3, slices C11 (grids + trace) and C12 (movement).
  *
- * THIS SLICE IS GRIDS + TRACE ONLY. It builds the three parallel 256-unit 2-D
- * collision cell grids (faces / actors / polyobjs), defines the 420-byte move
- * block, and sweeps a mover AABB against the world face grid, recording the
- * first hit in a trace slot. It does NOT implement the slide loop, step-up,
- * slope slide, gravity, friction, the collision-record ring, the event stack or
- * the actor/polyobj sweeps — those are the next slice. The constants those need
- * (slope limit 0.707, step-up 1.0/0.25, ph_friction, ph_slopeslide) are declared
- * here as PINNED so the next slice does not re-derive them, but nothing here
- * consumes them yet.
+ * C11 built the three parallel 256-unit 2-D collision cell grids (faces /
+ * actors / polyobjs), defined the 420-byte move block, and swept a mover AABB
+ * against the world face grid, recording the first hit in a trace slot.
+ *
+ * C12 (this slice) adds the movement model that sits around that trace, using the
+ * CORRECTED arithmetic — the draft's slide model was refuted four ways by
+ * verification/physics-audit.md §5.2 and its notes on #64/#65/#66/#70/#71, and
+ * none of the refuted forms are reproduced here:
+ *   Phys_SweepActorsAndPolyobjs  the mover sweep: polyobjs, faces, actors,
+ *                                 nearest hit wins (PH_SweepActorsAndPolyobjs
+ *                                 0x45fec0, note §5.2).
+ *   Phys_SlideMove               the iterating slide loop (PH_SlideMove 0x460eb0,
+ *                                 note §5.3 as corrected): origin advances
+ *                                 delta*f*0.95, the remainder is
+ *                                 (1-f)*horizontalProjection*ph_friction with
+ *                                 delta.z forced to 0, capped at 2 iterations.
+ *   Phys_StepUp / Phys_GroundIsWalkable
+ *                                the 0.707 slope limit and the 1.0 / 0.25 step
+ *                                heights (audit #70/#71).
+ *   Phys_SlopeSlide              the constant-speed fall-line slide
+ *                                 (PH_SlopeSlide 0x4612c0, note §5.4).
+ *   Phys_ApplyGravity / Phys_ApplyFriction
+ *                                the velocity tweaks around the loop (note §8,
+ *                                audit #100).
+ * Still NOT here: the collision-record ring, the PHC_* event stack, the pcode
+ * event emissions and the mode-1 resolver that sequences all of them (they need
+ * the entity and pcode lanes). Where the slide loop would push an event record,
+ * the port records the hit in the trace slot only (PD-P9).
  *
  * EVIDENCE (every offset/constant below cites one of these; the audit is the
  * authority wherever it disagrees with the draft note):
@@ -180,22 +200,78 @@ const char *Phys_StatusText(phys_result r);
 #define PHYS_FACE_EPS 0.001f
 
 /*
- * Constants the NEXT slice needs, recorded here so they are not re-derived
- * (PINNED — audit #70/#71). NOT used by this slice:
+ * Constants the movement model consumes. PINNED (audit #70/#71):
  *   slope limit 0.707 (cos 45°) on the ground-plane normal.z, with face flag
- *   0x100000, decides walkable vs steep;
+ *   0x100000, decides walkable vs steep — a steep floor sets mover flag 0x800;
  *   step-up is a hard 1.0-unit clearance test and a 0.25-unit lift (1.0 when
  *   standing on an actor).
  */
-#define PHYS_SLOPE_LIMIT   0.707f  /* PINNED (audit #70) — unused this slice */
-#define PHYS_STEP_CLEAR    1.0f    /* PINNED (audit #71) — unused this slice */
-#define PHYS_STEP_LIFT     0.25f   /* PINNED (audit #71) — unused this slice */
+#define PHYS_SLOPE_LIMIT   0.707f  /* PINNED (audit #70) */
+#define PHYS_STEP_CLEAR    1.0f    /* PINNED (audit #71) */
+#define PHYS_STEP_LIFT     0.25f   /* PINNED (audit #71) */
 
-/* Anti-jitter shrink factors (PINNED — physics-collision.md §5.3). Unused this
- * slice (they belong to the slide loop), recorded for the next slice. */
-#define PHYS_SHRINK_FREE   0.99f   /* PINNED — unused this slice */
-#define PHYS_SHRINK_ADVANCE 0.95f  /* PINNED — unused this slice */
-#define PHYS_MIN_DELTA_SQ  0.01f   /* PINNED — unused this slice */
+/* Anti-jitter shrink factors (PINNED — physics-collision.md §5.3, audit #67:
+ * 0.95 appears only in the slide loop, 0.99 in the slide loop and the slope
+ * slide; mode 0 uses neither). */
+#define PHYS_SHRINK_FREE   0.99f   /* PINNED — free-move / slope-slide shrink   */
+#define PHYS_SHRINK_ADVANCE 0.95f  /* PINNED — origin advance before a hit      */
+#define PHYS_MIN_DELTA_SQ  0.01f   /* PINNED — |delta|^2 below which the loop stops */
+
+/*
+ * Slide-loop iteration cap — PINNED (audit #64: the loop counter test
+ * `if (1 < local_80) return;` bounds it at 2, not "N"). The draft's open-ended
+ * loop is refuted.
+ */
+#define PHYS_SLIDE_MAX_ITER 2
+
+/*
+ * Mover flag set when the floor under the mover is steeper than the slope limit
+ * (PINNED — audit #70: "a steep floor sets entity flag 0x800 (block +0x44)").
+ * It is the block-side copy of entity +0x11c, so it lives in block->flags0.
+ */
+#define PHYS_MOVER_FLAG_STEEP 0x00000800u
+
+/*
+ * Face flag that forces a floor to be treated as steep whatever its normal says
+ * (PINNED — audit #70: walkable requires `normal.z > 0.707` AND
+ * `!(face->flags & 0x100000)`). No vr_defs.h name for it is recorded in map.h,
+ * so the physics lane names it.
+ */
+#define PHYS_FF_NO_STEP 0x00100000u
+
+/*
+ * Console variables the movement model reads (physics-collision.md §8, defaults
+ * and clamps PINNED by audit #98 from the registration literals in 0x4631f0 /
+ * 0x401170). The port has no console in this lane, so they arrive through
+ * PhysParams; the defaults below are the pinned ones.
+ *   ph_friction    slide retention after a plane projection — NOT ground friction
+ *   ph_slopeslide  constant downhill speed for PH_SlopeSlide
+ *   a_gravity / a_lowgravity   downward velocity per second in mode 1
+ *   a_friction / a_momentummin the Quake-style XY damping law and its floor
+ */
+#define PHYS_PH_FRICTION_DEFAULT    0.9f     /* PINNED 0x3f666666, clamp [0,10]   */
+#define PHYS_PH_FRICTION_MIN        0.0f
+#define PHYS_PH_FRICTION_MAX        10.0f
+#define PHYS_PH_SLOPESLIDE_DEFAULT  300.0f   /* PINNED 0x43960000, clamp [0,1e4]  */
+#define PHYS_PH_SLOPESLIDE_MIN      0.0f
+#define PHYS_PH_SLOPESLIDE_MAX      10000.0f
+#define PHYS_A_GRAVITY_DEFAULT      2400.0f  /* PINNED (note §8, audit #98)       */
+#define PHYS_A_LOWGRAVITY_DEFAULT   1200.0f  /* PINNED (note §8, audit #98)       */
+#define PHYS_A_FRICTION_DEFAULT     6.5f     /* PINNED (note §8, audit #98)       */
+#define PHYS_A_MOMENTUMMIN_DEFAULT  12.0f    /* PINNED (note §8, audit #98)       */
+
+/*
+ * The `|delta| >= 1.0` gate in PH_SlopeSlide (PINNED existence — audit #68
+ * records the gate; its exact placement in the branch is not, so the port skips
+ * the whole slide below the gate: PD-P10).
+ */
+#define PHYS_SLOPESLIDE_MIN_DELTA 1.0f
+
+/*
+ * Dead cvars, recorded so nobody ports behaviour to them: `ph_playerbreak` and
+ * `a_momentummax` are registered and clamped but have no reader anywhere in the
+ * image (note §0.6, audit #9/#10). Nothing here references them.
+ */
 
 /* ------------------------------------------------------------------ */
 /* Trace result record (one slot, 80 bytes on ILP32)                   */
@@ -319,6 +395,38 @@ _Static_assert(offsetof (PhysMoveBlock, lastDword)      == 0x1a0u, "lastDword at
 #endif
 
 /* ------------------------------------------------------------------ */
+/* Tuning parameters                                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The cvar values the movement model consumes, supplied by the caller. The
+ * original read them from console variables (physics-collision.md §8); this lane
+ * has no console, so they are passed in. Every default is the pinned one (see the
+ * PHYS_*_DEFAULT macros) — Phys_DefaultParams fills them in and any function
+ * taking a `const PhysParams *` treats NULL as "use the defaults".
+ *
+ * PORT DECISION PD-P11: `frametime` has no pinned default. The original read the
+ * wall-clock global DAT_006bc684 (audit §8 item 1 — the dominant desync source);
+ * the port uses 1/60 s as a placeholder default and leaves the frame driver's
+ * choice to the caller. `lowGravity` is the mode-1 gravity selection flag whose
+ * producing writer is unpinned (note §13.4 open question 4), so the caller passes
+ * it explicitly instead of the port inventing a flag test.
+ */
+typedef struct PhysParams {
+    float ph_friction;    /* slide retention after a plane projection (0.9)     */
+    float ph_slopeslide;  /* constant downhill speed for Phys_SlopeSlide (300)  */
+    float frametime;      /* dt (PD-P11: 1/60 placeholder, original wall-clock) */
+    float a_gravity;      /* downward velocity per second (2400)                 */
+    float a_lowgravity;   /* low-gravity variant (1200)                          */
+    float a_friction;     /* XY damping coefficient (6.5)                        */
+    float a_momentummin;  /* damping floor / "stopspeed" (12)                    */
+    int   lowGravity;     /* non-zero selects a_lowgravity (PD-P11)              */
+} PhysParams;
+
+/* Fill `out` with the pinned defaults (no-op for NULL). */
+void Phys_DefaultParams(PhysParams *out);
+
+/* ------------------------------------------------------------------ */
 /* Collision cell grids                                                */
 /* ------------------------------------------------------------------ */
 
@@ -351,14 +459,18 @@ typedef struct PhysGrid {
 /*
  * The three parallel grids, built together over one map.
  *
- * `faceEpoch` / `epoch` implement the per-query mark-and-sweep the original uses
- * to test each candidate face at most once (physics-collision.md §5.2: a monotonic
- * epoch counter stamped into each candidate). The original stamps the candidate
- * itself; MapFace is map-owned and has no stamp field, so the port keeps a parallel
- * per-face epoch array (PD-P4). Phys_TraceHull bumps `epoch` per call and stamps
- * `faceEpoch`; a face already stamped with the current epoch is skipped. The epoch
- * is guarded against wrap (a wrap would make every face look already-seen — the
- * hazard physics-collision.md §11.4 names).
+ * `faceEpoch` / `polyobjEpoch` / `epoch` implement the per-query mark-and-sweep
+ * the original uses to test each candidate at most once (physics-collision.md
+ * §5.2: a monotonic epoch counter stamped into each candidate). The original
+ * stamps the candidate itself; MapFace and MapPolyobj are map-owned and have no
+ * stamp field, so the port keeps parallel per-candidate epoch arrays (PD-P4).
+ * Phys_TraceHull and Phys_SweepActorsAndPolyobjs bump `epoch` once per query and
+ * stamp the arrays; a candidate already stamped with the current epoch is
+ * skipped. That matters for the combined sweep because a polyobj's faces are also
+ * world faces: without the second array the same brush would be clipped twice (or
+ * the second visit silently dropped). The epoch is guarded against wrap (a wrap
+ * would make every candidate look already-seen — the hazard
+ * physics-collision.md §11.4 names).
  */
 typedef struct PhysGrids {
     PhysGrid   faces;
@@ -367,7 +479,8 @@ typedef struct PhysGrids {
     Zone      *zone;        /* the zone the grids were allocated in (borrowed)  */
     int        built;       /* 1 once Phys_BuildGrids succeeded                 */
     uint32_t  *faceEpoch;   /* faceCount per-face epoch stamps (NULL if none)   */
-    uint32_t   epoch;       /* current query epoch (bumped per Phys_TraceHull)  */
+    uint32_t  *polyobjEpoch;/* polyobjCount per-polyobj stamps (NULL if none)    */
+    uint32_t   epoch;       /* current query epoch (bumped per sweep)            */
 } PhysGrids;
 
 /* Inclusive, clamped cell-index rectangle (Grid_CellRangeForSphere's output). */
@@ -465,6 +578,216 @@ float Phys_TraceHull(const Map *map, PhysGrids *grids, PhysMoveBlock *block);
  * slice and tests can reuse it. Returns PHYS_OK or PHYS_ERR_ARG.
  */
 phys_result Phys_CellBoxFromBlock(PhysMoveBlock *block);
+
+/* ------------------------------------------------------------------ */
+/* Movement model (C12)                                                */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Phys_SweepActorsAndPolyobjs — the mover's sweep, the port of
+ * PH_SweepActorsAndPolyobjs 0x45fec0 (physics-collision.md §5.2). Unlike
+ * Phys_TraceHull (the PH_TraceAny role, faces only, early-out) this collects
+ * every candidate hit across all three grids and keeps the NEAREST, which is what
+ * the slide loop and the slope slide need. Stage order follows the note's table
+ * (polyobjs, then faces, then actors); ties keep the earlier stage because the
+ * keep-test is a strict `<`, exactly as audit §8 item 4 describes the original.
+ *
+ * Grids are gated by the sweep mask at block+0x4c (PINNED meanings, note §3):
+ * PHYS_MASK_POLYOBJS (0x4) walks the polyobj grid, PHYS_MASK_FACES (0x1) the
+ * world face grid, PHYS_MASK_ACTORS (0x2) the actor grid. The engine's own mask
+ * DEFAULT is 7 for the entity path and 0x801/0x811 for the delta path (audit
+ * #37); the port does not invent a default — the caller sets the mask, and a mask
+ * of 0 sweeps nothing and returns 1.0.
+ *
+ * Actors and polyobjs have no hull of their own in the map-side records: a world
+ * actor is a polyobj index plus an origin (map.h MapWorldActor) and a polyobj is
+ * a face range (MapPolyobj.startFace/faceCount). So both are swept as the FACES
+ * they own — the same shape the original uses, where the actor branch of 0x45fec0
+ * runs PH_SweepFaceList over the actor's face array (audit #79) and the polyobj
+ * stage clips the brush's own faces. An actor whose polyIndex is negative is a
+ * spawn point, not a brush (map.h), and is skipped.
+ *
+ * Result slot A is written as in Phys_TraceHull, plus:
+ *   traceA.type   PHYS_HIT_FACE for world-face and polyobj hits, PHYS_HIT_ACTOR
+ *                 for actor hits (PINNED type values, audit #50);
+ *   traceA.owner  the MapPolyobj for a polyobj hit, the MapPolyobj of the brush
+ *                 the actor is for an actor hit. PORT DECISION PD-P12: the
+ *                 pinned meaning of slot +0x3c is "owning polyobj / other actor",
+ *                 but the entity array belongs to the entity lane and this lane
+ *                 must not reach into it, so the port names the brush rather than
+ *                 the actor entity. The face pointer is always the hit face.
+ *
+ * PORT DECISION PD-P13: polyobj geometry is used as loaded. The original rebases
+ * and pre-rotates each brush in InitializePolyobjData 0x498200 at spawn time
+ * (map-geometry.md §7), which is a spawn-time step this lane does not own, so an
+ * animated polyobj sweeps at its loaded pose.
+ *
+ * Returns the parametric fraction in [0,1] of the nearest hit (1.0 = nothing
+ * hit) and stores the hit DISTANCE (fraction * |delta|) in traceA.distance.
+ * `grids` is non-const for the same reason as in Phys_TraceHull: the epoch stamps
+ * are mutable per-query scratch.
+ */
+float Phys_SweepActorsAndPolyobjs(const Map *map, PhysGrids *grids, PhysMoveBlock *block);
+
+/*
+ * Phys_SlideMove — the iterating slide loop, the port of PH_SlideMove 0x460eb0,
+ * using the CORRECTED arithmetic (physics-collision.md §5.3 as corrected by
+ * verification/physics-audit.md §5.2 and rows #64/#65/#66). Per iteration:
+ *
+ *   if |delta|^2 < 0.01: zero the slide slot, clear the hit, stop
+ *   recompute the swept AABB, clear the hit flag, run the full mover sweep
+ *   no hit:            origin += delta * 0.99 and stop   (anti-jitter shrink)
+ *   hit:               f = traceA.distance / |delta|     (+0x80 is a HIT DISTANCE,
+ *                                                        not a remaining fraction
+ *                                                        — audit #41/#53)
+ *                      origin += delta * f * 0.95        (advance to just before
+ *                                                        the surface — the step
+ *                                                        the draft omitted)
+ *                      dir  = normalised perpendicular of normal.xy, flipped so
+ *                             dot(delta.xy, dir) >= 0   (the horizontal contour)
+ *                      s    = (1 - f) * dot(delta.xy, dir) * ph_friction
+ *                      delta = (s*dir.x + n.x, s*dir.y + n.y, 0)
+ *   at most PHYS_SLIDE_MAX_ITER (2) iterations — the draft's open-ended loop is
+ *   refuted (audit #64).
+ *
+ * The remainder is therefore a HORIZONTAL slide: delta.z is forced to 0 (audit
+ * #66), the retention is (1 - f) * ph_friction, and 0.95 belongs to the origin
+ * advance, not to the slide (audit #65). The `+ n.x` / `+ n.y` terms are the
+ * audit's transcription of the decompiled body ("result ... added to n.x/n.y",
+ * #66) and are reproduced as recorded, with no scale factor, because none is
+ * recorded.
+ *
+ * The slide is written to block->slideDelta (the pinned +0x58 slide output slot,
+ * audit #39) and also becomes block->delta for the next iteration. On the
+ * |delta|^2 < 0.01 exit the slide slot is zeroed and the hit flag cleared, as the
+ * note specifies; block->delta is left alone (the original's write-back does not
+ * publish delta to the entity).
+ *
+ * PORT DECISION PD-P9: on a hit the original pushes the face, sends the step
+ * event and queues a PHC_* record when the mask does not carry
+ * PHYS_MASK_SUPPRESS_MSGS (0x800). The collision-record ring and the event stack
+ * are not in this lane, so the hit is recorded in the trace slot only; the
+ * suppress bit is therefore inert here. Hits block identically either way, which
+ * is the pinned semantics of 0x800 ("hits still stop the mover but no PHC_*
+ * record is queued", note §3).
+ *
+ * Returns the number of hits consumed (0..PHYS_SLIDE_MAX_ITER) or PHYS_ERR_ARG.
+ * The resulting position is block->origin; a leftover (unconsumed) delta after the
+ * iteration cap stays in block->delta, as it does in the original.
+ */
+int Phys_SlideMove(const Map *map, PhysGrids *grids, PhysMoveBlock *block,
+                   const PhysParams *params);
+
+/*
+ * Phys_GroundIsWalkable — the PINNED slope test (audit #70): a floor is walkable
+ * when the ground plane's `normal.z > 0.707` (cos 45°) and the hit face does not
+ * carry PHYS_FF_NO_STEP (0x100000). Anything else — including no ground at all —
+ * is steep. The normal is the effective one stored in the trace slot (the
+ * PHYS_FF_DISAGREE negation already applied).
+ */
+int Phys_GroundIsWalkable(const PhysTrace *ground);
+
+/*
+ * Phys_StepUp — the step-up retry, mode-1 step 6 (physics-collision.md §4). The
+ * CONSTANTS are PINNED (audit #71): a 1.0-unit clearance test and a 0.25-unit
+ * lift, 1.0 when the mover is standing on an actor. The MECHANISM is not pinned
+ * — audit #60 shows the original re-runs the world-face sweep and adjusts Z by
+ * the vertical fraction, and note §13.1 leaves the retry shape open — so the
+ * port's sequence is a reconstruction (PORT DECISION PD-P8):
+ *
+ *   1. ground = traceB when it has a hit (the pinned slope source, audit #44:
+ *      block+0xd8 is slot B's normal.x), else traceC (the vertical/floor slot).
+ *      No ground: nothing to step from, return 0.
+ *   2. ground not walkable (Phys_GroundIsWalkable): set PHYS_MOVER_FLAG_STEEP on
+ *      block->flags0 (audit #70) and reject — the slope limit blocks the step and
+ *      Phys_SlopeSlide takes over.
+ *   3. nothing in the way (no traceA hit): return 0 — there is no step to take.
+ *   4. clearance test: the blocking face's top must not rise more than
+ *      PHYS_STEP_CLEAR (1.0) above the mover's feet; above that the step is
+ *      rejected and the mover stays blocked.
+ *   5. lift by PHYS_STEP_LIFT (0.25), or PHYS_STEP_CLEAR (1.0) when the floor hit
+ *      is an actor (traceC.type == PHYS_HIT_ACTOR), and at least as high as the
+ *      obstacle's top so the mover stands on it.
+ *   6. re-sweep from the raised origin. A hit by anything other than the face the
+ *      mover stepped onto means there is no room: the lift is undone and the step
+ *      rejected.
+ *
+ * Returns 1 when the mover was raised, 0 when the step was rejected, PHYS_ERR_ARG
+ * on bad arguments. block->traceA holds the last sweep result on return.
+ */
+int Phys_StepUp(const Map *map, PhysGrids *grids, PhysMoveBlock *block,
+                const PhysParams *params);
+
+/*
+ * Phys_ApplyGravity — mode-1 step 1 (physics-collision.md §4): pick a_gravity
+ * (2400) or a_lowgravity (1200) and fold it into the frame delta as
+ * `delta.z -= g * frametime * frametime` (audit §8 item 1: gravity enters delta.z
+ * as g·dt²). Only delta.z is touched. The flag that selects low gravity is
+ * unpinned (note §13.4), so the caller states it through params->lowGravity
+ * (PD-P11). NULL params means the pinned defaults.
+ */
+void Phys_ApplyGravity(PhysMoveBlock *block, const PhysParams *params);
+
+/*
+ * Phys_ApplyFriction — the port of PH_ApplyFriction 0x46f0b0, the law upheld
+ * verbatim by audit #100 (physics-collision.md §8):
+ *
+ *   speed = |(vx, vy)|                       (XY only; vz is untouched)
+ *   s     = max(speed, a_momentummin)
+ *   new   = speed - s * a_friction * frametime
+ *   new > 0 ? v.xy *= new / speed : v.xy = 0
+ *
+ * Damping is proportional to a_momentummin, not to the actual speed, once the
+ * mover is slower than 12 u/s — which is what snaps small velocities to a stop in
+ * one frame instead of decaying asymptotically. `velocity` is the mover's velocity
+ * triple (block->velocity or any other triple); the dead PH_ApplyFrictionToVec
+ * copy on a different field pair is not reproduced (note §13.5).
+ */
+void Phys_ApplyFriction(float velocity[3], const PhysParams *params);
+
+/*
+ * Phys_SlopeSlide — the port of PH_SlopeSlide 0x4612c0 (physics-collision.md
+ * §5.4): a mover standing on a non-horizontal surface is driven at exactly
+ * ph_slopeslide units/second along the fall line, regardless of its own velocity
+ * — a constant-speed slide, not an acceleration (upheld by audit #68).
+ *
+ *   n    = the ground plane normal, taken from traceB (PINNED source: the engine
+ *          passes block+0xd8, which is slot B's normal — audit #44)
+ *   fall = normalise(cross((-n.y, n.x, 0), n)), flipped when its z is positive so
+ *          it points downhill
+ *   v    = fall * ph_slopeslide * frametime
+ *   write v as block->delta and as velocity x/y (velocity z untouched — audit #68)
+ *   recompute the swept AABB and sweep: free -> origin += v * 0.99; blocked ->
+ *   origin += v * (traceA.distance / |v|) * 0.99
+ *
+ * PORT DECISION PD-P7: the note transcribes the intermediate as
+ * "(-n.x/n.y, 1, 0) or (1, -n.y/n.x, 0), cross with the normal". Crossed with the
+ * normal that vector is the surface's CONTOUR line, not its fall line (for
+ * n = (0.6,0,0.8) it yields (0,-1,0), i.e. sideways along the contour), so it
+ * cannot produce the behaviour the same note asserts two lines later ("driven at
+ * exactly ph_slopeslide units/second along the fall line"), which the audit
+ * upheld (#68). The port builds the fall line directly — cross the horizontal
+ * contour (-n.y, n.x, 0) with the normal — which keeps the note's structure
+ * (build a helper vector, cross with the normal, normalise, flip if z > 0) and
+ * its divide-by-zero safety without dividing by n.x or n.y at all: the helper is
+ * zero only when n is vertical, i.e. a horizontal floor, where there is nothing
+ * to slide down.
+ *
+ * PORT DECISION PD-P14: the audit found that the original writes the X component
+ * into velocity Y as well ("block+0x14 receives the X component", audit #14 item
+ * 14) and explicitly says to verify against the disassembly before reproducing it.
+ * The port writes the correct Y component and does NOT reproduce the suspected
+ * original bug.
+ *
+ * PORT DECISION PD-P10: the `|delta| >= 1.0` gate (audit #68) is applied to the
+ * whole slide — below it the slide is sub-unit and is skipped entirely — because
+ * the audit records the gate but not which branch it guards.
+ *
+ * Returns 1 when the mover was driven, 0 when there was nothing to do (no ground
+ * hit, horizontal floor, or sub-unit slide), PHYS_ERR_ARG on bad arguments.
+ */
+int Phys_SlopeSlide(const Map *map, PhysGrids *grids, PhysMoveBlock *block,
+                    const PhysParams *params);
 
 #ifdef __cplusplus
 }
