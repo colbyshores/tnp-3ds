@@ -83,3 +83,8 @@ src/engine/anim/tests/anim_probe
 src/engine/pcode/tests/opcodes_selftest
 src/engine/pcode/tests/object_selftest
 src/engine/pcode/tests/object_probe
+src/engine/pcode/tests/vm_selftest
+src/engine/pcode/tests/vm_selftest-asan
+src/engine/pcode/tests/values_selftest
+src/engine/pcode/tests/*-asan
+src/engine/pcode/tests/vm_selftest
