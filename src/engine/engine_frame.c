@@ -26,6 +26,7 @@
 #include "hud/hud.h"
 #include "menu/menu.h"
 #include "console/console.h"
+#include "console/ui.h"
 #include "trace/trace.h"
 
 #include "pal.h"
@@ -52,6 +53,7 @@ static engine_frame_state_t fr;
 static int g_player_trace;
 static int g_quit_requested;
 static int g_menu_skill = -1;
+static int g_console_was_open;
 
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
 
@@ -72,6 +74,67 @@ static void phase_tic_pump(void) { }
 static void phase_input(void)
 {
     PAL_Input_Pump();
+
+    /* Console input has priority over the menu and the player. The backquote
+     * toggle is always delivered; text/enter/backspace/history only in console
+     * mode (Input_SetConsoleMode). */
+    {
+        int               ch = 0;
+        InputConsoleEvent ev;
+        while ((ev = Input_TakeConsoleEvent(&ch)) != INPUT_CONSOLE_NONE) {
+            if (ev == INPUT_CONSOLE_TOGGLE) {
+                if (ConsoleUI_IsOpen()) {
+                    ConsoleUI_Close();
+                    Input_SetConsoleMode(0);
+                    Input_ClearMenuActions();
+                    Input_ResetMouse();
+                    g_console_was_open = 0;
+                } else {
+                    ConsoleUI_Open();
+                    Input_SetConsoleMode(1);
+                    Input_ClearMenuActions();
+                }
+            } else if (ConsoleUI_IsOpen()) {
+                if (ev == INPUT_CONSOLE_CHAR)
+                    (void)ConsoleUI_KeyChar(ch);
+                else if (ev == INPUT_CONSOLE_BACKSPACE)
+                    (void)ConsoleUI_KeyBackspace();
+                else if (ev == INPUT_CONSOLE_UP)
+                    (void)ConsoleUI_KeyHistory(1);
+                else if (ev == INPUT_CONSOLE_DOWN)
+                    (void)ConsoleUI_KeyHistory(0);
+                else if (ev == INPUT_CONSOLE_ENTER) {
+                    char line[CONUI_LINE_MAX];
+                    if (ConsoleUI_KeyEnter() &&
+                        ConsoleUI_TakeLine(line, sizeof(line)))
+                        Console_StuffCmd(line, 1);   /* human origin */
+                }
+            }
+        }
+        if (ConsoleUI_IsOpen()) {
+            Input_ClearMenuActions();
+            Input_ResetMouse();           /* no mouse-look snap on close */
+            /* Input_Frame is not called while the console owns input; stop the
+             * player's horizontal motion instead of letting the last velocity
+             * drift. Vertical velocity is left to gravity. */
+            if (!g_console_was_open) {
+                /* On the opening frame only: stop horizontal motion so the
+                 * player does not keep walking, without cancelling jump or
+                 * knockback momentum on every later frame. */
+                EntityPool *p = Engine_EntityPool();
+                int         s = Engine_FindPlayerSlot();
+                if (p != NULL && s >= 0 && Entity_IsLive(p, s)) {
+                    Entity *e = Entity_At(p, s);
+                    float   v[3];
+                    Entity_GetVelocity(e, v);
+                    Entity_SetVelocity(e, 0.0f, 0.0f, v[2]);
+                }
+                g_console_was_open = 1;
+            }
+            return;                       /* the console owns input */
+        }
+    }
+
     if (Menu_IsOpen()) {
         InputMenuAction a;
         while ((a = Input_TakeMenuAction()) != INPUT_MENU_NONE) {
@@ -201,12 +264,19 @@ static void phase_render(void)
         return;
     if (Menu_IsOpen()) {
         (void)Menu_Draw(live_fb, LIVE_W, LIVE_H, Menu_Font(), 15);
+        if (ConsoleUI_IsOpen())
+            (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
         fr.faces_drawn = 0;
         live_blit(dst, stride);
         return;
     }
-    if (map == NULL)
+    if (map == NULL) {
+        if (ConsoleUI_IsOpen()) {
+            (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
+            live_blit(dst, stride);
+        }
         return;
+    }
 
     /* Track the designated player entity when it is live; fall back to the
      * map's pinned spawn before the world spawns. */
@@ -255,6 +325,9 @@ static void phase_render(void)
         }
         Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
     }
+
+    if (ConsoleUI_IsOpen())
+        (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
 
     fr.faces_drawn = (unsigned long)(drawn > 0 ? drawn : 0);
     live_blit(dst, stride);

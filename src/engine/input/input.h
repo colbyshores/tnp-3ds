@@ -42,6 +42,23 @@ typedef enum {
 void Input_HandleKey(pal_key key, int down);
 InputMenuAction Input_TakeMenuAction(void);   /* one queued edge per call */
 void Input_ClearMenuActions(void);
+
+/* Console text input. The engine enables console mode while the overlay is
+ * open; only the backquote toggle is queued while it is closed. Characters are
+ * unshifted (console commands are case-insensitive). */
+typedef enum {
+    INPUT_CONSOLE_NONE = 0,
+    INPUT_CONSOLE_TOGGLE,
+    INPUT_CONSOLE_ENTER,
+    INPUT_CONSOLE_BACKSPACE,
+    INPUT_CONSOLE_UP,
+    INPUT_CONSOLE_DOWN,
+    INPUT_CONSOLE_CHAR
+} InputConsoleEvent;
+
+void               Input_SetConsoleMode(int on);
+void               Input_ResetMouse(void);   /* consume accumulated motion */
+InputConsoleEvent  Input_TakeConsoleEvent(int *ch);
 void Input_HandleMouse(int dx, int dy, int buttons);
 
 /* Diagnostic: log key events (paired with --trace-player). */

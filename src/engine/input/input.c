@@ -29,6 +29,10 @@ static float        g_forward_speed = INPUT_WALK_SPEED;
 static float        g_side_speed    = INPUT_WALK_SPEED;
 static unsigned char g_menu_queue[8];
 static int           g_menu_rd, g_menu_wr, g_menu_count;
+typedef struct { unsigned char kind; char ch; } input_con_event;
+static input_con_event g_con_queue[64];
+static int             g_con_rd, g_con_wr, g_con_count;
+static int             g_console_mode;
 
 static int key_down(pal_key k)
 {
@@ -85,6 +89,63 @@ void Input_ClearMenuActions(void)
     g_menu_rd = g_menu_wr = g_menu_count = 0;
 }
 
+void Input_ResetMouse(void)
+{
+    g_mouse_dx = 0;
+    g_mouse_dy = 0;
+}
+
+void Input_SetConsoleMode(int on)
+{
+    g_console_mode = on ? 1 : 0;
+    g_con_rd = g_con_wr = g_con_count = 0;
+}
+
+static void input_push_console(InputConsoleEvent kind, char ch)
+{
+    if (g_con_count >= (int)(sizeof(g_con_queue) / sizeof(g_con_queue[0])))
+        return;
+    g_con_queue[g_con_wr].kind = (unsigned char)kind;
+    g_con_queue[g_con_wr].ch = ch;
+    g_con_wr = (g_con_wr + 1) % (int)(sizeof(g_con_queue) / sizeof(g_con_queue[0]));
+    g_con_count++;
+}
+
+InputConsoleEvent Input_TakeConsoleEvent(int *ch)
+{
+    InputConsoleEvent ev;
+    if (g_con_count <= 0)
+        return INPUT_CONSOLE_NONE;
+    ev = (InputConsoleEvent)g_con_queue[g_con_rd].kind;
+    if (ch != NULL)
+        *ch = (unsigned char)g_con_queue[g_con_rd].ch;
+    g_con_rd = (g_con_rd + 1) % (int)(sizeof(g_con_queue) / sizeof(g_con_queue[0]));
+    g_con_count--;
+    return ev;
+}
+
+static char input_key_char(pal_key key)
+{
+    if (key >= PAL_KEY_A && key <= PAL_KEY_Z)
+        return (char)('a' + (key - PAL_KEY_A));
+    if (key >= PAL_KEY_0 && key <= PAL_KEY_9)
+        return (char)('0' + (key - PAL_KEY_0));
+    switch (key) {
+    case PAL_KEY_SPACE:      return ' ';
+    case PAL_KEY_MINUS:      return '-';
+    case PAL_KEY_EQUALS:     return '=';
+    case PAL_KEY_LBRACKET:   return '[';
+    case PAL_KEY_RBRACKET:   return ']';
+    case PAL_KEY_SEMICOLON:  return ';';
+    case PAL_KEY_APOSTROPHE: return '\'';
+    case PAL_KEY_COMMA:      return ',';
+    case PAL_KEY_PERIOD:     return '.';
+    case PAL_KEY_SLASH:      return '/';
+    case PAL_KEY_BACKSLASH:  return '\\';
+    default:                 return 0;
+    }
+}
+
 void Input_HandleKey(pal_key key, int down)
 {
     if (key <= PAL_KEY_NONE || key >= PAL_KEY_MAX)
@@ -92,6 +153,17 @@ void Input_HandleKey(pal_key key, int down)
     if (g_trace)
         input_log_key(key, down);
     if (down && !g_key[key]) {
+        if (key == PAL_KEY_BACKQUOTE) {
+            input_push_console(INPUT_CONSOLE_TOGGLE, 0);
+        } else if (g_console_mode) {
+            char c = input_key_char(key);
+            if (key == PAL_KEY_ESCAPE)         input_push_console(INPUT_CONSOLE_TOGGLE, 0);
+            else if (key == PAL_KEY_ENTER)     input_push_console(INPUT_CONSOLE_ENTER, 0);
+            else if (key == PAL_KEY_BACKSPACE) input_push_console(INPUT_CONSOLE_BACKSPACE, 0);
+            else if (key == PAL_KEY_UP)        input_push_console(INPUT_CONSOLE_UP, 0);
+            else if (key == PAL_KEY_DOWN)      input_push_console(INPUT_CONSOLE_DOWN, 0);
+            else if (c != 0)                   input_push_console(INPUT_CONSOLE_CHAR, c);
+        }
         if (key == PAL_KEY_ENTER || key == PAL_KEY_SPACE)
             input_push_menu(INPUT_MENU_ACTIVATE);
         else if (key == PAL_KEY_ESCAPE)
@@ -135,6 +207,7 @@ void Input_Init(void)
     g_mouse_dx = 0;
     g_mouse_dy = 0;
     Input_ClearMenuActions();
+    Input_SetConsoleMode(0);
     if (PAL_Input_Init() != PAL_OK) {
         g_inited = 0;
         PAL_Log("IN: input device unavailable; keyboard/mouse control disabled");

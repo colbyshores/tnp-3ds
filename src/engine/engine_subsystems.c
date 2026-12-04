@@ -102,6 +102,7 @@
 #include "input/input.h"
 #include "scene/scene.h"
 #include "console/console.h"
+#include "console/ui.h"
 #include "menu/menu.h"
 #include "engine_frame.h"
 #include "seq/seq.h"
@@ -789,6 +790,7 @@ static void con_print_bridge(const char *line, void *user)
     char   buf[CON_STRING_MAX + 8];
     size_t n = strlen(line);
     (void)user;
+    ConsoleUI_Write(line);           /* the in-game console output ring */
     if (n > 0 && line[n - 1] == '\n')
         n--;
     if (n >= sizeof(buf))
@@ -842,6 +844,7 @@ int CON_Init(void)
     const TnpConfig *c = Config_Get();
 
     Console_Init();
+    ConsoleUI_Init();
     Console_SetPrint(con_print_bridge, NULL);
     Input_Init();
     if (c->show_window)
@@ -872,6 +875,7 @@ void CON_Shutdown(void)
 {
     Input_SetGrab(0);
     Input_Shutdown();
+    ConsoleUI_Shutdown();
     Console_Shutdown();
 }
 
