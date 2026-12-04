@@ -96,7 +96,7 @@ const char *World_StatusText(world_result r)
  * every entity a private copy of shared script state. That is the whole
  * justification for one VM per tick instead of one per entity (PD-W1).
  */
-static void vm_begin_entity(PcodeVm *vm, void *selfEntity)
+static void vm_begin_entity(PcodeVm *vm, void *poolBase, int slot)
 {
     vm->sp         = 0;
     vm->fault      = 0;
@@ -104,7 +104,7 @@ static void vm_begin_entity(PcodeVm *vm, void *selfEntity)
     vm->localsBase = 0;
     vm->localCount = 0;      /* entry frame: VM default window (PD-W3) */
     memset(vm->locals, 0, sizeof vm->locals);
-    PcodeVm_SetSelfEntity(vm, selfEntity);
+    PcodeVm_SetSelf(vm, poolBase, slot);   /* index convention: self = slot */
 }
 
 /* ------------------------------------------------------------------ */
@@ -417,7 +417,7 @@ int World_Tick(World *world, float dt)
             entryPc = s->entryPc;
         }
 
-        vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, slot));
+        vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, 0), slot);
         world_load_arg_globals(world, e);
         rc = PcodeVm_Execute(&world->vm, code, len, entryPc);
         runs++;
@@ -452,7 +452,7 @@ static int world_run_bound(World *world, int slot)
     const WorldScript *s = &world->scripts[slot];
     int                rc;
 
-    vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, slot));
+    vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, 0), slot);
     rc = PcodeVm_Execute(&world->vm, s->code, s->len, s->entryPc);
     world->stats.runs++;
     if (rc != 0) {
