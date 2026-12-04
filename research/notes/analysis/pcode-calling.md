@@ -29,6 +29,14 @@ Grades: **PINNED** = code-evidenced (function@addr + decompiled line). **DOC** =
 
 ## 0. Headline
 
+> **PORT-DECISION-N (audit):** the port currently models N with a *private* `nats[]`
+> array (`PC_NATS_MAX`) in `PcodeVm`, **not** the runtime console-variable natural block
+> below. The pinned retail mechanism is the `CON_AddVariable`-backed naturals
+> (`DAT_0052e5f0`), which requires the console-variable runtime the port has not built yet.
+> N semantics match (float-backed value at `+0xc`); the *storage* is a port stand-in until
+> the console layer exists. Do not read the note below as "the port addresses the object's
+> Nats table" — it does not.
+
 1. **N scope is the current object's natural-variable table, not a call frame.** Every N opcode indexes
    `DAT_0052e5f0 + n*0x10` — a 16-byte record per natural — and reads/writes the value at
    `*(record+8) + 0xc`. Nothing in any N case touches `param_2` (the locals base) or the frame arena.

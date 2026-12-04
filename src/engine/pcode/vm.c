@@ -1405,6 +1405,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
      * (vm_locals_window). globalCount / natCount come from PcodeVm_BindObject. */
     vm->frameDepth = 1;
     vm->localsBase = 0;
+    vm->localCount  = 0;   /* entry frame has no declared locals (audit) */
 
     for (steps = 0; steps < PCVM_MAX_STEPS; steps++) {
         /*
