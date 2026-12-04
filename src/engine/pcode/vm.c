@@ -1473,6 +1473,20 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx, unsigned o
     if (vm_pop(vm, &val) != 0) {
         return -1;
     }
+    /* A resolved string (PCV_STRING = char*) must be stored as its string-table
+     * INDEX, not the ASLR-dependent pointer (audit: string slot = index). */
+    if (val.tag == (uint8_t)PCV_STRING && vm->object != NULL) {
+        uint32_t n = Object_StringCount(vm->object);
+        uint32_t i;
+        int32_t  hit = -1;
+        for (i = 0; i < n; i++) {
+            if (Object_String(vm->object, (int32_t)i) == val.v.s) {
+                hit = (int32_t)i;
+                break;
+            }
+        }
+        val = pc_from_raw32((uint32_t)(hit < 0 ? 0 : hit), (uint8_t)PCV_STRING_INDEX);
+    }
     want = pc_type_tag(type);
     if (val.tag == (uint8_t)PCV_VOID) {
         val = pc_typed_zero(type);
