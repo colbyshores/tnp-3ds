@@ -6,6 +6,7 @@ tools/*
 !tools/parity/
 !tools/assets/
 !tools/renderdiff/
+!tools/pcode/
 research/bin/
 research/artifacts/
 research/sources/
