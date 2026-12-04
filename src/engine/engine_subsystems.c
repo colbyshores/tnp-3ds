@@ -100,6 +100,8 @@
 #include "physics/physics.h"
 #include "input/input.h"
 #include "scene/scene.h"
+#include "console/console.h"
+#include "engine_frame.h"
 #include "seq/seq.h"
 
 #include "pal.h"
@@ -770,24 +772,91 @@ void AUD_Shutdown(void)
 }
 
 /* ---- 11. Console, config, parsers (CON_*, KV_/SC_/PC_) ------------------ */
-/*
- * PROJECT-SPEC §2.2 gives this subsystem "input handling", so CON owns the PAL
- * input device and the engine's key/mouse seam. The console/cvar parser itself
- * is still a stub; input is live now because the frame loop needs it.
- */
+static ConsoleCvar *cv_snd_active;
+static ConsoleCvar *cv_forwardspeed;
+static ConsoleCvar *cv_sidespeed;
+
+static void con_print_bridge(const char *line, void *user)
+{
+    char   buf[CON_STRING_MAX + 8];
+    size_t n = strlen(line);
+    (void)user;
+    if (n > 0 && line[n - 1] == '\n')
+        n--;
+    if (n >= sizeof(buf))
+        n = sizeof(buf) - 1;
+    memcpy(buf, line, n);
+    buf[n] = '\0';
+    PAL_Log(buf);
+}
+
+static void con_cb_snd_active(ConsoleCvar *v, void *user)
+{
+    (void)user;
+    EngineAudio_SetActive(Console_CvarValue(v) != 0.0f);
+}
+
+static void con_apply_speeds(void)
+{
+    Input_SetMoveSpeeds(cv_forwardspeed != NULL ? Console_CvarValue(cv_forwardspeed) : 200.0f,
+                        cv_sidespeed != NULL ? Console_CvarValue(cv_sidespeed) : 200.0f);
+}
+
+static void con_cb_forward(ConsoleCvar *v, void *user)
+{
+    (void)v; (void)user;
+    con_apply_speeds();
+}
+
+static void con_cb_side(ConsoleCvar *v, void *user)
+{
+    (void)v; (void)user;
+    con_apply_speeds();
+}
+
+static void con_cmd_quit(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    Engine_RequestQuit();
+}
+
 int CON_Init(void)
 {
     const TnpConfig *c = Config_Get();
 
+    Console_Init();
+    Console_SetPrint(con_print_bridge, NULL);
     Input_Init();
     if (c->show_window)
         Input_SetGrab(1);            /* relative mouse when a window is shown */
+
+    (void)Console_AddCommand("echo", Console_Echo, 0);
+    (void)Console_AddCommand("help", Console_Help, 0);
+    (void)Console_AddCommand("quit", con_cmd_quit, 0);
+
+    cv_snd_active = Console_AddVariable("snd_active", 1.0f, 0.0f, 1.0f,
+                                        CON_FLAG_CLAMP, con_cb_snd_active, NULL);
+    cv_forwardspeed = Console_AddVariable("cl_forwardspeed", 200.0f, 0.0f,
+                                          2000.0f, CON_FLAG_CLAMP,
+                                          con_cb_forward, NULL);
+    cv_sidespeed = Console_AddVariable("cl_sidespeed", 200.0f, 0.0f, 2000.0f,
+                                       CON_FLAG_CLAMP, con_cb_side, NULL);
+    con_apply_speeds();
+    if (cv_snd_active != NULL)
+        con_cb_snd_active(cv_snd_active, NULL);
     return ENGINE_OK;
 }
 void CON_Shutdown(void)
 {
     Input_SetGrab(0);
     Input_Shutdown();
+    Console_Shutdown();
+}
+
+static void CON_Update(void)
+{
+    /* Run `wait`-deferred commands in the safe phase after the world tick. */
+    Console_RunFrameCommands();
 }
 
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
@@ -816,7 +885,7 @@ static const engine_subsystem_t g_subsystems[] = {
     { "scripting", PC_Init,  PC_Shutdown, 0 },  /* §2.2 #8  */
     { "netcode",   NET_Init, NET_Shutdown, 0 },  /* §2.2 #9  */
     { "audio",     AUD_Init, AUD_Shutdown, EngineAudio_Update },  /* §2.2 #10 */
-    { "console",   CON_Init, CON_Shutdown, 0 },  /* §2.2 #11 */
+    { "console",   CON_Init, CON_Shutdown, CON_Update },  /* §2.2 #11 */
     { "menu",      MNU_Init, MNU_Shutdown, 0 }   /* §2.2 #12 */
 };
 

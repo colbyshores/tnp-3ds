@@ -21,6 +21,10 @@ void Engine_Frame(void);
 double Engine_FrameTime(void);
 double Engine_TotalTime(void);
 
+/* Request the main loop to stop after the current frame (console `quit`). */
+void Engine_RequestQuit(void);
+int  Engine_QuitRequested(void);
+
 /* Frames executed so far (Engine_Frame increments before returning). */
 long Engine_FrameCount(void);
 

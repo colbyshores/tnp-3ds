@@ -47,6 +47,7 @@ typedef struct {
 
 static engine_frame_state_t fr;
 static int g_player_trace;
+static int g_quit_requested;
 
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
 
@@ -340,6 +341,9 @@ void Engine_Frame(void)
 
 double Engine_FrameTime(void) { return fr.frame_time; }
 double Engine_TotalTime(void) { return fr.total_time; }
+void Engine_RequestQuit(void) { g_quit_requested = 1; }
+int  Engine_QuitRequested(void) { return g_quit_requested; }
+
 long   Engine_FrameCount(void) { return fr.frame_count; }
 
 void Engine_Frame_SetPlayerTrace(int on) { g_player_trace = on ? 1 : 0; }

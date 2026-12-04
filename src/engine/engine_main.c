@@ -32,6 +32,7 @@
 
 #include "engine_frame.h"
 #include "input/input.h"
+#include "console/console.h"
 #include "engine_subsystems.h"
 
 #include "config/config.h"
@@ -674,7 +675,17 @@ int Engine_Main(int argc, char **argv)
             /* value-less; Config_Load already consumed it. Do not skip the
              * next argv entry: it may be another flag. */
         }
- else if (eng_streq(argv[i], "-h") || eng_streq(argv[i], "--help")) {
+ else if (argv[i][0] == '+') {
+            /* +command [args...]: the walker groups tokens until the next
+             * +command (CON_ExecCommandLineCommands 0x42e2a0, §6). Skip the
+             * group here; it runs after the world is up. Do not swallow a
+             * following --engine flag. */
+            i++;
+            while (i < argc && argv[i][0] != '+' &&
+                   !(argv[i][0] == '-' && argv[i][1] == '-'))
+                i++;
+            i--;
+        } else if (eng_streq(argv[i], "-h") || eng_streq(argv[i], "--help")) {
             eng_usage(argv[0]);
             return 0;
         } else {
@@ -958,8 +969,39 @@ int Engine_Main(int argc, char **argv)
         PAL_Log(msg);
     }
 
+    /* Command-line +commands run after the world is up, before the first frame.
+     * Tokens up to the next +command belong to this one (retail groups them).
+     * `wait` remainders stay in the frame ring for the first CON_Update. */
+    {
+        int ci = 1;
+        while (ci < argc) {
+            if (argv[ci][0] == '+') {
+                char   cmd[512];
+                size_t p = 0, n = strlen(argv[ci] + 1);
+                if (n >= sizeof(cmd))
+                    n = sizeof(cmd) - 1;
+                memcpy(cmd, argv[ci] + 1, n);
+                p = n;
+                ci++;
+                while (ci < argc && argv[ci][0] != '+' &&
+                       !(argv[ci][0] == '-' && argv[ci][1] == '-')) {
+                    size_t an = strlen(argv[ci]);
+                    if (p + 1 < sizeof(cmd)) cmd[p++] = ' ';
+                    if (p + an >= sizeof(cmd)) an = sizeof(cmd) - p - 1;
+                    memcpy(cmd + p, argv[ci], an);
+                    p += an;
+                    ci++;
+                }
+                cmd[p] = '\0';
+                Console_StuffCmd(cmd, 1);
+            } else {
+                ci++;
+            }
+        }
+    }
+
     /* Timed main loop (WinMain body) -> VP_Frame 0x480a10, bounded. */
-    for (f = 0; f < frames; f++) {
+    for (f = 0; f < frames && !Engine_QuitRequested(); f++) {
         double start = PAL_Time_Seconds();
         Engine_Frame();
         {

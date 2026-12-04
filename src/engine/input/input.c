@@ -25,6 +25,8 @@ static unsigned char g_key[PAL_KEY_MAX];
 static int          g_mouse_dx;
 static int          g_mouse_dy;
 static int          g_trace;
+static float        g_forward_speed = INPUT_WALK_SPEED;
+static float        g_side_speed    = INPUT_WALK_SPEED;
 
 static int key_down(pal_key k)
 {
@@ -70,6 +72,16 @@ void Input_HandleMouse(int dx, int dy, int buttons)
     (void)buttons;
     g_mouse_dx += dx;
     g_mouse_dy += dy;
+}
+
+void Input_SetMoveSpeeds(float forward, float side)
+{
+    if (forward < 0.0f) forward = 0.0f;
+    if (forward > 2000.0f) forward = 2000.0f;
+    if (side < 0.0f) side = 0.0f;
+    if (side > 2000.0f) side = 2000.0f;
+    g_forward_speed = forward;
+    g_side_speed = side;
 }
 
 void Input_SetGrab(int on)
@@ -147,8 +159,7 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     if (key_down(PAL_KEY_A)) strafe -= 1.0f;
 
     /* Right/left arrows are turn-only; A/D are the strafe keys. */
-    speed = (key_down(PAL_KEY_LSHIFT) || key_down(PAL_KEY_RSHIFT))
-                ? INPUT_RUN_SPEED : INPUT_WALK_SPEED;
+    speed = (key_down(PAL_KEY_LSHIFT) || key_down(PAL_KEY_RSHIFT)) ? 2.0f : 1.0f;
 
     if (fwd * fwd + strafe * strafe > 1.0f) {
         float inv = 1.0f / sqrtf(fwd * fwd + strafe * strafe);
@@ -157,8 +168,10 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     }
 
     yawRad = angles[0];
-    vel[0] = (cosf(yawRad) * fwd - sinf(yawRad) * strafe) * speed;
-    vel[1] = (sinf(yawRad) * fwd + cosf(yawRad) * strafe) * speed;
+    vel[0] = (cosf(yawRad) * fwd * g_forward_speed -
+              sinf(yawRad) * strafe * g_side_speed) * speed;
+    vel[1] = (sinf(yawRad) * fwd * g_forward_speed +
+              cosf(yawRad) * strafe * g_side_speed) * speed;
     /* vel[2] is left to gravity/the motion hook. */
 
     Entity_SetVelocity(e, vel[0], vel[1], vel[2]);

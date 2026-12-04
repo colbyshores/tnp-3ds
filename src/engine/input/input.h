@@ -37,6 +37,10 @@ void Input_HandleMouse(int dx, int dy, int buttons);
 /* Diagnostic: log key events (paired with --trace-player). */
 void Input_SetTrace(int on);
 
+/* Movement speeds in world units/second (cl_forwardspeed / cl_sidespeed; run is
+ * 2x). Values are clamped to [0,2000]; the defaults are the port's 200/200. */
+void Input_SetMoveSpeeds(float forward, float side);
+
 /* Relative mouse capture (best-effort; no-op without a PAL device). */
 void Input_SetGrab(int on);
 

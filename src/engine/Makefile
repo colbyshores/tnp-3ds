@@ -11,7 +11,7 @@
 # Verify the boundary on the ENGINE OBJECTS, not the linked binary -- the
 # binary legitimately shows SDL_* because libpal.a's backend needs them:
 #   make boundary   ->  prints the undefined symbols of the engine objects and
-#                       fails if any is not Engine_*/EngineAudio_*/Audio_*/Input_*/
+#                       fails if any is not Engine_*/EngineAudio_*/Audio_*/Input_*/Console_*/
 #                       Config_*/PAL_*/Resource_*/Zone_*/vpk_* (i.e. engine-internal
 #                       entry points, never a platform symbol) or a compiler
 #                       intrinsic. Audio_*/EngineAudio_* are this repo's own
@@ -63,8 +63,8 @@ run: $(BIN)
 
 boundary: $(OBJS)
 	@echo "engine-object undefined symbols:"; \
-	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|memset|strcmp|strncmp|strlen|memcpy|memmove|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true; \
-	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|memset|strcmp|strncmp|strlen|memcpy|memmove|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true); \
+	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|memset|strcmp|strncmp|strlen|memcpy|memmove|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true; \
+	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|memset|strcmp|strncmp|strlen|memcpy|memmove|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true); \
 	 test -z "$$bad" || { echo "VIOLATION: platform symbols in engine objects: $$bad"; exit 1; }; \
 	 echo "PAL boundary OK"
 

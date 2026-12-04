@@ -5,6 +5,27 @@
 
 ---
 
+## Current status — 2026-12-04
+
+| Area | State | Evidence / audit |
+|---|---|---|
+| PAL, resource/VPK, zone, MAP, TEX, SEQ, renderer, entities, pcode, physics | complete slices | committed through `5252ed5`; asset suite 167/0, map/tex/zone/sprite/render selftests |
+| Audio (mixer, WAV, sound prims, SEQ sound table) | complete | `3dc4b4e`; `verification/audio-mixer-sound-prims.md` PASS (81/18 + prims 292) |
+| Audio end-to-end provider (entity-routed SND_Play) | complete | `5775111`; `verification/audio-integration.md` PASS (realtest 40) |
+| SEQ registry single-owner | complete | `b5a170c`; `verification/seq-ownership.md` PASS |
+| Audio per-emitter cap + 10 Hz refresh | complete (3-channel form) | `b5a170c`; `verification/audio-cap-refresh.md` PASS (realtest 60) |
+| Live frame loop: video/palette, world+entity render, present, statbar | complete | `f650f45`; `verification/live-render.md`; warm frame ~23 ms |
+| Baked-surface cache (Munge_Bake) | complete | `f650f45`; `verification/scene-munge-cache.md` PASS (cold 480 ms -> warm 24 ms) |
+| Player entity + input + follow camera | working port seam | `f650f45`; `verification/input-player-live.md` PASS; player at COMPANY STARTSPOT06; movement currently limited by the spawn cubicle |
+| Motion grounding (resting contact, gravity) | complete | `f650f45`; `verification/physics-resting-contact.md` PASS (R1-R6) |
+| HUD | lane complete + live composition | `engine/hud` selftest; `f650f45` draws it; health/ammo/armor field values still placeholders |
+| Console core (commands, cvars, wait/frame ring, `+cmd`, `quit`) | in verification | `verification/console-core.md`; console selftest 45/0 |
+| Menu, netcode, player class binding, console UI renderer | open | MNU/NET still stubs; player is the port's startspot entity, not the scripted class |
+
+Known open items: per-emitter 6-channel actor-flag variant; moving listener/`snd_pow` cvar; HUD ammo/armor from pcode; console ring-buffer renderer; menu tree; netcode.
+
+---
+
 ## Slice 1 — foundations (complete 2026-11-30)
 
 Three parallel deliverables, each drafted by a `qwen` agent, audited by `deepseek-v4.1-flash`
