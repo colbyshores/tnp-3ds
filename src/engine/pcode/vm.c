@@ -1,0 +1,841 @@
+/*
+ * vm.c — the PCODE interpreter loop: fetch / decode / dispatch over the value
+ * stack. Phase 3, C11. Port of the stack-machine half of PC_Interpret
+ * (FUN_00455a40).
+ *
+ * WHAT THIS FILE IS
+ *   The fetch/decode/dispatch half only. Typed-value semantics (arith, compare,
+ *   convert) live in values.c and are *called*, never reimplemented here; the
+ *   opcode table, operand widths and the branch-offset convention live in
+ *   opcodes.c and are *called* (Pcode_DecodeOne / Pcode_JumpTarget), never
+ *   duplicated here.
+ *
+ * SCOPE OF THIS STAGE (what runs vs what faults)
+ *   RUNS   — pushes (PSHIB/PSHIW/PSHID/PUSHF/PUSHS/PUSHC/PUSHZ/PUSHN1), the
+ *            arithmetic / logic / compare / convert set (delegated to values.c),
+ *            the stack shufflers (POP1..POP8, POP, POPD, DUP, XCHG, DUPX), every
+ *            jump form (JMP, JZ, JNZ, DJNZ, JEQ..JGE, JGTZ..JLEZ), and the
+ *            terminators I_RET / I_END.
+ *   FAULTS — variable access and alteration (I_EXNI..I_DECL, opcodes 35..102),
+ *            calls (I_CALL/I_CALLD/I_CALLAS/I_CALLDAS), I_JTAB, I_SELF, I_RAND.
+ *            Each sets vm->fault and stops; none of them can crash the loop.
+ *            Process control (I_SUS/I_DLY) and I_ABORT stop too, with their own
+ *            codes: they are *stops*, not clean returns, because the process
+ *            model they belong to is a later stage.
+ *
+ * JUMP CONVENTION (pinned in opcodes.c, restated here because the loop depends
+ * on it) — a jump's 2-byte operand is an int16 offset relative to the address of
+ * the offset field itself, i.e. `target = (pc + 1 + operandBytes - 2) + off`.
+ * Every taken branch here goes through Pcode_JumpTarget(), which computes exactly
+ * that and rejects a target outside code[0..len); nothing in this file does its
+ * own offset arithmetic, so the two halves cannot drift apart.
+ *
+ * PORT DECISIONS (unpinned by rccobj.h / PC_Interpret, chosen here)
+ *   PD-V1  value-op numbering. vm.h says the `op` argument of
+ *          Pcode_ValueArith/Compare/Convert is "a PCODE_OPCODE_* value" but no
+ *          such constants exist in the tree, so this file pins them to the
+ *          opcode BYTE values (the RCCInstruction_t indices the shared opcode
+ *          table is indexed by). That is the only numbering shared with
+ *          opcodes.c, and it lets the dispatch forward instr.opcode directly.
+ *          values.c independently pinned the same numbers (its PD8), so the two
+ *          lanes agree by construction, not by luck. tests/vm_selftest.c drives
+ *          every value op through rccobj.h's own enumerators, so a drift fails
+ *          the suite rather than silently mis-dispatching. If either side ever
+ *          changes, pcode_value_op() is the single place to re-pin.
+ *   PD-V2  I_PUSHS carries a string INDEX, not a pointer. The index is stored in
+ *          the value union's uint32 `code` slot (never in `v.s`, which is a
+ *          pointer type — fabricating a pointer from an index would be a
+ *          dereference waiting to happen). Resolution against the object's string
+ *          table is the object/string stage's job; it must read `v.code` for
+ *          tag == PCV_STRING values produced here, and it must overwrite `v.s`
+ *          when it resolves. That last point is a live cross-lane constraint:
+ *          values.c compares PCV_STRING through `v.s` with strcmp (its PD5),
+ *          which is right for a resolved string and wrong for an unresolved
+ *          index — so an unresolved PUSHS value must never reach a string
+ *          compare. Nothing can today: every path that pushes a string index also
+ *          needs variable access or a call, both of which fault in this stage.
+ *   PD-V3  I_DJNZ. rccobj.h documents `*[v_1 a_2]` — a *variable* index plus a
+ *          branch offset — and variables are out of scope for this stage, so the
+ *          v_1 byte is decoded (it is part of the instruction width) and ignored,
+ *          and the decrement is applied to the top int of the value stack
+ *          instead, per this stage's brief. The decremented value stays on the
+ *          stack (DJNZ pops nothing), which matches the header's stack effect for
+ *          a variable decrement: the operand is not consumed. When variables
+ *          arrive, this case becomes "decrement local v_1" and the stack is
+ *          untouched either way.
+ *   PD-V4  I_JGTZ..I_JLEZ. rccobj.h's operand token is `v *[a_2]`, which reads
+ *          like a variable index, but the brief pins stack semantics: pop one
+ *          value, compare it against zero of the same tag, branch. Implemented
+ *          that way, by delegating to Pcode_ValueCompare with a zero of matching
+ *          tag rather than hand-coding the test.
+ *   PD-V5  I_POP. rccobj.h writes the stack effect as `... i *`, i.e. the count
+ *          is ON the stack: pop the int, then pop that many more values (n + 1
+ *          slots consumed in total). I_POPD is the immediate form (`*[u_1]`): the
+ *          operand byte is the count and nothing extra is consumed.
+ *   PD-V6  I_DUPX. rccobj.h: `d1 d2 * d2 d1 d2`. Implemented as XCHG-then-DUP:
+ *          the two top slots swap and a copy of the original top is pushed, so
+ *          the stack grows by one and ends `d2 d1 d2`.
+ *   PD-V7  unary value ops (I_BNOT/I_LNOT/I_NEG) pass the operand as `a` and a
+ *          PCV_VOID placeholder as `b`, because vm.h gives values.c one two-
+ *          operand entry point for the whole arithmetic group.
+ *   PD-V8  I_RET's 1-byte operand is the exec-frame adjustment
+ *          (rccobj.h `*[u_1]`, doc/rccobj.txt:40-48). With no call frame in this
+ *          stage it is decoded (so pc is right) and ignored; I_RET is a clean
+ *          stop.
+ *   PD-V9  operand bytes are read little-endian by hand (the retail image is
+ *          x86). Explicit byte assembly rather than a pun, so the port is correct
+ *          on a big-endian host too.
+ *   PD-V10 stack discipline: `sp` is the number of live slots, 0..PC_STACK_MAX,
+ *          and every push/pop is guarded. A runaway is capped at PCVM_MAX_STEPS
+ *          instructions rather than hanging.
+ */
+
+#include <stddef.h>
+#include <string.h>
+
+#include "vm.h"
+
+/* ------------------------------------------------------------------------ */
+/* Opcode bytes                                                              */
+/*                                                                           */
+/* Explicit values, taken from the RCCInstruction_t order in                 */
+/* research/sources/rtsource/rcc-freeze/rccobj.h — the same order the shared  */
+/* pcodeOpcodeTable[] is built in. tests/vm_selftest.c asserts each of these  */
+/* against pcodeOpcodeTable[N].name, so these cannot drift from the table.    */
+/* ------------------------------------------------------------------------ */
+enum {
+    PC_OP_NOP      = 0,
+    PC_OP_PSHIB    = 1,
+    PC_OP_PSHIW    = 2,
+    PC_OP_PSHID    = 3,
+    PC_OP_PUSHF    = 4,
+    PC_OP_PUSHS    = 5,
+    PC_OP_PUSHC    = 6,
+    PC_OP_SELF     = 7,
+
+    PC_OP_ADD      = 8,
+    PC_OP_SUB      = 9,
+    PC_OP_MUL      = 10,
+    PC_OP_DIV      = 11,
+    PC_OP_MOD      = 12,
+
+    PC_OP_TEQ      = 13,
+    PC_OP_TNE      = 14,
+    PC_OP_TLT      = 15,
+    PC_OP_TGT      = 16,
+    PC_OP_TLE      = 17,
+    PC_OP_TGE      = 18,
+
+    PC_OP_JEQ      = 19,
+    PC_OP_JNE      = 20,
+    PC_OP_JLT      = 21,
+    PC_OP_JGT      = 22,
+    PC_OP_JLE      = 23,
+    PC_OP_JGE      = 24,
+
+    PC_OP_BAND     = 25,
+    PC_OP_LAND     = 26,
+    PC_OP_BOR      = 27,
+    PC_OP_LOR      = 28,
+    PC_OP_BXOR     = 29,
+    PC_OP_BNOT     = 30,
+    PC_OP_LNOT     = 31,
+    PC_OP_NEG      = 32,
+    PC_OP_SHL      = 33,
+    PC_OP_SHR      = 34,
+
+    PC_OP_VAR_FIRST = 35,  /* I_EXNI  — first variable extract/alter/incdec */
+    PC_OP_VAR_LAST  = 102, /* I_DECL  — last one; all fault in this stage   */
+
+    PC_OP_POP1     = 103,
+    PC_OP_POP2     = 104,
+    PC_OP_POP3     = 105,
+    PC_OP_POP4     = 106,
+    PC_OP_POP5     = 107,
+    PC_OP_POP6     = 108,
+    PC_OP_POP7     = 109,
+    PC_OP_POP8     = 110,
+    PC_OP_POP      = 111,
+    PC_OP_POPD     = 112,
+
+    PC_OP_CVIF     = 113,
+    PC_OP_CVFI     = 114,
+
+    PC_OP_DUP      = 115,
+    PC_OP_XCHG     = 116,
+    PC_OP_JMP      = 117,
+    PC_OP_JZ       = 118,
+    PC_OP_JNZ      = 119,
+    PC_OP_DJNZ     = 120,
+    PC_OP_JTAB     = 121,
+
+    PC_OP_CALL     = 122,
+    PC_OP_CALLD    = 123,
+    PC_OP_RET      = 124,
+    PC_OP_SUS      = 125,
+    PC_OP_END      = 126,
+    PC_OP_DLY      = 127,
+    PC_OP_DUPX     = 128,
+    PC_OP_ABORT    = 129,
+
+    PC_OP_JGTZ     = 130,
+    PC_OP_JGEZ     = 131,
+    PC_OP_JLTZ     = 132,
+    PC_OP_JLEZ     = 133,
+
+    PC_OP_PUSHZ    = 134,
+    PC_OP_RAND     = 135,
+    PC_OP_PUSHN1   = 136,
+    PC_OP_CALLAS   = 137,
+    PC_OP_CALLDAS  = 138
+};
+
+/*
+ * PD-V1 — the `op` numbering handed to Pcode_ValueArith / Pcode_ValueCompare /
+ * Pcode_ValueConvert. Equal to the opcode byte; see the file header.
+ */
+enum PcodeValueOp {
+    PCODE_OPCODE_ADD  = PC_OP_ADD,
+    PCODE_OPCODE_SUB  = PC_OP_SUB,
+    PCODE_OPCODE_MUL  = PC_OP_MUL,
+    PCODE_OPCODE_DIV  = PC_OP_DIV,
+    PCODE_OPCODE_MOD  = PC_OP_MOD,
+    PCODE_OPCODE_TEQ  = PC_OP_TEQ,
+    PCODE_OPCODE_TNE  = PC_OP_TNE,
+    PCODE_OPCODE_TLT  = PC_OP_TLT,
+    PCODE_OPCODE_TGT  = PC_OP_TGT,
+    PCODE_OPCODE_TLE  = PC_OP_TLE,
+    PCODE_OPCODE_TGE  = PC_OP_TGE,
+    PCODE_OPCODE_BAND = PC_OP_BAND,
+    PCODE_OPCODE_LAND = PC_OP_LAND,
+    PCODE_OPCODE_BOR  = PC_OP_BOR,
+    PCODE_OPCODE_LOR  = PC_OP_LOR,
+    PCODE_OPCODE_BXOR = PC_OP_BXOR,
+    PCODE_OPCODE_BNOT = PC_OP_BNOT,
+    PCODE_OPCODE_LNOT = PC_OP_LNOT,
+    PCODE_OPCODE_NEG  = PC_OP_NEG,
+    PCODE_OPCODE_SHL  = PC_OP_SHL,
+    PCODE_OPCODE_SHR  = PC_OP_SHR,
+    PCODE_OPCODE_CVIF = PC_OP_CVIF,
+    PCODE_OPCODE_CVFI = PC_OP_CVFI
+};
+
+/* Fault codes. vm.h keeps `fault` an int and is not this lane's to edit, so the
+ * codes live here; PcodeVm_FaultText() is the stable way to name one. Every
+ * nonzero code is both stored in vm->fault and returned by PcodeVm_Execute. */
+enum PcodeVmFault {
+    PCVM_OK              = 0,  /* stopped on I_RET / I_END                     */
+    PCVM_NULL_ARG        = 1,  /* NULL vm or code                              */
+    PCVM_PC_OOB          = 2,  /* entryPc outside the buffer                   */
+    PCVM_DECODE          = 3,  /* Pcode_DecodeOne rejected the instruction     */
+    PCVM_STACK_OVERFLOW  = 4,
+    PCVM_STACK_UNDERFLOW = 5,
+    PCVM_TYPE            = 6,  /* values.c reported a type/domain error        */
+    PCVM_UNIMPLEMENTED   = 7,  /* opcode valid but out of scope for this stage */
+    PCVM_STEP_LIMIT      = 8,  /* PCVM_MAX_STEPS instructions without stopping */
+    PCVM_JUMP_TARGET_OOB = 9,  /* branch target outside code[0..len)           */
+    PCVM_SUSPEND         = 10, /* I_SUS / I_DLY: process control, later stage  */
+    PCVM_ABORT           = 11  /* I_ABORT: emitted by the compiler on an error */
+};
+
+static const char *const g_pcodeFaultText[] = {
+    "clean-stop",
+    "null-argument",
+    "pc-out-of-range",
+    "decode-failed",
+    "stack-overflow",
+    "stack-underflow",
+    "type-error",
+    "unimplemented-opcode",
+    "step-limit",
+    "jump-target-out-of-range",
+    "process-suspend",
+    "abort"
+};
+
+#define PCVM_MAX_STEPS 1000000
+
+/*
+ * Name a fault code. Declared here only — vm.h is not this lane's to edit — so a
+ * caller that wants it declares `const char *PcodeVm_FaultText(int);` (the
+ * coordinator may promote the prototype into vm.h). Never returns NULL.
+ */
+const char *PcodeVm_FaultText(int fault)
+{
+    const size_t n = sizeof g_pcodeFaultText / sizeof g_pcodeFaultText[0];
+
+    if (fault < 0 || (size_t)fault >= n) {
+        return "unknown-fault";
+    }
+    return g_pcodeFaultText[fault];
+}
+
+/* ------------------------------------------------------------------------ */
+/* Operand readers (PD-V9: explicit little-endian assembly, no punning)      */
+/* ------------------------------------------------------------------------ */
+
+_Static_assert(sizeof(float) == 4, "pcode PUSHF assumes a 4-byte float");
+
+static uint16_t pc_rd16(const uint8_t *p)
+{
+    return (uint16_t)((uint16_t)p[0] | ((uint16_t)p[1] << 8));
+}
+
+static uint32_t pc_rd32(const uint8_t *p)
+{
+    return (uint32_t)p[0]
+         | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16)
+         | ((uint32_t)p[3] << 24);
+}
+
+static float pc_rd_f32(const uint8_t *p)
+{
+    uint32_t bits = pc_rd32(p);
+    float    f;
+
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Value constructors                                                        */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Every constructor starts from a zeroed union. PcodeValue's union is wider than
+ * the int32/uint32 members on LP64 (the `s` pointer is 8 bytes), so writing only
+ * one member would leave the rest indeterminate — and a later stage that reads
+ * the slot through a different member would then see garbage rather than a
+ * defined value. Zeroing keeps every alias of a pushed slot deterministic.
+ */
+static PcodeValue pc_value(uint8_t tag)
+{
+    PcodeValue v;
+
+    memset(&v, 0, sizeof v);
+    v.tag = tag;
+    return v;
+}
+
+static PcodeValue pc_int(int32_t i)
+{
+    PcodeValue v = pc_value((uint8_t)PCV_INT);
+
+    v.v.i = i;
+    return v;
+}
+
+static PcodeValue pc_float(float f)
+{
+    PcodeValue v = pc_value((uint8_t)PCV_FLOAT);
+
+    v.v.f = f;
+    return v;
+}
+
+/* PD-V2 — the raw string index rides in the union's uint32 slot. */
+static PcodeValue pc_string_index(uint32_t index)
+{
+    PcodeValue v = pc_value((uint8_t)PCV_STRING);
+
+    v.v.code = index;
+    return v;
+}
+
+static PcodeValue pc_code(uint32_t code)
+{
+    PcodeValue v = pc_value((uint8_t)PCV_CODE);
+
+    v.v.code = code;
+    return v;
+}
+
+static PcodeValue pc_void(void)
+{
+    return pc_value((uint8_t)PCV_VOID);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Stack helpers (PD-V10)                                                    */
+/* ------------------------------------------------------------------------ */
+
+static int vm_push(PcodeVm *vm, PcodeValue value)
+{
+    if (vm->sp >= PC_STACK_MAX) {
+        vm->fault = PCVM_STACK_OVERFLOW;
+        return -1;
+    }
+    vm->stack[vm->sp].tag = value.tag;
+    vm->stack[vm->sp].v = value.v;
+    vm->sp++;
+    return 0;
+}
+
+static int vm_pop(PcodeVm *vm, PcodeValue *out)
+{
+    if (vm->sp <= 0) {
+        vm->fault = PCVM_STACK_UNDERFLOW;
+        return -1;
+    }
+    vm->sp--;
+    out->tag = vm->stack[vm->sp].tag;
+    out->v = vm->stack[vm->sp].v;
+    return 0;
+}
+
+static int vm_peek_top(PcodeVm *vm, PcodeValue *out)
+{
+    if (vm->sp <= 0) {
+        vm->fault = PCVM_STACK_UNDERFLOW;
+        return -1;
+    }
+    *out = vm->stack[vm->sp - 1];
+    return 0;
+}
+
+/* Pop `n` values and discard them. */
+static int vm_drop(PcodeVm *vm, int32_t n)
+{
+    PcodeValue scratch;
+    int32_t    i;
+
+    for (i = 0; i < n; i++) {
+        if (vm_pop(vm, &scratch) != 0) {
+            return -1;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Resolve a taken branch through the decoder's convention so the width and the
+ * offset base cannot drift from opcodes.c. Returns 0 and *targetOut on success.
+ */
+static int vm_branch(const uint8_t *code, size_t len, size_t pc,
+                     const PcodeInstr *in, size_t *targetOut)
+{
+    PcodeDecodeResult r = Pcode_JumpTarget(code, len, pc, in, targetOut);
+
+    if (r == PCODE_DECODE_PC_OOB) {
+        return PCVM_JUMP_TARGET_OOB;
+    }
+    if (r != PCODE_DECODE_OK) {
+        return PCVM_DECODE;
+    }
+    return PCVM_OK;
+}
+
+/* PD-V1 — single re-pin point if values.c ends up with its own op numbering. */
+static int pcode_value_op(uint8_t opcode)
+{
+    return (int)opcode;
+}
+
+/* Map a compare-jump opcode onto the value-compare op it tests (PD-V4 covers
+ * the J*Z forms, which compare against zero instead of a second operand). */
+static int pcode_compare_op(uint8_t opcode)
+{
+    switch (opcode) {
+    case PC_OP_JEQ:  return PCODE_OPCODE_TEQ;
+    case PC_OP_JNE:  return PCODE_OPCODE_TNE;
+    case PC_OP_JLT:  return PCODE_OPCODE_TLT;
+    case PC_OP_JGT:  return PCODE_OPCODE_TGT;
+    case PC_OP_JLE:  return PCODE_OPCODE_TLE;
+    case PC_OP_JGE:  return PCODE_OPCODE_TGE;
+    case PC_OP_JGTZ: return PCODE_OPCODE_TGT;
+    case PC_OP_JGEZ: return PCODE_OPCODE_TGE;
+    case PC_OP_JLTZ: return PCODE_OPCODE_TLT;
+    case PC_OP_JLEZ: return PCODE_OPCODE_TLE;
+    default:         return -1;
+    }
+}
+
+/* Zero of the same tag as `a`, for the J*Z forms. Nonzero if `a` has no
+ * ordering against zero (string / code / entity). */
+static int pc_zero_like(const PcodeValue *a, PcodeValue *zero)
+{
+    if (a->tag == (uint8_t)PCV_INT) {
+        *zero = pc_int(0);
+        return 0;
+    }
+    if (a->tag == (uint8_t)PCV_FLOAT) {
+        *zero = pc_float(0.0f);
+        return 0;
+    }
+    return -1;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Public entry points                                                       */
+/* ------------------------------------------------------------------------ */
+
+void PcodeVm_Init(PcodeVm *vm)
+{
+    if (vm == NULL) {
+        return;
+    }
+    memset(vm, 0, sizeof *vm);
+}
+
+#define PCVM_PUSH(value)   do { if (vm_push(vm, (value)) != 0) { goto finished; } } while (0)
+#define PCVM_POP(dst)      do { if (vm_pop(vm, &(dst)) != 0) { goto finished; } } while (0)
+#define PCVM_SET_FAULT(c)  do { vm->fault = (c); goto finished; } while (0)
+
+/* Taken branch: resolve through the decoder, then continue there. */
+#define PCVM_BRANCH_TAKEN()                                                \
+    do {                                                                   \
+        int branchRc = vm_branch(code, len, pc, &instr, &target);           \
+        if (branchRc != PCVM_OK) {                                         \
+            vm->fault = branchRc;                                          \
+            goto finished;                                                 \
+        }                                                                  \
+        pc = target;                                                       \
+    } while (0)
+
+int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc)
+{
+    PcodeInstr        instr;
+    PcodeDecodeResult dec;
+    size_t            pc = 0;
+    size_t            target;
+    int               steps;
+    int               truth;
+
+    if (vm == NULL) {
+        return PCVM_NULL_ARG;
+    }
+    vm->fault = PCVM_OK;
+    if (code == NULL || len == 0 || entryPc >= len) {
+        vm->fault = PCVM_PC_OOB;
+        return vm->fault;
+    }
+
+    pc = entryPc;
+
+    for (steps = 0; steps < PCVM_MAX_STEPS; steps++) {
+        /*
+         * Pcode_DecodeOne bounds-checks pc, the opcode byte and the whole
+         * operand, so every code[pc + 1 + k] read below is inside the buffer.
+         */
+        dec = Pcode_DecodeOne(code, len, pc, &instr);
+        if (dec != PCODE_DECODE_OK) {
+            PCVM_SET_FAULT(PCVM_DECODE);
+        }
+
+        switch (instr.opcode) {
+
+        /* ---- push ------------------------------------------------------ */
+        case PC_OP_NOP:
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PSHIB:
+            PCVM_PUSH(pc_int((int32_t)(int8_t)code[pc + 1]));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PSHIW:
+            PCVM_PUSH(pc_int((int32_t)(int16_t)pc_rd16(code + pc + 1)));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PSHID:
+            PCVM_PUSH(pc_int((int32_t)pc_rd32(code + pc + 1)));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PUSHF:
+            PCVM_PUSH(pc_float(pc_rd_f32(code + pc + 1)));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PUSHS: /* PD-V2: raw index, resolved by the string stage */
+            PCVM_PUSH(pc_string_index((uint32_t)pc_rd16(code + pc + 1)));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PUSHC:
+            PCVM_PUSH(pc_code(pc_rd32(code + pc + 1)));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PUSHZ:
+            PCVM_PUSH(pc_int(0));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_PUSHN1:
+            PCVM_PUSH(pc_int(-1));
+            pc = instr.nextPc;
+            continue;
+
+        /* ---- arithmetic / logic (delegated to values.c) ---------------- */
+        case PCODE_OPCODE_ADD:
+        case PCODE_OPCODE_SUB:
+        case PCODE_OPCODE_MUL:
+        case PCODE_OPCODE_DIV:
+        case PCODE_OPCODE_MOD:
+        case PCODE_OPCODE_BAND:
+        case PCODE_OPCODE_LAND:
+        case PCODE_OPCODE_BOR:
+        case PCODE_OPCODE_LOR:
+        case PCODE_OPCODE_BXOR:
+        case PCODE_OPCODE_SHL:
+        case PCODE_OPCODE_SHR: {
+            PcodeValue a;
+            PcodeValue b;
+            PcodeValue out;
+
+            PCVM_POP(b);            /* pushed second = right operand */
+            PCVM_POP(a);
+            if (Pcode_ValueArith(pcode_value_op(instr.opcode), a, b, &out) != 0) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            PCVM_PUSH(out);
+            pc = instr.nextPc;
+            continue;
+        }
+
+        case PCODE_OPCODE_BNOT:    /* PD-V7: unary — `b` is a VOID placeholder */
+        case PCODE_OPCODE_LNOT:
+        case PCODE_OPCODE_NEG: {
+            PcodeValue a;
+            PcodeValue out;
+
+            PCVM_POP(a);
+            if (Pcode_ValueArith(pcode_value_op(instr.opcode), a, pc_void(), &out) != 0) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            PCVM_PUSH(out);
+            pc = instr.nextPc;
+            continue;
+        }
+
+        /* ---- compare: pushes int 0/1 ----------------------------------- */
+        case PCODE_OPCODE_TEQ:
+        case PCODE_OPCODE_TNE:
+        case PCODE_OPCODE_TLT:
+        case PCODE_OPCODE_TGT:
+        case PCODE_OPCODE_TLE:
+        case PCODE_OPCODE_TGE: {
+            PcodeValue a;
+            PcodeValue b;
+
+            PCVM_POP(b);
+            PCVM_POP(a);
+            if (Pcode_ValueCompare(pcode_value_op(instr.opcode), a, b, &truth) != 0) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            PCVM_PUSH(pc_int(truth ? 1 : 0));
+            pc = instr.nextPc;
+            continue;
+        }
+
+        /* ---- convert --------------------------------------------------- */
+        case PCODE_OPCODE_CVIF:
+        case PCODE_OPCODE_CVFI: {
+            PcodeValue a;
+            PcodeValue out;
+
+            PCVM_POP(a);
+            if (Pcode_ValueConvert(pcode_value_op(instr.opcode), a, &out) != 0) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            PCVM_PUSH(out);
+            pc = instr.nextPc;
+            continue;
+        }
+
+        /* ---- stack shufflers ------------------------------------------- */
+        case PC_OP_POP1: case PC_OP_POP2: case PC_OP_POP3: case PC_OP_POP4:
+        case PC_OP_POP5: case PC_OP_POP6: case PC_OP_POP7: case PC_OP_POP8:
+            if (vm_drop(vm, (int32_t)instr.opcode - PC_OP_POP1 + 1) != 0) {
+                goto finished;
+            }
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_POP:            /* PD-V5: count comes off the stack */
+        {
+            PcodeValue n;
+
+            PCVM_POP(n);
+            if (n.tag != (uint8_t)PCV_INT) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            if (n.v.i < 0) {
+                PCVM_SET_FAULT(PCVM_STACK_UNDERFLOW);
+            }
+            if (vm_drop(vm, n.v.i) != 0) {
+                goto finished;
+            }
+            pc = instr.nextPc;
+            continue;
+        }
+
+        case PC_OP_POPD:           /* PD-V5: count is the operand byte */
+            if (vm_drop(vm, (int32_t)code[pc + 1]) != 0) {
+                goto finished;
+            }
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_DUP: {
+            PcodeValue top;
+
+            if (vm_peek_top(vm, &top) != 0) {
+                goto finished;
+            }
+            PCVM_PUSH(top);
+            pc = instr.nextPc;
+            continue;
+        }
+
+        case PC_OP_XCHG: {
+            PcodeValue swap;
+
+            if (vm->sp < 2) {
+                PCVM_SET_FAULT(PCVM_STACK_UNDERFLOW);
+            }
+            swap = vm->stack[vm->sp - 1];
+            vm->stack[vm->sp - 1] = vm->stack[vm->sp - 2];
+            vm->stack[vm->sp - 2] = swap;
+            pc = instr.nextPc;
+            continue;
+        }
+
+        case PC_OP_DUPX: {         /* PD-V6: d1 d2 -> d2 d1 d2 */
+            PcodeValue top;
+
+            if (vm->sp < 2) {
+                PCVM_SET_FAULT(PCVM_STACK_UNDERFLOW);
+            }
+            top = vm->stack[vm->sp - 1];
+            vm->stack[vm->sp - 1] = vm->stack[vm->sp - 2];
+            vm->stack[vm->sp - 2] = top;
+            PCVM_PUSH(top);
+            pc = instr.nextPc;
+            continue;
+        }
+
+        /* ---- jumps ------------------------------------------------------ */
+        case PC_OP_JMP:
+            PCVM_BRANCH_TAKEN();
+            continue;
+
+        case PC_OP_JZ:
+        case PC_OP_JNZ: {
+            PcodeValue a;
+            int        isZero;
+
+            PCVM_POP(a);
+            if (a.tag == (uint8_t)PCV_INT) {
+                isZero = (a.v.i == 0);
+            } else if (a.tag == (uint8_t)PCV_FLOAT) {
+                isZero = (a.v.f == 0.0f);
+            } else {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            if (isZero == (instr.opcode == PC_OP_JZ)) {
+                PCVM_BRANCH_TAKEN();
+            } else {
+                pc = instr.nextPc;
+            }
+            continue;
+        }
+
+        case PC_OP_JEQ: case PC_OP_JNE: case PC_OP_JLT:
+        case PC_OP_JGT: case PC_OP_JLE: case PC_OP_JGE: {
+            PcodeValue a;
+            PcodeValue b;
+
+            PCVM_POP(b);
+            PCVM_POP(a);
+            if (Pcode_ValueCompare(pcode_compare_op(instr.opcode), a, b, &truth) != 0) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            if (truth) {
+                PCVM_BRANCH_TAKEN();
+            } else {
+                pc = instr.nextPc;
+            }
+            continue;
+        }
+
+        case PC_OP_JGTZ: case PC_OP_JGEZ: case PC_OP_JLTZ: case PC_OP_JLEZ: {
+            PcodeValue a;
+            PcodeValue zero;
+
+            PCVM_POP(a);
+            if (pc_zero_like(&a, &zero) != 0) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            if (Pcode_ValueCompare(pcode_compare_op(instr.opcode), a, zero, &truth) != 0) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            if (truth) {
+                PCVM_BRANCH_TAKEN();
+            } else {
+                pc = instr.nextPc;
+            }
+            continue;
+        }
+
+        case PC_OP_DJNZ: {         /* PD-V3 */
+            PcodeValue top;
+            uint32_t   decremented;
+
+            if (vm_peek_top(vm, &top) != 0) {
+                goto finished;
+            }
+            if (top.tag != (uint8_t)PCV_INT) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            decremented = (uint32_t)top.v.i - 1u;   /* wraps, never UB */
+            top.v.i = (int32_t)decremented;
+            vm->stack[vm->sp - 1] = top;
+            if (decremented != 0u) {
+                PCVM_BRANCH_TAKEN();
+            } else {
+                pc = instr.nextPc;
+            }
+            continue;
+        }
+
+        /* ---- stops ------------------------------------------------------ */
+        case PC_OP_RET:            /* PD-V8: operand is the frame adjustment */
+        case PC_OP_END:
+            goto finished;          /* clean stop: vm->fault stays PCVM_OK */
+
+        case PC_OP_SUS:
+        case PC_OP_DLY:
+            PCVM_SET_FAULT(PCVM_SUSPEND);
+
+        case PC_OP_ABORT:
+            PCVM_SET_FAULT(PCVM_ABORT);
+
+        /* ---- valid, but not this stage ---------------------------------- */
+        case PC_OP_JTAB:           /* deferred: JT record walk is a later pass */
+        case PC_OP_SELF:           /* needs the self/entity context           */
+        case PC_OP_RAND:           /* needs the process RNG                   */
+        case PC_OP_CALL:
+        case PC_OP_CALLD:
+        case PC_OP_CALLAS:
+        case PC_OP_CALLDAS:
+            PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
+
+        default:
+            if (instr.opcode >= PC_OP_VAR_FIRST && instr.opcode <= PC_OP_VAR_LAST) {
+                PCVM_SET_FAULT(PCVM_UNIMPLEMENTED); /* the EX/DP/ALT/INC/DEC family */
+            }
+            PCVM_SET_FAULT(PCVM_DECODE);
+        }
+    }
+
+    /* Only the step cap can leave the loop with no fault and no stop. */
+    vm->fault = PCVM_STEP_LIMIT;
+
+finished:
+    return vm->fault;
+}

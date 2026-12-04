@@ -1,0 +1,1078 @@
+/*
+ * vm_selftest.c — validation for the PCODE interpreter loop (PcodeVm_Execute).
+ *
+ * Every program here is assembled by hand from the REAL enumerator names in
+ * research/sources/rtsource/rcc-freeze/rccobj.h — the same header the shared
+ * opcode table is built from — so a drift in vm.c's private opcode constants
+ * shows up here as a behavioural failure rather than as a silent mis-dispatch:
+ * if vm.c's notion of I_PSHIW were wrong, the push test would not produce the
+ * value the header's opcode actually means.
+ *
+ * Coverage, in order:
+ *   1. push forms and their tags (PSHIB sign-extension, PSHIW, PSHID, PUSHF,
+ *      PUSHS as a raw index, PUSHC, PUSHZ, PUSHN1, NOP).
+ *   2. arithmetic / compare / convert through values.c (ADD, SUB operand order,
+ *      TEQ/TNE, CVIF/CVFI round trip). The VM is checked for operand ORDER and
+ *      for pushing the result — the arithmetic itself is values.c's own suite.
+ *   3. stack shufflers: POP1..POP8, POP (count on the stack), POPD (immediate
+ *      count), DUP, XCHG, DUPX.
+ *   4. jumps: JMP, JZ taken and not-taken, JNZ, the compare jumps, the J*Z
+ *      forms, and a DJNZ counted loop verified by accumulation (forward and
+ *      backward targets, both resolved with the offset-field convention).
+ *   5. stops: I_RET / I_END clean, I_SUS / I_DLY / I_ABORT notable.
+ *   6. faults: every unimplemented opcode, stack overflow/underflow, step cap,
+ *      branch target outside the buffer, truncated operand, unknown opcode byte,
+ *      entry pc outside the buffer, NULL arguments, type error. Each must return
+ *      nonzero, set a distinguishable fault, leave `sp` inside 0..PC_STACK_MAX
+ *      and not crash.
+ *
+ * Dependency: the loop delegates value semantics to values.c, so this harness
+ * links it (see Makefile.vm). Nothing is bundled and no game data is read.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "vm.h"
+#include "rccobj.h"
+
+/* Defined by vm.c; vm.h is not this lane's to edit, so it is declared here. */
+extern const char *PcodeVm_FaultText(int fault);
+
+/* Fault names vm.c publishes — asserted by text so the numeric codes are not
+ * duplicated in this file. */
+#define F_OK       "clean-stop"
+#define F_PC_OOB   "pc-out-of-range"
+#define F_DECODE   "decode-failed"
+#define F_OVERFLOW "stack-overflow"
+#define F_UNDER    "stack-underflow"
+#define F_TYPE     "type-error"
+#define F_UNIMPL   "unimplemented-opcode"
+#define F_STEPS    "step-limit"
+#define F_JUMP_OOB "jump-target-out-of-range"
+#define F_SUSPEND  "process-suspend"
+#define F_ABORT    "abort"
+
+static int checks;
+static int failures;
+
+#define CHECK(cond, msg)                                                      \
+    do {                                                                      \
+        checks++;                                                             \
+        if (!(cond)) {                                                        \
+            failures++;                                                       \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, (msg));           \
+        }                                                                     \
+    } while (0)
+
+/* CHECK with a formatted message. */
+#define CHECKF(cond, ...)                                                     \
+    do {                                                                      \
+        char msg_[160];                                                       \
+        snprintf(msg_, sizeof msg_, __VA_ARGS__);                            \
+        CHECK(cond, msg_);                                                    \
+    } while (0)
+
+/* ------------------------------------------------------------------------ */
+/* Bytecode assembler                                                        */
+/* ------------------------------------------------------------------------ */
+
+typedef struct {
+    uint8_t code[1024];
+    size_t  len;
+} Asm;
+
+static void asm_reset(Asm *a)
+{
+    memset(a->code, 0, sizeof a->code);
+    a->len = 0;
+}
+
+static size_t asm_here(const Asm *a)
+{
+    return a->len;
+}
+
+static void asm_b(Asm *a, unsigned byte)
+{
+    a->code[a->len++] = (uint8_t)byte;
+}
+
+static void asm_i16(Asm *a, int value)
+{
+    uint16_t u = (uint16_t)(int16_t)value;
+
+    a->code[a->len++] = (uint8_t)(u & 0xffu);
+    a->code[a->len++] = (uint8_t)(u >> 8);
+}
+
+static void asm_u32(Asm *a, uint32_t u)
+{
+    a->code[a->len++] = (uint8_t)(u & 0xffu);
+    a->code[a->len++] = (uint8_t)((u >> 8) & 0xffu);
+    a->code[a->len++] = (uint8_t)((u >> 16) & 0xffu);
+    a->code[a->len++] = (uint8_t)(u >> 24);
+}
+
+static void asm_f32(Asm *a, float f)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &f, sizeof bits);
+    asm_u32(a, bits);
+}
+
+static void asm_patch16(Asm *a, size_t at, int value)
+{
+    uint16_t u = (uint16_t)(int16_t)value;
+
+    a->code[at] = (uint8_t)(u & 0xffu);
+    a->code[at + 1] = (uint8_t)(u >> 8);
+}
+
+/* Emit a 2-operand-byte jump with a zero offset; returns the instruction's pc. */
+static size_t asm_jump(Asm *a, unsigned opcode)
+{
+    size_t mark = a->len;
+
+    asm_b(a, opcode);
+    asm_i16(a, 0);
+    return mark;
+}
+
+/* I_DJNZ is [v_1 a_2]: the (ignored, PD-V3) variable index first, offset last. */
+static size_t asm_djnz(Asm *a, unsigned varIndex)
+{
+    size_t mark = a->len;
+
+    asm_b(a, I_DJNZ);
+    asm_b(a, varIndex);
+    asm_i16(a, 0);
+    return mark;
+}
+
+/*
+ * Point the jump emitted at `mark` at `target`, using the interpreter's
+ * convention: the offset is relative to the address of the offset field, which
+ * is the last 2 bytes of the operand, i.e. mark + operandBytes - 1.
+ */
+static void asm_link(Asm *a, size_t mark, int operandBytes, size_t target)
+{
+    size_t field = mark + (size_t)operandBytes - 1u;
+
+    asm_patch16(a, field, (int)target - (int)field);
+}
+
+static void asm_ret(Asm *a)
+{
+    asm_b(a, I_RET);
+    asm_b(a, 0);
+}
+
+static void asm_push_int(Asm *a, int value)
+{
+    asm_b(a, I_PSHIB);
+    asm_b(a, (unsigned)value & 0xffu);
+}
+
+/* ------------------------------------------------------------------------ */
+/* Run + assert helpers                                                      */
+/* ------------------------------------------------------------------------ */
+
+static int run(PcodeVm *vm, const Asm *a, size_t entry)
+{
+    int rc;
+
+    PcodeVm_Init(vm);
+    rc = PcodeVm_Execute(vm, a->code, a->len, entry);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d outside 0..%d",
+           vm->sp, PC_STACK_MAX);
+    CHECKF((rc == 0) == (vm->fault == 0),
+           "return %d and vm->fault %d disagree on cleanliness", rc, vm->fault);
+    return rc;
+}
+
+static void expect_clean(PcodeVm *vm, int rc)
+{
+    CHECKF(rc == 0, "expected a clean stop, got %d (%s)", rc,
+           PcodeVm_FaultText(vm->fault));
+    CHECK(strcmp(PcodeVm_FaultText(vm->fault), F_OK) == 0, "clean-stop text");
+}
+
+static void expect_fault(PcodeVm *vm, int rc, const char *text)
+{
+    CHECKF(rc != 0, "expected a nonzero return, got 0");
+    CHECKF(rc == vm->fault, "return value %d should equal vm->fault %d", rc,
+           vm->fault);
+    CHECKF(strcmp(PcodeVm_FaultText(vm->fault), text) == 0, "fault is \"%s\", expected \"%s\"",
+           PcodeVm_FaultText(vm->fault), text);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d must stay in range on a fault",
+           vm->sp);
+}
+
+static void expect_sp(PcodeVm *vm, int want)
+{
+    CHECKF(vm->sp == want, "sp is %d, expected %d", vm->sp, want);
+}
+
+static void expect_int_at(PcodeVm *vm, int index, int32_t want)
+{
+    if (index < 0 || index >= vm->sp) {
+        CHECKF(0, "slot %d out of range (sp=%d)", index, vm->sp);
+        return;
+    }
+    CHECKF(vm->stack[index].tag == (uint8_t)PCV_INT && vm->stack[index].v.i == want,
+           "slot %d is tag %d i=%d, expected tag %d i=%d", index,
+           vm->stack[index].tag, vm->stack[index].v.i, (int)PCV_INT, want);
+}
+
+static void expect_int_top(PcodeVm *vm, int32_t want)
+{
+    expect_sp(vm, 1);
+    expect_int_at(vm, 0, want);
+}
+
+static void expect_float_top(PcodeVm *vm, float want)
+{
+    CHECKF(vm->sp == 1 && vm->stack[0].tag == (uint8_t)PCV_FLOAT &&
+           vm->stack[0].v.f == want,
+           "expected one float %g, got sp=%d tag=%d f=%g", (double)want, vm->sp,
+           vm->sp > 0 ? vm->stack[0].tag : -1,
+           vm->sp > 0 ? (double)vm->stack[0].v.f : 0.0);
+}
+
+/* PD-V2: PUSHS carries the raw string index in the union's uint32 slot. */
+static void expect_string_index_top(PcodeVm *vm, uint32_t want)
+{
+    CHECKF(vm->sp == 1 && vm->stack[0].tag == (uint8_t)PCV_STRING &&
+           vm->stack[0].v.code == want,
+           "expected string index %u, got sp=%d tag=%d code=%u", want, vm->sp,
+           vm->sp > 0 ? vm->stack[0].tag : -1,
+           vm->sp > 0 ? vm->stack[0].v.code : 0u);
+}
+
+static void expect_code_top(PcodeVm *vm, uint32_t want)
+{
+    CHECKF(vm->sp == 1 && vm->stack[0].tag == (uint8_t)PCV_CODE &&
+           vm->stack[0].v.code == want,
+           "expected code %u, got sp=%d tag=%d code=%u", want, vm->sp,
+           vm->sp > 0 ? vm->stack[0].tag : -1,
+           vm->sp > 0 ? vm->stack[0].v.code : 0u);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 1. pushes                                                               */
+/* ------------------------------------------------------------------------ */
+
+static void test_push_forms(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 2);
+
+    /* PSHIB is sign-extended: 0xFF is -1, not 255. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHIB);
+    asm_b(&a, 0xffu);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, -1);
+
+    /* PSHIW is a sign-extended int16. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHIW);
+    asm_i16(&a, -300);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, -300);
+
+    /* PSHID is a full int32. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID);
+    asm_u32(&a, 0x01020304u);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 0x01020304);
+
+    asm_reset(&a);
+    asm_b(&a, I_PSHID);
+    asm_u32(&a, 0xffffffffu);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, -1);
+
+    /* PUSHF pushes a float, not an int. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF);
+    asm_f32(&a, 1.5f);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 1.5f);
+
+    /* PUSHS pushes the raw string index with tag string (PD-V2). */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS);
+    asm_i16(&a, 7);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 7u);
+
+    /* PUSHC pushes a code pointer with tag code. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHC);
+    asm_u32(&a, 0x1234u);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_code_top(&vm, 0x1234u);
+
+    asm_reset(&a);
+    asm_b(&a, I_PUSHZ);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 0);
+
+    asm_reset(&a);
+    asm_b(&a, I_PUSHN1);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, -1);
+
+    /* I_NOP advances and changes nothing. */
+    asm_reset(&a);
+    asm_push_int(&a, 4);
+    asm_b(&a, I_NOP);
+    asm_push_int(&a, 5);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 2);
+    expect_int_at(&vm, 0, 4);
+    expect_int_at(&vm, 1, 5);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 2. value ops (delegated to values.c) — operand order and result push      */
+/* ------------------------------------------------------------------------ */
+
+static void test_value_ops(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* push 2, push 3, ADD -> top int 5 */
+    asm_reset(&a);
+    asm_push_int(&a, 2);
+    asm_push_int(&a, 3);
+    asm_b(&a, I_ADD);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 5);
+
+    /* operand order: 9 - 4 must be 5, not -5 */
+    asm_reset(&a);
+    asm_push_int(&a, 9);
+    asm_push_int(&a, 4);
+    asm_b(&a, I_SUB);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 5);
+
+    /* float + float stays float */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF);
+    asm_f32(&a, 1.5f);
+    asm_b(&a, I_PUSHF);
+    asm_f32(&a, 1.0f);
+    asm_b(&a, I_ADD);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 2.5f);
+
+    /* push 5, push 5, TEQ -> int 1 */
+    asm_reset(&a);
+    asm_push_int(&a, 5);
+    asm_push_int(&a, 5);
+    asm_b(&a, I_TEQ);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 1);
+
+    /* TNE on equals -> int 0: a compare pushes 0/1, never an operand */
+    asm_reset(&a);
+    asm_push_int(&a, 5);
+    asm_push_int(&a, 5);
+    asm_b(&a, I_TNE);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 0);
+
+    /* CVIF then CVFI round-trips an int through a float */
+    asm_reset(&a);
+    asm_push_int(&a, 7);
+    asm_b(&a, I_CVIF);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 7.0f);
+
+    asm_reset(&a);
+    asm_push_int(&a, 7);
+    asm_b(&a, I_CVIF);
+    asm_b(&a, I_CVFI);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 7);
+
+    /* CVFI on a whole float */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF);
+    asm_f32(&a, 3.0f);
+    asm_b(&a, I_CVFI);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 3);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 3. stack shufflers                                                      */
+/* ------------------------------------------------------------------------ */
+
+static void test_stack_ops(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int i;
+    int k;
+    int rc;
+
+    /* DUP copies the top */
+    asm_reset(&a);
+    asm_push_int(&a, 4);
+    asm_push_int(&a, 7);
+    asm_b(&a, I_DUP);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 3);
+    expect_int_at(&vm, 0, 4);
+    expect_int_at(&vm, 1, 7);
+    expect_int_at(&vm, 2, 7);
+
+    /* XCHG swaps the top two */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_push_int(&a, 2);
+    asm_b(&a, I_XCHG);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 2);
+    expect_int_at(&vm, 0, 2);
+    expect_int_at(&vm, 1, 1);
+
+    /* DUPX: d1 d2 -> d2 d1 d2 (PD-V6) */
+    asm_reset(&a);
+    asm_push_int(&a, 4);
+    asm_push_int(&a, 7);
+    asm_b(&a, I_DUPX);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 3);
+    expect_int_at(&vm, 0, 7);
+    expect_int_at(&vm, 1, 4);
+    expect_int_at(&vm, 2, 7);
+
+    /* POP1..POP8 widths: push 1..8, pop i, the survivor is the i-th from top */
+    for (i = 1; i <= 8; i++) {
+        asm_reset(&a);
+        for (k = 1; k <= 8; k++) {
+            asm_push_int(&a, k);
+        }
+        asm_b(&a, (unsigned)(I_POP1 + i - 1));
+        asm_ret(&a);
+        rc = run(&vm, &a, 0);
+        expect_clean(&vm, rc);
+        expect_sp(&vm, 8 - i);
+        if (8 - i > 0) {
+            expect_int_at(&vm, 8 - i - 1, 8 - i);
+        }
+    }
+
+    /* POPD takes its count as an immediate operand byte */
+    asm_reset(&a);
+    for (i = 1; i <= 4; i++) {
+        asm_push_int(&a, i);
+    }
+    asm_b(&a, I_POPD);
+    asm_b(&a, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 2);
+    expect_int_at(&vm, 0, 1);
+    expect_int_at(&vm, 1, 2);
+
+    /* POP takes its count from the stack (PD-V5): [A B C n] -> [A] */
+    asm_reset(&a);
+    asm_push_int(&a, 100);
+    asm_push_int(&a, 200);
+    asm_push_int(&a, 300);
+    asm_push_int(&a, 2);
+    asm_b(&a, I_POP);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 1);
+    expect_int_at(&vm, 0, 100);
+
+    /* POP with a zero count consumes only the count itself */
+    asm_reset(&a);
+    asm_push_int(&a, 55);
+    asm_push_int(&a, 0);
+    asm_b(&a, I_POP);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 1);
+    expect_int_at(&vm, 0, 55);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 4. jumps                                                                */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Each "not taken" case links its jump past the end of the program, so taking
+ * it would surface as a jump-target fault instead of passing silently.
+ */
+static void test_jumps(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t mark;
+    size_t target;
+    int rc;
+
+    /* unconditional JMP forward to a known target, skipping a push */
+    asm_reset(&a);
+    mark = asm_jump(&a, I_JMP);
+    asm_push_int(&a, 1);                       /* skipped */
+    target = asm_here(&a);
+    asm_push_int(&a, 42);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 42);
+
+    /* a backward JMP lands exactly where the offset-field convention says:
+     * target 0 from the field at pc 1 means offset -1. Prove the landing by
+     * jumping back onto a push that then runs. */
+    asm_reset(&a);
+    asm_push_int(&a, 1);                       /* pc 0..1 */
+    mark = asm_jump(&a, I_JMP);                /* pc 2..4 */
+    asm_link(&a, mark, 2, 0);                  /* back to the push: loops */
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_OVERFLOW);         /* each pass pushes one value */
+
+    /* JZ taken: pops the zero and skips a push */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHZ);
+    mark = asm_jump(&a, I_JZ);
+    asm_push_int(&a, 99);                      /* skipped */
+    target = asm_here(&a);
+    asm_push_int(&a, 7);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 1);
+    expect_int_at(&vm, 0, 7);
+
+    /* JZ not taken: a non-zero value falls through, and JZ still consumed it */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHN1);
+    mark = asm_jump(&a, I_JZ);
+    asm_link(&a, mark, 2, asm_here(&a) + 4);   /* would run off the end */
+    asm_push_int(&a, 5);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 1);
+    expect_int_at(&vm, 0, 5);
+
+    /* JNZ taken */
+    asm_reset(&a);
+    asm_push_int(&a, 3);
+    mark = asm_jump(&a, I_JNZ);
+    asm_push_int(&a, 99);                      /* skipped */
+    target = asm_here(&a);
+    asm_push_int(&a, 8);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 8);
+
+    /* JNZ not taken on zero */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHZ);
+    mark = asm_jump(&a, I_JNZ);
+    asm_link(&a, mark, 2, asm_here(&a) + 4);
+    asm_push_int(&a, 10);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 10);
+
+    /* compare jumps pop both operands: 3 < 5 takes JLT */
+    asm_reset(&a);
+    asm_push_int(&a, 3);
+    asm_push_int(&a, 5);
+    mark = asm_jump(&a, I_JLT);
+    asm_push_int(&a, 99);                      /* skipped */
+    target = asm_here(&a);
+    asm_push_int(&a, 11);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 11);
+
+    /* JGT not taken (and both operands were consumed) */
+    asm_reset(&a);
+    asm_push_int(&a, 3);
+    asm_push_int(&a, 5);
+    mark = asm_jump(&a, I_JGT);
+    asm_link(&a, mark, 2, asm_here(&a) + 4);
+    asm_push_int(&a, 12);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 1);
+    expect_int_at(&vm, 0, 12);
+
+    /* JEQ on equal operands */
+    asm_reset(&a);
+    asm_push_int(&a, 6);
+    asm_push_int(&a, 6);
+    mark = asm_jump(&a, I_JEQ);
+    asm_push_int(&a, 99);
+    target = asm_here(&a);
+    asm_push_int(&a, 13);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 13);
+
+    /* JNE not taken on equal operands */
+    asm_reset(&a);
+    asm_push_int(&a, 6);
+    asm_push_int(&a, 6);
+    mark = asm_jump(&a, I_JNE);
+    asm_link(&a, mark, 2, asm_here(&a) + 4);
+    asm_push_int(&a, 18);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 18);
+
+    /* J*Z forms compare the popped value against zero: -1 takes JLTZ */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHN1);
+    mark = asm_jump(&a, I_JLTZ);
+    asm_push_int(&a, 99);
+    target = asm_here(&a);
+    asm_push_int(&a, 14);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 14);
+
+    /* JGTZ not taken on -1 */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHN1);
+    mark = asm_jump(&a, I_JGTZ);
+    asm_link(&a, mark, 2, asm_here(&a) + 4);
+    asm_push_int(&a, 15);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 15);
+
+    /* JGEZ taken on 0 */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHZ);
+    mark = asm_jump(&a, I_JGEZ);
+    asm_push_int(&a, 99);
+    target = asm_here(&a);
+    asm_push_int(&a, 16);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 16);
+
+    /* JLEZ taken on 0 */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHZ);
+    mark = asm_jump(&a, I_JLEZ);
+    asm_push_int(&a, 99);
+    target = asm_here(&a);
+    asm_push_int(&a, 17);
+    asm_ret(&a);
+    asm_link(&a, mark, 2, target);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 17);
+}
+
+/*
+ * The counted loop. DJNZ decrements the top int and branches while it is not
+ * zero (PD-V3), and each pass pushes one accumulator item and XCHGs it below the
+ * counter, so the accumulated sum proves the iteration count exactly.
+ *
+ *   push 0            ; accumulator
+ *   push N            ; counter on top
+ * loop:
+ *   push 5
+ *   XCHG              ; counter back on top
+ *   DJNZ loop         ; backward branch, [v_1 a_2]
+ *   POP1              ; drop the exhausted counter
+ *   ADD ...           ; fold the accumulated 5s
+ *   RET
+ */
+static void test_djnz_loop(int counter, int expectedTop)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t loop;
+    size_t mark;
+    int rc;
+    int passes;
+
+    asm_reset(&a);
+    asm_push_int(&a, 0);
+    asm_push_int(&a, counter);
+    loop = asm_here(&a);
+    asm_push_int(&a, 5);
+    asm_b(&a, I_XCHG);
+    mark = asm_djnz(&a, 0);
+    asm_link(&a, mark, 3, loop);
+    asm_b(&a, I_POP1);
+    for (passes = 0; passes < counter; passes++) {
+        asm_b(&a, I_ADD);
+    }
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, expectedTop);
+}
+
+static void test_djnz_zero_counter(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t loop;
+    size_t mark;
+    int rc;
+
+    /*
+     * A counter of 0 decrements to -1, which is not zero, so the branch is
+     * taken and the loop never ends: the stack cap stops it. This is the same
+     * behaviour a variable-based DJNZ shows for a zero counter, and it proves
+     * the loop cannot run away past the stack bound.
+     */
+    asm_reset(&a);
+    asm_push_int(&a, 0);
+    asm_push_int(&a, 0);
+    loop = asm_here(&a);
+    asm_push_int(&a, 5);
+    asm_b(&a, I_XCHG);
+    mark = asm_djnz(&a, 0);
+    asm_link(&a, mark, 3, loop);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_OVERFLOW);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 5. stops                                                                */
+/* ------------------------------------------------------------------------ */
+
+static void test_stops(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* I_RET stops cleanly and leaves the stack as it was */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_push_int(&a, 2);
+    asm_push_int(&a, 3);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 3);
+    expect_int_at(&vm, 2, 3);
+
+    /* I_END terminates the process: also a clean stop */
+    asm_reset(&a);
+    asm_push_int(&a, 9);
+    asm_b(&a, I_END);
+    asm_push_int(&a, 99);                      /* never reached */
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 9);
+
+    /* I_SUS / I_DLY stop with their own code: process control is a later stage */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_SUS);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_SUSPEND);
+
+    asm_reset(&a);
+    asm_b(&a, I_DLY);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_SUSPEND);
+
+    /* I_ABORT is the compiler's "stop interpreting" marker */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_ABORT);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_ABORT);
+    expect_int_at(&vm, 0, 1);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 6. faults                                                               */
+/* ------------------------------------------------------------------------ */
+
+static void test_unimplemented(void)
+{
+    static const unsigned unimplemented[] = {
+        I_SELF, I_EXNI, I_EXGF, I_EXMS, I_EXSE, I_DPGI, I_DPLE, I_DPSE,
+        I_ALTNA, I_ALTLA, I_INCG, I_DECL, I_JTAB, I_CALL, I_CALLD, I_CALLAS,
+        I_CALLDAS, I_RAND
+    };
+    PcodeVm vm;
+    Asm a;
+    size_t i;
+    int rc;
+
+    for (i = 0; i < sizeof unimplemented / sizeof unimplemented[0]; i++) {
+        asm_reset(&a);
+        asm_push_int(&a, 7);
+        asm_b(&a, unimplemented[i]);
+        /* every opcode here has at most 4 operand bytes; pad so the decoder
+         * never sees a truncated operand and the fault is the opcode itself */
+        asm_b(&a, 0);
+        asm_b(&a, 0);
+        asm_b(&a, 0);
+        asm_b(&a, 0);
+        asm_ret(&a);
+        rc = run(&vm, &a, 0);
+        expect_fault(&vm, rc, F_UNIMPL);
+        CHECKF(vm.sp == 1 && vm.stack[0].v.i == 7,
+               "opcode %u faulted but moved the stack (sp=%d)",
+               unimplemented[i], vm.sp);
+    }
+}
+
+static void test_bounds_and_decode(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t mark;
+    int i;
+    int rc;
+
+    /* underflow: POP1 with nothing on the stack */
+    asm_reset(&a);
+    asm_b(&a, I_POP1);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNDER);
+
+    /* underflow through arithmetic */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_ADD);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNDER);
+
+    /* underflow through XCHG / DUPX, which need two slots */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_XCHG);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNDER);
+
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_DUPX);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNDER);
+
+    /* POPD asking for more than is there */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_POPD);
+    asm_b(&a, 5);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNDER);
+
+    /* overflow: more pushes than PC_STACK_MAX */
+    asm_reset(&a);
+    for (i = 0; i < PC_STACK_MAX + 8; i++) {
+        asm_push_int(&a, 1);
+    }
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_OVERFLOW);
+    CHECKF(vm.sp == PC_STACK_MAX, "overflow must stop exactly at the ceiling, sp=%d",
+           vm.sp);
+
+    /* step cap: JMP to itself */
+    asm_reset(&a);
+    mark = asm_jump(&a, I_JMP);
+    asm_link(&a, mark, 2, 0);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_STEPS);
+
+    /* branch target outside the buffer */
+    asm_reset(&a);
+    mark = asm_jump(&a, I_JMP);
+    asm_patch16(&a, mark + 1, 1000);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_JUMP_OOB);
+
+    /* truncated operand: PSHID with only 2 bytes left */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID);
+    asm_b(&a, 0);
+    asm_b(&a, 0);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_DECODE);
+
+    /* unknown opcode byte */
+    asm_reset(&a);
+    asm_b(&a, 200);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_DECODE);
+
+    /* entry pc outside the buffer */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, a.len);
+    expect_fault(&vm, rc, F_PC_OOB);
+    PcodeVm_Init(&vm);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, a.len + 99);
+    expect_fault(&vm, rc, F_PC_OOB);
+
+    /* NULL arguments must not crash */
+    PcodeVm_Init(&vm);
+    rc = PcodeVm_Execute(&vm, NULL, 0, 0);
+    CHECKF(rc != 0, "NULL code must be rejected (fault %d)", vm.fault);
+    rc = PcodeVm_Execute(NULL, a.code, a.len, 0);
+    CHECKF(rc != 0, "NULL vm must be rejected");
+
+    /* a type error: JZ has no zero test for a code pointer */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHC);
+    asm_u32(&a, 4);
+    mark = asm_jump(&a, I_JZ);
+    asm_link(&a, mark, 2, asm_here(&a));
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_TYPE);
+}
+
+/* ------------------------------------------------------------------------ */
+
+static void test_init(void)
+{
+    PcodeVm vm;
+    int i;
+
+    memset(&vm, 0xa5, sizeof vm);
+    PcodeVm_Init(&vm);
+    CHECK(vm.sp == 0, "Init clears sp");
+    CHECK(vm.fault == 0, "Init clears fault");
+    for (i = 0; i < PC_STACK_MAX; i++) {
+        if (vm.stack[i].tag != 0) {
+            CHECK(0, "Init clears the stack slots");
+            break;
+        }
+    }
+    PcodeVm_Init(NULL);
+    CHECK(1, "Init tolerates NULL");
+    CHECK(strcmp(PcodeVm_FaultText(1 << 20), "unknown-fault") == 0,
+          "an out-of-range fault code still names itself");
+}
+
+int main(void)
+{
+    test_init();
+    test_push_forms();
+    test_value_ops();
+    test_stack_ops();
+    test_jumps();
+    test_djnz_loop(3, 15);          /* three passes of +5 */
+    test_djnz_loop(1, 5);           /* one pass */
+    test_djnz_loop(6, 30);          /* six passes */
+    test_djnz_zero_counter();
+    test_stops();
+    test_unimplemented();
+    test_bounds_and_decode();
+
+    printf("pcode vm: %d checks, %d failures\n", checks, failures);
+    if (failures != 0) {
+        printf("VM SELFTEST FAILED\n");
+        return 1;
+    }
+    printf("VM SELFTEST PASS\n");
+    return 0;
+}

@@ -1,0 +1,64 @@
+# src/engine/pcode/tests — interpreter-loop (vm.c) validation harness
+#
+# Kept in its own makefile, like the object lane's Makefile.object, so the three
+# pcode harnesses (opcode table, object loader, VM loop) build and clean
+# independently and none of them clobbers another's objects.
+#
+# Builds one harness:
+#
+#   vm_selftest   synthetic, asset-less. Assembles bytecode by hand from the real
+#                 RCCInstruction_t names in rccobj.h and asserts the resulting
+#                 value stack, the jump targets, the clean stops and every fault
+#                 path (unimplemented opcode, stack over/underflow, step cap,
+#                 branch out of range, truncated operand, unknown opcode, entry
+#                 pc out of range, type error). `make check` needs no game data.
+#
+#   make                build the selftest
+#   make check          build and run it
+#   make asan           rebuild + run under ASan/UBSan
+#   make clean
+#
+# Dependency note: vm.c delegates all typed-value semantics to values.c (the
+# value-semantics lane), so this harness links it. Until values.c exists the
+# build stops with a message rather than silently testing against a stub — pass
+# VALUES=/path/to/values.c to point it somewhere else.
+
+CC      ?= cc
+CSTD    := -std=c11
+WARN    := -Wall -Wextra -Wno-unused-parameter
+
+PCODE   := ..
+# The recovered compiler header the test assembles its bytecode from.
+RCCDIR  ?= ../../../../research/sources/rtsource/rcc-freeze
+
+VALUES  ?= $(PCODE)/values.c
+
+CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(RCCDIR)
+# values.c uses fmodf/lrintf (its PD notes call this out), so the harness links libm.
+LDLIBS  := -lm
+
+SELF := vm_selftest
+SRCS  = vm_selftest.c $(PCODE)/vm.c $(PCODE)/opcodes.c $(VALUES)
+
+.PHONY: all check asan clean
+
+all: $(SELF)
+
+$(SELF): $(SRCS) $(PCODE)/vm.h $(PCODE)/opcodes.h
+	@if [ ! -f "$(VALUES)" ]; then \
+		echo "error: $(VALUES) not found — vm.c calls Pcode_ValueArith/Compare/Convert"; \
+		echo "       from values.c, so this harness links it. Re-run with"; \
+		echo "       make VALUES=/path/to/values.c once that lane lands."; \
+		exit 2; \
+	fi
+	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
+
+check: $(SELF)
+	./$(SELF)
+
+asan: $(PCODE)/vm.c $(PCODE)/opcodes.c vm_selftest.c
+	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
+	./$(SELF)-asan
+
+clean:
+	rm -f $(SELF) $(SELF)-asan
