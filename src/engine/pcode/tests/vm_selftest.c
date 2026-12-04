@@ -2832,6 +2832,91 @@ static void test_member_resolved_string_fault(void)
     Object_Free(o);
 }
 
+/*
+ * Regression (COMPANY stack-underflow): CALL/CALLD operands are object-BASE-relative
+ * code addresses, but the VM runs the object's code region, which starts
+ * OBJECT_HEADER_SIZE (0x14) past the object base. A routine call must read its
+ * 2-byte entry header at code[target - 0x14], not code[target]. Before the fix the
+ * VM indexed the raw object-relative address straight into object->code, reading
+ * 0x14 bytes too far into the blob — a garbage [reserve][argc], and argc > sp meant
+ * stack-underflow on almost every real service. This mirrors world.c exactly:
+ * code = object->code, entry at codeAddr + 1, CALLD operand = object-relative
+ * routine address. The other call tests use a raw Asm buffer (codeBase 0) and so
+ * never exercised the object-relative base.
+ */
+static void test_call_object_relative_target(void)
+{
+    ObjBuf       b;
+    Asm          a;
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    size_t       infoField, infoOffset, strHello;
+    size_t       callerBody, calld, routine;
+    int          rc;
+
+    /* Assemble the code region as it will sit in the object, starting at the
+     * object-relative code base (0x14). The caller is a service: a 1-byte locals
+     * reserve header, then a body that pushes two args and CALLDs a routine. */
+    asm_reset(&a);
+    asm_b(&a, 0);                       /* service header: locals reserve 0 */
+    callerBody = asm_here(&a);          /* body starts one past the header */
+    asm_push_int(&a, 7);                /* arg0 */
+    asm_push_int(&a, 35);               /* arg1 */
+    calld = asm_calld(&a);              /* operand = routine address (patched) */
+    asm_ret(&a);
+    routine = asm_here(&a);
+    asm_routine(&a, 4, 2);              /* reserve 4 dwords, move 2 args */
+    asm_var(&a, I_EXLI, 0);
+    asm_var(&a, I_EXLI, 1);
+    asm_b(&a, I_ADD);                   /* 7 + 35 = 42 */
+    asm_ret(&a);
+    /* The CALLD operand is the routine's OBJECT-BASE-relative address: the code
+     * base (0x14) plus its offset within the code region. */
+    asm_patch32(&a, calld, (uint32_t)(OBJECT_HEADER_SIZE + routine));
+
+    /* Lay the object: header, then the code region verbatim, then a string heap
+     * (which bounds codeSize) and the info table. */
+    memset(&b, 0, sizeof b);
+    ob_str(&b, OBJECT_MAGIC);
+    ob_u32(&b, 2u);
+    ob_u32(&b, OBJECT_MINOR_PREFERRED);
+    infoField = b.n;
+    ob_u32(&b, 0u);
+    memcpy(&b.d[b.n], a.code, a.len);   /* code region at object-relative 0x14 */
+    b.n += a.len;
+    strHello = b.n;
+    ob_str(&b, "hello");
+    infoOffset = b.n;
+    ob_patch32(&b, infoField, (uint32_t)infoOffset);
+    ob_u32(&b, 0u);                     /* services */
+    ob_u32(&b, 0u);                     /* routines */
+    ob_u32(&b, 0u);                     /* prims */
+    ob_u32(&b, 0u);                     /* nats */
+    ob_u32(&b, OBJECT_ENTITY_SIZE_ENGINE);
+    ob_u32(&b, 0u);                     /* globals */
+    ob_u32(&b, 1u);                     /* strings */
+    ob_u32(&b, (uint32_t)strHello);
+
+    CHECKF(Object_Load(b.d, b.n, &o, NULL) == OBJECT_OK, "call-object must load");
+    if (o == NULL) {
+        return;
+    }
+    /* The code region must start at blob + 0x14 — that is what makes codeBase
+     * non-zero and the object-relative CALL operand meaningful. */
+    CHECKF(o->code == o->blob + OBJECT_HEADER_SIZE,
+           "object code must start at blob+0x14");
+
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    /* Enter the service body exactly as world.c does: code = object->code, entryPc
+     * = (codeAddr + 1) - 0x14 = callerBody. */
+    rc = PcodeVm_Execute(&vm, o->code, o->codeSize, callerBody);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 42);
+
+    Object_Free(o);
+}
+
 int main(void)
 {
     test_init();
@@ -2869,6 +2954,7 @@ int main(void)
     test_call_header_truncated();
     test_call_target_oob();
     test_call_indirect_type();
+    test_call_object_relative_target();
     test_bind_string_resolution();
     test_bind_prim_call();
     test_bind_prim_return_value();

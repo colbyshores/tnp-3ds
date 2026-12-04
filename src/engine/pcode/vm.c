@@ -736,6 +736,9 @@ static int vm_locals_window(const PcodeVm *vm)
  * the address of its 2-byte entry header, exactly as the engine's CALL sees it:
  *   entry[0] = dwords of locals to reserve, entry[1] = args to move off the value
  *   stack, callee body = target + 2   (PC_Interpret LAB_00458597).
+ * `target` is object-BASE-relative; `codeBase` is the object-relative offset of the
+ * `code` buffer (0x14 for a bound object's code region, 0 for a raw buffer), so the
+ * header is read at code[target - codeBase]. See the body for why.
  *
  * It validates the target and the header, checks the frame cap, the argument
  * count against the value stack and the declared window, and only then mutates
@@ -745,23 +748,38 @@ static int vm_locals_window(const PcodeVm *vm)
  * switches the VM to the callee's window and reports the body pc.
  *
  * Returns 0 with *pcOut set, or -1 with vm->fault set and NOTHING consumed:
- * PCVM_CALL_TARGET_OOB (target or its header runs past the buffer),
+ * PCVM_CALL_TARGET_OOB (target is before the buffer or its header runs past it),
  * PCVM_FRAME_OVERFLOW (call deeper than PC_FRAME_MAX), PCVM_STACK_UNDERFLOW
  * (fewer than argc values on the stack), PCVM_LOCALS_OVERFLOW (argc exceeds the
  * declared reserve, or the new window does not fit locals[]).
  */
 static int vm_enter_frame(PcodeVm *vm, const uint8_t *code, size_t len,
-                          size_t returnPc, size_t target, size_t *pcOut)
+                          size_t returnPc, size_t target, size_t codeBase,
+                          size_t *pcOut)
 {
     int idx, base, window;
     int reserve, argc, i;
+    size_t hidx;
 
-    if (target + 2 > len) {                    /* code address or its header is OOB */
+    /* CALL/CALLD operands are object-BASE-relative code addresses — the address of
+     * the routine's 2-byte entry header, exactly as PC_Interpret computes it
+     * (target + objectBase). The buffer the VM runs is object->code, which starts
+     * OBJECT_HEADER_SIZE (0x14) past the object base, so the buffer index of that
+     * header is target - codeBase. codeBase is 0x14 for a bound object and 0 for a
+     * raw buffer (the selftest assembles code values as buffer indices). Reading
+     * the header at the raw object-relative address instead reads 0x14 bytes too
+     * far into the blob — the COMPANY stack-underflow. */
+    if (target < codeBase) {                   /* routine address is before the buffer */
         vm->fault = PCVM_CALL_TARGET_OOB;
         return -1;
     }
-    reserve = (int)code[target];               /* entry[0]: locals dwords to reserve */
-    argc    = (int)code[target + 1];           /* entry[1]: args to move             */
+    hidx = target - codeBase;
+    if (hidx + 2 > len) {                      /* code address or its header is OOB */
+        vm->fault = PCVM_CALL_TARGET_OOB;
+        return -1;
+    }
+    reserve = (int)code[hidx];                 /* entry[0]: locals dwords to reserve */
+    argc    = (int)code[hidx + 1];             /* entry[1]: args to move             */
     if (vm->frameDepth >= PC_FRAME_MAX) {      /* call deeper than the cap (PD-V17) */
         vm->fault = PCVM_FRAME_OVERFLOW;
         return -1;
@@ -799,7 +817,7 @@ static int vm_enter_frame(PcodeVm *vm, const uint8_t *code, size_t len,
     vm->localsBase = base;
     vm->localCount = reserve;                  /* the callee's declared window */
     vm->frameDepth = idx + 1;
-    *pcOut = target + 2;
+    *pcOut = hidx + 2;                         /* body follows the 2-byte header */
     return 0;
 }
 
@@ -1384,6 +1402,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
     PcodeDecodeResult dec;
     size_t            pc = 0;
     size_t            target;
+    size_t            codeBase = 0;
     int               steps;
     int               truth;
 
@@ -1398,14 +1417,29 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
     pc = entryPc;
 
+    /* CALL/CALLD operands are object-base-relative code addresses, but `code` is a
+     * buffer that may start partway into the object. When the caller passes a bound
+     * object's code region (world.c passes object->code = blob + OBJECT_HEADER_SIZE),
+     * the buffer's object-relative base is code - blob, and a routine at object
+     * address A lives at buffer index A - codeBase. A raw buffer (the selftest) is
+     * not inside any bound object, so codeBase stays 0 and code values are buffer
+     * indices — which is exactly how the selftest assembles them. */
+    if (vm->object != NULL && code >= vm->object->blob &&
+        code < vm->object->blob + vm->object->blobSize) {
+        codeBase = (size_t)(code - vm->object->blob);
+    }
+
     /* Each Execute run starts in the entry frame (depth 1) with frame base 0 —
      * exactly what PC_Interpret's own callers pass as param_2, e.g.
      * PC_Con_RunService: PC_Interpret(routineAddr + 1 + objectBase, 0). The entry
-     * frame's window is localCount if the caller declared one, else the default
-     * (vm_locals_window). globalCount / natCount come from PcodeVm_BindObject. */
+     * frame's window is the service's 1-byte locals reserve: PC_CallScriptFunction
+     * reads the byte at codeAddr and turns it into the entry exec SP, and world.c
+     * enters at codeAddr + 1, so that header byte is the one just before the body,
+     * at code[entryPc - 1]. A raw buffer (codeBase 0) has no such header and keeps
+     * the default window. globalCount / natCount come from PcodeVm_BindObject. */
     vm->frameDepth = 1;
     vm->localsBase = 0;
-    vm->localCount  = 0;   /* entry frame has no declared locals (audit) */
+    vm->localCount  = (codeBase != 0 && entryPc >= 1) ? (int)code[entryPc - 1] : 0;
     /* PC_CallScriptFunction sets the value-stack SP=0 before PC_Interpret(
      * service.codeAddr+1, 0) -- each top-level call starts with an EMPTY value
      * stack. Not resetting it let a stale sp underflow the next entity. */
@@ -1753,7 +1787,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
              * its entry header; the args the caller pushed below it move into the
              * callee's locals here (PD-V18). */
             if (vm_enter_frame(vm, code, len, instr.nextPc,
-                               (size_t)codeVal.v.code, &newPc) != 0) {
+                               (size_t)codeVal.v.code, codeBase, &newPc) != 0) {
                 goto finished;
             }
             pc = newPc;
@@ -1771,7 +1805,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
                 pc = instr.nextPc;
                 continue;
             }
-            if (vm_enter_frame(vm, code, len, instr.nextPc, (size_t)cv, &newPc) != 0) {
+            if (vm_enter_frame(vm, code, len, instr.nextPc, (size_t)cv, codeBase, &newPc) != 0) {
                 goto finished;
             }
             pc = newPc;
