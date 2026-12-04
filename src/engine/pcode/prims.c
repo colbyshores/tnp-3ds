@@ -1134,7 +1134,7 @@ static int prim_remove(PcodeVm *vm, const PcodeValue *args, int argc,
     if (argc != 1) {
         return PCODE_PRIM_ERR_ARG;
     }
-    if (arg_as_index(&args[0], &entityIndex) == 0 && g_destroy_fn != NULL) {
+    if (arg_as_index(&args[0], &entityIndex) == 0 && entityIndex >= 0 && g_destroy_fn != NULL) {
         (void)g_destroy_fn(g_destroy_user, entityIndex);
     }
     return PCODE_PRIM_OK;
@@ -1299,7 +1299,7 @@ static int prim_actor_grid(PcodeVm *vm, const PcodeValue *args, int argc,
     if (argc != 1) {
         return PCODE_PRIM_ERR_ARG;
     }
-    if (arg_as_index(&args[0], &entityIndex) == 0 && g_actor_grid_fn != NULL) {
+    if (arg_as_index(&args[0], &entityIndex) == 0 && entityIndex >= 0 && g_actor_grid_fn != NULL) {
         (void)g_actor_grid_fn(g_actor_grid_user, entityIndex, link);
     }
     return PCODE_PRIM_OK;
@@ -1351,7 +1351,7 @@ static int prim_link_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
         arg_as_index(&args[1], &sub) != 0) {
         return PCODE_PRIM_OK;            /* PD-P20: non-numeric arg -> void no-op */
     }
-    if (g_subactor_fn != NULL) {
+    if (g_subactor_fn != NULL && actor >= 0) {
         (void)g_subactor_fn(g_subactor_user, actor, sub, 0.0f, 0.0f, 0.0f);
     }
     return PCODE_PRIM_OK;
@@ -1387,7 +1387,7 @@ static int prim_offset_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
     (void)arg_as_float(&args[1], &dx);   /* PD-P20: non-numeric offset -> 0.0 */
     (void)arg_as_float(&args[2], &dy);
     (void)arg_as_float(&args[3], &dz);
-    if (g_subactor_fn != NULL) {
+    if (g_subactor_fn != NULL && actor >= 0) {
         (void)g_subactor_fn(g_subactor_user, actor, 0, dx, dy, dz);
     }
     return PCODE_PRIM_OK;
@@ -1431,7 +1431,7 @@ static int prim_set_anim(PcodeVm *vm, const PcodeValue *args, int argc,
         arg_as_index(&args[1], &state) != 0) {
         return PCODE_PRIM_OK;            /* PD-P17: non-numeric arg -> void no-op */
     }
-    if (g_setanim_fn != NULL) {
+    if (g_setanim_fn != NULL && entityIndex >= 0) {
         (void)g_setanim_fn(g_setanim_user, entityIndex, state);
     }
     return PCODE_PRIM_OK;
@@ -1471,7 +1471,7 @@ static int prim_spawn(PcodeVm *vm, const PcodeValue *args, int argc,
     if (argc != 1) {
         return PCODE_PRIM_ERR_ARG;
     }
-    if (arg_as_index(&args[0], &spawnerIndex) == 0 && g_spawn_fn != NULL) {
+    if (arg_as_index(&args[0], &spawnerIndex) == 0 && spawnerIndex >= 0 && g_spawn_fn != NULL) {
         if (g_clock_fn != NULL) {
             clock = g_clock_fn(g_clock_user);
         }
@@ -1592,10 +1592,12 @@ static int prim_many_key_values_for(PcodeVm *vm, const PcodeValue *args, int arg
         (void)pool_member_dword(vm, entityIndex, 0x134u, &kvIndex);  /* member 77 */
     }
     if (kvIndex >= 0 && g_kv_find_fn != NULL) {
+        int room = PC_STACK_MAX - vm->sp - 1;   /* reserve one for the count (audit F9) */
         (void)g_kv_find_fn(g_kv_find_user, kvIndex, args[1].v.s,
                            vals, PC_STACK_MAX, &count);
+        if (room < 0)             { room = 0; }
         if (count < 0)            { count = 0; }
-        if (count > PC_STACK_MAX) { count = PC_STACK_MAX; }
+        if (count > room)         { count = room; }
     }
     /* PINNED: push each matching value as a float (tag 2). */
     for (i = 0; i < count; i++) {

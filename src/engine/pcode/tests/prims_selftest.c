@@ -936,12 +936,12 @@ static void test_remove(void)
     CHECK(rc == PCODE_PRIM_OK && g_destroy_calls == 1 && g_destroy_last_index == 5,
           "remove float index truncated and passed");
 
-    /* A numeric-but-negative index is passed through (provider bounds-checks). */
+    /* A negative index is NOT forwarded to the provider (audit F6: avoid OOB). */
     g_destroy_calls = 0; g_destroy_last_index = -999;
     args[0] = vi(-1);
     rc = PcodePrim_Call(p, NULL, args, 1, &ret);
-    CHECK(rc == PCODE_PRIM_OK && g_destroy_calls == 1 && g_destroy_last_index == -1,
-          "remove negative index passed through (PD-P12)");
+    CHECK(rc == PCODE_PRIM_OK && g_destroy_calls == 0,
+          "remove negative index is skipped, not forwarded (audit F6)");
 
     /* A non-numeric arg0 (PD-P12) skips the destroy. */
     g_destroy_calls = 0;
@@ -1212,12 +1212,12 @@ static void test_link_unlink_actor(void)
     CHECK(rc == PCODE_PRIM_OK && g_grid_calls == 1 && g_grid_last_index == 5,
           "linkActor float index truncated and passed");
 
-    /* A numeric-but-negative index is passed through (provider bounds-checks). */
+    /* A negative index is NOT forwarded to the provider (audit F6). */
     g_grid_calls = 0; g_grid_last_index = -999;
     args[0] = vi(-1);
     rc = PcodePrim_Call(plink, NULL, args, 1, &ret);
-    CHECK(rc == PCODE_PRIM_OK && g_grid_calls == 1 && g_grid_last_index == -1,
-          "linkActor negative index passed through (PD-P16)");
+    CHECK(rc == PCODE_PRIM_OK && g_grid_calls == 0,
+          "linkActor negative index is skipped, not forwarded (audit F6)");
 
     /* A non-numeric arg0 (PD-P16) skips the grid call. */
     g_grid_calls = 0;
