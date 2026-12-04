@@ -55,10 +55,28 @@
  * colour — `1 + textureId % 255`, never index 0 (the cleared background) — so the
  * image still shows geometry. Fallbacks are counted and logged.
  *
+ * RUNTIME ENTITIES (Phase 3 C11). Scene_RenderMapToIndex8Entities adds a third
+ * pass after the props: every slot in the engine's EntityPool that carries
+ * ENTITY_FLAG_IN_USE is drawn at the frame its own animation state resolves to
+ * (+0x04 state / +0x08 frame cursor, with the +0x11c bit 15 polyobj qualifier —
+ * the setAnim-anchored fields of entity.h and animation.md §6.1), through the
+ * same `.SEQ` -> `.SFD` chain the prop pass uses. The map-prop pass is KEPT, not
+ * replaced: it is the pinned `def_sprite` census other lanes' verification quotes
+ * (`sprites=` in the summary line), and the entity pass is a superset of it only
+ * for the actors that actually spawned — so the two overlap on exactly the
+ * `def_sprite` props (counted as `overlapWithProps`, drawn twice at the same
+ * origin and frame, which is a no-op under the painter's-algorithm overwrite with
+ * no Z stage) and the entity pass alone covers the item/weapon actors whose
+ * actortype is itself a `.SEQ` animation name. See scene.h for the frame-source
+ * priority and the size port decision.
+ *
  * Platform surface: PAL_Mem_Alloc / PAL_Mem_Free only (plus the map/tex
- * subsystems' own entry points), plus the float math intrinsics (cosf/atan2f)
- * that `make boundary` whitelists and render/view/view.c already uses. No other
- * libc.
+ * subsystems' own entry points, the seq/anim/sprite lanes' entry points, and the
+ * entity lane's read-only accessors — Entity_IsLive/ConstAt/GetInt/GetFloat/
+ * KVIndex/HasFlag, which are pure computation over caller-owned memory and add
+ * nothing to `make boundary` beyond the Entity_ prefix already allowlisted for
+ * world.o), plus the float math intrinsics (cosf/atan2f) that `make boundary`
+ * whitelists and render/view/view.c already uses. No other libc.
  */
 #include "scene.h"
 #include "anim/anim.h"
@@ -79,6 +97,7 @@
 #include "render/sprite/sprite.h"
 #include "tex/tex.h"
 #include "seq/seq.h"
+#include "entity/entity.h"
 
 /*
  * Full vertical field of view, radians — the engine's compiled default.
@@ -805,9 +824,433 @@ static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
     return drawn;
 }
 
+/* ------------------------------------------------------------------ */
+/* Runtime entities (Phase 3 C11)                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The entity animation state as the VM's DWORD member indices, every one taken
+ * from the offset entity.h pins (setAnim-anchored) — none of these is re-derived
+ * here:
+ *
+ *   +0x04  current state (SEQ_SetNextState / the `setAnim` prim, animation.md
+ *          §6.2). 0 is the `-NIL-` placeholder state, i.e. "not set".
+ *   +0x08  frame cursor: an index into the `.SEQ` frame table that the retail
+ *          driver FUN_00475c70 advances (animation.md §6.1/§6.3) — but the
+ *          class-keyed union: with +0x11c bit 15 (ENTITY_FLAG_POLYOBJ) it is the
+ *          polyobj index instead (entity.h +0x08, actor-entity.md §5).
+ *   +0x0c  float absolute deadline, -1 = stopped (animation.md §6.1/§6.3). It
+ *          gates the retail driver's ADVANCE; it does not select a frame, so it
+ *          is read here for the diagnostic line only and never used to pick one.
+ *   +0x128 float `vscale` (init 1.0) — the entity's own vertical scale.
+ */
+#define SCENE_ENT_M_STATE    (ENTITY_O_STATE     / 4u)
+#define SCENE_ENT_M_UNION08  (ENTITY_O_UNION_08  / 4u)
+#define SCENE_ENT_M_DEADLINE (ENTITY_O_ANIM_END  / 4u)
+#define SCENE_ENT_M_VSCALE   (ENTITY_O_VSCALE    / 4u)
+
+/*
+ * ENTITY BILLBOARD SIZE — PORT DECISION (the RE record does not pin it).
+ *
+ * The quad height is the `.SFD` frame's pixel height at this lane's
+ * 1-world-unit-per-pixel baseline (SCENE_SPRITE_UNITS_PER_PIXEL), multiplied by
+ * the entity's own `vscale` (+0x128, the PINNED `vscale` spawn KV, init 1.0,
+ * entity.h). So an entity that the mapper scaled writes its scaled billboard and
+ * an unscaled one draws at the sheet's own size — the same convention the prop
+ * pass and Scene_ActorSprite already use, which keeps props and entities on one
+ * scale.
+ *
+ * The entity's *extent* fields are deliberately NOT the size source: +0xdc
+ * (collider radius, init 2.0) and +0xe0 (collider height, init 2.0) are the
+ * collision capsule (actor-entity.md, entity.h +0xdc/+0xe0), and at 1 unit per
+ * pixel a 2.0-unit capsule is a two-pixel billboard — every entity would vanish.
+ * `hscale` (+0x124) is the width axis and cannot be honoured through
+ * Sprite_DrawQuad, which derives the quad width from the frame aspect; recorded
+ * as a gap rather than approximated by scaling the height.
+ */
+
+/* Append a float with two decimals (fixed point). scene.c's platform surface is
+ * PAL plus the whitelisted float intrinsics, so there is no printf here. */
+static int scene_put_float(char *buf, int pos, float v)
+{
+    unsigned long scaled;
+
+    if (v < 0.0f) {
+        buf[pos++] = '-';
+        scaled = (unsigned long)(-v * 100.0f + 0.5f);
+    } else {
+        scaled = (unsigned long)(v * 100.0f + 0.5f);
+    }
+    pos = scene_put_uint(buf, pos, (unsigned)(scaled / 100u));
+    buf[pos++] = '.';
+    buf[pos++] = (char)('0' + (int)((scaled / 10u) % 10u));
+    buf[pos++] = (char)('0' + (int)(scaled % 10u));
+    return pos;
+}
+
+/* Copy at most `max` bytes of `s` (the .SFD names are short, bounded here). */
+static int scene_put_bounded(char *buf, int pos, const char *s, int max)
+{
+    int n = 0;
+    if (s == NULL)
+        return pos;
+    while (n < max && s[n] != '\0') {
+        buf[pos++] = s[n];
+        n++;
+    }
+    return pos;
+}
+
+/*
+ * scene_project_point — screen position of a world point under the projection
+ * Sprite_DrawQuad uses (project.c / projection.md §1: fx = width/vpFov,
+ * fy = fx*aspect, centre-0.5, true 1/w). Diagnostic only: it lets a spot-check
+ * compare an entity's +0x68 origin against where its billboard actually landed.
+ */
+static void scene_project_point(const Ren_View *v, Ren_Vec3 p, float *outX, float *outY)
+{
+    const float vp  = (v->vpFov > 0.0f) ? v->vpFov : 1.5f;
+    const float fx  = (float) v->width / vp;
+    const float fy  = fx * v->aspect;
+    Ren_Vec3    d   = Ren_V3Sub(p, v->origin);
+    float       wgt = Ren_V3Dot(d, v->forward);
+
+    if (!(wgt > 0.001f)) {           /* behind the near plane: no screen point */
+        *outX = -1.0f;
+        *outY = -1.0f;
+        return;
+    }
+    {
+        float r = 1.0f / wgt;
+        *outX = (v->centreX - 0.5f) + fx * (Ren_V3Dot(d, v->right) * r);
+        *outY = (v->centreY - 0.5f) - fy * (Ren_V3Dot(d, v->up) * r);
+    }
+}
+
+/*
+ * scene_entity_pick — the frame one entity draws plus the provenance the census
+ * reports. `frameIndex` is the absolute `.SEQ` frame-table index the pick landed
+ * on: the entity's own cursor for SCENE_ENTSRC_FRAME, otherwise the state's start
+ * frame resolved through Anim_StartFrameForState (anim.h PORT DECISION 4 — the
+ * seq lane exposes the start record, not its index).
+ */
+typedef struct {
+    SeqFrame frame;
+    int      source;
+    int      frameIndex;
+} SceneEntPick;
+
+/*
+ * scene_entity_resolve — pick the `.SEQ` frame record one entity draws, in the
+ * priority order documented on Scene_RenderMapToIndex8Entities (scene.h).
+ * Returns 1 and fills *out, or 0 when the entity has no resolvable sprite at all
+ * (the caller counts and skips it — never fatal).
+ */
+static int scene_entity_resolve(const Map *map, const Entity *e, SceneEntPick *out)
+{
+    int state   = Entity_GetInt(e, SCENE_ENT_M_STATE);
+    int cursor  = Entity_GetInt(e, SCENE_ENT_M_UNION08);
+    int polyobj = Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ);
+    int start   = -1;
+
+    /* 1. the entity's own frame cursor. Skipped when +0x11c bit 15 makes +0x08
+     *    the polyobj arm, or when the index is outside the frame table. */
+    if (state > 0 && !polyobj && Seq_FrameAt(cursor, &out->frame)) {
+        out->source     = SCENE_ENTSRC_FRAME;
+        out->frameIndex = cursor;
+        return 1;
+    }
+    /* 2. the state's start frame — what SEQ_SetState writes into +0x08 with the
+     *    state, so it is the frame the entity is showing when its cursor is not
+     *    readable as a frame index. */
+    if (state > 0 && Seq_FrameForState(state, &out->frame)) {
+        if (!Anim_StartFrameForState(state, &start))
+            start = -1;
+        out->source     = SCENE_ENTSRC_STATE;
+        out->frameIndex = start;
+        return 1;
+    }
+    /* 3/4. no state yet: the entity's map key values, through its +0x134
+     *      keyed-value index (Entity_World_Spawn writes the world-actor index
+     *      there). `type` first (the pinned actor-defs.md §2 sprite chain), then
+     *      `actortype`. */
+    {
+        int wa = Entity_KVIndex(e);
+        int k;
+
+        if (wa >= 0 && map != NULL) {
+            for (k = 0; k < 2; k++) {
+                const char            *key = (k == 0) ? "type" : "actortype";
+                const MapKeyValuePair *kv  = Map_FindKey(map, (uint32_t) wa, key);
+                int                    st;
+
+                if (kv == NULL || kv->value[0] == '\0')
+                    continue;
+                st = Seq_StateFromName(kv->value);
+                if (st < 0 || !Seq_FrameForState(st, &out->frame))
+                    continue;
+                if (!Anim_StartFrameForState(st, &start))
+                    start = -1;
+                out->source     = (k == 0) ? SCENE_ENTSRC_TYPEKV
+                                           : SCENE_ENTSRC_ACTORTYPEKV;
+                out->frameIndex = start;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void scene_entity_stats_reset(Scene_EntityStats *s)
+{
+    if (s == NULL)
+        return;
+    s->live = 0;
+    s->attempted = 0;
+    s->drawn = 0;
+    s->noState = 0;
+    s->unresolved = 0;
+    s->loadFailed = 0;
+    s->polyobjUnion = 0;
+    s->overlapProp = 0;
+    s->listed = 0;
+}
+
+/* One census line per entity that resolved to a frame (verbose gate). */
+static void scene_log_entity(const Scene_EntityDraw *d, float deadline)
+{
+    static const char *srcs[4] = { "frame", "state", "typeKV", "actortypeKV" };
+    char msg[384];
+    int  p = 0;
+
+    p = scene_put_str(msg, p, "entdiag: slot=");
+    p = scene_put_int(msg, p, d->slot);
+    p = scene_put_str(msg, p, " state=");
+    p = scene_put_int(msg, p, d->state);
+    p = scene_put_str(msg, p, " cursor=");
+    p = scene_put_int(msg, p, d->cursor);
+    p = scene_put_str(msg, p, " deadline=");
+    p = scene_put_float(msg, p, deadline);
+    p = scene_put_str(msg, p, " polyobj=");
+    p = scene_put_int(msg, p, d->polyobj);
+    p = scene_put_str(msg, p, " src=");
+    p = scene_put_str(msg, p, (d->source >= 0 && d->source <= 3) ? srcs[d->source]
+                                                                : "?");
+    p = scene_put_str(msg, p, " frame=");
+    p = scene_put_int(msg, p, d->frameIndex);
+    p = scene_put_str(msg, p, " sfd=");
+    p = scene_put_bounded(msg, p, d->sfd, (int) sizeof d->sfd - 1);
+    p = scene_put_str(msg, p, " sfdFrame=");
+    p = scene_put_int(msg, p, d->sfdFrameIndex);
+    p = scene_put_str(msg, p, " origin=");
+    p = scene_put_float(msg, p, d->origin[0]);
+    msg[p++] = ',';
+    p = scene_put_float(msg, p, d->origin[1]);
+    msg[p++] = ',';
+    p = scene_put_float(msg, p, d->origin[2]);
+    p = scene_put_str(msg, p, " screen=");
+    p = scene_put_float(msg, p, d->screenX);
+    msg[p++] = ',';
+    p = scene_put_float(msg, p, d->screenY);
+    p = scene_put_str(msg, p, " size=");
+    p = scene_put_float(msg, p, d->size);
+    p = scene_put_str(msg, p, " wrote=");
+    p = scene_put_int(msg, p, d->wrote);
+    msg[p] = '\0';
+    PAL_Log(msg);
+}
+
+/*
+ * scene_draw_entities — the runtime entity pass (Phase 3 C11).
+ *
+ * Walks the engine's pool in slot order and draws every slot carrying
+ * ENTITY_FLAG_IN_USE (the same +0x11c bit 31 test Actor_TickEntities and
+ * World_Tick apply), at the frame its own animation state resolves to. The
+ * anchor, camera-facing orientation, colormap row and world scale are the prop
+ * pass's conventions (see scene_draw_sprites), so props and entities sit on one
+ * scale and one lighting row. Returns the number of entities that wrote pixels
+ * and fills `stats` (either may be NULL).
+ *
+ * The `.SEQ` registry is loaded here if the prop pass already released it:
+ * Seq_Init is idempotent, so this is a no-op when the prop pass is still holding
+ * it and a reload when it is not.
+ */
+static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
+                               const Ren_View *view, const EntityPool *pool,
+                               Scene_EntityStats *stats)
+{
+    int   slot;
+    int   verbose = scene_sprites_verbose();
+    int   drawn = 0;
+    char  path[128];
+
+    scene_entity_stats_reset(stats);
+    if (pool == NULL)
+        return 0;
+    if (Seq_Init() != SEQ_OK) {
+        PAL_Log("entities: ANIMS.SEQ not loaded - runtime entities skipped");
+        return 0;
+    }
+    Sprite_SetColormap(Tex_Colormap());
+
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+        const Entity     *e;
+        SceneEntPick      pick;
+        const SeqFrame   *fr;
+        Sprite           *sp;
+        SpriteFrame       sf;
+        Ren_Texture       tex;
+        Ren_Vec3          pos;
+        Scene_EntityDraw  d;
+        const char       *nm;
+        float             org[3];
+        float             dx, dy, size, vscale, deadline;
+        int               polyobj;
+        int               wrote;
+        int               i;
+
+        if (!Entity_IsLive(pool, slot))
+            continue;
+        if (stats != NULL)
+            stats->live++;
+
+        e        = Entity_ConstAt(pool, slot);
+        polyobj  = Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ);
+        deadline = Entity_GetFloat(e, SCENE_ENT_M_DEADLINE);
+        if (polyobj && stats != NULL)
+            stats->polyobjUnion++;
+
+        if (!scene_entity_resolve(map, e, &pick)) {
+            if (stats != NULL)
+                stats->noState++;
+            continue;
+        }
+        if (stats != NULL)
+            stats->attempted++;
+        fr = &pick.frame;
+
+        if (Seq_SfdPath(fr, path, sizeof path) != SEQ_OK) {
+            if (stats != NULL)
+                stats->unresolved++;
+            continue;
+        }
+        sp = Sprite_LoadSFD(path);
+        if (sp == NULL) {
+            if (stats != NULL)
+                stats->loadFailed++;
+            if (verbose) {
+                char msg[192];
+                int  p = 0;
+                p = scene_put_str(msg, p, "entdiag: slot=");
+                p = scene_put_int(msg, p, slot);
+                p = scene_put_str(msg, p, " sfd load failed: ");
+                p = scene_put_bounded(msg, p, path, 96);
+                p = scene_put_str(msg, p, " (");
+                p = scene_put_bounded(msg, p, Sprite_LastError(), 48);
+                p = scene_put_str(msg, p, ")");
+                msg[p] = '\0';
+                PAL_Log(msg);
+            }
+            continue;
+        }
+        if (!Sprite_GetFrame(sp, fr->sfdFrameIndex, &sf) ||
+            !Sprite_FrameToTexture(sp, fr->sfdFrameIndex, &tex)) {
+            Sprite_Free(sp);
+            if (stats != NULL)
+                stats->unresolved++;
+            continue;
+        }
+
+        Entity_GetOrigin(e, org);
+        vscale = Entity_GetFloat(e, SCENE_ENT_M_VSCALE);
+        if (!(vscale > 0.0f))
+            vscale = 1.0f;          /* +0x128 init 1.0; contain a 0/negative */
+
+        dx   = ((float) sf.width * 0.5f - (float) sf.originX);
+        dy   = ((float) sf.originY - (float) sf.height * 0.5f);
+        pos  = Ren_V3(org[0], org[1], org[2]);
+        pos  = Ren_V3Add(pos, Ren_V3Scale(view->right, dx));
+        pos  = Ren_V3Add(pos, Ren_V3Scale(view->up, dy));
+        size = (float) sf.height * SCENE_SPRITE_UNITS_PER_PIXEL * vscale;
+
+        wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, view);
+        if (wrote > 0) {
+            drawn++;
+            if (stats != NULL)
+                stats->drawn++;
+        }
+
+        /* One census record per resolved entity: kept in `stats` when it wrote at
+         * least one pixel, and logged whole under the verbose gate. */
+        d.slot          = slot;
+        d.state         = Entity_GetInt(e, SCENE_ENT_M_STATE);
+        d.cursor        = Entity_GetInt(e, SCENE_ENT_M_UNION08);
+        d.source        = pick.source;
+        d.frameIndex    = pick.frameIndex;
+        d.sfdFrameIndex = fr->sfdFrameIndex;
+        d.wrote         = wrote;
+        d.polyobj       = polyobj;
+        d.origin[0]     = org[0];
+        d.origin[1]     = org[1];
+        d.origin[2]     = org[2];
+        d.size          = size;
+        scene_project_point(view, Ren_V3(org[0], org[1], org[2]),
+                            &d.screenX, &d.screenY);
+        nm = Seq_SfdName(fr);
+        for (i = 0; nm != NULL && nm[i] != '\0' && i < (int) sizeof d.sfd - 1; i++)
+            d.sfd[i] = nm[i];
+        d.sfd[i] = '\0';
+
+        if (stats != NULL) {
+            int wa = Entity_KVIndex(e);
+            if (wa >= 0 && map != NULL) {
+                const MapKeyValuePair *kv = Map_FindKey(map, (uint32_t) wa, "actortype");
+                if (kv != NULL && scene_stricmp(kv->value, "def_sprite") == 0)
+                    stats->overlapProp++;
+            }
+            if (wrote > 0 && stats->listed < SCENE_ENTITY_DRAW_LOG_MAX)
+                stats->draws[stats->listed++] = d;
+        }
+        if (verbose)
+            scene_log_entity(&d, deadline);
+        Sprite_Free(sp);
+    }
+
+    Seq_Shutdown();
+    return drawn;
+}
+
+static void scene_log_entity_stats(const Scene_EntityStats *s)
+{
+    char msg[256];
+    int  p = 0;
+
+    if (s == NULL)
+        return;
+    p = scene_put_str(msg, p, "entities: live=");
+    p = scene_put_int(msg, p, s->live);
+    p = scene_put_str(msg, p, " resolved=");
+    p = scene_put_int(msg, p, s->attempted);
+    p = scene_put_str(msg, p, " drawn=");
+    p = scene_put_int(msg, p, s->drawn);
+    p = scene_put_str(msg, p, " noState=");
+    p = scene_put_int(msg, p, s->noState);
+    p = scene_put_str(msg, p, " unresolved=");
+    p = scene_put_int(msg, p, s->unresolved);
+    p = scene_put_str(msg, p, " loadFailed=");
+    p = scene_put_int(msg, p, s->loadFailed);
+    p = scene_put_str(msg, p, " polyobjUnion=");
+    p = scene_put_int(msg, p, s->polyobjUnion);
+    p = scene_put_str(msg, p, " overlapWithProps=");
+    p = scene_put_int(msg, p, s->overlapProp);
+    msg[p] = '\0';
+    PAL_Log(msg);
+}
+
 static int scene_render(const Map *map, int w, int h, uint8_t *fb,
                         int *facesDrawn, const Scene_Camera *override,
-                        const Scene_ActorSprite *actors, int actorCount)
+                        const Scene_ActorSprite *actors, int actorCount,
+                        const EntityPool *pool, Scene_EntityStats *stats)
 {
     Ren_View        view;
     Ren_Camera      cam;
@@ -998,6 +1441,14 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         PAL_Log(msg);
     }
 
+    /* --- runtime entities from the engine's pool, last (painter order) ----- */
+    if (pool != NULL) {
+        scene_draw_entities(map, &ds, &view, pool, stats);
+        scene_log_entity_stats(stats);
+    } else {
+        scene_entity_stats_reset(stats);
+    }
+
     /* --- release the frame's textures and scratch ------------------------ */
     if (cache != NULL) {
         for (i = 0; i < (int)map->textureCount; i++)
@@ -1016,13 +1467,13 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
 
 int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *facesDrawn)
 {
-    return scene_render(map, w, h, fb, facesDrawn, NULL, NULL, 0);
+    return scene_render(map, w, h, fb, facesDrawn, NULL, NULL, 0, NULL, NULL);
 }
 
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam)
 {
-    return scene_render(map, w, h, fb, facesDrawn, cam, NULL, 0);
+    return scene_render(map, w, h, fb, facesDrawn, cam, NULL, 0, NULL, NULL);
 }
 
 int Scene_RenderMapToIndex8Actors(const Map *map, int w, int h, uint8_t *fb,
@@ -1030,5 +1481,17 @@ int Scene_RenderMapToIndex8Actors(const Map *map, int w, int h, uint8_t *fb,
                                   const Scene_ActorSprite *actors,
                                   int actorCount)
 {
-    return scene_render(map, w, h, fb, facesDrawn, cam, actors, actorCount);
+    return scene_render(map, w, h, fb, facesDrawn, cam, actors, actorCount,
+                        NULL, NULL);
+}
+
+int Scene_RenderMapToIndex8Entities(const Map *map, int w, int h, uint8_t *fb,
+                                    int *facesDrawn, const Scene_Camera *cam,
+                                    const Scene_ActorSprite *actors,
+                                    int actorCount,
+                                    const struct EntityPool *pool,
+                                    Scene_EntityStats *outStats)
+{
+    return scene_render(map, w, h, fb, facesDrawn, cam, actors, actorCount,
+                        pool, outStats);
 }

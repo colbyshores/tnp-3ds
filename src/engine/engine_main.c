@@ -361,6 +361,60 @@ static void eng_dump_actors(const Map *m)
     PAL_Log(msg);
 }
 
+/*
+ * --dump-frame entity census: one line per entity the runtime pass drew, so a
+ * spot-check can compare the entity's +0x68/6c/70 origin with the screen position
+ * its billboard was projected from. The summary line (live/resolved/drawn/...) is
+ * emitted by the scene lane; this is the per-entity detail.
+ */
+static void eng_log_entities(const Scene_EntityStats *s)
+{
+    static const char *srcs[4] = { "frame", "state", "typeKV", "actortypeKV" };
+    int i;
+
+    if (s == NULL)
+        return;
+    for (i = 0; i < s->listed; i++) {
+        const Scene_EntityDraw *d = &s->draws[i];
+        char msg[256];
+        int  p = 0;
+
+        p = eng_put_str(msg, p, "entity[", 32);
+        p = eng_put_uint(msg, p, (unsigned) d->slot);
+        p = eng_put_str(msg, p, "] src=", 32);
+        p = eng_put_str(msg, p, (d->source >= 0 && d->source <= 3) ? srcs[d->source]
+                                                                  : "?", 32);
+        p = eng_put_str(msg, p, " state=", 32);
+        p = eng_put_int(msg, p, (long) d->state);
+        p = eng_put_str(msg, p, " cursor=", 32);
+        p = eng_put_int(msg, p, (long) d->cursor);
+        p = eng_put_str(msg, p, " seqFrame=", 32);
+        p = eng_put_int(msg, p, (long) d->frameIndex);
+        p = eng_put_str(msg, p, " sfd=", 32);
+        p = eng_put_str(msg, p, d->sfd, 32);
+        p = eng_put_str(msg, p, " sfdFrame=", 32);
+        p = eng_put_uint(msg, p, (unsigned) d->sfdFrameIndex);
+        p = eng_put_str(msg, p, " origin=", 32);
+        {
+            int c;
+            for (c = 0; c < 3; c++) {
+                if (c) msg[p++] = ',';
+                p = eng_put_float(msg, p, d->origin[c]);
+            }
+        }
+        p = eng_put_str(msg, p, " screen=", 32);
+        p = eng_put_float(msg, p, d->screenX);
+        msg[p++] = ',';
+        p = eng_put_float(msg, p, d->screenY);
+        p = eng_put_str(msg, p, " size=", 32);
+        p = eng_put_float(msg, p, d->size);
+        p = eng_put_str(msg, p, " wrote=", 32);
+        p = eng_put_uint(msg, p, (unsigned) d->wrote);
+        msg[p] = '\0';
+        PAL_Log(msg);
+    }
+}
+
 /* Parse "a,b" (two floats separated by one comma) into out[0], out[1]. Used by
  * the --follow boom,height form. Rejects missing/extra fields. */
 static int eng_parse_pair(const char *s, float *a, float *b)
@@ -413,6 +467,9 @@ static void eng_usage(const char *prog)
     PAL_Log("                 world/prop pass: frame <frameIndex> of sprites\\<sfdName>.sfd drawn");
     PAL_Log("                 camera-facing at world origin x y z; <size> = world height, 0 = the");
     PAL_Log("                 frame's pixel height at 1 unit/pixel. Repeatable (max 8).");
+    PAL_Log("  --no-entities  skip the runtime entity pass of --dump-frame (spawn nothing, draw only");
+    PAL_Log("                 the map/prop world). The A/B baseline: the same camera with and without");
+    PAL_Log("                 the live EntityPool composited.");
     PAL_Log("  --dump-actors  list every spawn point (world actor with polyIndex < 0) of --map with");
     PAL_Log("                 its origin and key/value pairs, then exit (needs --vpk + --map)");
     (void)prog;
@@ -427,6 +484,7 @@ int Engine_Main(int argc, char **argv)
     int         want_hud = 0;
     float       anim_time = -1.0f;   /* <0 = static */
     int  dump_actors = 0;
+    int  no_entities = 0;
     Scene_Camera cam = { { 0.0f, 0.0f, 0.0f }, 0.0f, 0.0f, 0.0f, 0.0f };
     int  have_cam = 0;
     /* Vertical FOV override in DEGREES (full field). 0 = keep the scene default
@@ -472,6 +530,11 @@ int Engine_Main(int argc, char **argv)
             i++;
         } else if (eng_streq(argv[i], "--hud")) {
             want_hud = 1;
+        } else if (eng_streq(argv[i], "--no-entities")) {
+            /* A/B baseline for the runtime entity pass: spawn nothing and hand
+             * the scene a NULL pool, so the same camera renders with and without
+             * the live EntityPool composited. */
+            no_entities = 1;
         } else if (eng_streq(argv[i], "--dump-frame")) {
             if (i + 1 >= argc) {
                 eng_usage(argv[0]);
@@ -661,14 +724,17 @@ int Engine_Main(int argc, char **argv)
      * and written as a binary P6 PPM using VAMPIRE.PAL (or a grey ramp when the
      * colour tables are not resident). */
     if (dump_path != NULL) {
-        const TnpConfig *cfg = Config_Get();
-        const int        DW = 320, DH = 200;
-        Map             *m;
-        uint8_t         *fb;
-        const uint8_t   *pal;
-        int              facesDrawn = 0;
-        int              distinct;
-        int              rc;
+        const TnpConfig   *cfg = Config_Get();
+        const int          DW = 320, DH = 200;
+        Map               *m;
+        uint8_t           *fb;
+        const uint8_t     *pal;
+        struct EntityPool *pool = NULL;
+        Scene_EntityStats  estats;
+        int                bound = 0;
+        int                facesDrawn = 0;
+        int                distinct;
+        int                rc;
 
         if (cfg->vpk_count == 0 || cfg->map_name == NULL) {
             PAL_Log("dump-frame: requires --vpk and --map");
@@ -693,6 +759,40 @@ int Engine_Main(int argc, char **argv)
             Engine_ShutdownSubsystems();
             PAL_Shutdown();
             return 1;
+        }
+
+        /* Runtime entities. The dump draws the SAME World/EntityPool the engine
+         * runs: ENT_Init created them, PC_Init bound SCRIPTS.RPC, and
+         * Engine_SpawnWorldEntities spawns the map's world actors into the pool
+         * and pins each one's spawn-time actortype service — exactly the call the
+         * frame-loop path below makes before it starts ticking. The pool is then
+         * handed to the scene pass, which draws every IN_USE slot at the frame its
+         * own animation state resolves to.
+         *
+         * The entities are spawned from the map MAP_Init loaded, while this path
+         * renders its own Map_Load copy of the same file; the entity's +0x134
+         * keyed-value index is a world-actor index of that same VBM, so the
+         * `type`/`actortype` fallback lookups the scene pass does against `m`
+         * address the same actor records. --no-entities skips all of it and hands
+         * a NULL pool (the A/B baseline). */
+        if (!no_entities) {
+            bound = Engine_SpawnWorldEntities();
+            pool  = Engine_EntityPool();
+        }
+        {
+            char bmsg[160];
+            int  bp = 0;
+            bp = eng_put_str(bmsg, bp, "dump-frame: entity pool ", 32);
+            bp = eng_put_str(bmsg, bp, no_entities ? "skipped (--no-entities)"
+                                                   : ((pool != NULL) ? "attached, "
+                                                                      : "UNAVAILABLE, "), 48);
+            if (!no_entities) {
+                bp = eng_put_uint(bmsg, bp, (unsigned) bound);
+                bp = eng_put_str(bmsg, bp, " entit", 32);
+                bp = eng_put_str(bmsg, bp, (bound == 1) ? "y bound" : "ies bound", 32);
+            }
+            bmsg[bp] = '\0';
+            PAL_Log(bmsg);
         }
 
         if (actorCount > 0) {
@@ -742,10 +842,8 @@ int Engine_Main(int argc, char **argv)
             cp = eng_put_str(cmsg, cp, " deg (override)", 32);
             cmsg[cp] = '\0';
             PAL_Log(cmsg);
-            rc = (actorCount > 0)
-                     ? Scene_RenderMapToIndex8Actors(m, DW, DH, fb, &facesDrawn,
-                                                     &cam, actors, actorCount)
-                     : Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &cam);
+            rc = Scene_RenderMapToIndex8Entities(m, DW, DH, fb, &facesDrawn, &cam,
+                                                 actors, actorCount, pool, &estats);
         } else {
             /* No --camera: the shipping third-person follow rig. --follow sets
              * boom/height (else the recovered defaults); --player sets the tracked
@@ -791,11 +889,10 @@ int Engine_Main(int argc, char **argv)
             fp = eng_put_str(fmsg, fp, " deg", 16);
             fmsg[fp] = '\0';
             PAL_Log(fmsg);
-            rc = (actorCount > 0)
-                     ? Scene_RenderMapToIndex8Actors(m, DW, DH, fb, &facesDrawn,
-                                                     &fcam, actors, actorCount)
-                     : Scene_RenderMapToIndex8Camera(m, DW, DH, fb, &facesDrawn, &fcam);
+            rc = Scene_RenderMapToIndex8Entities(m, DW, DH, fb, &facesDrawn, &fcam,
+                                                 actors, actorCount, pool, &estats);
         }
+        eng_log_entities(&estats);
         pal = Tex_Palette();                 /* 768 B VAMPIRE.PAL, or NULL */
         if (want_hud) {
             Hud_State st;

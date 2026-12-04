@@ -232,6 +232,127 @@ int Scene_RenderMapToIndex8Actors(const Map *map, int w, int h, uint8_t *fb,
                                   const Scene_ActorSprite *actors,
                                   int actorCount);
 
+/* ------------------------------------------------------------------ */
+/* Runtime entities (Phase 3 C11)                                      */
+/* ------------------------------------------------------------------ */
+
+/* entity/entity.h — the runtime pool the engine spawns into. Forward-declared so
+ * this header does not pull the entity lane (and everything entity.h pulls);
+ * scene.c includes the real header. Borrowed, read-only. */
+struct EntityPool;
+
+/*
+ * How one entity's drawn frame was chosen. The order is the priority order:
+ *
+ *   FRAME        the entity's own frame cursor, `+0x08`, read as an index into
+ *                the `.SEQ` frame table. This is the authoritative cursor
+ *                (animation.md §0.7 "the authoritative one lives on the entity
+ *                (+0x08/+0x0c)", §6.1, §6.3 — the retail driver FUN_00475c70
+ *                advances exactly this field). Used only when the class-keyed
+ *                union at +0x08 is NOT the polyobj arm (entity.h +0x08 /
+ *                actor-entity.md §5: `+0x11c` bit 15 selects the polyobj index).
+ *   STATE        the current state's start frame, `Seq_FrameForState(+0x04)` —
+ *                what SEQ_SetState/SEQ_SetNextState write into +0x08 alongside
+ *                the state (animation.md §6.2), used when the cursor is unusable
+ *                (polyobj arm, or an out-of-range index).
+ *   TYPEKV       fallback: the entity's map `type` key value (entity +0x134 ->
+ *                Map_FindKey) resolved as a `.SEQ` animation name, start frame.
+ *                This is the pinned actor-defs.md §2 chain, i.e. exactly what the
+ *                def_sprite prop pass draws, reached from the entity side.
+ *   ACTORTYPEKV  fallback: the `actortype` key value resolved as a `.SEQ` name,
+ *                start frame. Retail resolves the actortype through the pcode
+ *                Services table, not `.SEQ`; the sprite names that happen to be
+ *                both (COMPANY: w_shotgun, i_medical_kit, w_chain_gun, ...) are
+ *                the ones this fallback can draw, and it is the brief's "type
+ *                sprite (actortype KV) at frame 0". "Frame 0" is the first frame
+ *                of that animation's chain (its start-frame record), not literal
+ *                `.SFD` frame 0: the two differ for 9 of the 10 COMPANY `type`
+ *                names (e.g. c_officechair -> state 828 -> frame 3720 ->
+ *                Sprite3h frame 0, b_gurney_pillow -> state 742 -> frame 3613).
+ *
+ * A state of 0 counts as NOT SET. `.SEQ` animation 0 is the `-NIL-` placeholder
+ * (start frame 0, `default.sfd` frame 0, `next` self-loop, duration 0 —
+ * animation.md §0.3/§6.3 "exactly one frame has next == 0 (frame 0 itself, the
+ * -NIL- self-loop)") and Entity_Init leaves +0x04 at 0, so 0 is the uninitialised
+ * value, not an animation.
+ */
+#define SCENE_ENTSRC_FRAME        0
+#define SCENE_ENTSRC_STATE        1
+#define SCENE_ENTSRC_TYPEKV       2
+#define SCENE_ENTSRC_ACTORTYPEKV  3
+
+/* Per-entity records kept for the census (spot-checks, tests). Bounded: the
+ * summary counters always cover every entity. */
+#define SCENE_ENTITY_DRAW_LOG_MAX 32
+
+typedef struct {
+    int   slot;             /* pool slot                                  */
+    int   state;            /* entity +0x04 as read                       */
+    int   cursor;           /* entity +0x08 as read (polyobj arm included)*/
+    int   source;           /* SCENE_ENTSRC_*                             */
+    int   frameIndex;       /* .SEQ frame-table index actually used       */
+    int   sfdFrameIndex;    /* frame index inside the .SFD                */
+    int   wrote;            /* framebuffer pixels written (0 = off-screen)*/
+    int   polyobj;          /* +0x11c bit 15 (the +0x08 union arm)        */
+    float origin[3];        /* entity +0x68/6c/70                         */
+    float screenX;          /* projected origin x (centre-0.5 convention) */
+    float screenY;          /* projected origin y                         */
+    float size;             /* world-space quad height actually used      */
+    char  sfd[24];          /* resolved .SFD name                         */
+} Scene_EntityDraw;
+
+typedef struct {
+    int live;               /* slots carrying ENTITY_FLAG_IN_USE          */
+    int attempted;          /* entities whose state/name resolved to a frame */
+    int drawn;              /* entities that wrote at least one pixel     */
+    int noState;            /* no state and no resolvable fallback name   */
+    int unresolved;         /* resolved name/frame but no usable .SFD frame */
+    int loadFailed;         /* the .SFD itself could not be loaded         */
+    int polyobjUnion;       /* +0x11c bit 15 set (cursor not a frame)     */
+    int overlapProp;        /* drawn entities whose world actor is a
+                             * `def_sprite` prop the prop pass already drew */
+    int listed;             /* records filled in `draws`                   */
+    Scene_EntityDraw draws[SCENE_ENTITY_DRAW_LOG_MAX];
+} Scene_EntityStats;
+
+/*
+ * Scene_RenderMapToIndex8Entities — the world pass plus every LIVE runtime entity
+ * from the engine's EntityPool, composited after the map/prop sprites and after
+ * the explicit `actors` list (painter order, no Z stage: later draws overwrite).
+ *
+ * For each slot carrying ENTITY_FLAG_IN_USE (the same +0x11c bit 31 test
+ * Actor_TickEntities / World_Tick use), the entity's animation state is read from
+ * the setAnim-anchored fields — +0x04 current state, +0x08 frame cursor (with the
+ * +0x11c bit 15 polyobj qualifier) — resolved through `.SEQ` to a `.SFD` frame,
+ * and drawn with Sprite_DrawQuad camera-facing at the entity origin
+ * (+0x68/6c/70) with the same anchor and colormap-row conventions as props.
+ * +0x0c (the animation deadline, -1 = stopped) selects no frame — the cursor is
+ * authoritative — and is read for diagnostics only.
+ *
+ * SIZE (PORT DECISION, see the SCENE_ENT_SIZE_* note in scene.c): the quad height
+ * is the `.SFD` frame's pixel height at the scene's 1-world-unit-per-pixel
+ * convention, multiplied by the entity's `vscale` (+0x128, PINNED `vscale` spawn
+ * KV, init 1.0). The collider extent (+0xdc radius / +0xe0 height, both init 2.0)
+ * is NOT used: it is a collision capsule, and at 1 unit/pixel it would draw every
+ * entity two pixels tall.
+ *
+ * An entity with no resolvable sprite (no state, no fallback name, a missing or
+ * malformed `.SFD`, a bad frame index) is counted and skipped — never fatal.
+ *
+ *   pool       the engine's pool (Engine_EntityPool()); NULL disables the pass,
+ *              which makes this identical to Scene_RenderMapToIndex8Actors.
+ *   outStats   optional census, zeroed and filled by this call; NULL is allowed.
+ *
+ * Returns the number of faces drawn (>= 0) or -1 on a bad argument, exactly as
+ * Scene_RenderMapToIndex8Camera.
+ */
+int Scene_RenderMapToIndex8Entities(const Map *map, int w, int h, uint8_t *fb,
+                                    int *facesDrawn, const Scene_Camera *cam,
+                                    const Scene_ActorSprite *actors,
+                                    int actorCount,
+                                    const struct EntityPool *pool,
+                                    Scene_EntityStats *outStats);
+
 #ifdef __cplusplus
 }
 #endif
