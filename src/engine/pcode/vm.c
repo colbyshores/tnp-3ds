@@ -17,14 +17,19 @@
  *            jump form (JMP, JZ, JNZ, DJNZ, JEQ..JGE, JGTZ..JLEZ), the
  *            terminators I_RET / I_END, GLOBAL (G) / LOCAL (L) variable access:
  *            extract (I_EXGI..I_EXLE), deposit (I_DPGI..I_DPLE), compound alter
- *            (I_ALTGA..I_ALTLD) and inc/dec (I_INCG..I_DECL), and the calls
+ *            (I_ALTGA..I_ALTLD) and inc/dec (I_INCG..I_DECL), the calls
  *            I_CALL (indirect, code ptr off the stack) / I_CALLD (direct, 4-byte
- *            code-address operand) over a bounded exec-frame stack (PD-V17..V19).
- *   FAULTS — NATURAL (N) variable ops (I_EXNI..I_DECL with an N scope letter):
+ *            code-address operand) over a bounded exec-frame stack (PD-V17..V19),
+ *            and — once an entity is bound with PcodeVm_SetSelfEntity — I_SELF
+ *            plus the MEMBER (M) and SELF (S) variable ops (I_EXM, I_DPM, I_EXS,
+ *            I_DPS families), which read/write the 444-byte self entity at byte
+ *            offset 4*member (the PINNED dword-index rule; entity-members.md).
+ *   FAULTS — NATURAL (N) variable ops (I_EXNI..I_DPNE, I_ALTNA..I_DECN):
  *            PcodeVm backs only globals[] and locals[], so engine "nats" have no
  *            storage here — they need the Nats-table / natural-variable stage.
- *            MEMBER (M) and SELF (S) variable ops and I_SELF fault too: they need
- *            vm->selfEntity, which is NULL until the entity system is wired.
+ *            I_SELF and the M/S variable ops FAULT (PCVM_UNIMPLEMENTED) while
+ *            vm->selfEntity is NULL (no entity bound); with an entity bound they
+ *            run, and a member index past the entity faults PCVM_MEMBER_RANGE.
  *            The alternate-self calls I_CALLAS / I_CALLDAS fault for the same
  *            reason (PD-V20). Also faults: I_JTAB, I_RAND. Each sets vm->fault
  *            and stops; none can crash the loop.
@@ -397,7 +402,8 @@ enum PcodeVmFault {
     PCVM_FRAME_OVERFLOW  = 14, /* call deeper than PC_FRAME_MAX (PD-V17)           */
     PCVM_CALL_TARGET_OOB = 15, /* CALL/CALLD code address outside code[0..len)     */
     PCVM_PRIM_UNREGISTERED = 16, /* prim target has no registered host fn (PD-V21)  */
-    PCVM_PRIM_FAULT        = 17  /* a registered prim returned a nonzero code       */
+    PCVM_PRIM_FAULT        = 17, /* a registered prim returned a nonzero code       */
+    PCVM_MEMBER_RANGE      = 18  /* entity member index past the 444-byte entity    */
 };
 
 static const char *const g_pcodeFaultText[] = {
@@ -418,7 +424,8 @@ static const char *const g_pcodeFaultText[] = {
     "call-frame-overflow",
     "call-target-out-of-range",
     "prim-unregistered",
-    "prim-fault"
+    "prim-fault",
+    "member-index-out-of-range"
 };
 
 #define PCVM_MAX_STEPS 1000000
@@ -464,6 +471,16 @@ static float pc_rd_f32(const uint8_t *p)
 
     memcpy(&f, &bits, sizeof f);
     return f;
+}
+
+/* Little-endian 32-bit store — the engine's entity image is x86, so member
+ * writes are byte-compatible with the real Entity on any host (PD-V9 mirror). */
+static void pc_wr32(uint8_t *p, uint32_t u)
+{
+    p[0] = (uint8_t)(u & 0xffu);
+    p[1] = (uint8_t)((u >> 8) & 0xffu);
+    p[2] = (uint8_t)((u >> 16) & 0xffu);
+    p[3] = (uint8_t)(u >> 24);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -516,6 +533,18 @@ static PcodeValue pc_code(uint32_t code)
     PcodeValue v = pc_value((uint8_t)PCV_CODE);
 
     v.v.code = code;
+    return v;
+}
+
+/* An entity reference. The port has a single self entity and no entity-index
+ * space, so a member-stored entity reference (EXME) carries its raw 32-bit value
+ * here; I_SELF carries the self-entity pointer in v.s instead (see the I_SELF
+ * case). See entity-members.md. */
+static PcodeValue pc_entity(int32_t index)
+{
+    PcodeValue v = pc_value((uint8_t)PCV_ENTITY);
+
+    v.v.i = index;
     return v;
 }
 
@@ -837,8 +866,127 @@ static int vm_scope_supported(PcodeVm *vm, int scope)
     if (scope == PC_SCOPE_GLOBAL || scope == PC_SCOPE_LOCAL) {
         return 1;
     }
-    /* natural: no storage in PcodeVm (PD-V12); member/self: need selfEntity. */
+    /* natural: no storage in PcodeVm (PD-V12). member/self are handled by
+     * vm_extract_member / vm_deposit_member before this is reached; reaching it
+     * with M/S means no entity is bound, which faults here. */
     vm->fault = PCVM_UNIMPLEMENTED;
+    return 0;
+}
+
+/* ------------------------------------------------------------------------ */
+/* Entity-member access (M / S scopes). PINNED offset rule: byte offset =      */
+/* 4*memberIndex (dword index into the 444-byte Entity). See entity-members.md. */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Resolve selfEntity + 4*member, faulting WITHOUT touching the stack when no
+ * entity is bound (PCVM_UNIMPLEMENTED, the prior stage's fault) or when the
+ * member would read/write past the 444-byte entity (PCVM_MEMBER_RANGE — the
+ * port is stricter than the engine, which adds the raw byte operand with no
+ * bound). Returns a pointer to the 4-byte member, or NULL with vm->fault set.
+ */
+static uint8_t *vm_member_addr(PcodeVm *vm, unsigned member)
+{
+    if (vm->selfEntity == NULL) {
+        vm->fault = PCVM_UNIMPLEMENTED;
+        return NULL;
+    }
+    if (member >= (unsigned)PC_ENTITY_MEMBER_COUNT) {   /* 4*member + 4 > 444 */
+        vm->fault = PCVM_MEMBER_RANGE;
+        return NULL;
+    }
+    return (uint8_t *)vm->selfEntity + (size_t)member * 4u;
+}
+
+/*
+ * I_EXM<type> / I_EXS<type>: read the 4-byte member at selfEntity + 4*member and
+ * push it tagged per the type letter (the raw bytes are identical for every type;
+ * only the tag differs, exactly as in the engine). The M scope first consumes the
+ * entity reference on top of the stack (rccobj.h `e *[m_1] <type>`); the S scope
+ * pushes without popping (self is implicit). Bounds are checked before the pop.
+ *
+ * PD-V23 (single-entity port): the engine indexes its 512-entity array with the
+ * popped index; PcodeVm has one entity (selfEntity), so the reference is consumed
+ * but the access always targets selfEntity. For the self-referential sequences
+ * (I_SELF then a member op) this is the engine's behaviour exactly.
+ */
+static int vm_extract_member(PcodeVm *vm, int scope, int type, unsigned member)
+{
+    uint8_t   *addr = vm_member_addr(vm, member);
+    uint32_t   raw;
+    PcodeValue pushed;
+
+    if (addr == NULL) {
+        return -1;                       /* faulted before touching the stack */
+    }
+    if (scope == PC_SCOPE_MEMBER) {      /* consume the entity reference (top) */
+        PcodeValue ref;
+        if (vm_pop(vm, &ref) != 0) {
+            return -1;
+        }
+    }
+    raw = pc_rd32(addr);
+    switch (type) {
+    case 0:  pushed = pc_int((int32_t)raw); break;
+    case 1:  { float f; memcpy(&f, &raw, sizeof f); pushed = pc_float(f); } break;
+    case 2:  pushed = pc_string_index(raw); break;  /* string member = string-table index */
+    case 3:  pushed = pc_code(raw); break;
+    default: pushed = pc_entity((int32_t)raw); break;
+    }
+    return vm_push(vm, pushed);
+}
+
+/*
+ * I_DPM<type> / I_DPS<type>: pop the value (and, for the M scope, the entity
+ * reference above it — rccobj.h `d e *[m_1]`, entity on top) and store its 32-bit
+ * form at selfEntity + 4*member. The type letter only decides the float<->int
+ * coercion, matching the engine (only the F cases differ from the grouped
+ * I/S/C/E cases in the decomp): an F member stores a float (int->float if the
+ * pushed value was int); any other member stores an int (float->int if it was
+ * float). A resolved PCV_STRING (a pointer) is not a member dword and faults
+ * PCVM_TYPE; a PCV_STRING_INDEX round-trips as the index. Bounds are checked
+ * before any pop.
+ */
+static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member)
+{
+    uint8_t   *addr = vm_member_addr(vm, member);
+    PcodeValue ref;
+    PcodeValue val;
+    uint32_t   payload;
+    int        need;
+    int        isFloat;
+
+    if (addr == NULL) {
+        return -1;
+    }
+    need = (scope == PC_SCOPE_MEMBER) ? 2 : 1;   /* entity ref + value, or value alone */
+    if (vm->sp < need) {                          /* bounds before any pop (PD-V14) */
+        vm->fault = PCVM_STACK_UNDERFLOW;
+        return -1;
+    }
+    if (scope == PC_SCOPE_MEMBER) {
+        if (vm_pop(vm, &ref) != 0) {              /* entity reference is on top */
+            return -1;
+        }
+    }
+    if (vm_pop(vm, &val) != 0) {
+        return -1;
+    }
+    if (val.tag == (uint8_t)PCV_STRING) {         /* a resolved string is a pointer, not a dword */
+        vm->fault = PCVM_TYPE;
+        return -1;
+    }
+    memcpy(&payload, &val.v, sizeof payload);     /* int/code/string-index/entity/float all live in the low 4 bytes */
+    isFloat = (val.tag == (uint8_t)PCV_FLOAT);
+    if (type == 1) {                              /* F member: store a float */
+        if (!isFloat) {
+            float f = (float)(int32_t)payload;
+            memcpy(&payload, &f, sizeof payload);
+        }
+    } else if (isFloat) {                         /* non-F member: store an int */
+        payload = (uint32_t)(int32_t)val.v.f;
+    }
+    pc_wr32(addr, payload);
     return 0;
 }
 
@@ -849,6 +997,9 @@ static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx)
     PcodeValue  pushed;
     uint8_t     want;
 
+    if (scope == PC_SCOPE_MEMBER || scope == PC_SCOPE_SELF) {
+        return vm_extract_member(vm, scope, type, idx);
+    }
     if (!vm_scope_supported(vm, scope)) {
         return -1;
     }
@@ -877,8 +1028,11 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx)
     PcodeValue  val;
     uint8_t     want;
 
+    if (scope == PC_SCOPE_MEMBER || scope == PC_SCOPE_SELF) {
+        return vm_deposit_member(vm, scope, type, idx);
+    }
     if (!vm_scope_supported(vm, scope)) {
-        return -1;
+        return -1;                 /* bounds checked before the pop */
     }
     if (vm_slot(vm, scope, idx, &slot) != 0) {
         return -1;                 /* bounds checked before the pop */
@@ -1042,6 +1196,14 @@ void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *obj)
     }
 }
 
+void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity)
+{
+    if (vm == NULL) {
+        return;
+    }
+    vm->selfEntity = entity;
+}
+
 #define PCVM_PUSH(value)   do { if (vm_push(vm, (value)) != 0) { goto finished; } } while (0)
 #define PCVM_POP(dst)      do { if (vm_pop(vm, &(dst)) != 0) { goto finished; } } while (0)
 #define PCVM_SET_FAULT(c)  do { vm->fault = (c); goto finished; } while (0)
@@ -1149,6 +1311,23 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
         case PC_OP_PUSHN1:
             PCVM_PUSH(pc_int(-1));
+            pc = instr.nextPc;
+            continue;
+
+        case PC_OP_SELF:
+            /* Push the self entity as PCV_ENTITY (rccobj.h `* e`). The engine
+             * pushes its self INDEX (DAT_006d4a64); the port has one entity and
+             * no index space, so it pushes the self-entity POINTER as the
+             * reference (entity-members.md). With no entity bound it faults as
+             * before (PCVM_UNIMPLEMENTED). */
+            if (vm->selfEntity == NULL) {
+                PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
+            }
+            {
+                PcodeValue e = pc_value((uint8_t)PCV_ENTITY);
+                e.v.s = (const char *)vm->selfEntity;
+                PCVM_PUSH(e);
+            }
             pc = instr.nextPc;
             continue;
 
@@ -1449,7 +1628,6 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
         /* ---- valid, but not this stage ---------------------------------- */
         case PC_OP_JTAB:           /* deferred: JT record walk is a later pass */
-        case PC_OP_SELF:           /* needs the self/entity context           */
         case PC_OP_RAND:           /* needs the process RNG                   */
         case PC_OP_CALLAS:         /* alternate self: needs the entity system  */
         case PC_OP_CALLDAS:        /* (PD-V20) — selfEntity is NULL this stage */
@@ -1457,7 +1635,8 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
         default:
             if (instr.opcode >= PC_OP_VAR_FIRST && instr.opcode <= PC_OP_VAR_LAST) {
-                /* EX/DP/ALT/INC/DEC family: G/L run, N/M/S fault (see helpers). */
+                /* EX/DP/ALT/INC/DEC family: G/L run; M/S run when an entity is
+                 * bound (else fault); N faults (see the helpers). */
                 if (vm_variable_op(vm, code, pc, &instr) != 0) {
                     goto finished;
                 }

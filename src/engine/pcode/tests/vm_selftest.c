@@ -84,6 +84,7 @@ void PAL_Log(const char *msg)
 #define F_FRAME_OVERFLOW "call-frame-overflow"
 #define F_CALL_TARGET_OOB "call-target-out-of-range"
 #define F_PRIM_UNREG   "prim-unregistered"
+#define F_MEMBER_RANGE "member-index-out-of-range"
 
 static int checks;
 static int failures;
@@ -2020,6 +2021,342 @@ static void test_bind_prim_arg_underflow(void)
     Object_Free(o);
 }
 
+/* ------------------------------------------------------------------------ */
+/* 10. entity-member access (M / S scopes) + I_SELF                          */
+/*                                                                           */
+/* The member operand is a DWORD index into the 444-byte self entity: byte    */
+/* offset = 4*member (PINNED at PC_Interpret cases 0x32..0x36 / 0x4b..0x4f,   */
+/* entity-members.md). These tests bind a synthetic 444-byte entity and drive */
+/* SELF / EXM / DPM / EXS / DPS against it.                                   */
+/* ------------------------------------------------------------------------ */
+
+static int run_self(PcodeVm *vm, const Asm *a, void *entity)
+{
+    int rc;
+
+    PcodeVm_Init(vm);
+    PcodeVm_SetSelfEntity(vm, entity);
+    rc = PcodeVm_Execute(vm, a->code, a->len, 0);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d outside 0..%d",
+           vm->sp, PC_STACK_MAX);
+    CHECKF((rc == 0) == (vm->fault == 0),
+           "return %d and vm->fault %d disagree", rc, vm->fault);
+    return rc;
+}
+
+static uint32_t entity_u32_at(const uint8_t *e, unsigned m)
+{
+    return (uint32_t)e[4u * m]
+         | ((uint32_t)e[4u * m + 1u] << 8)
+         | ((uint32_t)e[4u * m + 2u] << 16)
+         | ((uint32_t)e[4u * m + 3u] << 24);
+}
+
+static float entity_f32_at(const uint8_t *e, unsigned m)
+{
+    uint32_t bits = entity_u32_at(e, m);
+    float    f;
+
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+static void asm_self(Asm *a)
+{
+    asm_b(a, I_SELF);
+}
+
+/* I_SELF pushes the bound entity as PCV_ENTITY (the pointer is the reference). */
+static void test_self_pushes_entity(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    asm_reset(&a);
+    asm_self(&a);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 1);
+    CHECKF(vm.stack[0].tag == (uint8_t)PCV_ENTITY,
+           "I_SELF pushed tag %d, expected PCV_ENTITY", vm.stack[0].tag);
+    CHECKF((const void *)vm.stack[0].v.s == (const void *)ent,
+           "I_SELF did not push the bound entity pointer");
+
+    /* With no entity bound, I_SELF faults (prior-stage behaviour). */
+    asm_reset(&a);
+    asm_self(&a);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNIMPL);
+    expect_sp(&vm, 0);
+}
+
+/* DPMF writes a float at a member index; EXMF reads it back. */
+static void test_member_float_roundtrip(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    /* PUSHF 2.5; I_SELF; DPMF 5  (value below, entity on top) */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 2.5f);
+    asm_self(&a);
+    asm_var(&a, I_DPMF, 5);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 0);                       /* DPMF consumed value + entity ref */
+    CHECKF(entity_f32_at(ent, 5) == 2.5f,
+           "DPMF stored %g at member 5, expected 2.5", (double)entity_f32_at(ent, 5));
+    /* byte offset is 4*member: member 5 -> bytes 20..23, IEEE 2.5f = 0x40200000 LE */
+    CHECKF(ent[20] == 0x00u && ent[21] == 0x00u && ent[22] == 0x20u && ent[23] == 0x40u,
+           "DPMF did not write little-endian float bits at byte 20");
+
+    /* I_SELF; EXMF 5 -> float 2.5 */
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_EXMF, 5);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 2.5f);
+}
+
+/* DPMI / EXMI round-trip an int member. */
+static void test_member_int_roundtrip(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 1234u);
+    asm_self(&a);
+    asm_var(&a, I_DPMI, 9);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    CHECKF(entity_u32_at(ent, 9) == 1234u, "DPMI stored %u at member 9",
+           entity_u32_at(ent, 9));
+
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_EXMI, 9);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 1234);
+}
+
+/* DPMF coerces an int to a float (engine: only the F cases coerce int->float). */
+static void test_member_f_int_coercion(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 7u);          /* an int */
+    asm_self(&a);
+    asm_var(&a, I_DPMF, 4);                        /* into a float member */
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    CHECKF(entity_f32_at(ent, 4) == 7.0f, "DPMF stored %g, expected 7.0",
+           (double)entity_f32_at(ent, 4));
+
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_EXMF, 4);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 7.0f);
+}
+
+/* DPMI coerces a float to an int (engine: non-F cases coerce float->int). */
+static void test_member_i_float_coercion(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 9.9f);         /* a float */
+    asm_self(&a);
+    asm_var(&a, I_DPMI, 3);                        /* into an int member */
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    CHECKF(entity_u32_at(ent, 3) == 9u, "DPMI stored %u, expected 9 (truncated)",
+           entity_u32_at(ent, 3));
+
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_EXMI, 3);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 9);
+}
+
+/* A string member holds a string-table INDEX; a raw index round-trips. */
+static void test_member_string_index(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 5);            /* raw index (unbound) */
+    asm_self(&a);
+    asm_var(&a, I_DPMS, 6);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    CHECKF(entity_u32_at(ent, 6) == 5u, "DPMS stored %u, expected index 5",
+           entity_u32_at(ent, 6));
+
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_EXMS, 6);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 5u);
+}
+
+/* Self scope (EXS/DPS) reads/writes self without an I_SELF push. */
+static void test_self_scope_roundtrip(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 1.25f);
+    asm_var(&a, I_DPSF, 7);                        /* no I_SELF: self is implicit */
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 0);                             /* DPSF popped only the value */
+    CHECKF(entity_f32_at(ent, 7) == 1.25f, "DPSF stored %g at member 7",
+           (double)entity_f32_at(ent, 7));
+
+    asm_reset(&a);
+    asm_var(&a, I_EXSF, 7);                        /* EXSF pushes, pops nothing */
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 1.25f);
+}
+
+/* A member index past the 444-byte entity faults, before any pop. */
+static void test_member_range_fault(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    /* EXMF 111 (4*111+4 = 448 > 444): fault, the I_SELF value stays put. */
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_EXMF, 111);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_fault(&vm, rc, F_MEMBER_RANGE);
+    CHECKF(vm.sp == 1, "EXMF out-of-range must not pop (sp=%d)", vm.sp);
+
+    /* DPMF 111: fault before popping value or entity ref. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 1.0f);
+    asm_self(&a);
+    asm_var(&a, I_DPMF, 111);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_fault(&vm, rc, F_MEMBER_RANGE);
+    CHECKF(vm.sp == 2, "DPMF out-of-range must not pop (sp=%d)", vm.sp);
+
+    /* member 110 is the last valid index (bytes 440..443) and works. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 77u);
+    asm_self(&a);
+    asm_var(&a, I_DPMI, 110);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_clean(&vm, rc);
+    CHECKF(entity_u32_at(ent, 110) == 77u, "member 110 (last valid) must be writable");
+}
+
+/* DPM with too few values on the stack faults without a partial pop. */
+static void test_member_deposit_underflow(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    uint8_t ent[PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(ent, 0, sizeof ent);
+    /* Only the entity ref is present; DPMI needs value + entity ref. */
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_DPMI, 0);
+    asm_ret(&a);
+    rc = run_self(&vm, &a, ent);
+    expect_fault(&vm, rc, F_UNDER);
+    CHECKF(vm.sp == 1, "DPMI underflow must not partially pop (sp=%d)", vm.sp);
+}
+
+/* A resolved PCV_STRING (a pointer) cannot be stored into a 4-byte member. */
+static void test_member_resolved_string_fault(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    uint8_t      ent[PC_ENTITY_SIZE_BYTES];
+    int          rc;
+
+    memset(ent, 0, sizeof ent);
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        return;
+    }
+    /* PUSHS 0 resolves to PCV_STRING "hello" (bound); DPMS of a pointer faults. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    asm_self(&a);
+    asm_var(&a, I_DPMS, 0);
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    PcodeVm_SetSelfEntity(&vm, ent);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_fault(&vm, rc, F_TYPE);
+
+    Object_Free(o);
+}
+
 int main(void)
 {
     test_init();
@@ -2054,6 +2391,16 @@ int main(void)
     test_bind_prim_return_value();
     test_bind_prim_unregistered();
     test_bind_prim_arg_underflow();
+    test_self_pushes_entity();
+    test_member_float_roundtrip();
+    test_member_int_roundtrip();
+    test_member_f_int_coercion();
+    test_member_i_float_coercion();
+    test_member_string_index();
+    test_self_scope_roundtrip();
+    test_member_range_fault();
+    test_member_deposit_underflow();
+    test_member_resolved_string_fault();
 
     printf("pcode vm: %d checks, %d failures\n", checks, failures);
     if (failures != 0) {

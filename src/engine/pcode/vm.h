@@ -25,6 +25,17 @@
 #define PC_GLOBALS_MAX 256
 #define PC_LOCALS_MAX   64
 
+/*
+ * The engine's Entity is 444 bytes (0x1bc) — OBJECT_ENTITY_SIZE_ENGINE. A member
+ * operand (the `m` in I_EXM<type>/I_DPM<type>) is a raw DWORD index into it, so
+ * the byte offset of member m is 4*m and the valid member indices are
+ * 0..PC_ENTITY_MEMBER_COUNT-1 (0..110). PINNED at PC_Interpret (FUN_00455a40)
+ * cases 0x32..0x36 / 0x4b..0x4f: DAT_005245d0 + (entity*0x6f + member)*4, with
+ * 0x6f*4 = 444 = the stride. See research/notes/analysis/entity-members.md.
+ */
+#define PC_ENTITY_SIZE_BYTES   444
+#define PC_ENTITY_MEMBER_COUNT (PC_ENTITY_SIZE_BYTES / 4)   /* 111 */
+
 /* Call / exec frames (rcc-pcode.md "Routine frame"; doc/rccobj.txt:40-48).
  * Each call owns its own window of PC_LOCALS_PER_FRAME slots inside the shared
  * locals[] array: the frame at depth d owns
@@ -90,8 +101,11 @@ typedef struct {
     int        globalCount;      /* set from the object Globals table when known */
     PcodeValue locals[PC_LOCALS_MAX];
     int        localCount;
-    /* self/entity context: NULL until the entity system is wired; member (M) and
-     * self (S) variable ops and I_SELF FAULT while this is NULL. */
+    /* self/entity context: NULL until an entity is bound with
+     * PcodeVm_SetSelfEntity. When NULL, I_SELF and the member (M) / self (S)
+     * variable ops FAULT; when set it points at a PC_ENTITY_SIZE_BYTES (444) byte
+     * entity buffer that I_SELF pushes and the M/S ops read/write at +4*member.
+     * BORROWED (caller-owned, must outlive the VM). */
     void      *selfEntity;
     /* Call / exec frames. frameDepth counts the active frames INCLUDING the entry
      * frame (PcodeVm_Execute sets it to 1 on entry); localsBase is the current
@@ -124,6 +138,16 @@ void PcodeVm_Init(PcodeVm *vm);
  * the VM. NULL vm is a no-op.
  */
 void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *obj);
+
+/*
+ * Bind `entity` — a caller-owned buffer of at least PC_ENTITY_SIZE_BYTES (444)
+ * bytes — as the VM's self entity. I_SELF pushes it as a PCV_ENTITY and the
+ * member (M) / self (S) variable ops read/write it at byte offset 4*member
+ * (the PINNED dword-index rule). Pass NULL to unbind, which restores the
+ * pre-binding behaviour (I_SELF and the M/S ops fault). The buffer is BORROWED
+ * and must outlive the VM. NULL vm is a no-op.
+ */
+void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity);
 
 /* Run bytecode `code[0..len)` starting at `entryPc` until the entry frame's
  * I_RET / I_END, the step cap, or a fault. Returns 0 on clean stop, nonzero on
