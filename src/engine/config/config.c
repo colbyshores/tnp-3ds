@@ -47,7 +47,7 @@ typedef struct {
  * Config_Load().
  */
 static config_state_t cfg = {
-    { { NULL }, 0, NULL, 0, CONFIG_ZONE_DEFAULT_BYTES },
+    { { NULL }, 0, NULL, 0, 0, CONFIG_ZONE_DEFAULT_BYTES },
     { { 0 } },
     { 0 }
 };
@@ -185,6 +185,7 @@ config_result Config_Load(int argc, char **argv)
         cfg.pub.vpk_paths[i] = NULL;
     cfg.pub.map_name = NULL;
     cfg.pub.show_window = 0;
+    cfg.pub.start_menu = 0;
     cfg.pub.zone_bytes = CONFIG_ZONE_DEFAULT_BYTES;
     for (i = 0; i < CONFIG_MAX_PACKS; i++)
         cfg.paths[i][0] = '\0';
@@ -235,6 +236,8 @@ config_result Config_Load(int argc, char **argv)
             i++;
         } else if (cfg_streq(arg, "--window")) {
             cfg.pub.show_window = 1;
+        } else if (cfg_streq(arg, "--menu")) {
+            cfg.pub.start_menu = 1;
         } else if (cfg_streq(arg, "--zone-mb")) {
             const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
             unsigned long mb = 0;

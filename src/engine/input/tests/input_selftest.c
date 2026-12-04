@@ -115,6 +115,23 @@ int main(void)
               "bad player slots leave the entity unchanged");
     }
 
+    /* menu edges */
+    Input_ClearMenuActions();
+    Input_HandleKey(PAL_KEY_ENTER, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_ACTIVATE, "Enter queues activate");
+    check(Input_TakeMenuAction() == INPUT_MENU_NONE, "activate is consumed once");
+    Input_HandleKey(PAL_KEY_W, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_UP, "W queues up");
+    Input_HandleKey(PAL_KEY_W, 0);
+    Input_HandleKey(PAL_KEY_W, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_UP, "key repeat from a new edge queues up");
+    Input_HandleKey(PAL_KEY_W, 0);
+    Input_HandleKey(PAL_KEY_ESCAPE, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_BACK, "Escape queues back");
+    Input_HandleKey(PAL_KEY_ESCAPE, 0);
+    Input_ClearMenuActions();
+    check(Input_TakeMenuAction() == INPUT_MENU_NONE, "clear drops queued actions");
+
     Input_Shutdown();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

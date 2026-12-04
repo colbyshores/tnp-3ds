@@ -105,3 +105,5 @@ src/engine/audio/tests/audio_vpk_test
 src/engine/audio/tests/engine_audio_realtest
 src/engine/input/tests/input_selftest
 src/engine/console/tests/console_selftest
+src/engine/text/tests/text_selftest
+src/engine/menu/tests/menu_selftest

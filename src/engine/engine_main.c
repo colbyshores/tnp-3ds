@@ -31,6 +31,7 @@
 #include "engine.h"
 
 #include "engine_frame.h"
+#include <string.h>
 #include "input/input.h"
 #include "console/console.h"
 #include "engine_subsystems.h"
@@ -448,6 +449,7 @@ static void eng_usage(const char *prog)
     PAL_Log("  --map <name> load this .VBM after resources+zone come up");
     PAL_Log("  --zone-mb N  main zone size in whole MiB, 1..4095 (default 16)");
     PAL_Log("  --window     show the live 320x200 window (default: hidden/offscreen)");
+    PAL_Log("  --menu       boot with the main menu open over the loaded world");
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --dump-frame <out.ppm> render one 320x200 world view of --map to a PPM and exit (needs --vpk + --map)");
@@ -671,7 +673,7 @@ int Engine_Main(int argc, char **argv)
 	 else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
                    eng_streq(argv[i], "--map")) {
             i++;                         /* consume the flag's value */
-        } else if (eng_streq(argv[i], "--window")) {
+        } else if (eng_streq(argv[i], "--window") || eng_streq(argv[i], "--menu")) {
             /* value-less; Config_Load already consumed it. Do not skip the
              * next argv entry: it may be another flag. */
         }

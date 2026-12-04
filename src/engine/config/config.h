@@ -108,6 +108,11 @@ typedef struct TnpConfig {
      * window; the offscreen framebuffer still exists either way. */
     int show_window;
 
+    /* 1 when --menu was given: open the main menu over the loaded world (the
+     * menu owns input/render until it closes). Off by default so the frame/dump
+     * tools start in-level. */
+    int start_menu;
+
     /* Main zone size in bytes, always >= 1 byte and always < 2^32. */
     size_t zone_bytes;
 } TnpConfig;
@@ -122,6 +127,8 @@ typedef struct TnpConfig {
  *   --map <name>    load this .VBM after RES+MM come up
  *   --zone-mb <N>   main zone size in whole MiB, 1 .. CONFIG_MAX_ZONE_MB
  *   --window        show the renderer's SDL window (default: hidden/offscreen)
+ *   --menu          boot with the main menu open over the loaded world; the
+ *                   menu owns input/render until it closes
  *
  * `--map` keeps last-one-wins behaviour: one map is loaded per run.
  *

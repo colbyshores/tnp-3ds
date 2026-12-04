@@ -31,7 +31,17 @@ void Input_Shutdown(void);
 void Input_Frame(struct EntityPool *pool, int playerSlot, float dt);
 
 /* PAL handler entry points, also callable by tests. */
+typedef enum {
+    INPUT_MENU_NONE = 0,
+    INPUT_MENU_UP,
+    INPUT_MENU_DOWN,
+    INPUT_MENU_ACTIVATE,
+    INPUT_MENU_BACK
+} InputMenuAction;
+
 void Input_HandleKey(pal_key key, int down);
+InputMenuAction Input_TakeMenuAction(void);   /* one queued edge per call */
+void Input_ClearMenuActions(void);
 void Input_HandleMouse(int dx, int dy, int buttons);
 
 /* Diagnostic: log key events (paired with --trace-player). */

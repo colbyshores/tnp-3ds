@@ -27,6 +27,8 @@ static int          g_mouse_dy;
 static int          g_trace;
 static float        g_forward_speed = INPUT_WALK_SPEED;
 static float        g_side_speed    = INPUT_WALK_SPEED;
+static unsigned char g_menu_queue[8];
+static int           g_menu_rd, g_menu_wr, g_menu_count;
 
 static int key_down(pal_key k)
 {
@@ -58,12 +60,47 @@ static void input_log_key(pal_key key, int down)
     PAL_Log(buf);
 }
 
+static void input_push_menu(unsigned char action)
+{
+    if (g_menu_count >= (int)sizeof(g_menu_queue))
+        return;
+    g_menu_queue[g_menu_wr] = action;
+    g_menu_wr = (g_menu_wr + 1) % (int)sizeof(g_menu_queue);
+    g_menu_count++;
+}
+
+InputMenuAction Input_TakeMenuAction(void)
+{
+    unsigned char a;
+    if (g_menu_count <= 0)
+        return INPUT_MENU_NONE;
+    a = g_menu_queue[g_menu_rd];
+    g_menu_rd = (g_menu_rd + 1) % (int)sizeof(g_menu_queue);
+    g_menu_count--;
+    return (InputMenuAction)a;
+}
+
+void Input_ClearMenuActions(void)
+{
+    g_menu_rd = g_menu_wr = g_menu_count = 0;
+}
+
 void Input_HandleKey(pal_key key, int down)
 {
     if (key <= PAL_KEY_NONE || key >= PAL_KEY_MAX)
         return;
     if (g_trace)
         input_log_key(key, down);
+    if (down && !g_key[key]) {
+        if (key == PAL_KEY_ENTER || key == PAL_KEY_SPACE)
+            input_push_menu(INPUT_MENU_ACTIVATE);
+        else if (key == PAL_KEY_ESCAPE)
+            input_push_menu(INPUT_MENU_BACK);
+        else if (key == PAL_KEY_UP || key == PAL_KEY_W)
+            input_push_menu(INPUT_MENU_UP);
+        else if (key == PAL_KEY_DOWN || key == PAL_KEY_S)
+            input_push_menu(INPUT_MENU_DOWN);
+    }
     g_key[key] = down ? 1 : 0;
 }
 
@@ -97,6 +134,7 @@ void Input_Init(void)
         g_key[i] = 0;
     g_mouse_dx = 0;
     g_mouse_dy = 0;
+    Input_ClearMenuActions();
     if (PAL_Input_Init() != PAL_OK) {
         g_inited = 0;
         PAL_Log("IN: input device unavailable; keyboard/mouse control disabled");

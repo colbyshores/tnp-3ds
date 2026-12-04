@@ -21,6 +21,11 @@ void Engine_Frame(void);
 double Engine_FrameTime(void);
 double Engine_TotalTime(void);
 
+/* Skill selected in the single-player menu (0 Recruit .. 3 Legionnaire), -1
+ * before a selection. Stored for the difficulty slice; the menu closes and the
+ * already-loaded world continues. */
+int  Engine_MenuSkill(void);
+
 /* Request the main loop to stop after the current frame (console `quit`). */
 void Engine_RequestQuit(void);
 int  Engine_QuitRequested(void);

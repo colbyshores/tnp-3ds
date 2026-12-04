@@ -101,6 +101,7 @@
 #include "input/input.h"
 #include "scene/scene.h"
 #include "console/console.h"
+#include "menu/menu.h"
 #include "engine_frame.h"
 #include "seq/seq.h"
 
@@ -820,6 +821,15 @@ static void con_cmd_quit(int argc, char **argv)
     Engine_RequestQuit();
 }
 
+static void con_cmd_menu(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (Menu_IsOpen())
+        Menu_Close();
+    else
+        Menu_Open();
+}
+
 int CON_Init(void)
 {
     const TnpConfig *c = Config_Get();
@@ -833,6 +843,7 @@ int CON_Init(void)
     (void)Console_AddCommand("echo", Console_Echo, 0);
     (void)Console_AddCommand("help", Console_Help, 0);
     (void)Console_AddCommand("quit", con_cmd_quit, 0);
+    (void)Console_AddCommand("menu", con_cmd_menu, 0);
 
     cv_snd_active = Console_AddVariable("snd_active", 1.0f, 0.0f, 1.0f,
                                         CON_FLAG_CLAMP, con_cb_snd_active, NULL);
@@ -860,8 +871,17 @@ static void CON_Update(void)
 }
 
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
-int  MNU_Init(void)     { return ENGINE_OK; }
-void MNU_Shutdown(void) { }
+int MNU_Init(void)
+{
+    Menu_Init();
+    if (Config_Get()->start_menu)
+        Menu_Open();
+    return ENGINE_OK;
+}
+void MNU_Shutdown(void)
+{
+    Menu_Shutdown();
+}
 
 /*
  * The ordered table. Index order IS the §2.2 init order; shutdown iterates in

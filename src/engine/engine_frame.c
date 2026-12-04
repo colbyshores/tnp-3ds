@@ -24,6 +24,7 @@
 #include "entity/entity.h"
 #include "input/input.h"
 #include "hud/hud.h"
+#include "menu/menu.h"
 #include "trace/trace.h"
 
 #include "pal.h"
@@ -48,6 +49,7 @@ typedef struct {
 static engine_frame_state_t fr;
 static int g_player_trace;
 static int g_quit_requested;
+static int g_menu_skill = -1;
 
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
 
@@ -68,6 +70,28 @@ static void phase_tic_pump(void) { }
 static void phase_input(void)
 {
     PAL_Input_Pump();
+    if (Menu_IsOpen()) {
+        InputMenuAction a;
+        while ((a = Input_TakeMenuAction()) != INPUT_MENU_NONE) {
+            if (a == INPUT_MENU_UP)            Menu_Move(-1);
+            else if (a == INPUT_MENU_DOWN)     Menu_Move(1);
+            else if (a == INPUT_MENU_ACTIVATE) Menu_Activate();
+            else if (a == INPUT_MENU_BACK)     Menu_Back();
+            if (!Menu_IsOpen())
+                break;
+        }
+        {
+            MenuAction ma = Menu_TakeAction();
+            if (ma == MENU_ACT_QUIT) {
+                Engine_RequestQuit();
+            } else if (ma == MENU_ACT_START) {
+                g_menu_skill = Menu_Skill();
+                PAL_Log("MENU: single-player start requested; skill stored");
+            }
+        }
+        return;                       /* the menu owns input while open */
+    }
+    Input_ClearMenuActions();         /* discard edges from gameplay keys */
     /* Input phase owns the player intent: the entity update (World_Tick) that
      * follows applies it through the motion/physics hook. */
     Input_Frame(Engine_EntityPool(), Engine_FindPlayerSlot(), (float)fr.frame_time);
@@ -137,19 +161,37 @@ static void reset_frame_counters(void)
 #define LIVE_H 200
 static uint8_t live_fb[LIVE_W * LIVE_H];
 
+static void live_blit(uint8_t *dst, int stride)
+{
+    int y;
+    if (stride == LIVE_W) {
+        memcpy(dst, live_fb, sizeof(live_fb));
+        return;
+    }
+    for (y = 0; y < LIVE_H; y++)
+        memcpy(dst + (size_t)y * (size_t)stride,
+               live_fb + (size_t)y * LIVE_W, LIVE_W);
+}
+
 static void phase_render(void)
 {
     Map        *map = Engine_Map();
     uint8_t    *dst = NULL;
-    int         stride = 0, height = 0, drawn = 0, y, pslot = -1;
+    int         stride = 0, height = 0, drawn = 0, pslot = -1;
     Scene_FollowRig rig;
     Scene_Camera    cam;
 
-    if (map == NULL)
-        return;
     if (PAL_Video_GetFramebuffer(&dst, &stride, &height) != PAL_OK || dst == NULL)
         return;
     if (stride < LIVE_W || height < LIVE_H)
+        return;
+    if (Menu_IsOpen()) {
+        (void)Menu_Draw(live_fb, LIVE_W, LIVE_H, Menu_Font(), 15);
+        fr.faces_drawn = 0;
+        live_blit(dst, stride);
+        return;
+    }
+    if (map == NULL)
         return;
 
     /* Track the designated player entity when it is live; fall back to the
@@ -201,13 +243,7 @@ static void phase_render(void)
     }
 
     fr.faces_drawn = (unsigned long)(drawn > 0 ? drawn : 0);
-    if (stride == LIVE_W) {
-        memcpy(dst, live_fb, sizeof(live_fb));
-    } else {
-        for (y = 0; y < LIVE_H; y++)
-            memcpy(dst + (size_t)y * (size_t)stride,
-                   live_fb + (size_t)y * LIVE_W, LIVE_W);
-    }
+    live_blit(dst, stride);
 }
 
 /* Network frame close, NET_EndFrame / NET_IdleFrame 0x449830 / 0x449d00
@@ -341,6 +377,8 @@ void Engine_Frame(void)
 
 double Engine_FrameTime(void) { return fr.frame_time; }
 double Engine_TotalTime(void) { return fr.total_time; }
+int  Engine_MenuSkill(void) { return g_menu_skill; }
+
 void Engine_RequestQuit(void) { g_quit_requested = 1; }
 int  Engine_QuitRequested(void) { return g_quit_requested; }
 
