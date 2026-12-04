@@ -714,7 +714,9 @@ void Entity_Destroy(EntityPool *pool, int slot)
      * not approximated. */
     Entity_AndFlags(e, ~(uint32_t)(ENTITY_FLAG_IN_USE | ENTITY_FLAG_GRID_LINKED
                                    | ENTITY_FLAG_PENDING_DESTROY));
-    pool->liveCount--;
+    if (pool->liveCount > 0) {
+        pool->liveCount--;
+    }
 }
 
 Entity *Entity_At(EntityPool *pool, int slot)
@@ -783,6 +785,9 @@ static const char *actor_type_value(const Map *map, const MapWorldActor *wa,
 {
     uint32_t j;
 
+    if (wa->kvCount <= 0) {
+        return NULL;                         /* negative/huge count: no KVs */
+    }
     for (j = 0; j < (uint32_t)wa->kvCount; j++) {
         const MapKeyValuePair *kv = actor_kv(map, wa, j);
 
@@ -806,6 +811,9 @@ static void apply_actor_kvs(const Map *map, const MapWorldActor *wa, Entity *e,
     char value[MAP_KV_LEN + 1];
     uint32_t j;
 
+    if (wa->kvCount <= 0) {
+        return;                              /* negative/huge count: no KVs */
+    }
     for (j = 0; j < (uint32_t)wa->kvCount; j++) {
         const MapKeyValuePair *kv = actor_kv(map, wa, j);
         int verdict;
