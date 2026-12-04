@@ -138,6 +138,37 @@ static int float_eq(float a, float b)
     return fabsf(a - b) < 1e-4f;
 }
 
+/* Little-endian dword accessors over a raw entity-pool buffer, so the setAnim /
+   spawn provider tests can read back the entity fields the prim's provider wrote
+   (+0x00/+0x04/+0x08 state, +0x68/6c/70 origin, +0xa4 yaw, +0x24 parent, +0x64
+   clock) without depending on the entity lane's typed accessors. */
+static void put_i32(unsigned char *p, size_t off, int32_t v)
+{
+    uint32_t u = (uint32_t)v;
+    p[off + 0] = (unsigned char)(u & 0xffu);
+    p[off + 1] = (unsigned char)((u >> 8) & 0xffu);
+    p[off + 2] = (unsigned char)((u >> 16) & 0xffu);
+    p[off + 3] = (unsigned char)((u >> 24) & 0xffu);
+}
+static int32_t get_i32(const unsigned char *p, size_t off)
+{
+    return (int32_t)(((uint32_t)p[off]) | ((uint32_t)p[off + 1] << 8) |
+                     ((uint32_t)p[off + 2] << 16) | ((uint32_t)p[off + 3] << 24));
+}
+static void put_f32(unsigned char *p, size_t off, float f)
+{
+    uint32_t u;
+    memcpy(&u, &f, sizeof u);
+    put_i32(p, off, (int32_t)u);
+}
+static float get_f32(const unsigned char *p, size_t off)
+{
+    uint32_t u = (uint32_t)get_i32(p, off);
+    float    f;
+    memcpy(&f, &u, sizeof f);
+    return f;
+}
+
 /* A synthetic no-op prim the test registers to exercise Register/Find/Call. */
 static int g_noop_calls;
 static int noop_prim(PcodeVm *vm, const PcodeValue *args, int argc, PcodeValue *ret)
@@ -177,7 +208,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 25, "Init registers exactly 25 built-ins");
+    CHECK(PcodePrims_Count() == 27, "Init registers exactly 27 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -204,6 +235,10 @@ static void test_registry_basics(void)
     CHECK(p && p->arity == 3, "keyValueFor arity 3");
     p = PcodePrims_FindByName("remove");
     CHECK(p && p->arity == 1, "remove arity 1");
+    p = PcodePrims_FindByName("setAnim");
+    CHECK(p && p->arity == 2, "setAnim arity 2");
+    p = PcodePrims_FindByName("spawn");
+    CHECK(p && p->arity == 1, "spawn arity 1");
     /* Multi-value prims: registered with a multifn and no single-value fn. */
     p = PcodePrims_FindByName("keyNormalFor");
     CHECK(p && p->arity == 1 && p->multifn != NULL && p->fn == NULL,
@@ -229,7 +264,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 25, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 27, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -1193,6 +1228,230 @@ static void test_link_unlink_actor(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* setAnim (SEQ animation-state seam)                                  */
+/* ------------------------------------------------------------------ */
+
+/* Fake SEQ_SetNextState (0x4759a0): on the entity at entityIndex in g_setanim_pool,
+   when state != current(+0x04) it sets previous(+0x00)=current, current(+0x04)=state
+   and start frame(+0x08)=state*10 (a stand-in for animHdr[state].startFrame). The
+   deadline (+0x0c) needs the SEQ frame table + level clock + jitter and lives in the
+   engine provider, so the fake leaves it. Records the (entityIndex, state) it saw. */
+static int           g_setanim_calls;
+static int           g_setanim_last_entity;
+static int           g_setanim_last_state;
+static unsigned char *g_setanim_pool;
+
+static int test_setanim_provider(void *user, int entityIndex, int state)
+{
+    unsigned char *e;
+    int cur;
+    (void)user;
+    g_setanim_calls++;
+    g_setanim_last_entity = entityIndex;
+    g_setanim_last_state  = state;
+    if (g_setanim_pool == NULL || entityIndex < 0) {
+        return 0;
+    }
+    e = g_setanim_pool + (size_t)entityIndex * PC_ENTITY_SIZE_BYTES;
+    cur = get_i32(e, 0x04);
+    if (state != cur) {
+        put_i32(e, 0x00, cur);
+        put_i32(e, 0x04, state);
+        put_i32(e, 0x08, state * 10);
+    }
+    return 0;
+}
+
+static void test_set_anim(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[2];
+    PcodeValue  ret;
+    int rc;
+    static unsigned char pool[2 * PC_ENTITY_SIZE_BYTES];
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("setAnim");
+    CHECK(p != NULL && p->arity == 2, "setAnim registered arity 2");
+    if (p == NULL) return;
+
+    memset(pool, 0, sizeof pool);
+    put_i32(pool, 0x04, 7);            /* slot 0 current state = 7 */
+    g_setanim_pool = pool;
+
+    /* No provider: void no-op, fields untouched (safe to register early). */
+    PcodePrims_SetSetAnimProvider(NULL, NULL);
+    args[0] = vi(0); args[1] = vi(9);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "setAnim no provider -> void ok");
+    CHECK(get_i32(pool, 0x04) == 7, "setAnim no provider leaves state");
+
+    /* Provider: state 7 -> 9 sets previous=7, current=9, start frame. */
+    g_setanim_calls = 0; g_setanim_last_entity = -999; g_setanim_last_state = -999;
+    PcodePrims_SetSetAnimProvider(test_setanim_provider, NULL);
+    args[0] = vi(0); args[1] = vi(9);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "setAnim returns void");
+    CHECK(g_setanim_calls == 1 && g_setanim_last_entity == 0 && g_setanim_last_state == 9,
+          "setAnim passed entity + state to provider");
+    CHECK(get_i32(pool, 0x04) == 9, "setAnim set current state (+0x04)");
+    CHECK(get_i32(pool, 0x00) == 7, "setAnim set previous state (+0x00)");
+    CHECK(get_i32(pool, 0x08) == 90, "setAnim set start frame (+0x08)");
+
+    /* state == current: provider still called, SEQ guard leaves fields unchanged. */
+    g_setanim_calls = 0;
+    args[0] = vi(0); args[1] = vi(9);   /* current is now 9 */
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_setanim_calls == 1, "setAnim calls provider when state equal");
+    CHECK(get_i32(pool, 0x04) == 9 && get_i32(pool, 0x00) == 7,
+          "setAnim state==current: SEQ guard leaves fields");
+
+    /* Float args truncated to int on BOTH args (retail CRT_FloatToInteger). */
+    g_setanim_calls = 0; g_setanim_last_entity = -999; g_setanim_last_state = -999;
+    args[0] = vf(1.0f); args[1] = vf(5.0f);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(g_setanim_calls == 1 && g_setanim_last_entity == 1 && g_setanim_last_state == 5,
+          "setAnim float args truncated to int");
+
+    /* A non-numeric arg (PD-P17) skips the provider. */
+    g_setanim_calls = 0;
+    args[0] = vs("x"); args[1] = vi(3);
+    rc = PcodePrim_Call(p, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID && g_setanim_calls == 0,
+          "setAnim non-numeric arg skips provider (PD-P17)");
+
+    /* Arity fault. */
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "setAnim argc!=2 faults");
+
+    PcodePrims_SetSetAnimProvider(NULL, NULL);
+    g_setanim_pool = NULL;
+}
+
+/* ------------------------------------------------------------------ */
+/* spawn (Entity_Spawn seam + level clock)                             */
+/* ------------------------------------------------------------------ */
+
+/* Fake Actor_Create + the spawn stamps: read the spawner's origin (+0x68/6c/70) and
+   yaw (+0xa4), "create" a new entity at slot 1 with that origin/yaw, stamp
+   +0x24 = spawnerIndex and +0x64 = levelClock, and return g_spawn_return (a fixed
+   index, or negative to simulate a full pool / creation failure). */
+static int           g_spawn_calls;
+static int           g_spawn_last_spawner;
+static float         g_spawn_last_clock;
+static int           g_spawn_return = 1;
+static unsigned char *g_spawn_pool;
+
+static int test_spawn_provider(void *user, int spawnerIndex, float levelClock)
+{
+    unsigned char *sp, *nw;
+    (void)user;
+    g_spawn_calls++;
+    g_spawn_last_spawner = spawnerIndex;
+    g_spawn_last_clock   = levelClock;
+    if (g_spawn_return < 0) {
+        return g_spawn_return;          /* simulate Actor_Create failure */
+    }
+    if (g_spawn_pool == NULL || spawnerIndex < 0) {
+        return -1;
+    }
+    sp = g_spawn_pool + (size_t)spawnerIndex * PC_ENTITY_SIZE_BYTES;
+    nw = g_spawn_pool + 1 * PC_ENTITY_SIZE_BYTES;   /* new entity at slot 1 */
+    put_f32(nw, 0x68, get_f32(sp, 0x68));
+    put_f32(nw, 0x6c, get_f32(sp, 0x6c));
+    put_f32(nw, 0x70, get_f32(sp, 0x70));
+    put_f32(nw, 0xa4, get_f32(sp, 0xa4));
+    put_i32(nw, 0x24, spawnerIndex);
+    put_f32(nw, 0x64, levelClock);
+    return g_spawn_return;
+}
+
+static float g_clock_value = 12.5f;
+static float test_clock_provider(void *user) { (void)user; return g_clock_value; }
+
+static void test_spawn(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[1];
+    PcodeValue  ret;
+    int rc;
+    static unsigned char pool[2 * PC_ENTITY_SIZE_BYTES];
+    unsigned char *nw = pool + PC_ENTITY_SIZE_BYTES;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("spawn");
+    CHECK(p != NULL && p->arity == 1, "spawn registered arity 1");
+    if (p == NULL) return;
+
+    memset(pool, 0, sizeof pool);
+    put_f32(pool, 0x68, 10.0f); put_f32(pool, 0x6c, 20.0f);
+    put_f32(pool, 0x70, 30.0f); put_f32(pool, 0xa4, 1.5f);
+    g_spawn_pool = pool;
+
+    /* No provider: pushes -1 (the "could not create" value), no crash. */
+    PcodePrims_SetSpawnProvider(NULL, NULL);
+    args[0] = vi(0);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_INT && ret.v.i == -1,
+          "spawn no provider -> pushes -1");
+
+    /* Provider + clock: creates at slot 1, pushes its index. */
+    g_spawn_calls = 0; g_spawn_return = 1; g_clock_value = 12.5f;
+    PcodePrims_SetSpawnProvider(test_spawn_provider, NULL);
+    PcodePrims_SetLevelClockProvider(test_clock_provider, NULL);
+    args[0] = vi(0);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_INT && ret.v.i == 1,
+          "spawn pushes new index");
+    CHECK(g_spawn_calls == 1 && g_spawn_last_spawner == 0 && float_eq(g_spawn_last_clock, 12.5f),
+          "spawn passed spawner index + level clock");
+    CHECK(float_eq(get_f32(nw, 0x68), 10.0f) && float_eq(get_f32(nw, 0x6c), 20.0f) &&
+          float_eq(get_f32(nw, 0x70), 30.0f), "spawn new entity origin = spawner origin");
+    CHECK(float_eq(get_f32(nw, 0xa4), 1.5f), "spawn new entity yaw = spawner yaw");
+    CHECK(get_i32(nw, 0x24) == 0, "spawn stamped +0x24 = spawner index");
+    CHECK(float_eq(get_f32(nw, 0x64), 12.5f), "spawn stamped +0x64 = level clock");
+
+    /* Provider returns negative (pool full) -> pushes -1. */
+    g_spawn_return = -2;
+    args[0] = vi(0);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_INT && ret.v.i == -1,
+          "spawn provider failure -> pushes -1");
+    g_spawn_return = 1;
+
+    /* Float arg truncated to int. */
+    g_spawn_calls = 0; g_spawn_last_spawner = -999;
+    args[0] = vf(0.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(g_spawn_calls == 1 && g_spawn_last_spawner == 0, "spawn float arg truncated to int");
+
+    /* A non-numeric arg (PD-P12) -> -1, provider skipped. */
+    g_spawn_calls = 0;
+    args[0] = vs("x");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.i == -1 && g_spawn_calls == 0,
+          "spawn non-numeric arg -> -1, provider skipped");
+
+    /* No clock provider -> clock passed to the provider is 0.0 (PD-P18). */
+    g_spawn_calls = 0; g_spawn_last_clock = -999.0f;
+    PcodePrims_SetLevelClockProvider(NULL, NULL);
+    args[0] = vi(0);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(g_spawn_calls == 1 && float_eq(g_spawn_last_clock, 0.0f),
+          "spawn no clock provider -> 0.0 clock");
+
+    /* Arity fault. */
+    rc = PcodePrim_Call(p, NULL, args, 0, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "spawn argc!=1 faults");
+
+    PcodePrims_SetSpawnProvider(NULL, NULL);
+    PcodePrims_SetLevelClockProvider(NULL, NULL);
+    g_spawn_pool = NULL;
+}
+
+/* ------------------------------------------------------------------ */
 /* Multi-value prims (keyNormalFor / manyKeyValuesFor)                 */
 /*                                                                     */
 /* Driven directly through PcodePrim_MultiCall against a real PcodeVm   */
@@ -1398,6 +1657,8 @@ int main(void)
     test_key_string_for();
     test_remove();
     test_link_unlink_actor();
+    test_set_anim();
+    test_spawn();
     test_key_normal_for();
     test_many_key_values_for();
 

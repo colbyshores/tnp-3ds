@@ -384,6 +384,70 @@ void PcodePrims_SetDestroyProvider(PcodePrimDestroyFn fn, void *user);
 typedef int (*PcodePrimActorGridFn)(void *user, int entityIndex, int link);
 void PcodePrims_SetActorGridProvider(PcodePrimActorGridFn fn, void *user);
 
+/* ------------------------------------------------------------------ */
+/* Animation-state seam (setAnim prim)                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `setAnim` prim (PC_Prim_setAnim @ 0x452410) is a thin wrapper over
+ * SEQ_SetNextState (0x4759a0): it resolves the entity index (arg0) and the
+ * animation state (arg1) — each a float truncated to int, else an int — and calls
+ * SEQ_SetNextState(entityIndex, state), which sets the entity's animation-state
+ * fields (animation.md §6.1/§6.2): +0x00 previous state, +0x04 current state,
+ * +0x08 start frame (animHdr[state].startFrame) and +0x0c deadline — but ONLY
+ * when the new state differs from the current one (the `if (param_2 != piVar1[1])`
+ * guard wraps the whole body). The SEQ registry (animHdr / the frame table) and
+ * the entity pool are not reachable from this lane, so the effect runs through
+ * this host callback — the same injection pattern as the destroy / actor-grid
+ * providers. `entityIndex` and `state` are the resolved integer arguments; the
+ * provider owns the SEQ lookup (Seq_FrameForState / Anim_StartFrameForState), the
+ * level clock used for the deadline, and the bounds check. Passing fn = NULL
+ * clears the provider, after which `setAnim` is a void no-op (the same
+ * always-returns shape as `remove`), so it is safe to register before the SEQ /
+ * entity lanes are wired.
+ */
+typedef int (*PcodePrimSetAnimFn)(void *user, int entityIndex, int state);
+void PcodePrims_SetSetAnimProvider(PcodePrimSetAnimFn fn, void *user);
+
+/* ------------------------------------------------------------------ */
+/* Level-clock seam (spawn prim +0x64)                                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `spawn` prim stamps the new entity's next-think field (+0x64) with the
+ * level clock — retail reads the global DAT_006bc64c (seconds, animation.md §1).
+ * This lane owns no clock, so the prim reads it through this caller-provided seam
+ * (the engine installs PAL_Time / its level clock; a test installs a fixed value)
+ * rather than inventing one. Returns the clock in seconds. Passing fn = NULL makes
+ * the prim pass 0.0f to the spawn provider (PD-P18).
+ */
+typedef float (*PcodePrimClockFn)(void *user);
+void PcodePrims_SetLevelClockProvider(PcodePrimClockFn fn, void *user);
+
+/* ------------------------------------------------------------------ */
+/* Spawn seam (spawn prim)                                             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `spawn` prim (PC_Prim_spawn @ 0x44e320) creates a new entity at the
+ * spawner's origin + yaw and stamps two fields on it: +0x24 = the spawner's index
+ * and +0x64 = the level clock (actor-defs.md §4, decomp 71640-71653). Creating an
+ * entity is the entity lane's job (Entity_Spawn, entity.h), which a self-contained
+ * prim may not call directly, so the effect runs through this host callback — the
+ * same injection pattern as the destroy / actor-grid providers. `spawnerIndex` is
+ * the resolved integer argument; `levelClock` is the value read from the clock
+ * seam above. The provider reads the spawner's origin (+0x68/6c/70) and yaw
+ * (+0xa4) from its pool, calls Entity_Spawn(pool, x, y, z, yaw, 0, 0), writes the
+ * new entity's +0x24 = spawnerIndex and +0x64 = levelClock, and returns the new
+ * pool index (>= 0) or a negative code on failure (Entity_Spawn returns
+ * ENTITY_ERR_FULL when the pool is full). The prim pushes the returned index, or
+ * -1 when it is negative — retail pushes -1 on the Actor_Create-fails branch.
+ * Passing fn = NULL clears the provider, after which `spawn` pushes -1 (the
+ * "could not create" result) rather than faulting.
+ */
+typedef int (*PcodePrimSpawnFn)(void *user, int spawnerIndex, float levelClock);
+void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user);
+
 #ifdef __cplusplus
 }
 #endif

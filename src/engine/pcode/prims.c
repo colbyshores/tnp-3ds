@@ -73,8 +73,13 @@
  *       table through a host seam (PcodePrims_SetKvNormalProvider / SetKvFindProvider).
  *     - spawn (0x44e320) = Actor_Create at the spawner's origin+yaw + level clock and
  *       setAnim (0x452410) = SEQ_SetNextState: each body IS its subsystem (spawn /
- *       animation), none reachable from this lane, so they are left unregistered
- *       rather than stubbed to a fabricated success.
+ *       animation), none reachable from this lane, so each now runs through a host
+ *       seam — PcodePrims_SetSpawnProvider (Entity_Spawn + the +0x24/+0x64 stamps,
+ *       with the level clock read from PcodePrims_SetLevelClockProvider) and
+ *       PcodePrims_SetSetAnimProvider (SEQ_SetNextState) — rather than being stubbed
+ *       to a fabricated success or left unregistered. With no provider installed
+ *       spawn pushes -1 and setAnim is a void no-op, so both are safe to register
+ *       before the entity / SEQ lanes are wired.
  *   Each is cited in the probe's frequency table (tests/prims_probe.c).
  *
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
@@ -83,14 +88,16 @@
  *   original (which faults "Primary (rand) unregistered!"). `frand` (117 calls) is
  *   registered by retail but draws from the engine RNG (FUN_004aed40, an LCG whose
  *   seed/state is not pinned here) and returns a non-deterministic value, so it is
- *   left unregistered rather than inventing a seed. Likewise the entity/netcode
- *   prims that dominate the call frequency (setAnim, findActorNamed, spawn,
- *   remove, keyValue, runService, playSound, postMsg, thrust, moveActor, and the
- *   angleToActor / distToActor family named in the brief) are pinned by name+arity
- *   but read or mutate the entity table, actor grid, animation, sound, or netcode
- *   subsystems this lane cannot reach (prims.h: a prim may not touch the entity
- *   table), so they are left unregistered and the interpreter faults on them
- *   exactly as an unregistered prim.
+ *   left unregistered rather than inventing a seed. The entity-bound prims whose
+ *   bodies reach a subsystem this lane cannot touch directly are split two ways:
+ *   those with a clean host seam are registered and run through it — keyValue /
+ *   keyValueFor / keyString / keyStringFor / keyNormalFor / manyKeyValuesFor (KV
+ *   table), remove (destroy), linkActor / unlinkActor (actor grid), and setAnim /
+ *   spawn (SEQ / Entity_Spawn) — while the rest (findActorNamed, runService,
+ *   playSound, postMsg, thrust, moveActor, and the angleToActor / distToActor
+ *   family named in the brief) stay pinned by name+arity but UNREGISTERED, so the
+ *   interpreter faults on them exactly as an unregistered prim rather than
+ *   fabricating a subsystem effect.
  *
  * PORT DECISIONS
  *   PD-P1 calling convention (see prims.h): (vm, args[], argc, ret), 0 = ok.
@@ -281,6 +288,36 @@ void PcodePrims_SetActorGridProvider(PcodePrimActorGridFn fn, void *user)
 {
     g_actor_grid_fn   = fn;
     g_actor_grid_user = user;
+}
+
+/* Animation-state seam for setAnim (see prims.h). NULL until the engine sets one. */
+static PcodePrimSetAnimFn g_setanim_fn;
+static void              *g_setanim_user;
+
+void PcodePrims_SetSetAnimProvider(PcodePrimSetAnimFn fn, void *user)
+{
+    g_setanim_fn   = fn;
+    g_setanim_user = user;
+}
+
+/* Level-clock seam for spawn +0x64 (see prims.h). NULL until the engine sets one. */
+static PcodePrimClockFn g_clock_fn;
+static void            *g_clock_user;
+
+void PcodePrims_SetLevelClockProvider(PcodePrimClockFn fn, void *user)
+{
+    g_clock_fn   = fn;
+    g_clock_user = user;
+}
+
+/* Spawn seam for spawn (see prims.h). NULL until the engine sets one. */
+static PcodePrimSpawnFn g_spawn_fn;
+static void            *g_spawn_user;
+
+void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user)
+{
+    g_spawn_fn   = fn;
+    g_spawn_user = user;
 }
 
 /* Find-all-matching-key seam for manyKeyValuesFor (see prims.h). NULL until set. */
@@ -1191,6 +1228,95 @@ static int prim_unlink_actor(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /* ------------------------------------------------------------------ */
+/* Animation-state prim (setAnim)                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * setAnim(entityIndex, state) — PINNED name+arity+semantics (PC_Prim_setAnim @
+ * 0x452410, decomp tnp_decompiled.c:75721): resolve the entity index (arg0) and
+ * the animation state (arg1) — each a float truncated to int, else an int (retail
+ * `if (tag==2) CRT_FloatToInteger else read int` on BOTH args) — and call
+ * SEQ_SetNextState(entityIndex, state) (0x4759a0). SEQ_SetNextState sets the
+ * entity's animation-state fields at +0x00 (previous state), +0x04 (current
+ * state), +0x08 (start frame = animHdr[state].startFrame) and +0x0c (deadline),
+ * but only when the new state differs from the current one (animation.md §6.2).
+ * Returns void — retail pushes nothing. The SEQ registry and entity pool are out
+ * of this lane's reach, so the effect runs through the host setAnim provider
+ * (PcodePrims_SetSetAnimProvider); with no provider installed the prim is a void
+ * no-op (PD-P17), matching retail's always-returns shape.
+ * PORT DECISION PD-P17: a non-numeric argument (not int/float) is treated as an
+ * invalid index/state and the provider is skipped (the PD-P12 convention), rather
+ * than reproducing retail's raw read of a non-number's bits. The state!=current
+ * guard, the start-frame lookup and the jittered deadline all live in the provider
+ * (SEQ_SetNextState), not the prim.
+ */
+static int prim_set_anim(PcodeVm *vm, const PcodeValue *args, int argc,
+                         PcodeValue *ret)
+{
+    int entityIndex = -1;
+    int state       = -1;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (arg_as_index(&args[0], &entityIndex) != 0 ||
+        arg_as_index(&args[1], &state) != 0) {
+        return PCODE_PRIM_OK;            /* PD-P17: non-numeric arg -> void no-op */
+    }
+    if (g_setanim_fn != NULL) {
+        (void)g_setanim_fn(g_setanim_user, entityIndex, state);
+    }
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Spawn prim (spawn)                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * spawn(entityIndex) — PINNED name+arity+semantics (PC_Prim_spawn @ 0x44e320,
+ * decomp tnp_decompiled.c:71624): resolve the spawner index from arg0 (float
+ * truncated to int, else int), create a new entity at the spawner's origin + yaw
+ * (Actor_Create(spawner+0x68, +0x6c, +0x70, +0xa4, 0, 0) — origin x/y/z then yaw,
+ * pitch/roll 0), stamp the new entity's +0x24 = spawner index and +0x64 = the
+ * level clock DAT_006bc64c, and push the new index (tag int) — or -1 when creation
+ * fails (actor-defs.md §4). The entity pool and the level clock are out of this
+ * lane's reach, so creation runs through the host spawn provider
+ * (PcodePrims_SetSpawnProvider) and the clock through the level-clock seam
+ * (PcodePrims_SetLevelClockProvider). The provider returns the new pool index
+ * (>= 0) or a negative code; the prim pushes it, or -1 when it is negative
+ * (retail's Actor_Create-fails value).
+ * PORT DECISION PD-P18: with no spawn provider installed the prim pushes -1 (the
+ * "could not create" result) rather than inventing an entity; a non-numeric arg0
+ * (PD-P12) also yields -1; with no clock provider the clock passed to the provider
+ * is 0.0f. The pushed value is always an int (retail forces tag 1).
+ */
+static int prim_spawn(PcodeVm *vm, const PcodeValue *args, int argc,
+                      PcodeValue *ret)
+{
+    int   spawnerIndex = -1;
+    int   newIndex     = -1;
+    float clock        = 0.0f;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (arg_as_index(&args[0], &spawnerIndex) == 0 && g_spawn_fn != NULL) {
+        if (g_clock_fn != NULL) {
+            clock = g_clock_fn(g_clock_user);
+        }
+        newIndex = g_spawn_fn(g_spawn_user, spawnerIndex, clock);
+    }
+    ret->tag = (uint8_t)PCV_INT;        /* PINNED: retail pushes the index with tag 1 */
+    ret->v.i = (newIndex >= 0) ? newIndex : -1;
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* Multi-value prims (push their own results via PcodeVm_Push)         */
 /* ------------------------------------------------------------------ */
 
@@ -1350,6 +1476,8 @@ static const struct {
     { "remove",              1, prim_remove               },
     { "linkActor",           1, prim_link_actor           },
     { "unlinkActor",         1, prim_unlink_actor         },
+    { "setAnim",             2, prim_set_anim             },
+    { "spawn",               1, prim_spawn                },
 };
 
 /*
