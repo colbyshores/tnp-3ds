@@ -291,6 +291,14 @@ int  Audio_IsVoiceActive(int voice);
 int  Audio_VoiceSound(int voice);
 int  Audio_VoiceCentibels(int voice);      /* AUDIO_CB_MIN when voice is free */
 int  Audio_VoicePan(int voice);            /* 0 when voice is free          */
+
+/*
+ * Audio_SetVoiceAt — update a live voice's centibels/pan (clamped to
+ * [AUDIO_CB_MIN,0] and ±1000). This is the 10 Hz positional refresh seam;
+ * the original SND_Update rewrites a channel's volume/pan from the emitter's
+ * current distance/pan.
+ */
+int  Audio_SetVoiceAt(int voice, int centibels, int pan);
 int  Audio_SoundCount(void);
 int  Audio_SoundFormat(int sound, audio_wavfmt *out);
 int  Audio_SoundFormatMismatch(int sound);   /* 1 if not 8-bit mono (§5 defect) */

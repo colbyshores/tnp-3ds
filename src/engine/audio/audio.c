@@ -491,6 +491,24 @@ int Audio_VoiceSound(int voice)
     return aud.voices[voice].sound;
 }
 
+int Audio_SetVoiceAt(int voice, int centibels, int pan)
+{
+    if (!aud.ready || voice < 1 || voice > aud.maxVoices)
+        return AUDIO_ERR_PARAM;
+    if (!aud.voices[voice].active)
+        return AUDIO_ERR_PARAM;
+    if (centibels < AUDIO_CB_MIN) centibels = AUDIO_CB_MIN;
+    if (centibels > AUDIO_CB_FULL) centibels = AUDIO_CB_FULL;
+    if (pan < -1000) pan = -1000;
+    if (pan > 1000)  pan = 1000;
+    PAL_Audio_SetVolume(aud.voices[voice].sound, aud.voices[voice].instance,
+                        centibels);
+    PAL_Audio_SetPan(aud.voices[voice].sound, aud.voices[voice].instance, pan);
+    aud.voices[voice].centibels = centibels;
+    aud.voices[voice].pan = pan;
+    return AUDIO_OK;
+}
+
 int Audio_VoiceCentibels(int voice)
 {
     if (voice < 1 || voice > aud.maxVoices) return AUDIO_CB_MIN;

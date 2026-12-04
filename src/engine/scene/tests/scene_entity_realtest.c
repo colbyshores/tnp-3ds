@@ -210,10 +210,9 @@ int main(int argc, char **argv)
     }
     stateSfd  = Seq_SfdName(&stateFrame);
     cursorSfd = Seq_SfdName(&cursorFrame);
-    /* Both point into the SEQ registry blob, which the scene pass releases when
-     * its render call returns (scene_draw_sprites owns the registry for the
-     * duration of one frame and shuts it down on the way out). Copy the names
-     * before rendering or the expectations dangle. */
+    /* Both point into the process-owned SEQ registry blob. The render pass no
+     * longer releases it, but copy anyway so the expectations cannot dangle if
+     * ownership changes again. */
     strncpy(stateSfdBuf, stateSfd, sizeof stateSfdBuf - 1);
     strncpy(cursorSfdBuf, cursorSfd, sizeof cursorSfdBuf - 1);
     stateSfd  = stateSfdBuf;
@@ -437,5 +436,6 @@ int main(int argc, char **argv)
     printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "PASSED",
            checks, failures);
     PAL_Mem_Free(fb);
+    Seq_Shutdown();
     return failures ? 1 : 0;
 }

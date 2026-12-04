@@ -45,7 +45,8 @@ int main(int argc, char **argv)
     int slot;
     int v, v2;
     int handle;
-    char path[64];
+    char path[64], spath[4][64];
+    int  sk;
 
     if (argc < 2) {
         printf("usage: engine_audio_realtest <pack.vpk>\n");
@@ -66,6 +67,9 @@ int main(int argc, char **argv)
     check(Seq_SoundName(0) != NULL && strcmp(Seq_SoundName(0), "swim2") == 0,
           "sound 0 is swim2 (retail)");
     check(Seq_SoundPath(0, path, sizeof(path)) == SEQ_OK, "sound 0 path");
+    for (sk = 0; sk < 4; sk++)
+        check(Seq_SoundPath(sk, spath[sk], sizeof(spath[sk])) == SEQ_OK,
+              "sound path for the cap test");
     Seq_Shutdown();
 
     if (EngineAudio_Init() != 0) {
@@ -139,6 +143,54 @@ int main(int argc, char **argv)
           "stopSound(-1) returns no voice");
     check(Audio_ActiveVoices() == 0, "stopSound(-1) stopped all of the emitter");
 
+    /* --- per-emitter loop cap: at most 3 channels per (entity, loop) -- */
+    {
+        int k, active, seen[4] = { 0, 0, 0, 0 };
+        int hs[4];
+        for (k = 0; k < 4; k++)
+            check(EngineAudio_SoundProvider(NULL, slot, k, PCODE_PRIM_SOUND_PLAY) >= 1,
+                  "cap test starts a sound");
+        /* Handles only exist after the plays load/caches each clip. */
+        hs[0] = Audio_FindSound(spath[0]);
+        hs[1] = Audio_FindSound(spath[1]);
+        hs[2] = Audio_FindSound(spath[2]);
+        hs[3] = Audio_FindSound(spath[3]);
+        check(hs[0] >= 0 && hs[1] >= 0 && hs[2] >= 0 && hs[3] >= 0,
+              "all four cap-test clips are cached");
+        active = Audio_ActiveVoices();
+        check(active == 3, "per-emitter cap holds 3 loop-0 channels");
+        for (k = 1; k <= AUDIO_MAX_VOICES; k++) {
+            int q;
+            if (!Audio_IsVoiceActive(k))
+                continue;
+            for (q = 0; q < 4; q++)
+                if (Audio_VoiceSound(k) == hs[q])
+                    seen[q] = 1;
+        }
+        /* Retail stops matching channels past the second in index order, so the
+         * two lowest channel slots (sounds 0 and 1) survive plus the new sound 3;
+         * sound 2 occupied channel 3 and was stopped. */
+        check(seen[0] && seen[1] && !seen[2] && seen[3],
+              "cap keeps the two lowest channels plus the new one");
+        check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+                  Audio_ActiveVoices() == 0, "cap test cleanup stops all");
+    }
+
+    /* --- 10 Hz positional refresh ----------------------------------- */
+    v = EngineAudio_SoundProvider(NULL, slot, 0, PCODE_PRIM_SOUND_PLAY);
+    check(v >= 1, "play for the refresh test");
+    {
+        Entity *pe = Entity_At(&pool, slot);
+        Entity_SetOrigin(pe, 0.0f, 100.0f, 0.0f);   /* Manhattan 100, pan centre */
+    }
+    EngineAudio_RefreshPositions();
+    check(Audio_VoiceCentibels(v) == -119,
+          "refresh recomputes attenuation (d=100, priority 5 -> -119)");
+    check(Audio_VoicePan(v) == 0,
+          "refresh recomputes pan at (0,100) with yaw 0 -> 0");
+    check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+              Audio_ActiveVoices() == 0, "refresh test cleanup");
+
     /* --- snd_active gate (EngineAudio_SetActive) --------------------- */
     check(EngineAudio_SoundProvider(NULL, slot, 0, PCODE_PRIM_SOUND_PLAY) >= 1,
           "play sound 0 before muting");
@@ -161,6 +213,23 @@ int main(int argc, char **argv)
           "stopSound for a destroyed emitter stopped its channel");
     check(EngineAudio_SoundProvider(NULL, slot, 0, PCODE_PRIM_SOUND_PLAY) == 0,
           "sound event for a dead entity is dropped");
+
+    /* --- dead emitter: the channel freezes, it is not stopped --------- */
+    EngineAudio_SetEntityPool(&pool);
+    slot = Entity_Spawn(&pool, 60.0f, 80.0f, 0.0f, -1.5707963268f, 0.0f, 0.0f);
+    check(slot >= 0, "spawn emitter for the freeze test");
+    v = EngineAudio_SoundProvider(NULL, slot, 0, PCODE_PRIM_SOUND_PLAY);
+    check(v >= 1, "play for the freeze test");
+    {
+        int cb0 = Audio_VoiceCentibels(v);
+        int pan0 = Audio_VoicePan(v);
+        Entity_Destroy(&pool, slot);
+        EngineAudio_RefreshPositions();
+        check(Audio_VoiceCentibels(v) == cb0 && Audio_VoicePan(v) == pan0,
+              "dead emitter's voice freezes at its last volume/pan");
+        check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+                  Audio_ActiveVoices() == 0, "explicit stop clears the frozen voice");
+    }
 
     /* --- invalid inputs --------------------------------------------- */
     check(EngineAudio_SoundProvider(NULL, slot, 9999, PCODE_PRIM_SOUND_PLAY) == 0,

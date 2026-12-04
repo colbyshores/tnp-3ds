@@ -21,8 +21,9 @@
 #define ENGINE_AUDIO_SPAWN_PAN_YAW (-3.14159265358979f)
 
 /* The SEQ sound records are copied here at load, so the provider never depends
- * on the shared SEQ registry staying mounted (the scene brackets its own
- * Seq_Init/Seq_Shutdown around every render pass). */
+ * on the shared SEQ registry staying mounted. The engine SEQ subsystem (slot 6)
+ * owns that registry; this lane only borrows it and never shuts down a blob it
+ * did not load. */
 #define EAG_MAX_SOUNDS AUDIO_MAX_SOUNDS
 #define EAG_NAME_MAX   32     /* retail max is 9; headroom, logged if exceeded */
 
@@ -42,6 +43,10 @@ static int     g_snd_count;
  * dedup and for stop-by-emitter. -1 = unused. */
 static int g_voice_entity[AUDIO_MAX_VOICES + 1];
 static int g_voice_sound[AUDIO_MAX_VOICES + 1];
+static int g_voice_priority[AUDIO_MAX_VOICES + 1];
+static int g_voice_loop[AUDIO_MAX_VOICES + 1];
+static int g_voice_handle[AUDIO_MAX_VOICES + 1];
+static double g_last_refresh = -1.0;
 
 static int copy_name(char *dst, size_t cap, const char *src)
 {
@@ -56,10 +61,11 @@ static int copy_name(char *dst, size_t cap, const char *src)
     return (src != NULL && src[i] != '\0');
 }
 
-/* Copy the SEQ sound records into audio-owned storage. Seq_Init/Seq_Shutdown
- * are used as a transient load: this owns the blob only for the duration of
- * the copy, so scene render passes (which bracket the same global registry)
- * see no ownership conflict. */
+/* Copy the SEQ sound records into audio-owned storage. If the registry is not
+ * loaded (a standalone audio test), this call loads it transiently with
+ * Seq_Init and releases it with Seq_Shutdown after the copy; when the engine
+ * already owns it (the normal boot order: SEQ slot 6 before AUD slot 10), the
+ * blob is left alone. This lane never frees an engine-owned registry. */
 static void load_sound_table(void)
 {
     int n, i;
@@ -67,7 +73,7 @@ static void load_sound_table(void)
     int truncated = 0;
 
     g_snd_count = 0;
-    was_loaded = (Seq_SoundCount() > 0);
+    was_loaded = Seq_IsLoaded();
     if (!was_loaded) {
         if (Seq_Init() != SEQ_OK)
             return;
@@ -102,6 +108,9 @@ static void clear_voice_map(int voice)
         return;
     g_voice_entity[voice] = -1;
     g_voice_sound[voice] = -1;
+    g_voice_priority[voice] = 0;
+    g_voice_loop[voice] = 0;
+    g_voice_handle[voice] = -1;
 }
 
 static void clear_all_voice_maps(void)
@@ -136,6 +145,7 @@ int EngineAudio_Init(void)
                             ENGINE_AUDIO_SPAWN_PAN_YAW);
     clear_all_voice_maps();
     g_active = 1;
+    g_last_refresh = -1.0;
 
     if (Audio_Init(11025, AUDIO_MAX_VOICES) != AUDIO_OK) {
         PAL_Log("AUD: mixer unavailable; sound events are inert");
@@ -154,14 +164,61 @@ void EngineAudio_Shutdown(void)
     Audio_Shutdown();
 }
 
+void EngineAudio_RefreshPositions(void)
+{
+    int v;
+
+    for (v = 1; v <= AUDIO_MAX_VOICES; v++) {
+        const Entity *e;
+        float origin[3];
+        float dx, dy, dz, distance;
+
+        if (g_voice_entity[v] < 0 || !Audio_IsVoiceActive(v))
+            continue;
+        if (g_pool == NULL || !Entity_IsLive(g_pool, g_voice_entity[v]))
+            continue;
+        e = Entity_ConstAt(g_pool, g_voice_entity[v]);
+        if (e == NULL)
+            continue;
+        Entity_GetOrigin(e, origin);
+        dx = origin[0] - g_listener_x;
+        dy = origin[1] - g_listener_y;
+        dz = origin[2] - g_listener_z;
+        distance = fabsf(dx) + fabsf(dy) + fabsf(dz);
+        (void)Audio_SetVoiceAt(v,
+                               Audio_AttenuationCentibels(distance,
+                                                          g_voice_priority[v],
+                                                          AUDIO_SND_POW_DEFAULT),
+                               Audio_PanFromOffset(dx, dy, g_listener_yaw));
+    }
+}
+
 void EngineAudio_Update(void)
 {
     int v;
+    double now;
+
+    /* Retail SND_Update runs the whole refresh once per 10 Hz: reap finished
+     * voices, then rewrite the positional volume/pan. A dead emitter is not
+     * stopped here: audio §6 freezes its channel at the last volume/pan (the
+     * refresh skips it). Doing the reap at the same cadence keeps voice reuse
+     * semantics aligned. */
+    now = PAL_Time_Seconds();
+    if (g_last_refresh >= 0.0 && now - g_last_refresh < 0.1)
+        return;
+    g_last_refresh = now;
+
     Audio_Update();
     for (v = 1; v <= AUDIO_MAX_VOICES; v++) {
-        if (g_voice_entity[v] >= 0 && !Audio_IsVoiceActive(v))
-            clear_voice_map(v);
+        if (g_voice_entity[v] < 0)
+            continue;
+        if (!Audio_IsVoiceActive(v) ||
+            Audio_VoiceSound(v) != g_voice_handle[v]) {
+            clear_voice_map(v);            /* finished or reused externally */
+            continue;
+        }
     }
+    EngineAudio_RefreshPositions();
 }
 
 /* SND_Play's stop forms. These key on the stored actor id, so they work for a
@@ -283,6 +340,27 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
         }
     }
 
+    /* SND_Play's per-emitter loop-flag cap: walking channels in index order,
+     * every matching channel past the second is stopped, then the new one is
+     * allocated into a freed slot. Net effect: the two lowest matching channel
+     * indices survive plus the new channel (3 total); this is not an
+     * oldest-play eviction. */
+    {
+        int count = 0, vv;
+
+        for (vv = 1; vv <= AUDIO_MAX_VOICES; vv++) {
+            if (g_voice_entity[vv] != entityIndex ||
+                g_voice_loop[vv] != loop ||
+                !Audio_IsVoiceActive(vv))
+                continue;
+            count++;
+            if (count > 2) {
+                Audio_Stop(vv);
+                clear_voice_map(vv);
+            }
+        }
+    }
+
     dx = origin[0] - g_listener_x;
     dy = origin[1] - g_listener_y;
     dz = origin[2] - g_listener_z;
@@ -296,6 +374,9 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
     if (voice >= 1 && voice <= AUDIO_MAX_VOICES) {
         g_voice_entity[voice] = entityIndex;
         g_voice_sound[voice] = soundIndex;
+        g_voice_priority[voice] = priority;
+        g_voice_loop[voice] = loop;
+        g_voice_handle[voice] = handle;
         return voice;
     }
     return 0;

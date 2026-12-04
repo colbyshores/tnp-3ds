@@ -100,6 +100,7 @@
 #include "physics/physics.h"
 #include "input/input.h"
 #include "scene/scene.h"
+#include "seq/seq.h"
 
 #include "pal.h"
 
@@ -429,8 +430,33 @@ void TEX_Shutdown(void)
 }
 
 /* ---- 6. Animation (SEQ_ModelFromHandle FUN_00475850) -------------------- */
-int  SEQ_Init(void)     { return ENGINE_OK; }
-void SEQ_Shutdown(void) { }
+/*
+ * Owns the ANIMS.SEQ registry for the process. The scene renders call Seq_Init
+ * (idempotent) but no longer unload it, and the audio lane copies the sound
+ * records without taking ownership, so this is the single owner.
+ */
+int SEQ_Init(void)
+{
+    if (Seq_Init() != SEQ_OK) {
+        PAL_Log("SEQ: ANIMS.SEQ unavailable; animation registry stays empty");
+    } else {
+        sub_line_t l;
+        sub_line(&l);
+        sub_put(&l, "SEQ: anims=");
+        sub_put_ulong(&l, (unsigned long)Seq_AnimCount());
+        sub_put(&l, " sfd=");
+        sub_put_ulong(&l, (unsigned long)Seq_SfdCount());
+        sub_put(&l, " frames=");
+        sub_put_ulong(&l, (unsigned long)Seq_FrameCount());
+        sub_put(&l, " (process-owned)");
+        sub_emit(&l);
+    }
+    return ENGINE_OK;
+}
+void SEQ_Shutdown(void)
+{
+    Seq_Shutdown();
+}
 
 /* ---- 7. Actor / entity model (512 x 444-byte entities) ------------------ */
 /*

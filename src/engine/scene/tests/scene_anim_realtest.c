@@ -93,8 +93,8 @@ static const Scene_EntityDraw *find_record(const Scene_EntityStats *s, int slot)
  * Find the first `.SEQ` animation that is a genuine, drawable loop: a RING chain
  * with a positive period whose frame at t=0 and at t=half-period differ AND both
  * frames load from a real `.SFD`. Fills the out-params (the .SFD name is copied
- * out of the registry blob, which the render pass releases). Returns the state
- * index, or -1 if none qualifies.
+ * out of the registry blob; the registry is process-owned and outlives the
+ * render). Returns the state index, or -1 if none qualifies.
  */
 static int discover_loop(float *periodOut, int *startFrameOut, int *sfd0Out,
                          int *sfdMidOut, char *sfdNameOut, size_t nameCap)
@@ -219,7 +219,7 @@ int main(int argc, char **argv)
 
     loopState = discover_loop(&loopPeriod, &loopStart, &loopSfd0, &loopSfdMid,
                               loopSfd, sizeof loopSfd);
-    Seq_Shutdown();   /* the render pass owns the registry; discover before rendering */
+    Seq_Shutdown();   /* standalone test: discover, then let the render reload */
     CHECK(loopState >= 0, "no drawable looping animation found in ANIMS.SEQ");
     if (loopState < 0) { printf("FAILED (no loop): %d checks\n", checks); return 1; }
     printf("loop: state=%d period=%.4fs startFrame=%d sfd=%s frame(0)=%d frame(half)=%d\n",
@@ -329,5 +329,6 @@ int main(int argc, char **argv)
 
     printf("%s: %d checks, %d failures\n", failures ? "FAILED" : "PASSED",
            checks, failures);
+    Seq_Shutdown();
     return failures ? 1 : 0;
 }

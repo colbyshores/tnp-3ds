@@ -30,15 +30,21 @@
  *     loop flag is flags bit0 (p2 & 1).
  *
  * The sound records are copied into audio-owned storage at load, so the
- * provider does not depend on the shared SEQ registry staying mounted (the
- * scene brackets Seq_Init/Seq_Shutdown around its render passes).
+ * provider does not depend on the shared SEQ registry staying mounted. The
+ * engine SEQ subsystem owns that registry; this lane borrows it and never
+ * shuts down a blob it did not load.
  *
  * NOT YET MODELLED / DISCLOSED
  *   - The listener is fixed at the pinned COMPANY spawn pose. There is no
  *     player/camera actor in the port yet, so EngineAudio_SetListener has no
  *     production caller; spatialisation is spawn-only until that actor exists.
- *   - Per-emitter concurrency cap and the 10 Hz positional refresh (audio §6)
- *     are not modelled; volume/pan are computed once at start.
+ *   - The per-emitter cap is the 3-channel loop-flag form: the two lowest
+ *     matching channel indices survive plus the new channel (retail stops the
+ *     3rd and later matching channels in index order); the 6 variant (the
+ *     actor-flag bonus) is not modelled.
+ *   - Voices are reaped and re-positioned together at 10 Hz (the SND_Update
+ *     cadence). A destroyed emitter's channel FREEZES at its last volume/pan
+ *     (audio §6); the refresh skips it rather than stopping it.
  *   - The retail snd_active config gate is represented by EngineAudio_SetActive
  *     (default on); no cvar is wired to it yet.
  *
@@ -68,9 +74,14 @@ void EngineAudio_SetActive(int on);
 int  EngineAudio_Init(void);
 void EngineAudio_Shutdown(void);
 
-/* Reap finished voices and stale provider bookkeeping. Called once per frame
- * from Engine_UpdateSubsystems (retail SND_Update sits in VP_Frame). */
+/* Called once per frame from Engine_UpdateSubsystems. The reap and the
+ * positional refresh both run inside one 10 Hz gate (the retail SND_Update
+ * cadence in VP_Frame), not per frame. */
 void EngineAudio_Update(void);
+
+/* Force the 10 Hz positional refresh now (test seam). Recomputes centibels and
+ * pan for every positional voice from the emitter's current origin. */
+void EngineAudio_RefreshPositions(void);
 
 /* PcodePrimSoundFn-compatible provider. Returns the mixer voice (>= 1) when a
  * sound started/restarted, else 0. `mode` is PCODE_PRIM_SOUND_PLAY/FORCE/STOP. */

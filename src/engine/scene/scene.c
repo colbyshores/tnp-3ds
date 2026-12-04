@@ -838,8 +838,8 @@ static void scene_log_diag(uint32_t idx, const char *type, int status,
  * resolutions (actor-defs.md §3), then walks every world actor whose
  * `actortype` key is `def_sprite`, resolves its `type` to a `.SFD` frame, and
  * draws it with Sprite_DrawQuad after the opaque world pass. Returns the number
- * of sprites that wrote pixels. Releases the SEQ registry before returning so a
- * single render pass is leak-free.
+ * of sprites that wrote pixels. The SEQ registry is process-owned (engine slot
+ * 6); this pass only borrows it and never releases it.
  *
  * PORT DECISIONS (unpinned in the notes, recorded not hidden):
  *   - Billboard orientation: the exact normal/roll -> spritetype mapping is not
@@ -862,7 +862,22 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
     SpriteFrame sf;
     SeqFrame   fr;
 
-    sr = Seq_Init();
+    {
+        int was_loaded = (Seq_AnimCount() > 0);
+        sr = Seq_Init();
+        if (sr == SEQ_OK && !was_loaded) {
+            char msg[128];
+            int  p = 0;
+            p = scene_put_str(msg, p, "seq: anims=");
+            p = scene_put_int(msg, p, Seq_AnimCount());
+            p = scene_put_str(msg, p, " sfd=");
+            p = scene_put_int(msg, p, Seq_SfdCount());
+            p = scene_put_str(msg, p, " frames=");
+            p = scene_put_int(msg, p, Seq_FrameCount());
+            msg[p] = '\0';
+            PAL_Log(msg);
+        }
+    }
     if (sr != SEQ_OK) {
         char msg[160];
         int  p = 0;
@@ -872,19 +887,6 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         msg[p] = '\0';
         PAL_Log(msg);
         return 0;
-    }
-
-    {
-        char msg[128];
-        int  p = 0;
-        p = scene_put_str(msg, p, "seq: anims=");
-        p = scene_put_int(msg, p, Seq_AnimCount());
-        p = scene_put_str(msg, p, " sfd=");
-        p = scene_put_int(msg, p, Seq_SfdCount());
-        p = scene_put_str(msg, p, " frames=");
-        p = scene_put_int(msg, p, Seq_FrameCount());
-        msg[p] = '\0';
-        PAL_Log(msg);
     }
 
     if (scene_resolve_sfd("b_gurney_pillow", &sp, &sf, &fr)) {
@@ -988,7 +990,9 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         PAL_Log(msg);
     }
 
-    Seq_Shutdown();
+    /* The registry is process-wide: the engine SEQ subsystem owns it (and the
+     * standalone tests shut it down). Ending the render must not unload it, or a
+     * live frame would re-read ANIMS.SEQ every pass. */
     return spritesDrawn;
 }
 
@@ -1354,9 +1358,9 @@ static void scene_log_entity(const Scene_EntityDraw *d, float deadline)
  * scale and one lighting row. Returns the number of entities that wrote pixels
  * and fills `stats` (either may be NULL).
  *
- * The `.SEQ` registry is loaded here if the prop pass already released it:
- * Seq_Init is idempotent, so this is a no-op when the prop pass is still holding
- * it and a reload when it is not.
+ * The `.SEQ` registry is process-owned by the engine SEQ subsystem (slot 6).
+ * Seq_Init here is idempotent and the render passes never shut it down; a
+ * standalone test that wants a clean exit calls Seq_Shutdown itself.
  */
 static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
                                const Ren_View *view, const EntityPool *pool,
@@ -1499,7 +1503,7 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
         Sprite_Free(sp);
     }
 
-    Seq_Shutdown();
+    /* See the prop pass: the registry outlives the render. */
     return drawn;
 }
 
