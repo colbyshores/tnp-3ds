@@ -799,8 +799,14 @@ static PcodeValue pc_typed_zero(int type)
 static int vm_slot(PcodeVm *vm, int scope, unsigned idx, PcodeValue **slotOut)
 {
     if (scope == PC_SCOPE_GLOBAL) {
-        if (idx >= (unsigned)PC_GLOBALS_MAX ||
-            (vm->globalCount > 0 && (int)idx >= vm->globalCount)) {
+        /* When an object is bound its real global count is the bound EVEN IF 0
+         * (a 0-global object rejects all access); unbound VMs bound by capacity
+         * (audit: former 'globalCount>0' let a 0-global object read any slot). */
+        int gbound;
+        if (vm->globalCount > 0)          gbound = vm->globalCount;  /* explicit count */
+        else if (vm->object != NULL)      gbound = 0;                /* bound, 0 globals: reject all */
+        else                              gbound = PC_GLOBALS_MAX;  /* unbound: capacity */
+        if (idx >= (unsigned)PC_GLOBALS_MAX || (int)idx >= gbound) {
             vm->fault = PCVM_VAR_RANGE;
             return -1;
         }
