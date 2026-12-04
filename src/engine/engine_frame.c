@@ -18,6 +18,7 @@
 #include "engine_frame.h"
 #include "engine_subsystems.h"
 #include "world/world.h"
+#include "scene/scene.h"
 #include "trace/trace.h"
 
 #include "pal.h"
@@ -77,6 +78,7 @@ static void phase_server_update(void)
     World *w = Engine_World();
     if (w != NULL)
         World_Tick(w, (float)fr.frame_time);
+    Scene_SetAnimTime((float)fr.total_time);   /* drive entity animation (audit) */
 }
 
 /* VID service pair VID_FlipFrame 0x47e630 / VID_ClearPaletteCache 0x4848e0

@@ -95,6 +95,7 @@
 #include "entity/entity.h"
 #include "pcode/object.h"
 #include "world/world.h"
+#include "physics/physics.h"
 
 #include "pal.h"
 
@@ -528,6 +529,13 @@ int Engine_SpawnWorldEntities(void)
             atype = "def_polyobj";
         if (atype != NULL && World_BindActorType(&g_world, slot, atype) == WORLD_OK)
             bound++;
+    }
+    /* Install the mover-motion hook so World_Tick moves entities through the
+     * physics core (audit: motionFn was NULL in the engine loop). */
+    if (spawned > 0) {
+        PhysParams pp;
+        Phys_DefaultParams(&pp);
+        (void)World_SetMotion(&g_world, g_map, &pp);
     }
     return bound;
 }

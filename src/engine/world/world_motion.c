@@ -72,8 +72,18 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
         return;
     }
 
+    /* Polyobjs are geometry, not movers (audit). */
+    if (Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ)) {
+        return;
+    }
     /* --- velocity source: entity +0x74/78/7c (PINNED, audit row 31) --------- */
     Entity_GetVelocity(e, vel);
+    /* Non-finite velocity is not physics: drop it rather than feed NaN/Inf into
+     * the float->long casts downstream (audit). */
+    if (vel[0] != vel[0] || vel[1] != vel[1] || vel[2] != vel[2] ||
+        fabsf(vel[0]) > 1e30f || fabsf(vel[1]) > 1e30f || fabsf(vel[2]) > 1e30f) {
+        return;
+    }
 
     /* GATE (PD-W7): a static prop has zero velocity and is never moved. Checked on
      * the entity's CURRENT velocity, before gravity, so a prop never starts to
@@ -95,7 +105,9 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
      * #100). The ground/air split is unpinned (PD-W8); the port applies it to
      * movers and lets the floor hold a grounded mover. */
     if (world->motionFriction) {
-        Phys_ApplyFriction(vel, &world->params);
+        PhysParams fp = world->params;
+        fp.frametime = dt;            /* friction on the tick dt, like gravity/delta (audit) */
+        Phys_ApplyFriction(vel, &fp);
     }
 
     /* --- build the move block from the entity (PINNED sources above) --------- */
