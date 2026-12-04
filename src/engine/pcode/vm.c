@@ -482,6 +482,15 @@ static const char *const g_pcodeFaultText[] = {
 #define PCVM_MAX_STEPS 1000000
 
 /*
+ * Record cap for one I_JTAB. The walk is done into a fixed array rather than
+ * allocated: shipped SCRIPTS.RPC has 475 jump tables whose largest is 29 records
+ * (measured over the whole code region), so 128 is generous headroom, and a table
+ * beyond it faults PCVM_DECODE instead of growing the frame or truncating the
+ * scan silently.
+ */
+#define PCVM_JTAB_MAX 128
+
+/*
  * Name a fault code. Declared here only — vm.h is not this lane's to edit — so a
  * caller that wants it declares `const char *PcodeVm_FaultText(int);` (the
  * coordinator may promote the prototype into vm.h). Never returns NULL.
@@ -996,15 +1005,115 @@ static uint8_t pc_type_tag(int type)
     }
 }
 
-/* A freshly-declared (unwritten) variable reads back as a typed zero (PD-V13a). */
+/*
+ * A freshly-declared (unwritten) variable reads back as a typed zero (PD-V13a).
+ *
+ * The string case is an INDEX, not a null pointer, and that is deliberate. Retail
+ * has no null string: a tag-3 slot is a raw DWORD read as DAT_0052e5e4[idx], so
+ * the zero image in a string slot means "string-table index 0" — the same zero
+ * image the entity case already models as entity index 0 rather than a null
+ * pointer. A null char * was the wrong zero here: it is not a comparable string
+ * (values.c rejects it as a type error), and on COMPANY that single mismatch was
+ * the whole of the residual type-error class — 8 actors, all I_JNE (0x14) of an
+ * unwritten local string slot against a literal, where retail compares the two
+ * raw dwords, finds them unequal, and takes the branch. Index 0 resolves to real
+ * text and produces the same branch outcome.
+ */
 static PcodeValue pc_typed_zero(int type)
 {
     switch (type) {
     case 0:  return pc_int(0);
     case 1:  return pc_float(0.0f);
-    case 2:  return pc_value((uint8_t)PCV_STRING);   /* NULL pointer */
+    case 2:  return pc_value((uint8_t)PCV_STRING_INDEX);   /* string-table index 0 */
     case 3:  return pc_code(0);
     default: return pc_value((uint8_t)PCV_ENTITY);   /* entity index 0 */
+    }
+}
+
+/*
+ * The 32-bit image a value contributes to a variable slot. Every tag except a
+ * resolved PCV_STRING keeps its payload in the low four bytes of the value union,
+ * which is the single DWORD PC_Interpret moves (`puVar12[sp] = DAT_...[idx]` on
+ * extract, `DAT_...[idx] = DAT_006d4924[sp]` on deposit), so this is that copy.
+ * A resolved PCV_STRING is a POINTER and must go through pc_string_index_of()
+ * first; nothing here may silently truncate one, because a truncated pointer that
+ * later reads back as a string is the raw-index-as-char* class the string audit
+ * removed.
+ */
+static uint32_t pc_raw32(const PcodeValue *v)
+{
+    uint32_t u = 0u;
+
+    memcpy(&u, &v->v, sizeof u);
+    return u;
+}
+
+/* One of the engine's slot dwords, tagged with the type the opcode declares. */
+static PcodeValue pc_from_raw32(uint32_t raw, uint8_t tag)
+{
+    PcodeValue v = pc_value(tag);
+
+    memcpy(&v.v, &raw, sizeof raw);
+    return v;
+}
+
+/*
+ * Map a resolved PCV_STRING pointer back to the string-table index retail would
+ * have stored. PINNED: a retail tag-3 value slot holds an INDEX into the runtime
+ * string table DAT_0052e5e4, never a char* — I_PUSHS (case 0x5) pushes the index,
+ * I_EXMS/I_EXSS (cases 0x34/0x39, decomp 80084..80121) push the member dword
+ * tagged 3, and the member deposits (cases 0x4d/0x52, decomp 80330..80380) store
+ * that dword verbatim. So `self.member = "text"` writes the INDEX, not a pointer.
+ * The port resolves index -> text at push time (PD-V22), so a raw-dword store has
+ * to undo that resolution. Matching is by POINTER IDENTITY against the same table
+ * Object_String() reads, which recovers the index that produced the pointer
+ * exactly and keeps two entries holding identical text distinct — retail's own
+ * index-equality behaviour (values.c PD5).
+ *
+ * Returns 1 with *outIndex set, or 0 when the pointer is not in the bound object's
+ * table (a host prim's own buffer, say). The caller must then fault: there is no
+ * dword that names such a pointer, and inventing one is exactly the unsafe move
+ * this function exists to prevent.
+ */
+static int pc_string_index_of(const PcodeVm *vm, const char *s, uint32_t *outIndex)
+{
+    uint32_t n;
+    uint32_t i;
+
+    if (vm->object == NULL || s == NULL) {
+        return 0;
+    }
+    n = Object_StringCount(vm->object) + Object_ServiceCount(vm->object);
+    for (i = 0; i < n; i++) {
+        if (Object_String(vm->object, (int32_t)i) == s) {
+            *outIndex = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/*
+ * Resolve a PCV_STRING_INDEX for a value-level op (compare). Retail compares a
+ * tag-3 slot as the raw dword it is, i.e. two string-table indices compared
+ * numerically, so retail string equality is index equality; this port chose
+ * content comparison instead (values.c PD5), so an index that names a table entry
+ * is resolved to its text here and then compared like any other PCV_STRING. An
+ * index that does not resolve (no bound object, or past the end of the table) is
+ * left alone, and values.c rejects it as a non-string operand — the same fault as
+ * before, never a comparison against NULL text.
+ */
+static void vm_resolve_string_index(const PcodeVm *vm, PcodeValue *v)
+{
+    const char *s;
+
+    if (v->tag != (uint8_t)PCV_STRING_INDEX || vm->object == NULL) {
+        return;
+    }
+    s = Object_String(vm->object, (int32_t)v->v.code);
+    if (s != NULL) {
+        v->tag = (uint8_t)PCV_STRING;
+        v->v.s = s;
     }
 }
 
@@ -1202,8 +1311,8 @@ static int vm_extract_member(PcodeVm *vm, int scope, int type, unsigned member,
  * coercion, matching the engine (only the F cases differ from the grouped
  * I/S/C/E cases in the decomp): an F member stores a float (int->float if the
  * pushed value was int); any other member stores an int (float->int if it was
- * float). A resolved PCV_STRING (a pointer) is not a member dword and faults
- * PCVM_TYPE; a PCV_STRING_INDEX round-trips as the index. The pool binding and
+ * float). A resolved PCV_STRING is stored as its string-table INDEX (see below),
+ * and one with no table identity faults PCVM_TYPE. The pool binding and
  * member operand are checked before any pop; the popped index after it is read.
  */
 static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member,
@@ -1240,13 +1349,25 @@ static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member,
     if (addr == NULL) {
         return -1;                       /* entity index out of range */
     }
-    if (val.tag == (uint8_t)PCV_STRING) {         /* a resolved string is a pointer, not a dword */
-        pcvm_probe(opcode, PCVM_TYPE, (int)val.tag, pc_type_tag(type));
-        vm->fault = PCVM_TYPE;
-        return -1;
-    }
-    memcpy(&payload, &val.v, sizeof payload);     /* int/code/string-index/entity/float all live in the low 4 bytes */
+    /* Retail stores the popped DWORD verbatim for every tag except 2 (cases
+     * 0x4b/0x4d/0x4e/0x4f for the M scope and 0x50/0x52/0x53/0x54 for the S
+     * scope, decomp 80330..80395), and a retail tag-3 slot holds a string-table
+     * INDEX rather than a char*. So I_DPSS / I_DPMS write the INDEX — that is the
+     * answer to "does retail store the string index, not the pointer": yes, and
+     * the member is a raw dword, so nothing else could fit. The port resolved the
+     * index to text at push time (PD-V22), so recover the index by identity here;
+     * a pointer with no table identity still faults rather than storing a dword
+     * that names nothing, which keeps the string-index safety intact. */
     isFloat = (val.tag == (uint8_t)PCV_FLOAT);
+    if (val.tag == (uint8_t)PCV_STRING) {
+        if (!pc_string_index_of(vm, val.v.s, &payload)) {
+            pcvm_probe(opcode, PCVM_TYPE, (int)val.tag, pc_type_tag(type));
+            vm->fault = PCVM_TYPE;
+            return -1;
+        }
+    } else {
+        memcpy(&payload, &val.v, sizeof payload); /* int/code/index/entity/float all live in the low 4 bytes */
+    }
     if (type == 1) {                              /* F member: store a float */
         if (!isFloat) {
             float f = (float)(int32_t)payload;
@@ -1259,7 +1380,26 @@ static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member,
     return 0;
 }
 
-/* I_EX<scope><type>: read the slot and push it (PD-V13). */
+/*
+ * I_EX<scope><type>: read the slot and push it.
+ *
+ * RETAIL RULE (PINNED, PC_Interpret cases 0x23..0x36): an extract is a raw DWORD
+ * copy plus a tag taken from the opcode's own type letter — I_EXLI (0x2d) is
+ * `puVar12[sp] = DAT_006d4a68[v + param_2]; goto LAB_00457e9d` (tag 1) and
+ * I_EXLF (0x2e) is the identical copy `goto LAB_004581dc` (tag 2), decomp
+ * 80042..80049. The engine's variable storage carries NO tags, so there is no
+ * stored type to disagree with and no check of any kind: the declared letter wins
+ * and the bits move unchanged. The port keeps a tag per slot, so a mismatch is
+ * representable here — and it is not malformed bytecode: on COMPANY that shape
+ * alone (an int-shaped dword read by I_EXLF) accounts for 42 of the 156
+ * type-errors, every one of them a zero dword.
+ *
+ * The one case the port cannot follow is a resolved PCV_STRING: retail's slot
+ * dword is a string-table INDEX where the port's is a char*, and re-tagging a
+ * pointer as an int/float/code/entity dword would let a later read fabricate a
+ * pointer from truncated bits. That case stays a fault. Every other re-tagging
+ * moves only 32-bit integer-domain bits and cannot produce a pointer.
+ */
 static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx, unsigned opcode)
 {
     PcodeValue *slot;
@@ -1279,19 +1419,39 @@ static int vm_extract(PcodeVm *vm, int scope, int type, unsigned idx, unsigned o
     if (slot->tag == want) {
         pushed = *slot;
     } else if (slot->tag == (uint8_t)PCV_VOID) {
-        pushed = pc_typed_zero(type);
-    } else if (want == (uint8_t)PCV_STRING &&
-               slot->tag == (uint8_t)PCV_STRING_INDEX) {
-        pushed = *slot;            /* PD-V13b: round-trip an unresolved index */
-    } else {
+        pushed = pc_typed_zero(type);          /* PD-V13a */
+    } else if (slot->tag == (uint8_t)PCV_STRING) {
         pcvm_probe(opcode, PCVM_TYPE, (int)slot->tag, (int)want);
-        vm->fault = PCVM_TYPE;     /* PD-V13: declared type != stored tag */
+        vm->fault = PCVM_TYPE;                 /* a pointer is not a slot dword */
         return -1;
+    } else if (want == (uint8_t)PCV_STRING) {
+        /* retail tags the raw dword 3 and a tag-3 dword IS a string-table index,
+         * so the port's index tag is the faithful shape (PD-V13b generalised). */
+        pushed = pc_from_raw32(pc_raw32(slot), (uint8_t)PCV_STRING_INDEX);
+    } else {
+        pushed = pc_from_raw32(pc_raw32(slot), want);
     }
     return vm_push(vm, pushed);
 }
 
-/* I_DP<scope><type>: pop the top value and store it verbatim with its tag (PD-V14). */
+/*
+ * I_DP<scope><type>: pop the top value and store it as the declared type.
+ *
+ * RETAIL RULE (PINNED, cases 0x3c..0x54): a deposit checks NO declared type either.
+ * For a non-float-declared slot the engine converts only a float — cases
+ * 0x41/0x43/0x44/0x45 (globals) and 0x46/0x48/0x49/0x4a (locals), decomp
+ * 80262..80320: `if (tag == 2) { lVar27 = CRT_FloatToInteger(); store lVar27; }
+ * else store the popped dword verbatim` — so a float into a string local becomes
+ * its rounded int and an int into an entity local is the int. For a
+ * float-declared slot (0x42/0x47) the mirror holds: an int becomes `(float)(int)`
+ * and a float is stored unchanged.
+ *
+ * The port stores the value tagged with the DECLARED type, because the engine's
+ * next I_EX<type> supplies that same tag from its own opcode letter — so the two
+ * models agree on every observable read while the port keeps its typed slots. A
+ * string-declared slot is the exception: retail's string dword is an INDEX, so an
+ * index-shaped payload keeps the index tag rather than being read back as a char*.
+ */
 static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx, unsigned opcode)
 {
     PcodeValue *slot;
@@ -1313,24 +1473,26 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx, unsigned o
     if (vm_pop(vm, &val) != 0) {
         return -1;
     }
-    /* Typed deposit (audit): store AS THE DECLARED TYPE so a later EX<type>
-     * matches. Numeric int<->float coerces; a string INDEX round-trips; an
-     * unwritten value becomes a typed zero. Otherwise it is a type fault. */
     want = pc_type_tag(type);
     if (val.tag == (uint8_t)PCV_VOID) {
         val = pc_typed_zero(type);
-    } else if (val.tag != want) {
-        if (want == (uint8_t)PCV_FLOAT && val.tag == (uint8_t)PCV_INT) {
-            val.v.f = (float) val.v.i; val.tag = (uint8_t)PCV_FLOAT;
-        } else if (want == (uint8_t)PCV_INT && val.tag == (uint8_t)PCV_FLOAT) {
-            val.v.i = (int32_t) val.v.f; val.tag = (uint8_t)PCV_INT;
-        } else if (want == (uint8_t)PCV_STRING && val.tag == (uint8_t)PCV_STRING_INDEX) {
-            /* unresolved index: keep as-is (round-trip) */
-        } else {
-            pcvm_probe(opcode, PCVM_TYPE, (int)val.tag, (int)want);
-            vm->fault = PCVM_TYPE;
-            return -1;
-        }
+    } else if (val.tag == want) {
+        /* store verbatim */
+    } else if (want == (uint8_t)PCV_FLOAT) {
+        val = pc_float((float)(int32_t)pc_raw32(&val));  /* retail `(float)(int)slot` */
+    } else if (val.tag == (uint8_t)PCV_FLOAT) {
+        /* Non-float slot, float value: retail converts with CRT_FloatToInteger.
+         * The port's existing float->int rounding in the deposit paths is C
+         * truncation (vm_deposit_member does the same, and vm_selftest pins it);
+         * retail's `fistp` under the default control word rounds to nearest
+         * (values.c PD1). That divergence is PRE-EXISTING and orthogonal to the
+         * fault classes this pass removes, so it is carried over unchanged rather
+         * than silently re-rounded here. */
+        val = pc_int((int32_t)val.v.f);
+    } else if (want == (uint8_t)PCV_STRING) {
+        val = pc_from_raw32(pc_raw32(&val), (uint8_t)PCV_STRING_INDEX);
+    } else {
+        val = pc_from_raw32(pc_raw32(&val), want);
     }
     *slot = val;
     return 0;
@@ -1716,6 +1878,11 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
             PCVM_POP(b);
             PCVM_POP(a);
+            /* A member-extracted string arrives as a raw table index (EXMS/EXSS);
+             * resolve it so it compares as text against a literal, per the port's
+             * content-comparison decision (values.c PD5). */
+            vm_resolve_string_index(vm, &a);
+            vm_resolve_string_index(vm, &b);
             if (Pcode_ValueCompare(pcode_value_op(instr.opcode), a, b, &truth) != 0) {
                 pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)b.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);
@@ -1848,6 +2015,8 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
 
             PCVM_POP(b);
             PCVM_POP(a);
+            vm_resolve_string_index(vm, &a);
+            vm_resolve_string_index(vm, &b);
             if (Pcode_ValueCompare(pcode_compare_op(instr.opcode), a, b, &truth) != 0) {
                 pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)b.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);
@@ -1969,11 +2138,220 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
         case PC_OP_ABORT:
             PCVM_SET_FAULT(PCVM_ABORT);
 
+        /* ---- jump table (PINNED at PC_Interpret case 0x79, decomp 80820..80916) --- *
+         * Pop the selector, then walk the JT record chain from the operand byte.
+         * The selector is the popped DWORD, converted only when its tag is 2
+         * (`if (tag == 2) { lVar27 = CRT_FloatToInteger(); uVar15 = lVar27; }`) —
+         * every other tag is used as the raw dword, so no tag combination faults.
+         * Each record either branches (execution resumes at the branch target) or
+         * is not taken and the scan continues at the NEXT RECORD, not past the
+         * table (`LAB_0045851b: puVar17 = puVar16; if (!bVar24) <done>; goto
+         * LAB_004583ce;`). JT_END ends the scan and resumes after itself.
+         * Record widths, operand fields and the `target = offsetField + int16`
+         * convention all come from the decoder's own walk (Pcode_WalkJumpTable),
+         * so the VM and the disassembler cannot drift apart.
+         */
+        case PC_OP_JTAB: {
+            PcodeJumpTabRecord recs[PCVM_JTAB_MAX];
+            PcodeValue         key;
+            PcodeDecodeResult  jr;
+            size_t             endPc = 0;
+            size_t             newPc;
+            int32_t            v;
+            int              nrec = 0;
+            int              i;
+
+            PCVM_POP(key);
+            if (key.tag == (uint8_t)PCV_FLOAT) {
+                PcodeValue iv;
+                if (Pcode_ValueConvert(PCODE_OPCODE_CVFI, key, &iv) != 0) {
+                    pcvm_probe(instr.opcode, PCVM_TYPE, (int)key.tag, -1);
+                    PCVM_SET_FAULT(PCVM_TYPE);
+                }
+                v = iv.v.i;
+            } else {
+                v = (int32_t)pc_raw32(&key);      /* retail uses the raw dword for tag != 2 */
+            }
+
+            jr = Pcode_WalkJumpTable(code, len, &instr, recs, PCVM_JTAB_MAX,
+                                     &nrec, &endPc);
+            if (jr != PCODE_DECODE_OK) {
+                pcvm_probe(instr.opcode, PCVM_DECODE, -1, -1);
+                PCVM_SET_FAULT(PCVM_DECODE);
+            }
+            if (nrec > PCVM_JTAB_MAX) {           /* walk reports the TOTAL count */
+                pcvm_probe(instr.opcode, PCVM_DECODE, -1, -1);
+                PCVM_SET_FAULT(PCVM_DECODE);
+            }
+
+            newPc = endPc;                        /* defensive: the walk ends at JT_END */
+            for (i = 0; i < nrec; i++) {
+                const PcodeJumpTabRecord *r = &recs[i];
+                uint32_t   cmp;
+                int        taken = 0;
+                int64_t    tgt = 0;
+
+                switch (r->kind) {
+                case PCODE_JT_END:
+                    newPc = r->nextAddr;
+                    goto jtab_scan_done;
+                case PCODE_JT_EQB:
+                    cmp = (uint32_t)code[r->addr + 1];              /* zero-extended byte */
+                    taken = ((uint32_t)v == cmp);
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_EQW:
+                    cmp = (uint32_t)(int16_t)pc_rd16(code + r->addr + 1);
+                    taken = ((uint32_t)v == cmp);
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_EQD:
+                    cmp = pc_rd32(code + r->addr + 1);
+                    taken = ((uint32_t)v == cmp);
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_NE:
+                    cmp = pc_rd32(code + r->addr + 1);
+                    taken = ((uint32_t)v != cmp);
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_LT:
+                    taken = (v < (int32_t)pc_rd32(code + r->addr + 1));
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_GT:
+                    taken = ((int32_t)pc_rd32(code + r->addr + 1) < v);
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_LE:
+                    taken = (v <= (int32_t)pc_rd32(code + r->addr + 1));
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_GE:
+                    taken = ((int32_t)pc_rd32(code + r->addr + 1) <= v);
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_RANGE:
+                    /* `if ((int)v < lo || hi < (int)v) puVar16 = rec + 0xb;` — out of
+                     * range means NOT taken, and the scan continues at the next
+                     * record; in range branches to the record's own offset field. */
+                    if (v < r->lo || r->hi < v) {
+                        newPc = r->nextAddr;
+                        continue;
+                    }
+                    taken = 1;
+                    tgt = (int64_t)r->offsetField + (int64_t)r->offset;
+                    break;
+                case PCODE_JT_TABLE: {
+                    /* entry i lives at tableAddr + 2*i (tableAddr = rec+9 + the
+                     * record's own 2-byte base field, as the decoder computed it)
+                     * and holds an offset relative to its OWN address, the same
+                     * convention as every other branch here. */
+                    size_t entryAddr;
+                    uint32_t idx;
+
+                    if (v < r->lo || r->hi < v) {
+                        newPc = r->nextAddr;
+                        continue;
+                    }
+                    idx       = (uint32_t)(v - r->lo);
+                    entryAddr = r->tableAddr + (size_t)idx * 2u;
+                    if (entryAddr + 2u > len) {   /* already excluded by the walk */
+                        pcvm_probe(instr.opcode, PCVM_DECODE, -1, -1);
+                        PCVM_SET_FAULT(PCVM_DECODE);
+                    }
+                    tgt   = (int64_t)entryAddr + (int64_t)(int16_t)pc_rd16(code + entryAddr);
+                    taken = 1;
+                    break;
+                }
+                default:
+                    /* JT_DEFAULT (11): retail prints "PC_MAN: Unknown opcode in
+                     * JmpTbl! [%d]" and advances ONE byte, then keeps scanning.
+                     * Its width is unpinned (opcodes.h PD3), so Pcode_DecodeOne
+                     * refuses such a table before this loop runs and the case is
+                     * unreachable here. */
+                    pcvm_probe(instr.opcode, PCVM_DECODE, -1, -1);
+                    PCVM_SET_FAULT(PCVM_DECODE);
+                }
+
+                if (taken) {
+                    if (tgt < 0 || tgt >= (int64_t)len) {
+                        PCVM_SET_FAULT(PCVM_JUMP_TARGET_OOB);
+                    }
+                    newPc = (size_t)tgt;
+                    goto jtab_scan_done;
+                }
+                newPc = r->nextAddr;              /* not taken: next record */
+            }
+        jtab_scan_done:
+            pc = newPc;
+            continue;
+        }
+
+        /* ---- alternate self (PINNED at case 0x89, decomp 81107..81115) --------- *
+         * rccobj.h writes I_CALLAS as `e c *`: the entity INDEX is on top and is
+         * popped first, then the code target, and both fall into the shared CALL
+         * epilogue LAB_00458597. There the engine pushes the CALLER's self, sets
+         * DAT_006d4a64 to the popped index, pushes returnPc and the caller's frame
+         * base, and runs the callee with that self; I_RET (case 0x7c) pops the
+         * saved self back. So the alternate self is scoped to the callee frame.
+         * On the prim path (negative target) the popped index is simply discarded —
+         * LAB_00458597 overwrites the register before the native call — so self is
+         * unchanged there.
+         */
+        case PC_OP_CALLAS: {
+            PcodeValue selfVal;
+            PcodeValue codeVal;
+            size_t     newPc;
+            int32_t    cv;
+            int        altIndex;
+
+            PCVM_POP(selfVal);                    /* entity index, on top */
+            PCVM_POP(codeVal);
+            if (codeVal.tag != (uint8_t)PCV_CODE) {
+                pcvm_probe(instr.opcode, PCVM_TYPE, (int)codeVal.tag, -1);
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            cv = (int32_t)codeVal.v.code;
+            if (cv < 0) {                         /* prim call: alt self is discarded */
+                if (vm_call_prim(vm, cv) != 0) {
+                    goto finished;
+                }
+                pc = instr.nextPc;
+                continue;
+            }
+            if (vm->entityPoolBase == NULL) {     /* no pool: same fault as the M/S ops */
+                pcvm_probe(instr.opcode, PCVM_UNIMPLEMENTED, -1, -1);
+                PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
+            }
+            altIndex = (int32_t)pc_raw32(&selfVal);
+            if (altIndex < 0 || altIndex >= PC_ENTITY_MAX_SLOTS) {
+                /* retail clamps an out-of-range index to entity 0; the port faults
+                 * instead, matching its existing member-op posture (a bad index is
+                 * a bug, not a silent fallback). */
+                PCVM_SET_FAULT(PCVM_ENTITY_RANGE);
+            }
+            /* Enter the frame FIRST: vm_enter_frame saves the caller's self into the
+             * callee's frame, which is what makes I_RET restore it. Setting the
+             * alternate self before the frame push would save the wrong value. */
+            if (vm_enter_frame(vm, code, len, instr.nextPc, (size_t)cv, codeBase,
+                               &newPc) != 0) {
+                goto finished;
+            }
+            PcodeVm_SetSelf(vm, vm->entityPoolBase, altIndex);
+            pc = newPc;
+            continue;
+        }
+
         /* ---- valid, but not this stage ---------------------------------- */
-        case PC_OP_JTAB:           /* deferred: JT record walk is a later pass */
         case PC_OP_RAND:           /* needs the process RNG                   */
-        case PC_OP_CALLAS:         /* alternate self: needs the entity system  */
-        case PC_OP_CALLDAS:        /* (PD-V20) — selfEntity is NULL this stage */
+        case PC_OP_CALLDAS:
+            /* I_CALLDAS (138) is declared in rccobj.h but PC_Interpret has NO case
+             * for it: 0x8a falls into the interpreter's `default:` arm, which prints
+             * "PC_Parse: Unknown Code [138]" and stops. Retail therefore does not
+             * implement it either, so there is nothing to pin and the port's
+             * unimplemented fault is the faithful behaviour (opcodes.h cross-check
+             * note 2). */
             pcvm_probe(instr.opcode, PCVM_UNIMPLEMENTED, -1, -1);
             PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
 

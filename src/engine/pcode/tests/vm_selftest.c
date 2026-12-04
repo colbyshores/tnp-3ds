@@ -323,6 +323,23 @@ static void expect_float_top(PcodeVm *vm, float want)
            vm->sp > 0 ? (double)vm->stack[0].v.f : 0.0);
 }
 
+/*
+ * The retail extract is a raw DWORD copy re-tagged by the opcode's own letter
+ * (vm.c, PC_Interpret cases 0x23..0x36), so the observable result of a tag
+ * mismatch is the stored BITS under the declared tag — not a converted value and
+ * not a fault. Assert exactly that: the low 32 bits and the tag.
+ */
+static void expect_raw_top(PcodeVm *vm, uint32_t wantBits, uint8_t wantTag)
+{
+    uint32_t got;
+
+    expect_sp(vm, 1);
+    memcpy(&got, &vm->stack[0].v, sizeof got);
+    CHECKF(vm->stack[0].tag == wantTag && got == wantBits,
+           "expected raw 0x%08x under tag %u, got 0x%08x under tag %u",
+           wantBits, wantTag, got, vm->stack[0].tag);
+}
+
 /* PD-V2: PUSHS carries the raw string index in the union's uint32 slot. */
 static void expect_string_index_top(PcodeVm *vm, uint32_t want)
 {
@@ -966,8 +983,13 @@ static void test_stops(void)
 static void test_unimplemented(void)
 {
     /* Only opcodes that still fault this stage: I_SELF, the member/self (M/S)
-     * variable ops (no selfEntity), the alternate-self calls (I_CALLAS/I_CALLDAS,
-     * PD-V20), and the jump-table / random group. The direct/indirect calls
+     * variable ops (no selfEntity), I_CALLDAS, and I_RAND. I_CALLDAS (138) is
+     * declared in rccobj.h but has NO case in PC_Interpret — 0x8a falls to the
+     * interpreter's `default:` arm, which prints "PC_Parse: Unknown Code [138]"
+     * and stops — so retail does not implement it either and the unimplemented
+     * fault is the faithful behaviour. I_CALLAS now runs and is covered by
+     * test_callas_alt_self below; I_JTAB runs and is covered by test_jtab below.
+     * The direct/indirect calls
      * (I_CALL/I_CALLD) now run and are covered by test_call_* below; the G/L
      * variable ops that used to be here (I_EXGF, I_DPGI, I_DPLE, I_ALTLA, I_INCG,
      * I_DECL) run and are covered by test_var_* below; and the natural (N) ops
@@ -975,7 +997,7 @@ static void test_unimplemented(void)
      * covered by test_var_natural below (PD-V12). */
     static const unsigned unimplemented[] = {
         I_SELF, I_EXMS, I_EXSE, I_DPSE,
-        I_JTAB, I_CALLAS, I_CALLDAS, I_RAND
+        I_CALLDAS, I_RAND
     };
     PcodeVm vm;
     Asm a;
@@ -1383,29 +1405,104 @@ static void test_var_uninitialised(void)
     expect_fault(&vm, rc, "variable-uninitialized");
 }
 
+/*
+ * PD-V13 SUPERSEDED. The old rule ("a slot stored as int and extracted as float
+ * faults, no coercion") was the port inventing a check the engine does not have.
+ * PC_Interpret cases 0x23..0x36 are one raw DWORD copy plus a tag taken from the
+ * opcode's own type letter — I_EXLI (0x2d) `puVar12[sp] = DAT_006d4a68[v +
+ * param_2]; goto LAB_00457e9d` (tag 1) and I_EXLF (0x2e) the identical copy
+ * `goto LAB_004581dc` (tag 2) — and the engine's variable storage carries no tags
+ * at all, so there is nothing to check against. The declared letter wins and the
+ * bits move unchanged, which makes the result the stored bits REINTERPRETED, not
+ * converted. On COMPANY this exact shape (an int-shaped dword read by I_EXLF)
+ * accounted for 42 of the 156 type-errors the old rule produced, every one of
+ * them ordinary compiled code rather than malformed bytecode.
+ */
 static void test_var_type_mismatch(void)
 {
     PcodeVm vm;
     Asm a;
     int rc;
 
-    /* PD-V13: a slot stored as int, extracted as float, faults (no coercion). */
+    /* stored int 5, extracted as float: the bits 0x00000005 under tag FLOAT */
     asm_reset(&a);
     asm_b(&a, I_PSHID); asm_u32(&a, 5);
     asm_var(&a, I_DPGI, 2);
     asm_var(&a, I_EXGF, 2);            /* declared float, stored int */
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, F_TYPE);
+    expect_clean(&vm, rc);
+    expect_raw_top(&vm, 5u, (uint8_t)PCV_FLOAT);
 
-    /* and the reverse: stored float, extracted int */
+    /* and the reverse: stored float 2.0f, extracted as int, is its bit pattern */
     asm_reset(&a);
     asm_b(&a, I_PUSHF); asm_f32(&a, 2.0f);
     asm_var(&a, I_DPGF, 2);
     asm_var(&a, I_EXGI, 2);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, F_TYPE);
+    expect_clean(&vm, rc);
+    expect_raw_top(&vm, 0x40000000u, (uint8_t)PCV_INT);
+}
+
+/*
+ * The relaxed deposit rule (PC_Interpret cases 0x3c..0x54): a deposit checks no
+ * declared type either — only float<->int converts, everything else is the popped
+ * DWORD stored under the declared tag. A string-declared slot is the one place the
+ * port cannot copy retail verbatim: retail's string dword is an INDEX, so an
+ * index-shaped payload keeps the index tag instead of being read back as a char*.
+ */
+static void test_var_deposit_coercion(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* float 2.5 into an int slot. The port's float->int deposit truncation is
+     * pre-existing and left alone; retail's `fistp` under the default control word
+     * rounds to nearest (values.c PD1). That divergence is orthogonal to the
+     * type-error class this rule removes and is called out in vm_deposit. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 2.5f);
+    asm_var(&a, I_DPGI, 0);
+    asm_var(&a, I_EXGI, 0);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 2);
+
+    /* int 7 into a float slot: retail stores `(float)(int)`, so exactly 7.0f. */
+    asm_reset(&a);
+    asm_push_int(&a, 7);
+    asm_var(&a, I_DPGF, 1);
+    asm_var(&a, I_EXGF, 1);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 7.0f);
+
+    /* int 7 into a STRING slot stays an index — never a fabricated char *. */
+    asm_reset(&a);
+    asm_push_int(&a, 7);
+    asm_var(&a, I_DPGS, 2);
+    asm_var(&a, I_EXGS, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 7u);
+
+    /* int 5 into an ENTITY slot is an entity index. */
+    asm_reset(&a);
+    asm_push_int(&a, 5);
+    asm_var(&a, I_DPGE, 3);
+    asm_var(&a, I_EXGE, 3);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    CHECKF(vm.sp == 1 && vm.stack[0].tag == (uint8_t)PCV_ENTITY &&
+           vm.stack[0].v.i == 5,
+           "DPGE stored tag %d i=%d, expected entity index 5",
+           vm.sp > 0 ? vm.stack[0].tag : -1, vm.sp > 0 ? vm.stack[0].v.i : -1);
 }
 
 static void test_var_string_roundtrip(void)
@@ -1624,14 +1721,17 @@ static void test_var_natural(void)
     expect_clean(&vm, rc);
     expect_int_top(&vm, 7);
 
-    /* type mismatch: stored int, extracted as float (PD-V13 applies to N too) */
+    /* naturals follow the same raw-copy rule as globals and locals: stored int 5,
+     * extracted as float, is the bits 0x00000005 under tag FLOAT, not a fault
+     * (see test_var_type_mismatch for the decomp evidence). */
     asm_reset(&a);
     asm_b(&a, I_PSHID); asm_u32(&a, 5);
     asm_var(&a, I_DPNI, 0);
     asm_var(&a, I_EXNF, 0);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, F_TYPE);
+    expect_clean(&vm, rc);
+    expect_raw_top(&vm, 5u, (uint8_t)PCV_FLOAT);
 
     /* underflow: a deposit with nothing to deposit faults and consumes nothing */
     asm_reset(&a);
@@ -2151,6 +2251,309 @@ static void test_call_indirect_type(void)
 
     rc = run(&vm, &a, 0);
     expect_fault(&vm, rc, F_TYPE);
+}
+
+/* Helpers defined further down this file, needed by the call/jump tests here. */
+static int run_self_at(PcodeVm *vm, const Asm *a, void *pool, int index);
+static void asm_self(Asm *a);
+
+/* ------------------------------------------------------------------------ */
+/* 8b. I_JTAB — the jump-table record walk (PC_Interpret case 0x79)          */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Emit one comparison-kind JT record (PCODE_JT_EQB/EQW/EQD/NE/LT/GT/LE/GE). The
+ * value width follows the kind exactly as Pcode_JumpTabRecordBytes() sizes it.
+ * The 2-byte branch offset is emitted as zero and reported through `offAt` so the
+ * caller can patch it once the target is known: the offset is relative to its OWN
+ * field address (target = offsetField + int16), the convention both the decoder's
+ * walk and the interpreter use.
+ */
+static void jt_rec(Asm *a, int kind, uint32_t value, size_t *offAt)
+{
+    asm_b(a, (unsigned)kind);
+    switch (kind) {
+    case PCODE_JT_EQB: asm_b(a, (unsigned)(value & 0xffu)); break;
+    case PCODE_JT_EQW: asm_i16(a, (int)(int16_t)value);     break;
+    default:           asm_u32(a, value);                   break;
+    }
+    *offAt = asm_here(a);
+    asm_i16(a, 0);
+}
+
+static void jt_range(Asm *a, int32_t lo, int32_t hi, size_t *offAt)
+{
+    asm_b(a, PCODE_JT_RANGE);
+    asm_u32(a, (uint32_t)lo);
+    asm_u32(a, (uint32_t)hi);
+    *offAt = asm_here(a);
+    asm_i16(a, 0);
+}
+
+static void jt_link(Asm *a, size_t offAt, size_t target)
+{
+    asm_patch16(a, offAt, (int)(int16_t)((int64_t)target - (int64_t)offAt));
+}
+
+/*
+ * A matching record branches to its target; a non-matching one resumes at the NEXT
+ * RECORD, not past the table (`LAB_0045851b: puVar17 = puVar16; if (!bVar24)
+ * <done>; goto LAB_004583ce;`), and JT_END ends the scan and resumes after itself.
+ * The three paths are what the old "unimplemented" stub could not distinguish, so
+ * each gets its own case here.
+ */
+static void test_jtab(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    size_t  off;
+    size_t  hit;
+    size_t  fall;
+    int     rc;
+
+    /* (1) EQB match: selector 1 takes the first record. */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_JTAB);
+    jt_rec(&a, PCODE_JT_EQB, 1u, &off);
+    asm_b(&a, PCODE_JT_END);
+    fall = asm_here(&a);
+    asm_push_int(&a, 999);                       /* must NOT run */
+    asm_ret(&a);
+    hit = asm_here(&a);
+    asm_push_int(&a, 111);
+    asm_ret(&a);
+    jt_link(&a, off, hit);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 111);
+    (void)fall;
+
+    /* (2) no match: the scan runs off the end and resumes after JT_END. */
+    asm_reset(&a);
+    asm_push_int(&a, 7);
+    asm_b(&a, I_JTAB);
+    jt_rec(&a, PCODE_JT_EQB, 1u, &off);
+    jt_rec(&a, PCODE_JT_EQW, 2, &off);
+    asm_b(&a, PCODE_JT_END);
+    fall = asm_here(&a);
+    asm_push_int(&a, 4);
+    asm_ret(&a);
+    jt_link(&a, off, asm_here(&a));              /* unreachable target, never taken */
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 4);
+    CHECKF(asm_here(&a) > fall, "fall-through resume point is past the table");
+
+    /* (3) the scan continues: the first record misses, the second hits. If the
+     * not-taken path jumped past the whole table instead of to the next record,
+     * this would land on the fall-through and push the wrong value. */
+    asm_reset(&a);
+    asm_push_int(&a, 2);
+    asm_b(&a, I_JTAB);
+    jt_rec(&a, PCODE_JT_EQD, 1u, &off);          /* miss */
+    jt_link(&a, off, 0);                         /* patched below: never taken */
+    jt_rec(&a, PCODE_JT_EQD, 2u, &off);          /* hit */
+    asm_b(&a, PCODE_JT_END);
+    fall = asm_here(&a);
+    asm_push_int(&a, 5);
+    asm_ret(&a);
+    hit = asm_here(&a);
+    asm_push_int(&a, 6);
+    asm_ret(&a);
+    jt_link(&a, off, hit);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 6);
+
+    /* (4) the ordered kinds. LT is taken when selector < operand. */
+    asm_reset(&a);
+    asm_push_int(&a, 3);
+    asm_b(&a, I_JTAB);
+    jt_rec(&a, PCODE_JT_LT, 3u, &off);           /* 3 < 3 is false: must continue */
+    jt_link(&a, off, 0);
+    jt_rec(&a, PCODE_JT_LT, 4u, &off);           /* 3 < 4 is true: taken */
+    asm_b(&a, PCODE_JT_END);
+    fall = asm_here(&a);
+    asm_push_int(&a, 7);
+    asm_ret(&a);
+    hit = asm_here(&a);
+    asm_push_int(&a, 8);
+    asm_ret(&a);
+    jt_link(&a, off, hit);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 8);
+
+    /* (5) JT_RANGE in range branches; out of range the scan moves to the next
+     * record (`if ((int)v < lo || hi < (int)v) puVar16 = rec + 0xb;`). */
+    asm_reset(&a);
+    asm_push_int(&a, 5);
+    asm_b(&a, I_JTAB);
+    jt_range(&a, 10, 20, &off);                  /* 5 outside: continue */
+    jt_link(&a, off, 0);
+    jt_range(&a, 1, 9, &off);                    /* 5 inside: taken */
+    asm_b(&a, PCODE_JT_END);
+    fall = asm_here(&a);
+    asm_push_int(&a, 9);
+    asm_ret(&a);
+    hit = asm_here(&a);
+    asm_push_int(&a, 10);
+    asm_ret(&a);
+    jt_link(&a, off, hit);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 10);
+
+    /* (6) a FLOAT selector is converted first — `if (tag == 2) { lVar27 =
+     * CRT_FloatToInteger(); uVar15 = lVar27; }` — so 3.0 selects case 3. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 3.0f);
+    asm_b(&a, I_JTAB);
+    jt_rec(&a, PCODE_JT_EQD, 3u, &off);
+    asm_b(&a, PCODE_JT_END);
+    fall = asm_here(&a);
+    asm_push_int(&a, 11);
+    asm_ret(&a);
+    hit = asm_here(&a);
+    asm_push_int(&a, 12);
+    asm_ret(&a);
+    jt_link(&a, off, hit);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 12);
+
+    /* (7) a record whose target leaves the buffer faults, and consumes nothing
+     * further: the selector was already popped, which is retail's behaviour. */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_b(&a, I_JTAB);
+    jt_rec(&a, PCODE_JT_EQB, 1u, &off);
+    asm_b(&a, PCODE_JT_END);
+    asm_push_int(&a, 13);
+    asm_ret(&a);
+    asm_patch16(&a, off, (int)(int16_t)32000);   /* far past the end of the code */
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_JUMP_OOB);
+}
+
+/*
+ * JT_TABLE dispatches through an out-of-line body of i16 entries, each relative to
+ * its OWN address, indexed by (selector - lo) from `tableAddr = rec + 9 + base`.
+ * The body sits after the terminating JT_END, which is also what makes the
+ * decoder's PD2 "the body cannot be inline" bound observable here: the scan's
+ * not-taken path still resumes at rec + 11, so a table that fell through would
+ * execute the body bytes as opcodes.
+ */
+static void test_jtab_table(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    size_t  recAt;
+    size_t  bodyAt;
+    size_t  hit0;
+    size_t  hit2;
+    size_t  fall;
+    int     rc;
+    int     i;
+    for (i = 0; i < 2; i++) {
+        asm_reset(&a);
+        asm_push_int(&a, i == 0 ? 0 : 2);        /* selector 0, then 2 */
+        asm_b(&a, I_JTAB);
+        recAt = asm_here(&a);
+        asm_b(&a, PCODE_JT_TABLE);
+        asm_u32(&a, 0u);                         /* lo */
+        asm_u32(&a, 2u);                         /* hi */
+        asm_i16(&a, 0);                          /* body base: patched below */
+        asm_b(&a, PCODE_JT_END);
+        fall = asm_here(&a);
+        asm_push_int(&a, 11 + i);                /* fall-through, must not run */
+        asm_ret(&a);
+        hit0 = asm_here(&a);
+        asm_push_int(&a, 21);
+        asm_ret(&a);
+        hit2 = asm_here(&a);
+        asm_push_int(&a, 23);
+        asm_ret(&a);
+
+        /* The body is three i16 entries placed at the very end, self-relative. */
+        bodyAt = asm_here(&a);
+        asm_i16(&a, 0);                          /* entry 1 is never selected */
+        asm_i16(&a, 0);
+        asm_i16(&a, 0);
+        /* base field: body = recAt + 9 + base */
+        asm_patch16(&a, recAt + 9, (int)(int16_t)((int64_t)bodyAt - (int64_t)(recAt + 9)));
+        /* entry i lives at bodyAt + 2*i and is relative to its own address */
+        asm_patch16(&a, bodyAt + 0u, (int)(int16_t)((int64_t)hit0 - (int64_t)(bodyAt + 0u)));
+        asm_patch16(&a, bodyAt + 4u, (int)(int16_t)((int64_t)hit2 - (int64_t)(bodyAt + 4u)));
+
+        rc = run(&vm, &a, 0);
+        expect_clean(&vm, rc);
+        expect_int_top(&vm, i == 0 ? 21 : 23);
+        CHECKF(asm_here(&a) > fall, "table body must sit past the fall-through");
+    }
+}
+
+/*
+ * I_CALLAS (case 0x89): rccobj.h writes it as `e c *`, so the entity INDEX is on
+ * top and is popped first, then the code target, and both fall into the shared
+ * CALL epilogue — which pushes the CALLER's self, sets the engine's self to the
+ * popped index, and runs the callee under it; I_RET pops the saved self back. So
+ * the alternate self is scoped to the callee frame, and the caller's self is
+ * untouched.
+ */
+static void test_callas_alt_self(void)
+{
+    enum { SLOTS = 6, CALLER = 1, ALT = 4 };
+    PcodeVm vm;
+    Asm     a;
+    size_t  pushc;
+    size_t  callee;
+    uint8_t pool[SLOTS * PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(pool, 0, sizeof pool);
+
+    asm_reset(&a);
+    pushc = asm_here(&a);
+    asm_push_code(&a, 0);                /* PUSHC <callee>, patched below */
+    asm_push_int(&a, ALT);               /* the alternate self index, on top */
+    asm_b(&a, I_CALLAS);
+    asm_self(&a);                        /* caller resumes: self must be CALLER */
+    asm_ret(&a);
+    callee = asm_here(&a);
+    asm_routine(&a, 4, 0);
+    asm_self(&a);                        /* callee sees ALT */
+    asm_ret(&a);
+    asm_patch32(&a, pushc + 1, (uint32_t)callee);
+
+    rc = run_self_at(&vm, &a, pool, CALLER);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 2);                   /* [ALT (callee), CALLER (caller)] */
+    /* I_SELF pushes an entity INDEX (tag PCV_ENTITY), not an int. */
+    CHECKF(vm.stack[0].tag == (uint8_t)PCV_ENTITY && vm.stack[0].v.i == ALT,
+           "callee self: tag %d i=%d, expected entity index %d",
+           vm.stack[0].tag, vm.stack[0].v.i, ALT);
+    CHECKF(vm.stack[1].tag == (uint8_t)PCV_ENTITY && vm.stack[1].v.i == CALLER,
+           "caller self after RET: tag %d i=%d, expected entity index %d",
+           vm.stack[1].tag, vm.stack[1].v.i, CALLER);
+}
+
+/* With no entity pool bound there is nothing to make the alternate self, so the
+ * opcode faults the same way the M/S variable ops do. */
+static void test_callas_needs_pool(void)
+{
+    PcodeVm vm;
+    Asm     a;
+    int     rc;
+
+    asm_reset(&a);
+    asm_push_code(&a, 9999u);
+    asm_push_int(&a, 2);
+    asm_b(&a, I_CALLAS);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNIMPL);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -2840,8 +3243,79 @@ static void test_member_deposit_underflow(void)
     CHECKF(vm.sp == 1, "DPMI underflow must not partially pop (sp=%d)", vm.sp);
 }
 
-/* A resolved PCV_STRING (a pointer) cannot be stored into a 4-byte member. */
-static void test_member_resolved_string_fault(void)
+/*
+ * A resolved PCV_STRING is a char*, and a member slot is a raw DWORD — so what
+ * goes into the slot cannot be the pointer. It is the string-table INDEX: retail
+ * stores the popped DWORD verbatim for every tag (cases 0x4b/0x4d/0x4e/0x4f for
+ * the M scope, 0x50/0x52/0x53/0x54 for the S scope) and a tag-3 DWORD in the
+ * engine is read back as DAT_0052e5e4[idx], i.e. an index, never a char*. The
+ * port resolved the index to text at push time (PD-V22), so DPMS recovers the
+ * index by identity from the bound object's string table.
+ *
+ * The discriminator is the value: "hello" is string 0, so the correct store is
+ * the dword 0, while storing the pointer's low 32 bits would leave a large
+ * non-zero dword that names no string at all.
+ */
+static void test_member_resolved_string_index(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    uint8_t      ent[PC_ENTITY_SIZE_BYTES];
+    int          rc;
+
+    memset(ent, 0, sizeof ent);
+    ent[0] = 0x11;                         /* poison: a member-0 store must overwrite */
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        return;
+    }
+    /* PUSHS 0 resolves to PCV_STRING "hello" (bound); DPMS stores its index. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    asm_self(&a);
+    asm_var(&a, I_DPMS, 0);
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    PcodeVm_SetSelfEntity(&vm, ent);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_clean(&vm, rc);
+    CHECKF(entity_u32_at(ent, 0) == 0u,
+           "DPMS stored 0x%08x, expected the string index 0 (a pointer low-dword "
+           "would be non-zero)", entity_u32_at(ent, 0));
+
+    /* And it reads back as an index, not as a reconstituted pointer: EXMS of the
+     * same member yields PCV_STRING_INDEX 0, which is what a later compare or prim
+     * call resolves against the object's table. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
+    asm_self(&a);
+    asm_var(&a, I_DPMS, 0);
+    asm_self(&a);
+    asm_var(&a, I_EXMS, 0);
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    PcodeVm_SetSelfEntity(&vm, ent);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 0u);
+
+    Object_Free(o);
+}
+
+/*
+ * A negative code target on I_CALLAS is a PRIM call, and retail's shared CALL
+ * epilogue (LAB_00458597) overwrites the engine's self register before the native
+ * call is made — so on the prim path the popped alternate self is simply discarded
+ * and self is unchanged. The synthetic object registers "rand" as prim 1 with no
+ * arguments; "sysprint" is prim 0 and takes one string, which is PUSHC -1 (the
+ * port's prim encoding is -(index + 1)).
+ */
+static void test_callas_prim_discards_self(void)
 {
     ObjBuf       b;
     size_t       len = build_vm_object(&b);
@@ -2856,17 +3330,72 @@ static void test_member_resolved_string_fault(void)
     if (o == NULL) {
         return;
     }
-    /* PUSHS 0 resolves to PCV_STRING "hello" (bound); DPMS of a pointer faults. */
     asm_reset(&a);
-    asm_b(&a, I_PUSHS); asm_i16(&a, 0);
-    asm_self(&a);
-    asm_var(&a, I_DPMS, 0);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);          /* sysprint's string argument */
+    asm_push_code(&a, 0xffffffffu);              /* prim 0 ("sysprint", 1 arg) */
+    asm_push_int(&a, 3);                         /* alternate self: discarded */
+    asm_b(&a, I_CALLAS);
+    asm_self(&a);                                /* must still be the caller's 0 */
     asm_ret(&a);
     PcodeVm_Init(&vm);
     PcodeVm_BindObject(&vm, o);
     PcodeVm_SetSelfEntity(&vm, ent);
     rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
-    expect_fault(&vm, rc, F_TYPE);
+    expect_clean(&vm, rc);
+    CHECKF(vm.sp >= 1 && vm.stack[vm.sp - 1].tag == (uint8_t)PCV_ENTITY &&
+           vm.stack[vm.sp - 1].v.i == 0,
+           "I_CALLAS on a prim changed self: sp=%d top tag %d i=%d, expected index 0",
+           vm.sp, vm.sp > 0 ? vm.stack[vm.sp - 1].tag : -1,
+           vm.sp > 0 ? vm.stack[vm.sp - 1].v.i : -1);
+
+    Object_Free(o);
+}
+
+/*
+ * The string typed zero is a string-table INDEX, not a null char * (vm.c
+ * pc_typed_zero). Retail has no null string: a tag-3 slot is a raw DWORD read as
+ * DAT_0052e5e4[idx], so its zero image is index 0 — the same zero image the entity
+ * case already models as entity index 0. A null char * was the wrong zero because
+ * it is not a comparable string, and on COMPANY that single mismatch was the whole
+ * residual type-error class: 8 actors, every one I_JNE (0x14) of an unwritten local
+ * string slot against a literal, where retail compares two raw dwords and simply
+ * finds them unequal and takes the branch.
+ */
+static void test_var_string_typed_zero(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    Asm          a;
+    int          rc;
+
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) {
+        return;
+    }
+    /* An unwritten string global reads back as index 0, not PCV_STRING/NULL. */
+    asm_reset(&a);
+    asm_var(&a, I_EXGS, 2);
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 0u);
+
+    /* And it compares as text: index 0 resolves to the object's string 0 ("hello"),
+     * so I_TEQ against that literal is a clean TRUE rather than a type fault. */
+    asm_reset(&a);
+    asm_var(&a, I_EXGS, 2);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 0);          /* "hello" */
+    asm_b(&a, I_TEQ);
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 1);
 
     Object_Free(o);
 }
@@ -3314,6 +3843,7 @@ int main(void)
     test_var_local();
     test_var_uninitialised();
     test_var_type_mismatch();
+    test_var_deposit_coercion();
     test_var_string_roundtrip();
     test_var_bounds();
     test_var_natural();
@@ -3332,6 +3862,10 @@ int main(void)
     test_call_header_truncated();
     test_call_target_oob();
     test_call_indirect_type();
+    test_jtab();
+    test_jtab_table();
+    test_callas_alt_self();
+    test_callas_needs_pool();
     test_call_object_relative_target();
     test_bind_string_resolution();
     test_bind_prim_call();
@@ -3348,7 +3882,9 @@ int main(void)
     test_self_scope_roundtrip();
     test_member_range_fault();
     test_member_deposit_underflow();
-    test_member_resolved_string_fault();
+    test_member_resolved_string_index();
+    test_callas_prim_discards_self();
+    test_var_string_typed_zero();
     test_self_index_pool();
     test_member_cross_entity_index();
     test_member_entity_index_range();

@@ -140,10 +140,9 @@ int Pcode_ValueConvert (int op, PcodeValue in, PcodeValue *out);
  * LAB_00458597: self, return pc, frame base) and pops it in reverse on I_RET
  * (case 0x7c). The self slot is the frame's self / alternate-self context — the
  * pool base + index + resolved pointer that were current at the CALL, restored on
- * return. Nothing changes self mid-execution this stage (the alternate-self calls
- * I_CALLAS/I_CALLDAS fault), so the save/restore is a round-trip today; the slots
- * exist so the alternate-self stage has somewhere to put an alternate self without
- * another layout change.
+ * return. I_CALLAS (case 0x89) installs an alternate self when it enters a routine
+ * and I_RET restores the caller's, so the saved triple is what makes that scoping
+ * work; I_CALLDAS has no case in PC_Interpret at all and still faults.
  */
 typedef struct {
     size_t   returnPc;        /* pc to resume in the caller (just past the CALL) */
@@ -278,6 +277,20 @@ void PcodeVm_SetNatReadOnly(PcodeVm *vm, unsigned index, int readOnly);
  */
 int PcodeVm_Push(PcodeVm *vm, PcodeValue value);
 
+/*
+ * Fault classification probe (measurement instrumentation; vm.c owns the definition).
+ *
+ * A measurement harness may install this to observe every type-error and
+ * unimplemented-opcode fault AT ITS SOURCE: the opcode byte, the fault code, and
+ * the two tags involved. `fromTag` is the stored / first-operand tag and `toTag`
+ * the declared / second-operand tag; either is -1 when the fault site has only one
+ * tag in play. The hook observes only — it cannot change execution, and it is
+ * called exactly once per fault, immediately before the VM stops. NULL (the only
+ * state a shipped build ever has) costs one predictable branch on a path that
+ * already stops the VM.
+ */
+extern void (*PcodeVm_FaultProbe)(unsigned opcode, int fault, int fromTag, int toTag);
+
 /* Run bytecode `code[0..len)` starting at `entryPc` until the entry frame's
  * I_RET / I_END, the step cap, or a fault. Returns 0 on clean stop, nonzero on
  * fault/truncation. Branch targets resolve as: target = address-of-offset-field
@@ -285,9 +298,17 @@ int PcodeVm_Push(PcodeVm *vm, PcodeValue value);
  * convert opcodes, GLOBAL (G) / LOCAL (L) / NATURAL (N) variable access, and calls
  * (I_CALL/I_CALLD with a bounded exec-frame stack; the routine entry header's
  * arg count moves arguments from the value stack into the callee's locals; I_RET
- * pops a frame). Prims dispatch through the bound object's Prims table. The
- * member (M) / self (S) variable ops need a bound entity, the alternate-self calls
- * (I_CALLAS/I_CALLDAS), I_JTAB and I_RAND still fault as unimplemented. */
+ * pops a frame). Prims dispatch through the bound object's Prims table, and
+ * I_JTAB walks its JT record chain (Pcode_WalkJumpTable). Variable access follows
+ * the engine's permissive rule: an extract is a raw DWORD copy tagged by the
+ * opcode's own type letter and a deposit converts only between int and float, so
+ * neither faults a declared/stored type disagreement — the engine's variable
+ * storage carries no tags to disagree with. A string slot holds a string-table
+ * INDEX, never a pointer, so a resolved PCV_STRING is stored as its index and a
+ * pointer with no table identity faults rather than truncating to a dword. The
+ * member (M) / self (S) variable ops need a bound entity, and I_CALLDAS and I_RAND
+ * still fault as unimplemented (I_CALLDAS has no case in PC_Interpret, so there is
+ * nothing to pin). */
 int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc);
 
 #endif /* TNP_PCODE_VM_H */

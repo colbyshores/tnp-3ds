@@ -1,0 +1,51 @@
+# src/engine/pcode/tests — prims_probe: enumerates the unregistered prims actually
+# called during the REAL COMPANY spawn, as a frequency table (name -> calls).
+#
+#   make        build prims_probe
+#   make run    build and run it over the shipped TC packs (COMPANY by default)
+#   make clean
+#
+# Same link set as prims_realtest. Needs the TC packs at run time.
+
+CC      ?= cc
+CSTD    := -std=c11
+WARN    := -Wall -Wextra -Wno-unused-parameter
+
+WORLD   := ../../world
+ENT     := ../../entity
+PCODE   := ..
+MAP     := ../../map
+ENGINE  := ../..
+ASSET   := ../../../asset
+PAL     := ../../../pal
+
+CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(WORLD) -I$(ENT) -I$(MAP) -I$(ENGINE) \
+            -I$(ENGINE)/resource -I$(ENGINE)/zone -I$(ASSET) -I$(PAL)
+
+PKGCONFIG  ?= pkg-config
+SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
+MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
+LDLIBS    := $(ASSET)/libasset.a $(PAL)/libpal.a $(SDL2_LIBS) $(MIXER_LIBS) -lm
+
+SELF := prims_probe
+SRCS  = prims_probe.c $(WORLD)/world.c $(ENT)/entity.c \
+        $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
+        $(PCODE)/object.c $(PCODE)/prims.c \
+        $(MAP)/map.c $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
+
+MAPS    ?= ../../../../TC/MAPS.VPK
+TNP     ?= ../../../../TC/TNP.VPK
+MAPNAME ?= MAPS\\COMPANY.VBM
+
+.PHONY: all run clean
+
+all: $(SELF)
+
+$(SELF): $(SRCS) prims_probe_stub_inv.inc prims_probe_stub_fns.inc
+	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
+
+run: $(SELF)
+	./$(SELF) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
+
+clean:
+	rm -f $(SELF) $(SELF)-asan

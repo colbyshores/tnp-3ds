@@ -28,11 +28,141 @@
 #include "../zone/zone.h"
 #include "object.h"
 #include "prims.h"
+#include "opcodes.h"
+#include "vm.h"
 #include "pal.h"
 
 extern const char *PcodeVm_FaultText(int fault);
 
 #define MAX_ACTORS ENTITY_MAX_SLOTS
+
+/*
+ * Fault classification through vm.c's PcodeVm_FaultProbe seam.
+ *
+ * The per-actor histogram only reports the LAST fault of each spawn service, so
+ * 156 type-errors could be one opcode or forty. The probe fires at each fault
+ * SITE — opcode byte, fault code, and the two tags in play — so tallying it gives
+ * the classification tables this pass needs. Tally is installed only around the
+ * "with prims" pass (the canonical configuration: all 27 built-ins registered),
+ * so the numbers describe the shipped registry, not the 0-prim baseline.
+ */
+#define PROBE_MAX_ROWS 512
+
+typedef struct {
+    unsigned opcode;
+    int      fault;
+    int      fromTag;
+    int      toTag;
+    int      count;
+} FaultRow;
+
+static FaultRow g_probeRows[PROBE_MAX_ROWS];
+static size_t   g_probeRows_n;
+static int      g_probeDropped;
+
+static void fault_probe(unsigned opcode, int fault, int fromTag, int toTag)
+{
+    size_t i;
+
+    for (i = 0; i < g_probeRows_n; i++) {
+        if (g_probeRows[i].opcode == opcode && g_probeRows[i].fault == fault &&
+            g_probeRows[i].fromTag == fromTag && g_probeRows[i].toTag == toTag) {
+            g_probeRows[i].count++;
+            return;
+        }
+    }
+    if (g_probeRows_n < PROBE_MAX_ROWS) {
+        g_probeRows[g_probeRows_n].opcode  = opcode;
+        g_probeRows[g_probeRows_n].fault   = fault;
+        g_probeRows[g_probeRows_n].fromTag = fromTag;
+        g_probeRows[g_probeRows_n].toTag   = toTag;
+        g_probeRows[g_probeRows_n].count   = 1;
+        g_probeRows_n++;
+        return;
+    }
+    g_probeDropped++;
+}
+
+/* PcodeValueType tag -> short name (vm.h). -1 is the probe's "no tag in play". */
+static const char *tag_name(int tag)
+{
+    switch (tag) {
+    case -1:                 return "-";
+    case PCV_VOID:           return "void";
+    case PCV_INT:            return "int";
+    case PCV_FLOAT:          return "float";
+    case PCV_STRING:         return "string";
+    case PCV_CODE:           return "code";
+    case PCV_ENTITY:         return "entity";
+    case PCV_STRING_INDEX:   return "stridx";
+    default:                 return "?";
+    }
+}
+
+static int probe_row_cmp(const void *a, const void *b)
+{
+    const FaultRow *x = (const FaultRow *)a;
+    const FaultRow *y = (const FaultRow *)b;
+
+    if (x->count != y->count) return (y->count > x->count) - (y->count < x->count);
+    if (x->opcode != y->opcode) return (int)x->opcode - (int)y->opcode;
+    if (x->fromTag != y->fromTag) return x->fromTag - y->fromTag;
+    return x->toTag - y->toTag;
+}
+
+static void probe_report(void)
+{
+    static FaultRow sorted[PROBE_MAX_ROWS];
+    size_t n = g_probeRows_n;
+    size_t i;
+    int    unimpl_total = 0, type_total = 0, other_total = 0;
+
+    if (n == 0) {
+        printf("\n(no fault-probe samples)\n");
+        return;
+    }
+    memcpy(sorted, g_probeRows, n * sizeof sorted[0]);
+    qsort(sorted, n, sizeof sorted[0], probe_row_cmp);
+
+    printf("\n=== (a) unimplemented-opcode classification (probe) ===\n");
+    printf("    %-5s %-12s %s\n", "op", "count", "opcode");
+    for (i = 0; i < n; i++) {
+        if (sorted[i].fault == 7) {
+            printf("    0x%02x %-12d %s\n", sorted[i].opcode, sorted[i].count,
+                   Pcode_OpcodeName(sorted[i].opcode));
+            unimpl_total += sorted[i].count;
+        }
+    }
+    printf("    %-5s %-12d (subtotal)\n", "", unimpl_total);
+
+    printf("\n=== (b) type-error classification by (opcode, fromTag, toTag) (probe) ===\n");
+    printf("    %-5s %-12s %-22s %s -> %s\n", "op", "count", "opcode", "from", "to");
+    for (i = 0; i < n; i++) {
+        if (sorted[i].fault == 6) {
+            printf("    0x%02x %-12d %-22s %s -> %s\n", sorted[i].opcode, sorted[i].count,
+                   Pcode_OpcodeName(sorted[i].opcode),
+                   tag_name(sorted[i].fromTag), tag_name(sorted[i].toTag));
+            type_total += sorted[i].count;
+        }
+    }
+    printf("    %-5s %-12d (subtotal)\n", "", type_total);
+
+    for (i = 0; i < n; i++) {
+        if (sorted[i].fault != 6 && sorted[i].fault != 7) other_total += sorted[i].count;
+    }
+    if (other_total != 0) {
+        printf("\n    other probe faults: %d\n", other_total);
+        for (i = 0; i < n; i++) {
+            if (sorted[i].fault != 6 && sorted[i].fault != 7) {
+                printf("    0x%02x %-12d %s %s\n", sorted[i].opcode, sorted[i].count,
+                       PcodeVm_FaultText(sorted[i].fault), Pcode_OpcodeName(sorted[i].opcode));
+            }
+        }
+    }
+    if (g_probeDropped != 0) {
+        printf("\n    (probe rows dropped: %d)\n", g_probeDropped);
+    }
+}
 
 /*
  * KV provider for the entity-bound keyValue prim: resolves a world-actor key to a
@@ -194,7 +324,12 @@ int main(int argc, char **argv)
     PcodePrims_Reset();
     fault_histogram(&world, &pool, map, obj, slots, types, n, "baseline: 0 prims");
     PcodePrims_Init();
+    g_probeRows_n = 0;
+    g_probeDropped = 0;
+    PcodeVm_FaultProbe = fault_probe;
     fault_histogram(&world, &pool, map, obj, slots, types, n, "with prims");
+    PcodeVm_FaultProbe = NULL;
+    probe_report();
 
     Object_Free(obj);
     if (rpcBuf != NULL) Resource_Free(rpcBuf);
