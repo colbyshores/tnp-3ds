@@ -107,3 +107,4 @@ src/engine/input/tests/input_selftest
 src/engine/console/tests/console_selftest
 src/engine/text/tests/text_selftest
 src/engine/menu/tests/menu_selftest
+src/engine/world/tests/world_script_selftest

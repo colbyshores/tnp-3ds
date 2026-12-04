@@ -120,10 +120,11 @@ struct EntityPool *Engine_EntityPool(void);
  * valid until MAP_Shutdown. Used by the live render phase. */
 struct Map *Engine_Map(void);
 
-/* Spawn the loaded map's world-actor entities into the engine pool and bind
- * each one's pinned spawn-time `actortype` service (the PC_CallScriptFunction
- * rule). No-op unless a map is loaded AND SCRIPTS.RPC is bound. Returns the
- * number of entities whose entry was bound (0 when nothing could be spawned). */
+/* Spawn the loaded map's world-actor entities into the engine pool and, when
+ * SCRIPTS.RPC is bound, bind each one's pinned spawn-time `actortype` service
+ * (the PC_CallScriptFunction rule). No-op unless the world and map are up; a
+ * missing SCRIPTS.RPC only makes the binding opportunistic (and the player is
+ * still spawned). Returns the number of entities CREATED. */
 int Engine_SpawnWorldEntities(void);
 
 /* Locate the player entity by spawn proximity (see engine_subsystems.c) and

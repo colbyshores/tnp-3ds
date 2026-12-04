@@ -61,6 +61,7 @@ SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
 MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 REAL_LIBS  := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
+SCRIPT    := world_script_selftest
 REAL      := world_realtest
 REAL_SRCS = world_realtest.c $(WORLD)/world.c $(ENT)/entity.c \
             $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
@@ -74,16 +75,23 @@ MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
 MAPNAME ?= MAPS\COMPANY.VBM
 
-.PHONY: all check asan realtest motiontest motioncheck motionasan clean
+.PHONY: all check asan realtest motiontest motioncheck motionasan scripttest clean
 
 all: $(SELF)
 
 $(SELF): $(SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
 
-check: $(SELF) $(MOTION)
+scripttest: $(SCRIPT)
+
+$(SCRIPT): world_script_selftest.c $(WORLD)/world_script.c $(ENT)/entity.c
+	$(CC) $(CPPFLAGS) world_script_selftest.c $(WORLD)/world_script.c \
+		$(ENT)/entity.c $(PAL)/libpal.a $(REAL_LIBS) -o $@
+
+check: $(SELF) $(MOTION) $(SCRIPT)
 	./$(SELF)
 	./$(MOTION)
+	./$(SCRIPT)
 
 asan: $(SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
@@ -125,4 +133,5 @@ motionasan: $(MOTION_SRCS) $(MOTION_HDRS)
 	./$(MOTION)-asan
 
 clean:
+	rm -f $(SCRIPT)
 	rm -f $(SELF) $(SELF)-asan $(REAL) $(MOTION) $(MOTION)-asan

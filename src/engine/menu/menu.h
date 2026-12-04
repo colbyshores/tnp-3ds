@@ -14,6 +14,9 @@
  * handicap, keys); those screens are added as their subsystems land. The
  * rendering is text over a solid palette index using the text lane's
  * scifnt.sfd font, not the retail background art (documented port choice).
+ * A skill selection's retail command string is "RULE_SKILL n" (menu-ui.md:250);
+ * the engine's START transition stuffs it through the console and un-gates the
+ * world tick (the skill's gameplay effect is a later slice).
  */
 #ifndef TNP_MENU_H
 #define TNP_MENU_H

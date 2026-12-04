@@ -460,14 +460,15 @@ static void eng_usage(const char *prog)
     PAL_Log("                 the right axis. Overrides the follow rig.");
     PAL_Log("  --follow <boom> <height>  (or --follow <boom>,<height>)");
     PAL_Log("                 third-person boom: eye sits <boom> behind and <height> above the");
-    PAL_Log("                 player, aiming at it (yaw = player yaw, pitch = -atan2(height,boom)).");
+    PAL_Log("                 player; the eye uses boom/height, pitch is the fixed retail tilt");
+    PAL_Log("                 (-65.0 deg, SCENE_TILT_DEG), not -atan2(height,boom).");
     PAL_Log("                 This is the --dump-frame default when --camera is absent.");
     PAL_Log("  --player x y z yaw");
     PAL_Log("                 the player the follow rig tracks, yaw in DEGREES (default: COMPANY spawn");
     PAL_Log("                 960,-824,48 yaw -90). Used by --follow and by the default follow rig.");
-    PAL_Log("  --fov <deg>    full VERTICAL field of view in DEGREES for the projection (default 58.72,");
-    PAL_Log("                 the engine's vp_fov 1.5). Applies to both --camera and --follow; override");
-    PAL_Log("                 for FOV calibration against the reference frame.");
+    PAL_Log("  --fov <deg>    full VERTICAL field of view in DEGREES (default 58.72, the engine's");
+    PAL_Log("                 vp_fov 1.5). Currently logged for calibration only; the projection");
+    PAL_Log("                 path still uses the recovered fixed focal (scene.h).");
     PAL_Log("  --actor-sprite <sfdName> <frameIndex> <x> <y> <z> <size>");
     PAL_Log("                 composite one runtime sprite actor (player/enemy billboard) after the");
     PAL_Log("                 world/prop pass: frame <frameIndex> of sprites\\<sfdName>.sfd drawn");
@@ -476,6 +477,8 @@ static void eng_usage(const char *prog)
     PAL_Log("  --no-entities  skip the runtime entity pass of --dump-frame (spawn nothing, draw only");
     PAL_Log("                 the map/prop world). The A/B baseline: the same camera with and without");
     PAL_Log("                 the live EntityPool composited.");
+    PAL_Log("  --dump-frame <out.ppm> renders ONE world view and exits; --menu and +commands are");
+    PAL_Log("                 not applied to the dump (use the live loop for those overlays).");
     PAL_Log("  --dump-actors  list every spawn point (world actor with polyIndex < 0) of --map with");
     PAL_Log("                 its origin and key/value pairs, then exit (needs --vpk + --map)");
     (void)prog;
@@ -756,7 +759,7 @@ int Engine_Main(int argc, char **argv)
         const uint8_t     *pal;
         struct EntityPool *pool = NULL;
         Scene_EntityStats  estats;
-        int                bound = 0;
+        int                spawned = 0;
         int                facesDrawn = 0;
         int                distinct;
         int                rc;
@@ -801,8 +804,8 @@ int Engine_Main(int argc, char **argv)
          * address the same actor records. --no-entities skips all of it and hands
          * a NULL pool (the A/B baseline). */
         if (!no_entities) {
-            bound = Engine_SpawnWorldEntities();
-            pool  = Engine_EntityPool();
+            spawned = Engine_SpawnWorldEntities();
+            pool    = Engine_EntityPool();
         }
         {
             char bmsg[160];
@@ -812,9 +815,9 @@ int Engine_Main(int argc, char **argv)
                                                    : ((pool != NULL) ? "attached, "
                                                                       : "UNAVAILABLE, "), 48);
             if (!no_entities) {
-                bp = eng_put_uint(bmsg, bp, (unsigned) bound);
+                bp = eng_put_uint(bmsg, bp, (unsigned) spawned);
                 bp = eng_put_str(bmsg, bp, " entit", 32);
-                bp = eng_put_str(bmsg, bp, (bound == 1) ? "y bound" : "ies bound", 32);
+                bp = eng_put_str(bmsg, bp, (spawned == 1) ? "y spawned" : "ies spawned", 32);
             }
             bmsg[bp] = '\0';
             PAL_Log(bmsg);
@@ -955,18 +958,18 @@ int Engine_Main(int argc, char **argv)
         return (rc >= 0) ? 0 : 1;
     }
 
-    /* Spawn the loaded map's world-actor entities and bind their actortype
-     * services, so the frame loop below has entities to tick. No-op without a
-     * map or SCRIPTS.RPC (the engine still runs). The per-frame tick itself is
-     * the World_Tick hookup in engine_frame.c's entity-update phase. */
+    /* Spawn the loaded map's world-actor entities and (when SCRIPTS.RPC is
+     * bound) bind their actortype services, so the frame loop below has
+     * entities to tick. No-op without a map; a missing script object only skips
+     * binding. The per-frame tick is the World_Tick hookup in engine_frame.c. */
     {
-        int  bound = Engine_SpawnWorldEntities();
+        int  spawned = Engine_SpawnWorldEntities();
         char msg[96];
         int  p = 0;
         p = eng_put_str(msg, p, "world: ", 32);
-        p = eng_put_uint(msg, p, (unsigned)bound);
+        p = eng_put_uint(msg, p, (unsigned)spawned);
         p = eng_put_str(msg, p, " entit", 32);
-        p = eng_put_str(msg, p, (bound == 1) ? "y bound, ticking each frame" : "ies bound, ticking each frame", 64);
+        p = eng_put_str(msg, p, (spawned == 1) ? "y spawned, ticking each frame" : "ies spawned, ticking each frame", 64);
         msg[p] = '\0';
         PAL_Log(msg);
     }

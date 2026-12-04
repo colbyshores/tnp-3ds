@@ -22,6 +22,7 @@
 | Console core (commands, cvars, wait/frame ring, `+cmd`, `quit`) | complete | `verification/console-core.md` PASS; selftest 50/0 |
 | Text/.SFD font lane | complete | `verification/text-font.md` PASS; selftest 10/0 (scifnt + console sheets) |
 | Menu core (main/skill, draw, `--menu`, input/nav) | complete | `verification/menu-core.md`; selftest 20/0; live menu -> start works |
+| Script spawn providers + integration fixes | complete | `verification/phase3-integration.md` PASS (INT-03 intentional); spawn selftest 13/0; map-only boot spawns 258+player; menu START stuffs RULE_SKILL |
 | Netcode, player class binding, console UI renderer, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
 
 Known open items: per-emitter 6-channel actor-flag variant; moving listener/`snd_pow` cvar; HUD ammo/armor from pcode; console ring-buffer renderer; menu tree; netcode.

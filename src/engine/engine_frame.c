@@ -25,10 +25,12 @@
 #include "input/input.h"
 #include "hud/hud.h"
 #include "menu/menu.h"
+#include "console/console.h"
 #include "trace/trace.h"
 
 #include "pal.h"
 
+#include <stdio.h>
 #include <string.h>
 
 typedef struct {
@@ -85,8 +87,14 @@ static void phase_input(void)
             if (ma == MENU_ACT_QUIT) {
                 Engine_RequestQuit();
             } else if (ma == MENU_ACT_START) {
+                char cmd[32];
                 g_menu_skill = Menu_Skill();
-                PAL_Log("MENU: single-player start requested; skill stored");
+                /* The retail skill item's command string is "RULE_SKILL n"
+                 * (menu-ui.md:250); route it through the console so the cvar
+                 * and any script readers see the selection. */
+                snprintf(cmd, sizeof(cmd), "RULE_SKILL %d", g_menu_skill);
+                Console_StuffCmd(cmd, 0);
+                PAL_Log("MENU: single-player start requested; RULE_SKILL set");
             }
         }
         return;                       /* the menu owns input while open */
@@ -115,6 +123,12 @@ static void phase_client_update(void) { }
 static void phase_server_update(void)
 {
     World *w = Engine_World();
+
+    /* The menu gates the simulation: the world is pre-loaded, but nothing ticks
+     * until the player leaves the menu (START/close). Subsystem updates below
+     * still run so the console frame ring and audio stay responsive. */
+    if (Menu_IsOpen())
+        return;
     if (w != NULL)
         World_Tick(w, (float)fr.frame_time);
     Scene_SetAnimTime((float)fr.total_time);   /* drive entity animation (audit) */

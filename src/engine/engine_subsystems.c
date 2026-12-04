@@ -97,6 +97,7 @@
 #include "pcode/prims.h"
 #include "audio/engine_audio.h"
 #include "world/world.h"
+#include "world/world_script.h"
 #include "physics/physics.h"
 #include "input/input.h"
 #include "scene/scene.h"
@@ -486,6 +487,8 @@ int ENT_Init(void)
     EntityPool_Init(&g_entity_pool);
     World_Init(&g_world, &g_entity_pool, NULL);
     g_world_up = 1;
+    /* The pcode `spawn` prim's host providers (Actor_Create + level clock). */
+    World_InstallScriptSpawn(&g_world, g_map, &g_entity_pool);
 
     sub_line(&l);
     sub_put(&l, "ENT: entity pool + world tick driver up, ");
@@ -496,8 +499,9 @@ int ENT_Init(void)
 }
 void ENT_Shutdown(void)
 {
-    /* The pool and World are static; nothing to free. Drop the binding so a
-     * later World_Tick (which must not run after shutdown) sees no world. */
+    /* The pool and World are static; nothing to free. Drop the script-provider
+     * bindings and the world so a later World_Tick sees no world. */
+    World_InstallScriptSpawn(NULL, NULL, NULL);
     g_world_up = 0;
 }
 
@@ -698,7 +702,10 @@ int Engine_SpawnWorldEntities(void)
     int              bound = 0;
     int              slot;
 
-    if (!g_world_up || g_map == NULL || g_scripts_rpc == NULL)
+    /* Spawning is engine-owned; a missing SCRIPTS.RPC is non-fatal (PC_Init).
+     * Binding each actortype simply fails without the object, but entities and
+     * the player are still created. */
+    if (!g_world_up || g_map == NULL)
         return 0;
 
     spawned = Entity_World_Spawn(&g_entity_pool, g_map, &stats);
@@ -741,7 +748,7 @@ int Engine_SpawnWorldEntities(void)
      * startspot player. */
     if (Engine_FindPlayerSlot() < 0)
         (void)Engine_SpawnPlayerEntity();
-    return bound;
+    return spawned;                   /* created entities; `bound` is script bindings */
 }
 
 /* ---- 9. Netcode (MSG_RA/MSG_WA 0x42b6e0-0x42c100) ----------------------- */
@@ -852,6 +859,10 @@ int CON_Init(void)
                                           con_cb_forward, NULL);
     cv_sidespeed = Console_AddVariable("cl_sidespeed", 200.0f, 0.0f, 2000.0f,
                                        CON_FLAG_CLAMP, con_cb_side, NULL);
+    /* Retail menu skill: the skill item's command string is "RULE_SKILL n"
+     * (menu-ui.md:250); the START transition stuffs exactly that. */
+    (void)Console_AddVariable("RULE_SKILL", 0.0f, 0.0f, 3.0f,
+                              CON_FLAG_CLAMP, NULL, NULL);
     con_apply_speeds();
     if (cv_snd_active != NULL)
         con_cb_snd_active(cv_snd_active, NULL);
