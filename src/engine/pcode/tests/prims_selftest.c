@@ -177,7 +177,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 21, "Init registers exactly 21 built-ins");
+    CHECK(PcodePrims_Count() == 25, "Init registers exactly 25 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -229,7 +229,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 21, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 25, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -915,6 +915,284 @@ static void test_remove(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* keyString / keyStringFor (map-string-id seam)                       */
+/* ------------------------------------------------------------------ */
+
+/* Test string-id provider: hits for key "hit" (returns a fixed id) and "zero"
+   (returns id 0 — retail's FUN_00459d70 miss is a PRESENT key with id 0, not a
+   key miss). Records the kvIndex/key it was called with; misses otherwise. */
+static int  g_sid_calls;
+static int  g_sid_last_index;
+static char g_sid_last_key[64];
+static int  g_sid_id = 7;
+
+static int test_sid_provider(void *user, int kvIndex, const char *key, int *outStringId)
+{
+    (void)user;
+    g_sid_calls++;
+    g_sid_last_index = kvIndex;
+    strncpy(g_sid_last_key, key ? key : "", sizeof g_sid_last_key - 1);
+    g_sid_last_key[sizeof g_sid_last_key - 1] = '\0';
+    if (key != NULL && strcmp(key, "hit") == 0) {
+        *outStringId = g_sid_id;
+        return 1;
+    }
+    if (key != NULL && strcmp(key, "zero") == 0) {
+        *outStringId = 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void test_key_string(void)
+{
+    PcodePrim    *p;
+    PcodeValue    args[2];
+    PcodeValue    ret;
+    PcodeVm       vm;
+    unsigned char entity[PC_ENTITY_SIZE_BYTES];
+    int rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("keyString");
+    CHECK(p != NULL, "keyString registered");
+    if (p == NULL) return;
+
+    memset(entity, 0, sizeof entity);
+    memset(&vm, 0, sizeof vm);
+    vm.selfEntity = entity;
+    entity[0x134] = 5; entity[0x135] = 0; entity[0x136] = 0; entity[0x137] = 0;
+
+    /* No provider: a present key still misses -> default returned (string-tagged). */
+    PcodePrims_SetKvStringIdProvider(NULL, NULL);
+    args[0] = vs("hit"); args[1] = vsidx(9);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_STRING_INDEX && ret.v.i == 9,
+          "keyString no provider -> default index");
+
+    /* Provider hit -> string id tagged string; provider saw self kvIndex + key. */
+    g_sid_calls = 0; g_sid_id = 7;
+    PcodePrims_SetKvStringIdProvider(test_sid_provider, NULL);
+    args[0] = vs("hit"); args[1] = vsidx(9);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_STRING_INDEX && ret.v.i == 7,
+          "keyString provider hit -> string id");
+    CHECK(g_sid_calls == 1 && g_sid_last_index == 5 && strcmp(g_sid_last_key, "hit") == 0,
+          "keyString passed self kvIndex + key to provider");
+
+    /* Present key whose id is 0 (value text absent from the object table) -> id 0,
+       NOT the default: retail's FUN_00459d70 miss is a valid id, not a key miss. */
+    g_sid_id = 0;
+    args[0] = vs("zero"); args[1] = vsidx(99);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_STRING_INDEX && ret.v.i == 0,
+          "keyString present key id 0 -> id 0 (not default)");
+
+    /* Provider miss -> default. A string default is preserved as PCV_STRING. */
+    args[0] = vs("miss"); args[1] = vs("fallback");
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_STRING && ret.v.s != NULL &&
+          strcmp(ret.v.s, "fallback") == 0, "keyString miss -> string default");
+
+    /* Non-string default on a miss -> 0 tagged string (retail pushes 0 tag 3). */
+    args[0] = vs("miss"); args[1] = vf(3.5f);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_STRING_INDEX && ret.v.i == 0,
+          "keyString miss + non-string default -> 0 string");
+
+    /* Non-string key (retail tag != 3) -> 0 float, provider not consulted. */
+    g_sid_calls = 0;
+    args[0] = vi(7); args[1] = vsidx(1);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 0.0f,
+          "keyString non-string key -> 0 float");
+    CHECK(g_sid_calls == 0, "keyString non-string key skips provider");
+
+    /* An unresolved string index in arg0 is the non-string case -> 0 float. */
+    args[0] = vsidx(4); args[1] = vsidx(1);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 0.0f,
+          "keyString string-index key -> 0 float");
+
+    /* Arity fault. */
+    args[0] = vs("hit");
+    rc = PcodePrim_Call(p, &vm, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "keyString argc!=2 faults");
+
+    /* NULL self entity: no crash, default returned (kvIndex stays -1). */
+    vm.selfEntity = NULL;
+    args[0] = vs("hit"); args[1] = vsidx(8);
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.i == 8, "keyString NULL self -> default");
+
+    PcodePrims_SetKvStringIdProvider(NULL, NULL);
+}
+
+static void test_key_string_for(void)
+{
+    PcodePrim           *p;
+    PcodeValue           args[3];
+    PcodeValue           ret;
+    PcodeVm              vm;
+    static unsigned char pool[2 * PC_ENTITY_SIZE_BYTES];
+    int rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("keyStringFor");
+    CHECK(p != NULL, "keyStringFor registered");
+    if (p == NULL) return;
+
+    memset(pool, 0, sizeof pool);
+    memset(&vm, 0, sizeof vm);
+    vm.entityPoolBase = pool;
+    pool[0x134] = 5; pool[0x135] = 0; pool[0x136] = 0; pool[0x137] = 0;
+    pool[PC_ENTITY_SIZE_BYTES + 0x134] = 0xff;
+    pool[PC_ENTITY_SIZE_BYTES + 0x135] = 0xff;
+    pool[PC_ENTITY_SIZE_BYTES + 0x136] = 0xff;
+    pool[PC_ENTITY_SIZE_BYTES + 0x137] = 0xff;
+
+    /* Provider hit: reads slot 0's kvIndex (5), resolves "hit" -> id 7. */
+    g_sid_calls = 0; g_sid_id = 7;
+    PcodePrims_SetKvStringIdProvider(test_sid_provider, NULL);
+    args[0] = vi(0); args[1] = vs("hit"); args[2] = vsidx(9);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_STRING_INDEX && ret.v.i == 7,
+          "keyStringFor provider hit -> string id");
+    CHECK(g_sid_calls == 1 && g_sid_last_index == 5 && strcmp(g_sid_last_key, "hit") == 0,
+          "keyStringFor passed target kvIndex + key to provider");
+
+    /* A float entity index is truncated to int (retail CRT_FloatToInteger). */
+    args[0] = vf(0.0f); args[1] = vs("hit"); args[2] = vsidx(9);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.i == 7, "keyStringFor float index truncated");
+
+    /* Provider miss -> default index. */
+    args[0] = vi(0); args[1] = vs("miss"); args[2] = vsidx(-3);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_STRING_INDEX && ret.v.i == -3,
+          "keyStringFor miss -> default index");
+
+    /* Non-string key -> 0 float, provider not consulted. */
+    g_sid_calls = 0;
+    args[0] = vi(0); args[1] = vi(7); args[2] = vsidx(1);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 0.0f,
+          "keyStringFor non-string key -> 0 float");
+    CHECK(g_sid_calls == 0, "keyStringFor non-string key skips provider");
+
+    /* Out-of-range index (PD-P11) -> default, provider not consulted. */
+    g_sid_calls = 0;
+    args[0] = vi(9999); args[1] = vs("hit"); args[2] = vsidx(7);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.i == 7 && g_sid_calls == 0,
+          "keyStringFor out-of-range index -> default (no provider call)");
+
+    /* Slot whose KV index is -1 (free slot) -> miss -> default. */
+    args[0] = vi(1); args[1] = vs("hit"); args[2] = vsidx(4);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.i == 4, "keyStringFor kvIndex -1 -> default");
+
+    /* No pool bound (PD-P11) -> default. */
+    vm.entityPoolBase = NULL;
+    args[0] = vi(0); args[1] = vs("hit"); args[2] = vsidx(6);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.i == 6, "keyStringFor no pool -> default");
+    vm.entityPoolBase = pool;
+
+    /* Arity fault. */
+    args[0] = vi(0); args[1] = vs("hit");
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "keyStringFor argc!=3 faults");
+
+    PcodePrims_SetKvStringIdProvider(NULL, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* linkActor / unlinkActor (actor-grid seam)                           */
+/* ------------------------------------------------------------------ */
+
+static int g_grid_calls;
+static int g_grid_last_index;
+static int g_grid_last_link;
+
+static int test_grid_provider(void *user, int entityIndex, int link)
+{
+    (void)user;
+    g_grid_calls++;
+    g_grid_last_index = entityIndex;
+    g_grid_last_link  = link;
+    return 0;
+}
+
+static void test_link_unlink_actor(void)
+{
+    PcodePrim  *plink, *punlink;
+    PcodeValue  args[1];
+    PcodeValue  ret;
+    int rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    plink   = PcodePrims_FindByName("linkActor");
+    punlink = PcodePrims_FindByName("unlinkActor");
+    CHECK(plink != NULL, "linkActor registered");
+    CHECK(punlink != NULL, "unlinkActor registered");
+    if (plink == NULL || punlink == NULL) return;
+
+    /* No provider: void no-op, no crash. */
+    PcodePrims_SetActorGridProvider(NULL, NULL);
+    args[0] = vi(3);
+    rc = PcodePrim_Call(plink, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "linkActor no provider -> void ok");
+    rc = PcodePrim_Call(punlink, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "unlinkActor no provider -> void ok");
+
+    /* Provider installed: int index + link flag. */
+    g_grid_calls = 0; g_grid_last_index = -999; g_grid_last_link = -999;
+    PcodePrims_SetActorGridProvider(test_grid_provider, NULL);
+    args[0] = vi(3);
+    rc = PcodePrim_Call(plink, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "linkActor returns void");
+    CHECK(g_grid_calls == 1 && g_grid_last_index == 3 && g_grid_last_link == 1,
+          "linkActor passed index + link=1");
+    g_grid_calls = 0; g_grid_last_link = -999;
+    rc = PcodePrim_Call(punlink, NULL, args, 1, &ret);
+    CHECK(g_grid_calls == 1 && g_grid_last_index == 3 && g_grid_last_link == 0,
+          "unlinkActor passed index + link=0");
+
+    /* A float index is truncated to int. */
+    g_grid_calls = 0; g_grid_last_index = -999;
+    args[0] = vf(5.0f);
+    rc = PcodePrim_Call(plink, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_grid_calls == 1 && g_grid_last_index == 5,
+          "linkActor float index truncated and passed");
+
+    /* A numeric-but-negative index is passed through (provider bounds-checks). */
+    g_grid_calls = 0; g_grid_last_index = -999;
+    args[0] = vi(-1);
+    rc = PcodePrim_Call(plink, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_grid_calls == 1 && g_grid_last_index == -1,
+          "linkActor negative index passed through (PD-P16)");
+
+    /* A non-numeric arg0 (PD-P16) skips the grid call. */
+    g_grid_calls = 0;
+    args[0] = vs("x");
+    rc = PcodePrim_Call(plink, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_grid_calls == 0,
+          "linkActor non-numeric arg0 skips grid (PD-P16)");
+
+    /* Arity faults. */
+    rc = PcodePrim_Call(plink, NULL, args, 0, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "linkActor argc!=1 faults");
+    rc = PcodePrim_Call(punlink, NULL, args, 0, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "unlinkActor argc!=1 faults");
+
+    PcodePrims_SetActorGridProvider(NULL, NULL);
+}
+
+/* ------------------------------------------------------------------ */
 /* Multi-value prims (keyNormalFor / manyKeyValuesFor)                 */
 /*                                                                     */
 /* Driven directly through PcodePrim_MultiCall against a real PcodeVm   */
@@ -1116,7 +1394,10 @@ int main(void)
     test_print_prims();
     test_key_value();
     test_key_value_for();
+    test_key_string();
+    test_key_string_for();
     test_remove();
+    test_link_unlink_actor();
     test_key_normal_for();
     test_many_key_values_for();
 

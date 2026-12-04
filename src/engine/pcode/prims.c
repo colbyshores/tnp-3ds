@@ -47,6 +47,20 @@
  *       kvIndex-keyed provider, returning one float.
  *     - `remove(entityIndex)` (0x44ed10) destroys the named entity through a host
  *       destroy seam (PcodePrims_SetDestroyProvider -> Entity_Destroy); void return.
+ *     - `keyString(key, default)` (0x453a40) / `keyStringFor(entityIndex, key,
+ *       default)` (0x453b10) resolve a keyed value to a STRING ID (KV_StringIdForKey,
+ *       0x4972b0) tagged as a string. The id is the index of the KV value text in the
+ *       loaded OBJECT's string table (FUN_00459d70 over the "PC_Strings" array
+ *       PC_LoadObject builds), i.e. the same namespace as PCV_STRING_INDEX — NOT a
+ *       separate map string-id space. Interning needs the object string table, so the
+ *       lookup runs through a host seam (PcodePrims_SetKvStringIdProvider); with no
+ *       provider every lookup misses and the default is returned.
+ *     - `linkActor(entityIndex)` (0x45ab20) / `unlinkActor(entityIndex)` (0x45ab60)
+ *       insert an entity into / remove it from the runtime actor grid
+ *       (Actor_GridLink/Actor_GridUnlink, 0x402980/0x402a60); void return. The grid
+ *       is the entity lane's Entity_GridLink/Entity_GridUnlink (entity.h), reached
+ *       through a host seam (PcodePrims_SetActorGridProvider); with no provider both
+ *       are void no-ops.
  *   The remaining top COMPANY-spawn prims stay unregistered because their decomp
  *   bodies need a subsystem this lane cannot reach:
  *     - keyNormalFor (0x453400) pushes THREE floats (the entity's `normal` KV, or
@@ -57,15 +71,10 @@
  *       dispatched by vm.c's vm_call_prim without a single *ret. Each reads the
  *       entity's KV index from the pool (+0x134) and reaches the map's keyed-value
  *       table through a host seam (PcodePrims_SetKvNormalProvider / SetKvFindProvider).
- *     - keyString (0x453a40) / keyStringFor (0x453b10) return a MAP string-id
- *       (KV_StringIdForKey) tagged as a string; the map string namespace is not
- *       wired to the VM and the port has no tag for a raw map string-id, so they are
- *       skipped (reported).
- *     - spawn (0x44e320) = Actor_Create at the spawner's origin+yaw + level clock,
- *       linkActor/unlinkActor (0x45ab20/0x45ab60) = Actor_GridLink/Actor_GridUnlink,
+ *     - spawn (0x44e320) = Actor_Create at the spawner's origin+yaw + level clock and
  *       setAnim (0x452410) = SEQ_SetNextState: each body IS its subsystem (spawn /
- *       actor grid / animation), none reachable from this lane, so they are left
- *       unregistered rather than stubbed to a fabricated success.
+ *       animation), none reachable from this lane, so they are left unregistered
+ *       rather than stubbed to a fabricated success.
  *   Each is cited in the probe's frequency table (tests/prims_probe.c).
  *
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
@@ -252,6 +261,26 @@ void PcodePrims_SetDestroyProvider(PcodePrimDestroyFn fn, void *user)
 {
     g_destroy_fn   = fn;
     g_destroy_user = user;
+}
+
+/* Map-string-id seam for keyString/keyStringFor (see prims.h). NULL until set. */
+static PcodePrimKvStringIdFn g_kv_string_id_fn;
+static void                 *g_kv_string_id_user;
+
+void PcodePrims_SetKvStringIdProvider(PcodePrimKvStringIdFn fn, void *user)
+{
+    g_kv_string_id_fn   = fn;
+    g_kv_string_id_user = user;
+}
+
+/* Actor-grid seam for linkActor/unlinkActor (see prims.h). NULL until set. */
+static PcodePrimActorGridFn g_actor_grid_fn;
+static void                *g_actor_grid_user;
+
+void PcodePrims_SetActorGridProvider(PcodePrimActorGridFn fn, void *user)
+{
+    g_actor_grid_fn   = fn;
+    g_actor_grid_user = user;
 }
 
 /* Find-all-matching-key seam for manyKeyValuesFor (see prims.h). NULL until set. */
@@ -985,6 +1014,183 @@ static int prim_remove(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /* ------------------------------------------------------------------ */
+/* Map-string-id prims (keyString / keyStringFor)                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Publish the default of a keyString/keyStringFor as a string. Retail pushes the
+ * default's raw stack value with tag 3 (string) when the default itself was a
+ * string, and 0 with tag 3 otherwise (decomp 74634-74638 / 74686-74688). The port
+ * mirrors that on the resolved tags it sees:
+ *   - PCV_STRING_INDEX -> the index verbatim (retail's tag-3 payload is an index);
+ *   - PCV_STRING       -> the resolved text (the port's resolved-string form; the
+ *                         interpreter resolved the literal the interpreter pushed);
+ *   - anything else    -> PCV_STRING_INDEX 0 (retail's "push 0 tagged string").
+ * PORT DECISION PD-P15: retail forces tag 3 on the default; the port keeps the
+ * default's own string tag (index vs resolved) rather than collapsing both to one,
+ * because the port distinguishes the two and the interpreter consumes either.
+ */
+static void ret_default_string(const PcodeValue *def, PcodeValue *ret)
+{
+    if (def->tag == (uint8_t)PCV_STRING) {
+        ret->tag = (uint8_t)PCV_STRING;
+        ret->v.s = def->v.s;
+    } else if (def->tag == (uint8_t)PCV_STRING_INDEX) {
+        ret->tag = (uint8_t)PCV_STRING_INDEX;
+        ret->v.i = def->v.i;
+    } else {
+        ret->tag = (uint8_t)PCV_STRING_INDEX;
+        ret->v.i = 0;
+    }
+}
+
+/*
+ * keyString(key, default) — PINNED name+arity+semantics (PC_Prim_keyString @
+ * 0x453a40, decomp tnp_decompiled.c:74625). Reads the SELF entity's world-actor
+ * keyed-value index from selfEntity + 0x134 (member 77, entity.h
+ * ENTITY_O_KV_INDEX) and resolves the key to a STRING ID:
+ *   - arg0 must be a resolved string (retail tests tag == 3). A non-string arg0
+ *     pushes 0 with tag 2 (float) — PINNED (decomp 74652-74654).
+ *   - key present -> push KV_StringIdForKey(kvIndex, key) as a string-table index
+ *     tagged string (tag 3) — PINNED (decomp 74646-74650). The id is the index of
+ *     the KV value text in the loaded object's string table (FUN_00459d70 over
+ *     DAT_0052e5e4), so the port returns PCV_STRING_INDEX (see prims.h).
+ *   - key absent  -> push the default tagged string — PINNED (decomp 74643-74644).
+ * The interning runs through the host string-id provider
+ * (PcodePrims_SetKvStringIdProvider); with no provider installed every lookup is
+ * a miss and the default is returned — exactly retail's not-found branch, so the
+ * prim is safe to register before the map KV / object string table are wired. An
+ * unresolved string index (PCV_STRING_INDEX) in arg0 is the non-string case
+ * (retail resolves the index against the object string table, which a prim cannot
+ * reach), so it takes the float-0 branch — the same convention as keyValue.
+ */
+static int prim_key_string(PcodeVm *vm, const PcodeValue *args, int argc,
+                           PcodeValue *ret)
+{
+    int kvIndex = -1;
+    int sid     = 0;
+
+    ret_void(ret);
+    if (argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    /* arg0 must be a resolved string key (retail: tag == 3). */
+    if (args[0].tag != (uint8_t)PCV_STRING || args[0].v.s == NULL) {
+        ret->tag = (uint8_t)PCV_FLOAT;            /* PINNED: non-string -> 0 float */
+        ret->v.f = 0.0f;
+        return PCODE_PRIM_OK;
+    }
+    if (vm != NULL && vm->selfEntity != NULL) {
+        kvIndex = self_member_dword(vm, 0x134u);  /* member 77 */
+    }
+    if (kvIndex >= 0 && g_kv_string_id_fn != NULL &&
+        g_kv_string_id_fn(g_kv_string_id_user, kvIndex, args[0].v.s, &sid) != 0) {
+        ret->tag = (uint8_t)PCV_STRING_INDEX;     /* PINNED: string id, tag 3 */
+        ret->v.i = sid;
+        return PCODE_PRIM_OK;
+    }
+    ret_default_string(&args[1], ret);            /* PINNED: key absent -> default */
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * keyStringFor(entityIndex, key, default) — PINNED name+arity+semantics
+ * (PC_Prim_keyStringFor @ 0x453b10, decomp tnp_decompiled.c:74666). Identical to
+ * keyString except the entity is the one named by arg0 rather than SELF:
+ *   - arg0 = entity index (float truncated to int, else int) — PINNED (decomp
+ *     74675-74682).
+ *   - arg1 = key (must be a resolved string; retail tests tag == 3).
+ *   - arg2 = default.
+ * It reads the target entity's world-actor keyed-value index from
+ * poolBase + entityIndex*444 + 0x134 (the same member keyString reads on SELF) and
+ * resolves the key through the host string-id provider:
+ *   - arg1 not a resolved string -> push 0 with tag 2 (float) — PINNED.
+ *   - key present -> the interned string-table index tagged string — PINNED.
+ *   - key absent (or entity unresolvable / no provider) -> the default — PINNED.
+ * The unresolvable-entity convention follows PD-P11 (treated as a key miss ->
+ * default) rather than reproducing retail's unchecked EntityFromIndex of a garbage
+ * slot.
+ */
+static int prim_key_string_for(PcodeVm *vm, const PcodeValue *args, int argc,
+                               PcodeValue *ret)
+{
+    int entityIndex = -1;
+    int kvIndex     = -1;
+    int sid         = 0;
+
+    ret_void(ret);
+    if (argc != 3) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    /* arg1 must be a resolved string key (retail: tag == 3). */
+    if (args[1].tag != (uint8_t)PCV_STRING || args[1].v.s == NULL) {
+        ret->tag = (uint8_t)PCV_FLOAT;            /* PINNED: non-string -> 0 float */
+        ret->v.f = 0.0f;
+        return PCODE_PRIM_OK;
+    }
+    (void)arg_as_index(&args[0], &entityIndex);   /* PINNED: float->int or int */
+    if (entityIndex >= 0) {
+        (void)pool_member_dword(vm, entityIndex, 0x134u, &kvIndex);  /* member 77 */
+    }
+    if (kvIndex >= 0 && g_kv_string_id_fn != NULL &&
+        g_kv_string_id_fn(g_kv_string_id_user, kvIndex, args[1].v.s, &sid) != 0) {
+        ret->tag = (uint8_t)PCV_STRING_INDEX;     /* PINNED: string id, tag 3 */
+        ret->v.i = sid;
+        return PCODE_PRIM_OK;
+    }
+    ret_default_string(&args[2], ret);            /* PINNED: key absent -> default */
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Actor-grid prims (linkActor / unlinkActor)                          */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Shared body for linkActor / unlinkActor. Both are PINNED name+arity+semantics
+ * (PC_Prim_linkActor @ 0x45ab20, PC_Prim_unlinkActor @ 0x45ab60, decomp
+ * tnp_decompiled.c:81314 / 81337): resolve the entity index from arg0 (float
+ * truncated to int, else int), take the entity (EntityFromIndex), and call
+ * Actor_GridLink (0x402980) or Actor_GridUnlink (0x402a60). Both return void —
+ * retail pushes nothing. The grid effect is the entity lane's job, so it runs
+ * through the host actor-grid provider (PcodePrims_SetActorGridProvider); with no
+ * provider installed the prim is a no-op that still returns void success, matching
+ * retail's always-returns shape.
+ * PORT DECISION PD-P16: a non-numeric arg0 (not int/float) is treated as an
+ * invalid index and the grid call is skipped, rather than reproducing retail's
+ * unchecked EntityFromIndex of a garbage slot (the PD-P12 convention). A
+ * numeric-but-out-of-range index is passed to the provider unchanged; the provider
+ * owns the bounds check.
+ */
+static int prim_actor_grid(PcodeVm *vm, const PcodeValue *args, int argc,
+                           PcodeValue *ret, int link)
+{
+    int entityIndex = -1;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (arg_as_index(&args[0], &entityIndex) == 0 && g_actor_grid_fn != NULL) {
+        (void)g_actor_grid_fn(g_actor_grid_user, entityIndex, link);
+    }
+    return PCODE_PRIM_OK;
+}
+
+static int prim_link_actor(PcodeVm *vm, const PcodeValue *args, int argc,
+                           PcodeValue *ret)
+{
+    return prim_actor_grid(vm, args, argc, ret, 1);
+}
+
+static int prim_unlink_actor(PcodeVm *vm, const PcodeValue *args, int argc,
+                             PcodeValue *ret)
+{
+    return prim_actor_grid(vm, args, argc, ret, 0);
+}
+
+/* ------------------------------------------------------------------ */
 /* Multi-value prims (push their own results via PcodeVm_Push)         */
 /* ------------------------------------------------------------------ */
 
@@ -1139,7 +1345,11 @@ static const struct {
     { "addNormalizedAngles", 2, prim_add_normalized_angles},
     { "keyValue",            2, prim_key_value            },
     { "keyValueFor",         3, prim_key_value_for        },
+    { "keyString",           2, prim_key_string           },
+    { "keyStringFor",        3, prim_key_string_for       },
     { "remove",              1, prim_remove               },
+    { "linkActor",           1, prim_link_actor           },
+    { "unlinkActor",         1, prim_unlink_actor         },
 };
 
 /*

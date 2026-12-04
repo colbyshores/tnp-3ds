@@ -536,6 +536,87 @@ typedef struct EntityWorldSpawn {
  */
 int Entity_World_Spawn(EntityPool *pool, const Map *map, EntityWorldSpawn *stats);
 
+/* ------------------------------------------------------------------ */
+/* Actor grid (Actor_GridLink / Actor_GridUnlink)                      */
+/* ------------------------------------------------------------------ */
+/*
+ * The runtime actor grid — the third of the three parallel 256-unit cell grids
+ * (actor-entity.md §1/§2, map-geometry.md §12 item 3). The engine keeps it as a
+ * head array `DAT_005245d4 = MM_Malloc(rows*cols*4, "a_actorgrid")` of entity
+ * POINTERS, with intrusive doubly-linked lists threaded through each entity at
+ * +0x1a4 (prev) and +0x1a8 (next), and a "linked" marker in flag bit 14
+ * (ENTITY_FLAG_GRID_LINKED). `Actor_GridLink` (FUN_00402980) and
+ * `Actor_GridUnlink` (FUN_00402a60) insert into / remove from the cell the
+ * entity's ORIGIN maps to:
+ *
+ *   cx = (int)((entity[0x68] - originX) * 0.00390625);   // (x - originX) / 256
+ *   cy = (int)((entity[0x6c] - originY) * 0.00390625);   // (y - originY) / 256
+ *   if (0 <= cx < cols && 0 <= cy < rows) cell = cy*cols + cx;
+ *
+ * PORT DECISION PD-G1 — index links, not pointers. The retail links and heads
+ * are 32-bit POINTERS (ILP32). The port's entity pool is index-addressed and the
+ * host may be 64-bit, where a pointer does not fit the 4-byte +0x1a4/+0x1a8
+ * slots, so the port stores 32-bit SLOT INDICES there instead, with -1 as the
+ * null sentinel (retail uses 0/null-pointer; slot 0 is a valid slot here). The
+ * grid is engine-private (beyond SCRIPTS.RPC's entsize 400, so no shipped script
+ * reads +0x1a4/+0x1a8), which makes the representation free to choose.
+ *
+ * PORT DECISION PD-G2 — the head array is caller-owned. `EntityGrid_Init` binds a
+ * caller-supplied `heads` buffer of rows*cols int32 (the port's stand-in for the
+ * engine's "a_actorgrid" allocation); the grid never allocates, matching the
+ * allocation-is-the-caller's rule the pool already follows (PD-E5).
+ *
+ * PORT DECISION PD-G3 — faithful guards, clean traversal. The link guard
+ * (`+0x11c & 0x14000 == 0`, i.e. not already linked and not grid-blocked) and the
+ * unlink guard (`+0x11c & 0x4000 != 0`) are reproduced exactly, as is the
+ * cell-recompute-from-current-origin on unlink (retail recomputes the cell in
+ * both routines, so an entity that moved between link and unlink unlinks from its
+ * NEW cell — reproduced, not "fixed"). The list splice itself is the clean
+ * doubly-linked removal; retail's slightly odd traversal (unlink starts the walk
+ * at head->next) is not observable and is not reproduced.
+ */
+#define ENTITY_GRID_CELL_SIZE  256.0f     /* map.h MAP_CELL_SIZE, actor-entity.md §2 */
+#define ENTITY_GRID_CELL_SCALE 0.00390625f
+
+typedef struct EntityGrid {
+    uint32_t  cols;        /* X extent (DAT_006b5d54)                       */
+    uint32_t  rows;        /* Y extent (DAT_006b5d98)                       */
+    float     originX;     /* world origin of cell (0,0) (DAT_006b5dc0)     */
+    float     originY;     /* world origin of cell (0,0) (DAT_006b5dc4)     */
+    int32_t  *heads;       /* rows*cols cell heads: slot index, or -1 empty */
+} EntityGrid;
+
+/*
+ * Bind a grid over `cols`*`rows` 256-unit cells whose (0,0) corner is at
+ * (originX, originY). `heads` must point to at least rows*cols int32 slots and is
+ * initialised to -1 (empty). The buffer is BORROWED and must outlive the grid.
+ * NULL heads / zero extent leaves the grid inert (every link/unlink is a no-op).
+ */
+void EntityGrid_Init(EntityGrid *g, uint32_t cols, uint32_t rows,
+                     float originX, float originY, int32_t *heads);
+
+/* The cell index an entity's origin maps to, or -1 when it lies outside the grid
+ * (the same bounds test Actor_GridLink applies before inserting). */
+int Entity_GridCell(const EntityGrid *g, const Entity *e);
+
+/*
+ * Link / unlink one pool slot into / out of the cell its origin maps to, exactly
+ * as Actor_GridLink / Actor_GridUnlink. Both are idempotent and never fault:
+ *   - link:   no-op when the slot is already linked or grid-blocked (+0x11c &
+ *             0x14000), or when its origin is outside the grid; otherwise insert
+ *             at the cell head and set ENTITY_FLAG_GRID_LINKED.
+ *   - unlink: no-op when the slot is not linked (+0x11c & 0x4000 clear) or its
+ *             cell is empty; otherwise splice it out and clear the flag.
+ * Returns ENTITY_OK on success (including the no-op cases), ENTITY_ERR_ARG for a
+ * NULL grid/pool, a bad slot, or an uninitialised grid.
+ */
+int Entity_GridLink  (EntityGrid *g, EntityPool *pool, int slot);
+int Entity_GridUnlink(EntityGrid *g, EntityPool *pool, int slot);
+
+/* 1 when `slot` is currently threaded into the list of the cell its origin maps
+ * to, else 0. This is the "findable in its cell" test the link/unlink prims need. */
+int Entity_GridContains(const EntityGrid *g, const EntityPool *pool, int slot);
+
 #ifdef __cplusplus
 }
 #endif

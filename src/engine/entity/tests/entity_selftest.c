@@ -631,6 +631,130 @@ static void test_vm_handoff(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* 5b. Actor grid (Actor_GridLink / Actor_GridUnlink)                  */
+/* ------------------------------------------------------------------ */
+
+/* Set an entity's origin (x,y) so Entity_GridCell can map it to a cell. */
+static void grid_set_origin(EntityPool *pool, int slot, float x, float y)
+{
+    Entity_SetFloat(Entity_At(pool, slot), MBYTE(ENTITY_O_ORIGIN_X), x);
+    Entity_SetFloat(Entity_At(pool, slot), MBYTE(ENTITY_O_ORIGIN_Y), y);
+}
+
+static void test_actor_grid(void)
+{
+    static EntityPool pool;
+    static int32_t    heads[4 * 4];
+    EntityGrid        g;
+    int a, b, c;
+
+    note("actor grid\n");
+    EntityPool_Init(&pool);
+    EntityGrid_Init(&g, 4u, 4u, 0.0f, 0.0f, heads);
+
+    /* Init empties every cell head to the -1 sentinel. */
+    check(heads[0] == -1 && heads[15] == -1, "EntityGrid_Init empties the heads", NULL);
+
+    /* Cell arithmetic: (coord - origin) / 256, truncated toward zero. */
+    a = Entity_Spawn(&pool, 100.0f, 100.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == 0,
+          "origin (100,100) maps to cell (0,0)", NULL);
+    grid_set_origin(&pool, a, 300.0f, 512.0f);
+    check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == 2 * 4 + 1,
+          "origin (300,512) maps to cell (1,2)", NULL);
+    /* Outside the grid on +x. */
+    grid_set_origin(&pool, a, 1100.0f, 0.0f);
+    check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == -1,
+          "x=1100 (cx=4) is outside a 4-wide grid", NULL);
+    /* Faithful truncation-toward-zero: a small negative offset truncates to 0. */
+    grid_set_origin(&pool, a, -10.0f, 0.0f);
+    check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == 0,
+          "x=-10 truncates toward zero into cell 0 (retail quirk)", NULL);
+    grid_set_origin(&pool, a, -300.0f, 0.0f);
+    check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == -1,
+          "x=-300 (cx=-1) is outside the grid", NULL);
+
+    /* Link into cell (0,0): flag set, head points at the slot, findable. */
+    grid_set_origin(&pool, a, 100.0f, 100.0f);
+    check(Entity_GridLink(&g, &pool, a) == ENTITY_OK, "link returns ok", NULL);
+    check(Entity_HasFlag(Entity_ConstAt(&pool, a), ENTITY_FLAG_GRID_LINKED),
+          "link sets the grid-linked flag", NULL);
+    check(heads[0] == a, "link inserts at the cell head", NULL);
+    check(Entity_GridContains(&g, &pool, a) == 1, "linked slot is findable", NULL);
+
+    /* Idempotent: a second link does not double-insert. */
+    (void)Entity_GridLink(&g, &pool, a);
+    check(heads[0] == a && Entity_GridContains(&g, &pool, a) == 1,
+          "re-linking is a no-op (already linked guard)", NULL);
+
+    /* A second entity in the same cell becomes the new head, prev/next threaded. */
+    b = Entity_Spawn(&pool, 200.0f, 200.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    (void)Entity_GridLink(&g, &pool, b);
+    check(heads[0] == b, "second link becomes the cell head", NULL);
+    check(Entity_GridContains(&g, &pool, a) == 1 && Entity_GridContains(&g, &pool, b) == 1,
+          "both slots findable in the shared cell", NULL);
+
+    /* A third in the same cell: head c -> b -> a. */
+    c = Entity_Spawn(&pool, 50.0f, 50.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    (void)Entity_GridLink(&g, &pool, c);
+    check(heads[0] == c, "third link becomes the cell head", NULL);
+
+    /* Unlink the middle (b): splice out, head stays c, c->next becomes a. */
+    check(Entity_GridUnlink(&g, &pool, b) == ENTITY_OK, "unlink middle returns ok", NULL);
+    check(!Entity_HasFlag(Entity_ConstAt(&pool, b), ENTITY_FLAG_GRID_LINKED),
+          "unlink clears the grid-linked flag", NULL);
+    check(Entity_GridContains(&g, &pool, b) == 0, "unlinked slot is not findable", NULL);
+    check(heads[0] == c && Entity_GridContains(&g, &pool, a) == 1
+              && Entity_GridContains(&g, &pool, c) == 1,
+          "splice keeps the remaining slots linked", NULL);
+
+    /* Unlink the head (c): head advances to c->next (a). */
+    (void)Entity_GridUnlink(&g, &pool, c);
+    check(heads[0] == a && Entity_GridContains(&g, &pool, c) == 0,
+          "unlinking the head advances the head", NULL);
+
+    /* Unlink the last one: cell empties to the -1 sentinel. */
+    (void)Entity_GridUnlink(&g, &pool, a);
+    check(heads[0] == -1 && Entity_GridContains(&g, &pool, a) == 0,
+          "unlinked cell empties to the sentinel", NULL);
+
+    /* Unlink when not linked is a no-op (still ok). */
+    check(Entity_GridUnlink(&g, &pool, a) == ENTITY_OK, "unlink when not linked is ok", NULL);
+
+    /* Grid-blocked entity: link is refused, flag not set. */
+    grid_set_origin(&pool, b, 100.0f, 100.0f);
+    Entity_OrFlags(Entity_At(&pool, b), ENTITY_FLAG_BLOCK_GRID);
+    (void)Entity_GridLink(&g, &pool, b);
+    check(!Entity_HasFlag(Entity_ConstAt(&pool, b), ENTITY_FLAG_GRID_LINKED),
+          "a grid-blocked entity is not linked", NULL);
+    Entity_AndFlags(Entity_At(&pool, b), ~ENTITY_FLAG_BLOCK_GRID);
+
+    /* Entity outside the grid: link is a no-op, not linked. */
+    grid_set_origin(&pool, b, 5000.0f, 5000.0f);
+    (void)Entity_GridLink(&g, &pool, b);
+    check(!Entity_HasFlag(Entity_ConstAt(&pool, b), ENTITY_FLAG_GRID_LINKED),
+          "an out-of-grid entity is not linked", NULL);
+
+    /* NULL / bad-argument robustness. */
+    check(Entity_GridLink(NULL, &pool, 0) == ENTITY_ERR_ARG, "NULL grid link is arg error", NULL);
+    check(Entity_GridUnlink(&g, NULL, 0) == ENTITY_ERR_ARG, "NULL pool unlink is arg error", NULL);
+    check(Entity_GridLink(&g, &pool, -1) == ENTITY_ERR_ARG, "negative slot is arg error", NULL);
+    check(Entity_GridLink(&g, &pool, ENTITY_MAX_SLOTS) == ENTITY_ERR_ARG,
+          "out-of-range slot is arg error", NULL);
+    check(Entity_GridContains(NULL, &pool, 0) == 0, "NULL grid contains is 0", NULL);
+    /* An uninitialised grid (NULL heads) is inert. */
+    {
+        EntityGrid inert;
+        inert.cols = 0; inert.rows = 0; inert.originX = 0.0f; inert.originY = 0.0f;
+        inert.heads = NULL;
+        check(Entity_GridLink(&inert, &pool, a) == ENTITY_ERR_ARG,
+              "a grid with no heads is inert (arg error)", NULL);
+        check(Entity_GridCell(&inert, Entity_ConstAt(&pool, a)) == -1,
+              "a grid with no heads maps nothing", NULL);
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* 6. Real maps (MAPS.VPK)                                             */
 /* ------------------------------------------------------------------ */
 
@@ -993,6 +1117,7 @@ int main(int argc, char **argv)
     test_synthetic_spawn();
     test_pool();
     test_vm_handoff();
+    test_actor_grid();
 
     if (pack != NULL) {
         printf("\n");

@@ -916,6 +916,202 @@ int Entity_World_Spawn(EntityPool *pool, const Map *map, EntityWorldSpawn *stats
 }
 
 /* ------------------------------------------------------------------ */
+/* Actor grid (Actor_GridLink / Actor_GridUnlink)                      */
+/* ------------------------------------------------------------------ */
+
+/* Read / write one grid link slot (+0x1a4 prev / +0x1a8 next) as a slot index.
+ * The links live inside the 444-byte entity blob; byte-wise access keeps the
+ * buffer aliasing- and endianness-safe exactly like every other entity field. */
+static int grid_link_get(const Entity *e, unsigned byteOff)
+{
+    return (int)ent_rd32(e->bytes + byteOff);
+}
+
+static void grid_link_set(Entity *e, unsigned byteOff, int slot)
+{
+    ent_wr32(e->bytes + byteOff, (uint32_t)(int32_t)slot);
+}
+
+void EntityGrid_Init(EntityGrid *g, uint32_t cols, uint32_t rows,
+                     float originX, float originY, int32_t *heads)
+{
+    uint32_t i;
+    uint32_t n;
+
+    if (g == NULL) {
+        return;
+    }
+    g->cols = cols;
+    g->rows = rows;
+    g->originX = originX;
+    g->originY = originY;
+    g->heads = heads;
+    if (heads != NULL) {
+        n = cols * rows;
+        for (i = 0; i < n; i++) {
+            heads[i] = -1;
+        }
+    }
+}
+
+int Entity_GridCell(const EntityGrid *g, const Entity *e)
+{
+    int cx, cy;
+    float ox, oy;
+
+    if (g == NULL || e == NULL || g->heads == NULL ||
+        g->cols == 0u || g->rows == 0u) {
+        return -1;
+    }
+    /* PINNED cell arithmetic (Actor_GridLink FUN_00402980): (coord - origin) *
+     * 0.00390625, truncated toward zero to an int. The retail widens the float to
+     * a double before truncating (FUN_004ad270 + FUN_0043e510); the widening does
+     * not change the truncation result, so the port truncates the float directly. */
+    ox = ent_bits_to_float(Entity_GetRaw(e, ENT_MEMBER(ENTITY_O_ORIGIN_X)));
+    oy = ent_bits_to_float(Entity_GetRaw(e, ENT_MEMBER(ENTITY_O_ORIGIN_Y)));
+    cx = (int)((ox - g->originX) * ENTITY_GRID_CELL_SCALE);
+    cy = (int)((oy - g->originY) * ENTITY_GRID_CELL_SCALE);
+    if (cx < 0 || (uint32_t)cx >= g->cols ||
+        cy < 0 || (uint32_t)cy >= g->rows) {
+        return -1;
+    }
+    return cy * (int)g->cols + cx;
+}
+
+int Entity_GridLink(EntityGrid *g, EntityPool *pool, int slot)
+{
+    Entity *e;
+    int     cell, head;
+
+    if (g == NULL || pool == NULL || g->heads == NULL ||
+        slot < 0 || slot >= ENTITY_MAX_SLOTS) {
+        return ENTITY_ERR_ARG;
+    }
+    e = Entity_At(pool, slot);
+    if (e == NULL) {
+        return ENTITY_ERR_ARG;
+    }
+    /* PINNED guard: skip when already linked (bit 14) or grid-blocked (bit 12). */
+    if (Entity_HasFlag(e, ENTITY_FLAG_BLOCK_GRID | ENTITY_FLAG_GRID_LINKED)) {
+        return ENTITY_OK;
+    }
+    cell = Entity_GridCell(g, e);
+    if (cell < 0) {
+        return ENTITY_OK;                 /* outside the grid: no-op, like retail */
+    }
+    /* Insert at the cell head (retail FUN_00402980 tail). */
+    head = g->heads[cell];
+    if (head >= 0) {
+        Entity *h = Entity_At(pool, head);
+        if (h != NULL) {
+            grid_link_set(h, ENTITY_O_GRID_PREV, slot);
+        }
+    }
+    grid_link_set(e, ENTITY_O_GRID_PREV, -1);
+    grid_link_set(e, ENTITY_O_GRID_NEXT, head);
+    g->heads[cell] = slot;
+    Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
+    return ENTITY_OK;
+}
+
+int Entity_GridUnlink(EntityGrid *g, EntityPool *pool, int slot)
+{
+    Entity *e;
+    int     cell, head, prev, next, cur;
+
+    if (g == NULL || pool == NULL || g->heads == NULL ||
+        slot < 0 || slot >= ENTITY_MAX_SLOTS) {
+        return ENTITY_ERR_ARG;
+    }
+    e = Entity_At(pool, slot);
+    if (e == NULL) {
+        return ENTITY_ERR_ARG;
+    }
+    /* PINNED guard: only unlink when the linked bit is set. */
+    if (!Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED)) {
+        return ENTITY_OK;
+    }
+    cell = Entity_GridCell(g, e);
+    if (cell < 0) {
+        return ENTITY_OK;
+    }
+    head = g->heads[cell];
+    if (head < 0) {
+        return ENTITY_OK;                 /* empty cell: nothing to remove */
+    }
+    Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
+    if (head == slot) {
+        next = grid_link_get(e, ENTITY_O_GRID_NEXT);
+        g->heads[cell] = next;
+        if (next >= 0) {
+            Entity *n = Entity_At(pool, next);
+            if (n != NULL) {
+                grid_link_set(n, ENTITY_O_GRID_PREV, -1);
+            }
+        }
+    } else {
+        /* Walk the cell list to find the slot, then splice it out (PD-G3). */
+        cur = head;
+        while (cur >= 0 && cur != slot) {
+            Entity *c = Entity_At(pool, cur);
+            if (c == NULL) {
+                break;
+            }
+            cur = grid_link_get(c, ENTITY_O_GRID_NEXT);
+        }
+        if (cur != slot) {
+            return ENTITY_OK;             /* not in this cell's list */
+        }
+        prev = grid_link_get(e, ENTITY_O_GRID_PREV);
+        next = grid_link_get(e, ENTITY_O_GRID_NEXT);
+        if (prev >= 0) {
+            Entity *p = Entity_At(pool, prev);
+            if (p != NULL) {
+                grid_link_set(p, ENTITY_O_GRID_NEXT, next);
+            }
+        }
+        if (next >= 0) {
+            Entity *n = Entity_At(pool, next);
+            if (n != NULL) {
+                grid_link_set(n, ENTITY_O_GRID_PREV, prev);
+            }
+        }
+    }
+    grid_link_set(e, ENTITY_O_GRID_PREV, -1);
+    grid_link_set(e, ENTITY_O_GRID_NEXT, -1);
+    return ENTITY_OK;
+}
+
+int Entity_GridContains(const EntityGrid *g, const EntityPool *pool, int slot)
+{
+    const Entity *e;
+    int cell, cur, guard;
+
+    if (g == NULL || pool == NULL || g->heads == NULL ||
+        slot < 0 || slot >= ENTITY_MAX_SLOTS) {
+        return 0;
+    }
+    e = Entity_ConstAt(pool, slot);
+    if (e == NULL) {
+        return 0;
+    }
+    cell = Entity_GridCell(g, e);
+    if (cell < 0) {
+        return 0;
+    }
+    cur = g->heads[cell];
+    guard = 0;
+    while (cur >= 0 && guard <= ENTITY_MAX_SLOTS) {
+        if (cur == slot) {
+            return 1;
+        }
+        cur = grid_link_get(Entity_ConstAt(pool, cur), ENTITY_O_GRID_NEXT);
+        guard++;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Diagnostics                                                         */
 /* ------------------------------------------------------------------ */
 

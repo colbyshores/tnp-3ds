@@ -305,6 +305,40 @@ typedef int (*PcodePrimKvNormalFn)(void *user, int kvIndex, const char *key,
                                    float out[3]);
 void PcodePrims_SetKvNormalProvider(PcodePrimKvNormalFn fn, void *user);
 
+/*
+ * The `keyString` (0x453a40) / `keyStringFor` (0x453b10) prims resolve a keyed
+ * value to a STRING ID rather than a float. Retail does it in two steps
+ * (decomp tnp_decompiled.c:74641 / 74690):
+ *   1. KV_IndexForWorldActorKey(kvIndex, key) (0x497130) finds the first
+ *      case-insensitive pair whose key matches and returns its index, or -1.
+ *   2. KV_StringIdForKey(kvIndex, keyIndex) (0x4972b0) reads that pair's VALUE
+ *      text out of the map's kvpairs pool and interns it against the CURRENT
+ *      OBJECT'S string table: FUN_00459d70 scans DAT_0052e5e4 (the "PC_Strings"
+ *      array PC_LoadObject builds from the loaded object, decomp 75992) with
+ *      __strcmpi and returns the matching index, or 0 when the value text is not
+ *      in that table. The prim pushes that index with tag 3 (string).
+ *
+ * So the "map string id" is NOT a separate namespace: it is an index into the
+ * loaded object's string table — the same namespace as PCV_STRING_INDEX (vm.h:
+ * "a raw string-table INDEX"). The map stores only raw KV text (map.h
+ * MapKeyValuePair.value[32]); the id is produced by interning that text against
+ * the object string table. Interning needs the object string table, which a
+ * self-contained prim cannot reach, so the engine installs this provider — the
+ * same injection pattern as the KV float/find/normal providers.
+ *
+ * `kvIndex` is the world-actor index read from the entity (>= 0). `key` is the
+ * resolved key text. On a KEY HIT the provider returns 1 and writes *outStringId
+ * with the interned object-string-table index (0 when the value text is absent
+ * from that table — exactly retail's FUN_00459d70 miss, which is still a valid
+ * id, not a key miss). On a KEY MISS (KV_IndexForWorldActorKey < 0) it returns 0
+ * and the prim falls back to its default argument. Passing fn = NULL clears the
+ * provider, after which every lookup is a miss and the prims always take the
+ * default path (retail's "key not found" branch).
+ */
+typedef int (*PcodePrimKvStringIdFn)(void *user, int kvIndex, const char *key,
+                                     int *outStringId);
+void PcodePrims_SetKvStringIdProvider(PcodePrimKvStringIdFn fn, void *user);
+
 /* ------------------------------------------------------------------ */
 /* Entity-destroy seam (remove prim)                                   */
 /* ------------------------------------------------------------------ */
@@ -324,6 +358,31 @@ void PcodePrims_SetKvNormalProvider(PcodePrimKvNormalFn fn, void *user);
  */
 typedef int (*PcodePrimDestroyFn)(void *user, int entityIndex);
 void PcodePrims_SetDestroyProvider(PcodePrimDestroyFn fn, void *user);
+
+/* ------------------------------------------------------------------ */
+/* Actor-grid seam (linkActor / unlinkActor prims)                     */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `linkActor` (0x45ab20) / `unlinkActor` (0x45ab60) prims insert an entity
+ * into / remove it from the runtime actor grid — the 256-unit cell grid whose
+ * intrusive lists live in the entity at +0x1a4/+0x1a8 (actor-entity.md §2).
+ * Retail resolves the entity index (float truncated to int, else int), takes the
+ * entity pointer (EntityFromIndex), and calls Actor_GridLink (0x402980) or
+ * Actor_GridUnlink (0x402a60); both return void and push nothing.
+ *
+ * Linking an entity is the entity lane's job (Entity_GridLink / Entity_GridUnlink,
+ * entity.h), which a self-contained prim may not call directly, so the engine
+ * installs this host callback — the same injection pattern as the destroy
+ * provider. `entityIndex` is the pool slot index resolved from the prim's
+ * argument; `link` is 1 for linkActor and 0 for unlinkActor. The provider owns
+ * the bounds check (retail passes the index straight to EntityFromIndex). Passing
+ * fn = NULL clears the provider, after which both prims are no-ops that still
+ * return void success (retail's always-returns shape), so they are safe to
+ * register before the grid is wired.
+ */
+typedef int (*PcodePrimActorGridFn)(void *user, int entityIndex, int link);
+void PcodePrims_SetActorGridProvider(PcodePrimActorGridFn fn, void *user);
 
 #ifdef __cplusplus
 }
