@@ -195,6 +195,7 @@
 #include "../entity/entity.h"   /* EntityPool, Entity, Entity_VMSelf — read-only use */
 #include "../pcode/object.h"    /* PcodeObject, Object_FindService — read-only use   */
 #include "../pcode/vm.h"        /* PcodeVm                                           */
+#include "../physics/physics.h" /* PhysMoveBlock, Phys_SlideMove, PhysParams (C11)   */
 
 #ifdef __cplusplus
 extern "C" {
@@ -227,8 +228,9 @@ typedef enum world_result {
     WORLD_OK         =  0,
     WORLD_ERR_ARG    = -1,  /* NULL world/pool, slot out of range, bad entry  */
     WORLD_ERR_NOOBJ  = -2,  /* name lookup requested with no object bound     */
-    WORLD_ERR_NOTFOUND = -3 /* no service/routine of that name in the object  */
-} world_result;
+    WORLD_ERR_NOTFOUND = -3,/* no service/routine of that name in the object  */
+    WORLD_ERR_NOGRID = -4   /* mover motion requested but the collision grids */
+} world_result;                          /* could not be built from the map     */
 
 /* Stable text for a world_result. Static storage, never NULL. */
 const char *World_StatusText(world_result r);
@@ -279,6 +281,17 @@ typedef struct WorldStats {
 /* World                                                               */
 /* ------------------------------------------------------------------ */
 
+/*
+ * The motion hook (C11 mover integration). world.c itself never references a
+ * `Phys_*` symbol — it only calls this function pointer when it is non-NULL — so
+ * the tick-driver object stays free of the physics lane's link surface and the
+ * asset-free world_selftest still links without physics.c/zone/map/PAL. The hook
+ * is installed by World_SetMotion (defined in world_motion.c, the only world-lane
+ * translation unit that calls into physics) and reads the motion state below.
+ */
+struct World;
+typedef void (*WorldMotionFn)(struct World *world, Entity *e, int slot, float dt);
+
 typedef struct World {
     EntityPool         *pool;    /* borrowed; must outlive the World           */
     const PcodeObject  *object;  /* borrowed .RPC for name lookups, may be NULL */
@@ -289,6 +302,17 @@ typedef struct World {
     int                 thinkGate;    /* PD-W4, default 0                        */
     uint32_t            budget;       /* per-tick run cap, 0 = unlimited (PD-W2) */
     WorldStats          stats;
+
+    /* --- mover motion (C11). Off until World_SetMotion (PD-W7..PD-W10). ----- */
+    WorldMotionFn       motionFn;       /* NULL = no motion applied in a tick    */
+    const Map          *map;            /* collision source, borrowed            */
+    PhysGrids          *grids;          /* grids in use (points at embeddedGrids */
+    PhysGrids           embeddedGrids;  /* when this World built them itself)    */
+    PhysParams          params;         /* gravity / friction / slide cvars      */
+    int                 motionOn;       /* 1 once World_SetMotion succeeded      */
+    int                 motionGravity;  /* apply gravity to movers (default 1)   */
+    int                 motionFriction; /* apply ground friction (default 1)     */
+    int                 gridsBuilt;     /* 1 when Phys_BuildGrids succeeded here */
 } World;
 
 /*
@@ -440,6 +464,65 @@ uint32_t World_SlotFaults(const World *world, int slot);
 
 /* Zero the stats block (not the clock, not the bindings). */
 void World_ResetStats(World *world);
+
+/* ------------------------------------------------------------------ */
+/* Mover motion (C11)                                                  */
+/* ------------------------------------------------------------------ */
+/*
+ * After the per-entity script step, World_Tick applies motion to live MOVER
+ * entities through the physics core. The integration is:
+ *
+ *   1. read the entity velocity from entity +0x74/+0x78/+0x7c (PINNED — audit
+ *      row 31: move-block +0x10 velocity comes from entity +0x74..7c; the move
+ *      block's own +0x10 is the COPY, not the entity field);
+ *   2. gravity: velocity.z -= g*dt (g = a_gravity 2400 or a_lowgravity 1200).
+ *      Because delta is then built as velocity*dt, this reproduces the pinned
+ *      "gravity enters delta.z as g·dt²" (audit §8 item 1) while letting free
+ *      fall accumulate in the persisted velocity (PD-W8);
+ *   3. friction: Phys_ApplyFriction on velocity.xy (the Quake PM_Friction law,
+ *      note §8 / audit #100);
+ *   4. build a PhysMoveBlock from the entity origin (+0x68/6c/70), collider
+ *      radius/height (+0xdc/+0xe0), spawner (+0x24), flag words (+0x11c/+0x120)
+ *      and delta = velocity*dt (PINNED — audit row 32: delta is velocity*frametime,
+ *      NOT entity +0x80), sweepMask = faces|actors|polyobjs (the entity-builder
+ *      default 7, audit #37);
+ *   5. Phys_SlideMove against the map collision grids (built with
+ *      Phys_BuildGrids if this World has not built them yet);
+ *   6. write the resulting origin back to +0x68/6c/70 and the velocity back to
+ *      +0x74/78/7c. On a blocked move the velocity component along the hit
+ *      normal is removed (the slide model's horizontal-contour result: the
+ *      normal component is what the surface stops).
+ *
+ * THE GATE (PD-W7). entity.h pins no dedicated "is a mover" flag, and the
+ * vertical floor sweep that would set an on-ground flag (PH_SweepVertical) is not
+ * in this lane. So motion is gated on: the slot is live (ENTITY_FLAG_IN_USE) AND
+ * its velocity is non-zero (|v|² > WORLD_MOTION_MIN_SPEED_SQ). A static prop has
+ * zero velocity and is therefore never moved; a mover whose velocity is killed by
+ * a wall stops being driven. The airborne/grounded split that retail uses to pick
+ * gravity-vs-friction is unpinned (PD-W8): the port applies gravity and friction
+ * to movers and lets the floor hold a grounded mover (the slide blocks downward
+ * motion and the normal-kill zeroes the accumulated z velocity). Both are
+ * individually switchable for tests via World_SetMotionGravity /
+ * World_SetMotionFriction.
+ */
+#define WORLD_MOTION_MIN_SPEED_SQ 1e-6f
+
+/*
+ * Enable mover motion. `map` is the collision source (borrowed, must outlive the
+ * World). If this World has not built collision grids yet it builds them from
+ * `map` with Phys_BuildGrids (the map must carry a zone). `params` NULL selects
+ * the pinned Phys_DefaultParams. Returns WORLD_OK, WORLD_ERR_ARG on a NULL
+ * world/map, or WORLD_ERR_NOGRID if the grids could not be built.
+ */
+int World_SetMotion(World *world, const Map *map, const PhysParams *params);
+
+/* Turn motion off (the hook is cleared; grids/bindings are left in place). */
+void World_DisableMotion(World *world);
+int  World_MotionEnabled(const World *world);
+
+/* Gravity / friction sub-switches (both default ON when motion is enabled). */
+void World_SetMotionGravity(World *world, int enabled);
+void World_SetMotionFriction(World *world, int enabled);
 
 #ifdef __cplusplus
 }

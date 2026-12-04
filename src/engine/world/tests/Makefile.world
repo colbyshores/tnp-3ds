@@ -31,6 +31,7 @@ WARN    := -Wall -Wextra -Wno-unused-parameter
 WORLD   := ..
 ENT     := ../../entity
 PCODE   := ../../pcode
+PHYS    := ../../physics
 MAP     := ../../map
 ENGINE  := ../..
 ASSET   := ../../../asset
@@ -73,7 +74,7 @@ MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
 MAPNAME ?= MAPS\COMPANY.VBM
 
-.PHONY: all check asan realtest clean
+.PHONY: all check asan realtest motiontest motioncheck motionasan clean
 
 all: $(SELF)
 
@@ -92,5 +93,35 @@ realtest: $(REAL_SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(REAL_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $(REAL)
 	./$(REAL) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 
+# --- mover-motion harness (C11) -------------------------------------
+# world_motion.c is the only world-lane unit that calls into physics, so this
+# harness links physics.c + the zone/map/resource layers + the real PAL (the same
+# link set as world_realtest) plus the pcode VM that world.c drives. world.c
+# itself names no Phys_* symbol, which is why world_selftest stays asset-free.
+MOTION      := world_motiontest
+MOTION_SRCS = world_motiontest.c $(WORLD)/world.c $(WORLD)/world_motion.c \
+              $(ENT)/entity.c \
+              $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
+              $(PCODE)/object.c $(PCODE)/prims.c \
+              $(PHYS)/physics.c $(MAP)/map.c \
+              $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
+MOTION_HDRS = $(HDRS) $(WORLD)/world.h $(PHYS)/physics.h
+
+motiontest: $(MOTION_SRCS) $(MOTION_HDRS)
+	$(CC) $(CPPFLAGS) $(MOTION_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $(MOTION)
+
+# Synthetic-only motion checks (no pack needed).
+motioncheck: motiontest
+	./$(MOTION)
+
+# Synthetic + real COMPANY map.
+motionreal: motiontest
+	./$(MOTION) "$(MAPS)" --map "$(MAPNAME)"
+
+motionasan: $(MOTION_SRCS) $(MOTION_HDRS)
+	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(MOTION_SRCS) \
+		$(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $(MOTION)-asan
+	./$(MOTION)-asan
+
 clean:
-	rm -f $(SELF) $(SELF)-asan $(REAL)
+	rm -f $(SELF) $(SELF)-asan $(REAL) $(MOTION) $(MOTION)-asan

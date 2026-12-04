@@ -58,7 +58,8 @@ static const char *const world_result_text[] = {
     "ok",
     "bad-argument",
     "no-object-bound",
-    "script-not-found"
+    "script-not-found",
+    "no-collision-grid"
 };
 
 const char *World_StatusText(world_result r)
@@ -347,10 +348,85 @@ static void world_load_arg_globals(const World *world, const Entity *e)
     (void)e;
 }
 
+/*
+ * The per-entity script step (the body of the old World_Tick loop). It returns
+ * rather than `continue`-ing the caller's loop so the caller can still run the
+ * motion step for a slot whose script was skipped or faulted — physics is
+ * independent of whether an entity has a think routine. `*runs` is bumped for
+ * every run started.
+ */
+static void world_tick_script(World *world, int slot, Entity *e, int *runs)
+{
+    const WorldScript *s = &world->scripts[slot];
+    int                codePtr;
+    int                fromEntity;   /* 1 when the entry came from entity+0x60 */
+    const uint8_t     *code;
+    size_t             len;
+    size_t             entryPc;
+    int                rc;
+
+    /*
+     * Resolve the per-frame entry (PD-W6). entity+0x60 (member 24) is the pinned
+     * per-frame routine pointer and the retail gate is `0 < +0x60` (decomp:1394):
+     * a non-zero value is the entity's own routine. A zero (or negative) value
+     * falls back to the slot's caller-set entry, which stands in until the +0x60
+     * writer (spawn/establish deposit) is pinned; a slot with neither is skipped
+     * and counted.
+     */
+    codePtr    = Entity_GetInt(e, WORLD_MEMBER_SCRIPT_ROUTINE);
+    fromEntity = (codePtr > 0);
+    if (!fromEntity && !s->bound) {
+        world->stats.skippedNoScript++;
+        return;
+    }
+
+    if (world->budget != 0u && (uint32_t)*runs >= world->budget) {
+        world->stats.skippedBudget++;
+        return;
+    }
+    if (!world_entity_is_due(world, e)) {
+        world->stats.skippedNotDue++;
+        return;
+    }
+
+    if (fromEntity) {
+        /* Resolve the entity's routine against the bound object's code region
+         * (the VM is bound to that same object). An address outside the code
+         * region — or no object bound — is a clean per-slot fault, never a
+         * crash, and the sweep continues with the next entity. */
+        if (!world_resolve_entry(world, (uint32_t)codePtr, &code, &len, &entryPc)) {
+            world_record_fault(world, slot, WORLD_FAULT_ENTRY_RANGE);
+            return;
+        }
+    } else {
+        code    = s->code;
+        len     = s->len;
+        entryPc = s->entryPc;
+    }
+
+    vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, 0), slot);
+    world_load_arg_globals(world, e);
+    rc = PcodeVm_Execute(&world->vm, code, len, entryPc);
+    (*runs)++;
+    world->stats.runs++;
+
+    if (rc != 0) {
+        /* Fault isolation: record it and move on. Nothing here can stop the
+         * loop, and the VM has already unwound its own state. */
+        world_record_fault(world, slot, rc);
+    }
+
+    /* A script may remove its own entity (retail re-tests the in-use bit the
+     * same way after every run, decomp:82397). */
+    if (!Entity_IsLive(world->pool, slot)) {
+        world->stats.destroyedDuringRun++;
+    }
+}
+
 int World_Tick(World *world, float dt)
 {
-    int      slot;
-    int      runs = 0;
+    int slot;
+    int runs = 0;
 
     if (world == NULL || world->pool == NULL) {
         return WORLD_ERR_ARG;
@@ -360,14 +436,7 @@ int World_Tick(World *world, float dt)
     world->stats.ticks++;
 
     for (slot = 0; slot < WORLD_MAX_SCRIPTS; slot++) {
-        const WorldScript *s = &world->scripts[slot];
-        Entity            *e;
-        int                codePtr;
-        int                fromEntity;   /* 1 when the entry came from entity+0x60 */
-        const uint8_t     *code;
-        size_t             len;
-        size_t             entryPc;
-        int                rc;
+        Entity *e;
 
         /* The same liveness test Actor_TickEntities applies to every slot. */
         if (!Entity_IsLive(world->pool, slot)) {
@@ -378,61 +447,14 @@ int World_Tick(World *world, float dt)
             continue;
         }
 
-        /*
-         * Resolve the per-frame entry (PD-W6). entity+0x60 (member 24) is the
-         * pinned per-frame routine pointer and the retail gate is `0 < +0x60`
-         * (decomp:1394): a non-zero value is the entity's own routine. A zero (or
-         * negative) value falls back to the slot's caller-set entry, which stands
-         * in until the +0x60 writer (spawn/establish deposit) is pinned; a slot
-         * with neither is skipped and counted.
-         */
-        codePtr    = Entity_GetInt(e, WORLD_MEMBER_SCRIPT_ROUTINE);
-        fromEntity = (codePtr > 0);
-        if (!fromEntity && !s->bound) {
-            world->stats.skippedNoScript++;
-            continue;
-        }
+        /* 1. the per-frame script step (may be skipped or fault; never skips 2). */
+        world_tick_script(world, slot, e, &runs);
 
-        if (world->budget != 0u && (uint32_t)runs >= world->budget) {
-            world->stats.skippedBudget++;
-            continue;
-        }
-        if (!world_entity_is_due(world, e)) {
-            world->stats.skippedNotDue++;
-            continue;
-        }
-
-        if (fromEntity) {
-            /* Resolve the entity's routine against the bound object's code region
-             * (the VM is bound to that same object). An address outside the code
-             * region — or no object bound — is a clean per-slot fault, never a
-             * crash, and the sweep continues with the next entity. */
-            if (!world_resolve_entry(world, (uint32_t)codePtr, &code, &len, &entryPc)) {
-                world_record_fault(world, slot, WORLD_FAULT_ENTRY_RANGE);
-                continue;
-            }
-        } else {
-            code    = s->code;
-            len     = s->len;
-            entryPc = s->entryPc;
-        }
-
-        vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, 0), slot);
-        world_load_arg_globals(world, e);
-        rc = PcodeVm_Execute(&world->vm, code, len, entryPc);
-        runs++;
-        world->stats.runs++;
-
-        if (rc != 0) {
-            /* Fault isolation: record it and move on. Nothing here can stop the
-             * loop, and the VM has already unwound its own state. */
-            world_record_fault(world, slot, rc);
-        }
-
-        /* A script may remove its own entity (retail re-tests the in-use bit the
-         * same way after every run, decomp:82397). */
-        if (!Entity_IsLive(world->pool, slot)) {
-            world->stats.destroyedDuringRun++;
+        /* 2. mover motion (C11). The hook is NULL unless World_SetMotion installed
+         * it, so world.c never names a Phys_* symbol. A script may have destroyed
+         * its own entity above; re-check liveness before moving it. */
+        if (world->motionFn != NULL && Entity_IsLive(world->pool, slot)) {
+            world->motionFn(world, e, slot, dt);
         }
     }
 

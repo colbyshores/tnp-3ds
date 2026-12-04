@@ -99,3 +99,4 @@ src/engine/pcode/tests/prims_probe
 src/engine/physics/tests/physics_selftest
 src/engine/scene/tests/scene_entity_realtest
 src/engine/scene/tests/scene_anim_realtest
+src/engine/world/tests/world_motiontest
