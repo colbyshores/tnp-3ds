@@ -21,7 +21,7 @@
 | HUD | lane complete + live composition | `engine/hud` selftest; `f650f45` draws it; health/ammo/armor field values still placeholders |
 | Console core (commands, cvars, wait/frame ring, `+cmd`, `quit`) | complete | `verification/console-core.md` PASS; selftest 50/0 |
 | Text/.SFD font lane | complete | `verification/text-font.md` PASS; selftest 10/0 (scifnt + console sheets) |
-| Menu core (main/skill, draw, `--menu`, input/nav) | in re-verification | `verification/menu-core.md`; selftest 20/0; live menu -> start works |
+| Menu core (main/skill, draw, `--menu`, input/nav) | complete | `verification/menu-core.md`; selftest 20/0; live menu -> start works |
 | Netcode, player class binding, console UI renderer, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
 
 Known open items: per-emitter 6-channel actor-flag variant; moving listener/`snd_pow` cvar; HUD ammo/armor from pcode; console ring-buffer renderer; menu tree; netcode.
