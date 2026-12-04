@@ -220,6 +220,35 @@ typedef int (*PcodePrimKvFloatFn)(void *user, int kvIndex, const char *key,
                                   float *outFloat);
 void PcodePrims_SetKvFloatProvider(PcodePrimKvFloatFn fn, void *user);
 
+/*
+ * The `keyValueFor` prim reads the keyed-value index of an entity OTHER than self:
+ * it resolves the target entity's world-actor index from the VM's entity pool
+ * (vm->entityPoolBase + entityIndex*444 + 0x134, the same member keyValue reads on
+ * SELF) and then resolves the key through the SAME kvIndex-keyed provider above.
+ * No separate seam is needed: the entity is identified by the kvIndex read from the
+ * pool, which is exactly what the provider is keyed by.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Entity-destroy seam (remove prim)                                   */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `remove` prim destroys the entity at a given pool index. Destroying an
+ * entity is the entity lane's job (`Entity_Destroy`, entity.h), which a
+ * self-contained prim may not call directly, so the engine installs this host
+ * callback — the same injection pattern as the KV provider and the log sink.
+ *
+ * `entityIndex` is the pool slot index resolved from the prim's argument. The
+ * engine's provider calls `Entity_Destroy(pool, entityIndex)` and is responsible
+ * for bounds-checking it. Passing fn = NULL clears the provider, after which
+ * `remove` is a no-op that still returns void success (matching retail's
+ * always-returns, never-faults shape) rather than faulting, so the prim is safe to
+ * register before the entity lane is wired.
+ */
+typedef int (*PcodePrimDestroyFn)(void *user, int entityIndex);
+void PcodePrims_SetDestroyProvider(PcodePrimDestroyFn fn, void *user);
+
 #ifdef __cplusplus
 }
 #endif

@@ -151,7 +151,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 17, "Init registers exactly 17 built-ins");
+    CHECK(PcodePrims_Count() == 19, "Init registers exactly 19 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -174,6 +174,10 @@ static void test_registry_basics(void)
     CHECK(p && p->arity == 2, "addNormalizedAngles arity 2");
     p = PcodePrims_FindByName("keyValue");
     CHECK(p && p->arity == 2, "keyValue arity 2");
+    p = PcodePrims_FindByName("keyValueFor");
+    CHECK(p && p->arity == 3, "keyValueFor arity 3");
+    p = PcodePrims_FindByName("remove");
+    CHECK(p && p->arity == 1, "remove arity 1");
 
     /* Built-ins start unbound (identity -1), so identity lookup misses. */
     CHECK(PcodePrims_Find(0xffff) == NULL, "unbound built-in not found by identity");
@@ -192,7 +196,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 17, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 19, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -714,6 +718,169 @@ static void test_key_value(void)
     PcodePrims_SetKvFloatProvider(NULL, NULL);
 }
 
+/* ------------------------------------------------------------------ */
+/* keyValueFor (entity-index-bound KV)                                 */
+/* ------------------------------------------------------------------ */
+
+static void test_key_value_for(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[3];
+    PcodeValue  ret;
+    PcodeVm     vm;
+    /* Two 444-byte pool slots so the prim can address index 0 and 1. */
+    static unsigned char pool[2 * PC_ENTITY_SIZE_BYTES];
+    int rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("keyValueFor");
+    CHECK(p != NULL, "keyValueFor registered");
+    if (p == NULL) return;
+
+    memset(pool, 0, sizeof pool);
+    memset(&vm, 0, sizeof vm);
+    vm.entityPoolBase = pool;
+    /* slot 0 world-actor KV index (byte 0x134) = 5; slot 1 left at 0 (no KV). */
+    pool[0x134] = 5; pool[0x135] = 0; pool[0x136] = 0; pool[0x137] = 0;
+    /* slot 1: set its KV index to -1 (free-slot init value) -> always a miss. */
+    pool[PC_ENTITY_SIZE_BYTES + 0x134] = 0xff;
+    pool[PC_ENTITY_SIZE_BYTES + 0x135] = 0xff;
+    pool[PC_ENTITY_SIZE_BYTES + 0x136] = 0xff;
+    pool[PC_ENTITY_SIZE_BYTES + 0x137] = 0xff;
+
+    /* Provider hit: reads slot 0's kvIndex (5) and resolves "hit" -> 42.5. */
+    g_kv_calls = 0;
+    PcodePrims_SetKvFloatProvider(test_kv_provider, NULL);
+    args[0] = vi(0); args[1] = vs("hit"); args[2] = vf(9.0f);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 42.5f,
+          "keyValueFor provider hit -> KV value");
+    CHECK(g_kv_calls == 1 && g_kv_last_index == 5 && strcmp(g_kv_last_key, "hit") == 0,
+          "keyValueFor passed target kvIndex + key to provider");
+
+    /* Provider miss -> default. */
+    args[0] = vi(0); args[1] = vs("miss"); args[2] = vf(-3.0f);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == -3.0f, "keyValueFor miss -> default");
+
+    /* A float entity index is truncated to int (retail CRT_FloatToInteger). */
+    args[0] = vf(0.0f); args[1] = vs("hit"); args[2] = vf(9.0f);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 42.5f, "keyValueFor float index truncated");
+
+    /* Non-string key (retail tag != 3) -> -2.0f, provider not consulted. */
+    g_kv_calls = 0;
+    args[0] = vi(0); args[1] = vi(7); args[2] = vf(1.0f);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == -2.0f,
+          "keyValueFor non-string key -> -2.0f");
+    CHECK(g_kv_calls == 0, "keyValueFor non-string key skips provider");
+
+    /* Out-of-range index (PD-P11) -> default, provider not consulted. */
+    g_kv_calls = 0;
+    args[0] = vi(9999); args[1] = vs("hit"); args[2] = vf(7.0f);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 7.0f && g_kv_calls == 0,
+          "keyValueFor out-of-range index -> default (no provider call)");
+
+    /* Slot whose KV index is -1 (free slot) -> miss -> default. */
+    args[0] = vi(1); args[1] = vs("hit"); args[2] = vf(4.0f);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 4.0f, "keyValueFor kvIndex -1 -> default");
+
+    /* No pool bound (PD-P11) -> default. */
+    vm.entityPoolBase = NULL;
+    args[0] = vi(0); args[1] = vs("hit"); args[2] = vf(6.0f);
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 6.0f, "keyValueFor no pool -> default");
+    vm.entityPoolBase = pool;
+
+    /* Arity fault. */
+    args[0] = vi(0); args[1] = vs("hit");
+    rc = PcodePrim_Call(p, &vm, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "keyValueFor argc!=3 faults");
+
+    /* Non-numeric default -> 0.0 (PD-P10). */
+    args[0] = vi(0); args[1] = vs("miss"); args[2] = vs("notnum");
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 0.0f,
+          "keyValueFor non-numeric default -> 0.0");
+
+    PcodePrims_SetKvFloatProvider(NULL, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* remove (entity destroy seam)                                        */
+/* ------------------------------------------------------------------ */
+
+static int  g_destroy_calls;
+static int  g_destroy_last_index;
+
+static int test_destroy_provider(void *user, int entityIndex)
+{
+    (void)user;
+    g_destroy_calls++;
+    g_destroy_last_index = entityIndex;
+    return 0;
+}
+
+static void test_remove(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[1];
+    PcodeValue  ret;
+    int rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("remove");
+    CHECK(p != NULL, "remove registered");
+    if (p == NULL) return;
+
+    /* No provider: a no-op that still returns void success (no crash). */
+    PcodePrims_SetDestroyProvider(NULL, NULL);
+    args[0] = vi(3);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "remove no provider -> void ok");
+
+    /* Provider installed: int index passed through. */
+    g_destroy_calls = 0; g_destroy_last_index = -999;
+    PcodePrims_SetDestroyProvider(test_destroy_provider, NULL);
+    args[0] = vi(3);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "remove returns void");
+    CHECK(g_destroy_calls == 1 && g_destroy_last_index == 3,
+          "remove passed int index to destroy provider");
+
+    /* A float index is truncated to int. */
+    g_destroy_calls = 0; g_destroy_last_index = -999;
+    args[0] = vf(5.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_destroy_calls == 1 && g_destroy_last_index == 5,
+          "remove float index truncated and passed");
+
+    /* A numeric-but-negative index is passed through (provider bounds-checks). */
+    g_destroy_calls = 0; g_destroy_last_index = -999;
+    args[0] = vi(-1);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_destroy_calls == 1 && g_destroy_last_index == -1,
+          "remove negative index passed through (PD-P12)");
+
+    /* A non-numeric arg0 (PD-P12) skips the destroy. */
+    g_destroy_calls = 0;
+    args[0] = vs("x");
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_destroy_calls == 0,
+          "remove non-numeric arg0 skips destroy (PD-P12)");
+
+    /* Arity fault. */
+    rc = PcodePrim_Call(p, NULL, args, 0, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "remove argc!=1 faults");
+
+    PcodePrims_SetDestroyProvider(NULL, NULL);
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -726,6 +893,8 @@ int main(void)
     test_math_prims_extra();
     test_print_prims();
     test_key_value();
+    test_key_value_for();
+    test_remove();
 
     printf("prims_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

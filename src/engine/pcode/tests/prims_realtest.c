@@ -34,6 +34,40 @@ extern const char *PcodeVm_FaultText(int fault);
 
 #define MAX_ACTORS ENTITY_MAX_SLOTS
 
+/*
+ * KV provider for the entity-bound keyValue prim: resolves a world-actor key to a
+ * float through the loaded map (KV_FloatForKey's equivalent). Installed only for
+ * the "with prims" pass so the baseline stays provider-free.
+ */
+static int kv_float_provider(void *user, int kvIndex, const char *key, float *outFloat)
+{
+    Map                  *map = (Map *)user;
+    const MapKeyValuePair *kvp;
+    char                 *end;
+    float                 v;
+
+    if (map == NULL || kvIndex < 0 || key == NULL) return 0;
+    kvp = Map_FindKey(map, (uint32_t)kvIndex, key);
+    if (kvp == NULL || kvp->value[0] == '\0') return 0;
+    v = strtof(kvp->value, &end);
+    if (end == kvp->value) return 0;     /* value is not numeric -> treat as miss */
+    *outFloat = v;
+    return 1;
+}
+
+/*
+ * Destroy provider for the entity-bound `remove` prim: destroys the pool slot the
+ * prim names (Entity_Destroy's equivalent). Installed only for the "with prims"
+ * pass so the baseline stays provider-free.
+ */
+static int destroy_provider(void *user, int entityIndex)
+{
+    EntityPool *pool = (EntityPool *)user;
+    if (pool == NULL) return -1;
+    Entity_Destroy(pool, entityIndex);
+    return 0;
+}
+
 /* Run each actor's spawn service fresh and print a fault-reason histogram. */
 static void fault_histogram(World *world, EntityPool *pool, Map *map,
                             const PcodeObject *obj,
@@ -140,6 +174,8 @@ int main(int argc, char **argv)
     /* --- PASS 2: with the port's built-in prims registered ----------------- */
     PcodePrims_Reset();
     PcodePrims_Init();
+    PcodePrims_SetKvFloatProvider(kv_float_provider, map);
+    PcodePrims_SetDestroyProvider(destroy_provider, &pool);
     EntityPool_Init(&pool);
     Entity_World_Spawn(&pool, map, &espawn);
     World_Init(&world, &pool, obj);

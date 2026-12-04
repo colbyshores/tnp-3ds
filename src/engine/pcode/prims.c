@@ -37,18 +37,34 @@
  *   and their bodies are printers, but the exact rendered format is a port
  *   decision (PD-P4) because there is no console verbosity cvar here.
  *
- *   ENTITY-BOUND (Phase 3, C11): `keyValue` is the one top-frequency prim whose
- *   body is pinnable AND self-contained — it reads only the SELF entity's
- *   world-actor KV index (selfEntity+0x134) and a host KV provider (see prims.h
- *   PcodePrims_SetKvFloatProvider), and returns a single float, matching the port's
- *   one-value calling convention. The other top COMPANY-spawn prims stay
- *   unregistered because their decomp bodies need subsystems or a calling
- *   convention this lane cannot reach: keyValueFor/keyStringFor call EntityFromIndex
- *   (entity pool); keyNormalFor/manyKeyValuesFor push multiple values (the port prim
- *   contract returns one *ret); remove=Actor_Destroy, spawn=Actor_Create,
- *   linkActor/unlinkActor=Actor_GridLink (entity pool / actor grid); setAnim=
- *   SEQ_SetNextState (animation); keyString returns a map string-id namespace not
- *   wired to the VM. Each is cited in the probe's frequency table (tests/prims_probe.c).
+ *   ENTITY-BOUND (Phase 3, C11): the index-taking KV prims whose bodies are
+ *   pinnable AND reachable through a host seam are now implemented:
+ *     - `keyValue` reads the SELF entity's world-actor KV index (selfEntity+0x134)
+ *       and a host KV provider (PcodePrims_SetKvFloatProvider), returning one float.
+ *     - `keyValueFor(entityIndex, key, default)` (0x453330) is keyValue for a named
+ *       entity: it reads that entity's KV index from the VM entity pool
+ *       (entityPoolBase + index*444 + 0x134) and resolves the key through the SAME
+ *       kvIndex-keyed provider, returning one float.
+ *     - `remove(entityIndex)` (0x44ed10) destroys the named entity through a host
+ *       destroy seam (PcodePrims_SetDestroyProvider -> Entity_Destroy); void return.
+ *   The remaining top COMPANY-spawn prims stay unregistered because their decomp
+ *   bodies need a VM push helper or a subsystem this lane cannot reach:
+ *     - keyNormalFor (0x453400) pushes THREE floats (the entity's `normal` KV, or
+ *       0,0,1 when absent) and manyKeyValuesFor (0x4535b0) pushes N floats plus a
+ *       count int (every KV matching the key). Both are MULTI-VALUE: the port prim
+ *       contract returns one *ret and vm.c's dispatcher pushes only that one value,
+ *       and vm.h exposes no stack-push helper, so they cannot be expressed without a
+ *       vm.c change (reported, not hacked).
+ *     - keyString (0x453a40) / keyStringFor (0x453b10) return a MAP string-id
+ *       (KV_StringIdForKey) tagged as a string; the map string namespace is not
+ *       wired to the VM and the port has no tag for a raw map string-id, so they are
+ *       skipped (reported).
+ *     - spawn (0x44e320) = Actor_Create at the spawner's origin+yaw + level clock,
+ *       linkActor/unlinkActor (0x45ab20/0x45ab60) = Actor_GridLink/Actor_GridUnlink,
+ *       setAnim (0x452410) = SEQ_SetNextState: each body IS its subsystem (spawn /
+ *       actor grid / animation), none reachable from this lane, so they are left
+ *       unregistered rather than stubbed to a fabricated success.
+ *   Each is cited in the probe's frequency table (tests/prims_probe.c).
  *
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
  *   prims the shipped objects DECLARE but the engine never REGISTERS
@@ -226,6 +242,16 @@ void PcodePrims_SetKvFloatProvider(PcodePrimKvFloatFn fn, void *user)
     g_kv_float_user = user;
 }
 
+/* Entity-destroy seam (see prims.h). NULL until the engine installs one. */
+static PcodePrimDestroyFn g_destroy_fn;
+static void              *g_destroy_user;
+
+void PcodePrims_SetDestroyProvider(PcodePrimDestroyFn fn, void *user)
+{
+    g_destroy_fn   = fn;
+    g_destroy_user = user;
+}
+
 /* Case-sensitive name equality (retail lazy binding is byte-wise). */
 static int prim_name_eq(const char *a, const char *b)
 {
@@ -348,6 +374,35 @@ static int arg_as_float(const PcodeValue *a, float *out)
 {
     if (a->tag == PCV_FLOAT) { *out = a->v.f;        return 0; }
     if (a->tag == PCV_INT)   { *out = (float)a->v.i; return 0; }
+    return -1;
+}
+
+/*
+ * Resolve an entity-index argument the way the retail index-taking prims do
+ * (PC_Prim_keyValueFor / _remove / _spawn / _linkActor all begin with
+ * `if (tag == 2) CRT_FloatToInteger() else read raw int`): a float is truncated to
+ * int, an int is used as-is. Any other tag is not a valid index. Returns 0 when the
+ * tag was numeric (and writes *out), nonzero otherwise (and sets *out = -1). The
+ * float path guards the cast against non-finite / out-of-int-range values so the
+ * port never invokes the undefined float->int conversion the original performs on
+ * garbage.
+ */
+static int arg_as_index(const PcodeValue *a, int *out)
+{
+    if (a->tag == PCV_INT) {
+        *out = a->v.i;
+        return 0;
+    }
+    if (a->tag == PCV_FLOAT) {
+        float f = a->v.f;
+        if (isnan(f) || f >= 2147483648.0f || f < -2147483648.0f) {
+            *out = -1;
+            return -1;
+        }
+        *out = (int)f;
+        return 0;
+    }
+    *out = -1;
     return -1;
 }
 
@@ -714,6 +769,31 @@ static int32_t self_member_dword(const PcodeVm *vm, unsigned off)
 }
 
 /*
+ * Read the little-endian dword at byte offset `off` of the entity at `index` in the
+ * VM's entity pool — `vm->entityPoolBase + index*PC_ENTITY_SIZE_BYTES + off`, the
+ * same addressing the M-scope member ops use (vm.h). Returns 0 and writes *out only
+ * when a pool is bound and `index` is in range; otherwise leaves *out untouched and
+ * returns nonzero so the caller can treat the entity as unresolvable. Byte assembly
+ * (not a cast) avoids any aliasing or alignment assumption on the borrowed pool.
+ */
+static int pool_member_dword(const PcodeVm *vm, int index, unsigned off, int32_t *out)
+{
+    const unsigned char *p;
+
+    if (vm == NULL || vm->entityPoolBase == NULL ||
+        index < 0 || index >= PC_ENTITY_MAX_SLOTS) {
+        return -1;
+    }
+    p = (const unsigned char *)vm->entityPoolBase
+        + (size_t)index * (size_t)PC_ENTITY_SIZE_BYTES + off;
+    *out = (int32_t)((uint32_t)p[0]
+                   | ((uint32_t)p[1] << 8)
+                   | ((uint32_t)p[2] << 16)
+                   | ((uint32_t)p[3] << 24));
+    return 0;
+}
+
+/*
  * keyValue(key, default) — PINNED name+arity+semantics (PC_Prim_keyValue @
  * 0x4537f0, decomp tnp_decompiled.c:76860). Reads the SELF entity (retail
  * EntityFromIndex(DAT_006d4a64)), takes its world-actor keyed-value index from
@@ -769,6 +849,91 @@ static int prim_key_value(PcodeVm *vm, const PcodeValue *args, int argc,
     return PCODE_PRIM_OK;
 }
 
+/*
+ * keyValueFor(entityIndex, key, default) — PINNED name+arity+semantics
+ * (PC_Prim_keyValueFor @ 0x453330, decomp tnp_decompiled.c:76650). Identical to
+ * keyValue except the entity is the one named by arg0 rather than SELF:
+ *   - arg0 = entity index (float truncated to int, else int) — PINNED.
+ *   - arg1 = key (must be a resolved string; retail tests tag == 3).
+ *   - arg2 = default (read as float) — PINNED.
+ * It resolves the target entity's world-actor keyed-value index from
+ * poolBase + entityIndex*444 + 0x134 (the same member keyValue reads on SELF,
+ * entity.h ENTITY_O_KV_INDEX) and resolves the key through the host KV provider:
+ *   - arg1 not a resolved string -> push -2.0f (0xbf800000) — PINNED.
+ *   - key present -> KV_FloatForKey value as a float — PINNED.
+ *   - key absent (or entity unresolvable / no provider) -> the default — PINNED.
+ * PORT DECISION PD-P11: an unresolvable entity index (non-numeric arg0, no pool
+ * bound, or index outside 0..PC_ENTITY_MAX_SLOTS-1) is treated as a KV miss and
+ * returns the default, rather than reproducing retail's unchecked EntityFromIndex
+ * read of an arbitrary slot. The default follows PD-P10 (numeric widened to float,
+ * non-numeric -> 0.0). An unresolved string index (PCV_STRING_INDEX) in arg1 is the
+ * non-string case (retail resolves the index against the object string table, which
+ * a prim cannot reach), returning -2.0f.
+ */
+static int prim_key_value_for(PcodeVm *vm, const PcodeValue *args, int argc,
+                              PcodeValue *ret)
+{
+    float def = 0.0f;
+    int   entityIndex = -1;
+    int   kvIndex = -1;
+
+    ret_void(ret);
+    if (argc != 3) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    (void)arg_as_float(&args[2], &def);         /* PD-P10: default widened to float */
+    ret->tag = (uint8_t)PCV_FLOAT;
+
+    /* arg1 must be a resolved string key (retail: tag == 3). */
+    if (args[1].tag != (uint8_t)PCV_STRING || args[1].v.s == NULL) {
+        ret->v.f = -2.0f;                       /* PINNED: non-string key -> -2.0f */
+        return PCODE_PRIM_OK;
+    }
+    (void)arg_as_index(&args[0], &entityIndex); /* PD-P11 */
+    if (entityIndex >= 0) {
+        (void)pool_member_dword(vm, entityIndex, 0x134u, &kvIndex);
+    }
+    if (kvIndex >= 0 && g_kv_float_fn != NULL) {
+        float v = 0.0f;
+        if (g_kv_float_fn(g_kv_float_user, kvIndex, args[1].v.s, &v) != 0) {
+            ret->v.f = v;                       /* PINNED: KV_FloatForKey */
+            return PCODE_PRIM_OK;
+        }
+    }
+    ret->v.f = def;                             /* PINNED: key absent -> default */
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * remove(entityIndex) — PINNED name+arity+semantics (PC_Prim_remove @ 0x44ed10,
+ * decomp tnp_decompiled.c:72106): resolve the entity index from arg0 (float
+ * truncated to int, else int) and destroy that entity (retail Actor_Destroy).
+ * Returns void — retail pushes nothing. The destroy is the entity lane's job, so it
+ * runs through the host destroy provider (PcodePrims_SetDestroyProvider); with no
+ * provider installed the prim is a no-op that still returns void success, matching
+ * retail's always-returns, never-faults shape.
+ * PORT DECISION PD-P12: a non-numeric arg0 (not int/float) is treated as an invalid
+ * index and the destroy is skipped, rather than reproducing retail's unchecked
+ * Actor_Destroy of a garbage index. A numeric-but-out-of-range index is passed to
+ * the provider unchanged (retail passes it straight to Actor_Destroy); the provider
+ * owns the bounds check.
+ */
+static int prim_remove(PcodeVm *vm, const PcodeValue *args, int argc,
+                       PcodeValue *ret)
+{
+    int entityIndex = -1;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (arg_as_index(&args[0], &entityIndex) == 0 && g_destroy_fn != NULL) {
+        (void)g_destroy_fn(g_destroy_user, entityIndex);
+    }
+    return PCODE_PRIM_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* Built-in table                                                      */
 /* ------------------------------------------------------------------ */
@@ -795,6 +960,8 @@ static const struct {
     { "normalizeAngle",      1, prim_normalize_angle      },
     { "addNormalizedAngles", 2, prim_add_normalized_angles},
     { "keyValue",            2, prim_key_value            },
+    { "keyValueFor",         3, prim_key_value_for        },
+    { "remove",              1, prim_remove               },
 };
 
 void PcodePrims_Init(void)
