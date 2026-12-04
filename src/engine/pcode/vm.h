@@ -50,6 +50,18 @@
 #define PC_ENTITY_SIZE_BYTES   444
 #define PC_ENTITY_MEMBER_COUNT (PC_ENTITY_SIZE_BYTES / 4)   /* 111 */
 
+/*
+ * The engine's entity array (DAT_005245d0) is a flat 512-slot array of 444-byte
+ * entities (MM_Malloc(0x37800,"a_actors"); 0x37800 / 444 = 512). The VM now
+ * addresses members through an INDEX into that array, exactly as the engine does
+ * — DAT_005245d0 + (entityIndex*0x6f + memberIndex)*4, i.e.
+ *   poolBase + entityIndex*444 + memberIndex*4.
+ * I_SELF pushes the self INDEX (the engine's DAT_006d4a64), the self (S) ops
+ * address that index, and the member (M) ops address the entity index they pop.
+ * A valid entity index is 0 .. PC_ENTITY_MAX_SLOTS-1. See entity-members.md.
+ */
+#define PC_ENTITY_MAX_SLOTS    512
+
 /* Call / exec frames (rcc-pcode.md "Routine frame"; doc/rccobj.txt:40-48 as
  * corrected by PC_Interpret's CALL epilogue, LAB_00458597).
  *
@@ -126,16 +138,20 @@ int Pcode_ValueConvert (int op, PcodeValue in, PcodeValue *out);
  * can restore it; the callee then runs in the next locals window. The engine
  * pushes exactly this triple, in this order, onto DAT_006d4a68 (CALL epilogue
  * LAB_00458597: self, return pc, frame base) and pops it in reverse on I_RET
- * (case 0x7c). `selfEntity` is the frame's self / alternate-self slot — always
- * NULL this stage because the entity system is not wired (I_CALLAS/I_CALLDAS
- * fault), but the slot exists so the alternate-self stage has somewhere to put it
- * without another layout change.
+ * (case 0x7c). The self slot is the frame's self / alternate-self context — the
+ * pool base + index + resolved pointer that were current at the CALL, restored on
+ * return. Nothing changes self mid-execution this stage (the alternate-self calls
+ * I_CALLAS/I_CALLDAS fault), so the save/restore is a round-trip today; the slots
+ * exist so the alternate-self stage has somewhere to put an alternate self without
+ * another layout change.
  */
 typedef struct {
     size_t   returnPc;        /* pc to resume in the caller (just past the CALL) */
     int      savedLocalCount; /* caller's localCount, restored on I_RET          */
     int      localsBase;      /* caller's locals[] window base, restored on I_RET */
-    void    *selfEntity;      /* frame self / alternate-self (NULL this stage)   */
+    void    *selfEntity;      /* resolved self pointer at CALL (NULL this stage)  */
+    void    *selfPoolBase;    /* entity pool base at CALL (NULL this stage)        */
+    int      selfIndex;       /* self index at CALL (0 this stage)                 */
 } PcodeFrame;
 
 /* ---- vm.c — execution state + loop ------------------------------------ */
@@ -158,11 +174,20 @@ typedef struct {
     PcodeNat   nats[PC_NATS_MAX];
     int        natCount;
 
-    /* self/entity context: NULL until an entity is bound with
-     * PcodeVm_SetSelfEntity. When NULL, I_SELF and the member (M) / self (S)
-     * variable ops FAULT; when set it points at a PC_ENTITY_SIZE_BYTES (444) byte
-     * entity buffer that I_SELF pushes and the M/S ops read/write at +4*member.
-     * BORROWED (caller-owned, must outlive the VM). */
+    /* self/entity context. The engine indexes a flat 512-slot array of 444-byte
+     * entities (DAT_005245d0) with the self INDEX (DAT_006d4a64) and the index the
+     * M-scope ops pop; the port mirrors that with a pool base + index rather than a
+     * single borrowed entity. entityPoolBase is the base of that array and is NULL
+     * until an entity is bound (PcodeVm_SetSelf / PcodeVm_SetSelfEntity); while it
+     * is NULL, I_SELF and the member (M) / self (S) variable ops FAULT. selfIndex is
+     * the current self index — I_SELF pushes it and the S ops address it — and the
+     * M ops address the entity index they pop, both as poolBase + index*444 +
+     * member*4. selfEntity is the resolved pointer to the self entity
+     * (entityPoolBase + selfIndex*444), kept so host prims that read the self
+     * entity directly (prims.c self_member_dword) keep working unchanged. All
+     * BORROWED (caller-owned): the pool must outlive the VM. */
+    void      *entityPoolBase;
+    int        selfIndex;
     void      *selfEntity;
     /* Call / exec frames. frameDepth counts the active frames INCLUDING the entry
      * frame (PcodeVm_Execute sets it to 1 on entry); localsBase is the current
@@ -201,12 +226,26 @@ void PcodeVm_Init(PcodeVm *vm);
 void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *obj);
 
 /*
- * Bind `entity` — a caller-owned buffer of at least PC_ENTITY_SIZE_BYTES (444)
- * bytes — as the VM's self entity. I_SELF pushes it as a PCV_ENTITY and the
- * member (M) / self (S) variable ops read/write it at byte offset 4*member
- * (the PINNED dword-index rule). Pass NULL to unbind, which restores the
- * pre-binding behaviour (I_SELF and the M/S ops fault). The buffer is BORROWED
- * and must outlive the VM. NULL vm is a no-op.
+ * Bind the VM's self entity by INDEX into an entity pool — the engine's model.
+ * `poolBase` is the base of a flat array of PC_ENTITY_SIZE_BYTES (444) byte
+ * entities and `index` selects one slot (0 .. PC_ENTITY_MAX_SLOTS-1). I_SELF
+ * pushes the index as a PCV_ENTITY; the self (S) ops address
+ * poolBase + index*444 + member*4 and the member (M) ops address the entity index
+ * they pop from the same pool (the PINNED dword-index rule, entity-members.md).
+ * Pass a NULL poolBase (or an out-of-range index) to unbind, which restores the
+ * pre-binding behaviour (I_SELF and the M/S ops fault). The pool is BORROWED and
+ * must outlive the VM. NULL vm is a no-op.
+ */
+void PcodeVm_SetSelf(PcodeVm *vm, void *poolBase, int index);
+
+/*
+ * Compatibility shim for callers that hold a single entity buffer and no pool.
+ * Binds `entity` as a one-slot pool: the derived self index is 0, so member
+ * access addresses entity + 4*member exactly as the earlier single-entity model
+ * did and I_SELF pushes index 0. Prefer PcodeVm_SetSelf when a real pool base and
+ * slot index are available (that is what reproduces the engine's cross-entity
+ * addressing). Pass NULL to unbind. The buffer is BORROWED and must outlive the
+ * VM. NULL vm is a no-op.
  */
 void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity);
 

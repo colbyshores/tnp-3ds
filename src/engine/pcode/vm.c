@@ -23,13 +23,16 @@
  *            code-address operand) over a bounded exec-frame stack, including the
  *            routine entry header that moves arguments from the value stack into
  *            the callee's locals (PD-V17..V19), and — once an entity is bound with
- *            PcodeVm_SetSelfEntity — I_SELF plus the MEMBER (M) and SELF (S)
- *            variable ops (I_EXM, I_DPM, I_EXS, I_DPS families), which read/write
- *            the 444-byte self entity at byte offset 4*member (the PINNED
- *            dword-index rule; entity-members.md).
+ *            PcodeVm_SetSelf / PcodeVm_SetSelfEntity — I_SELF plus the MEMBER (M)
+ *            and SELF (S) variable ops (I_EXM, I_DPM, I_EXS, I_DPS families). I_SELF
+ *            pushes the self INDEX (the engine's DAT_006d4a64); the ops address
+ *            poolBase + entityIndex*444 + memberIndex*4 (the PINNED dword-index
+ *            rule; entity-members.md), the M ops using the entity index they pop and
+ *            the S ops the self index.
  *   FAULTS — I_SELF and the M/S variable ops FAULT (PCVM_UNIMPLEMENTED) while
- *            vm->selfEntity is NULL (no entity bound); with an entity bound they
- *            run, and a member index past the entity faults PCVM_MEMBER_RANGE.
+ *            vm->entityPoolBase is NULL (no entity bound); with a pool bound they
+ *            run, a member index past the 444-byte entity faults PCVM_MEMBER_RANGE,
+ *            and an entity index outside the 512-slot pool faults PCVM_ENTITY_RANGE.
  *            The alternate-self calls I_CALLAS / I_CALLDAS fault for the same
  *            reason (PD-V20). Also faults: I_JTAB, I_RAND. Each sets vm->fault
  *            and stops; none can crash the loop.
@@ -97,11 +100,13 @@
  *          different, wrong convention).
 
  *   PD-V20 alternate self. I_CALLAS (`e c *`) and I_CALLDAS (`e *[c_4]`) pop an
- *          entity to use as the callee's self. selfEntity is NULL this stage and
- *          every M/S variable op faults regardless of the frame's self slot, so
- *          setting the frame self would be unobservable; both fault
- *          PCVM_UNIMPLEMENTED, consistent with I_SELF and the M/S ops. The frame
- *          already carries a selfEntity slot for the stage that wires entities.
+ *          entity INDEX to use as the callee's self, then call. Wiring that means
+ *          rebinding the callee's self index to the popped value across the frame,
+ *          which this stage does not do, so both fault PCVM_UNIMPLEMENTED. (The M/S
+ *          variable ops themselves now run whenever a pool is bound — see the self/
+ *          entity context — so the fault here is the unimplemented alternate-self
+ *          call, not an unbound entity.) The frame already carries the self pool
+ *          base / index / pointer slots for the stage that wires alternate self.
  *
  *   PD-V21 prim-call mechanism (PINNED where it matters, PORT DECISION on the
  *          exact code-value width). A prim is NOT reached by a bytecode address:
@@ -445,7 +450,8 @@ enum PcodeVmFault {
     PCVM_PRIM_FAULT        = 17, /* a registered prim returned a nonzero code       */
     PCVM_MEMBER_RANGE      = 18, /* entity member index past the 444-byte entity    */
     PCVM_NAT_READONLY      = 19, /* write to a read-only natural (PD-V12)           */
-    PCVM_LOCALS_OVERFLOW   = 20  /* routine's locals/args do not fit the locals[] arena */
+    PCVM_LOCALS_OVERFLOW   = 20, /* routine's locals/args do not fit the locals[] arena */
+    PCVM_ENTITY_RANGE      = 21  /* entity index outside 0..PC_ENTITY_MAX_SLOTS-1    */
 };
 
 static const char *const g_pcodeFaultText[] = {
@@ -469,7 +475,8 @@ static const char *const g_pcodeFaultText[] = {
     "prim-fault",
     "member-index-out-of-range",
     "natural-read-only",
-    "locals-window-overflow"
+    "locals-window-overflow",
+    "entity-index-out-of-range"
 };
 
 #define PCVM_MAX_STEPS 1000000
@@ -580,10 +587,11 @@ static PcodeValue pc_code(uint32_t code)
     return v;
 }
 
-/* An entity reference. The port has a single self entity and no entity-index
- * space, so a member-stored entity reference (EXME) carries its raw 32-bit value
- * here; I_SELF carries the self-entity pointer in v.s instead (see the I_SELF
- * case). See entity-members.md. */
+/* An entity reference: a PCV_ENTITY whose value is the entity INDEX (the engine's
+ * convention). I_SELF pushes the self index here, a member-stored entity reference
+ * (EXME) carries the raw 32-bit index read from the member, and the M-scope ops
+ * pop this index and address poolBase + index*444 + member*4 with it. See
+ * entity-members.md. */
 static PcodeValue pc_entity(int32_t index)
 {
     PcodeValue v = pc_value((uint8_t)PCV_ENTITY);
@@ -804,6 +812,8 @@ static int vm_enter_frame(PcodeVm *vm, const uint8_t *code, size_t len,
     vm->frames[idx].savedLocalCount = vm->localCount;
     vm->frames[idx].localsBase      = vm->localsBase;
     vm->frames[idx].selfEntity      = vm->selfEntity;
+    vm->frames[idx].selfPoolBase    = vm->entityPoolBase;
+    vm->frames[idx].selfIndex       = vm->selfIndex;
 
     /* PD-V18: move the arguments from the expression stack into the callee's
      * locals, deepest value first, then drop them from the value stack. The engine
@@ -837,7 +847,9 @@ static size_t vm_leave_frame(PcodeVm *vm)
 
     vm->localsBase = f->localsBase;
     vm->localCount = f->savedLocalCount;
-    vm->selfEntity = f->selfEntity;
+    vm->selfEntity     = f->selfEntity;
+    vm->entityPoolBase = f->selfPoolBase;
+    vm->selfIndex      = f->selfIndex;
     vm->frameDepth = idx;                      /* caller is now the top frame */
     return returnPc;
 }
@@ -1036,56 +1048,83 @@ static int vm_scope_supported(PcodeVm *vm, int scope)
 }
 
 /* ------------------------------------------------------------------------ */
-/* Entity-member access (M / S scopes). PINNED offset rule: byte offset =      */
-/* 4*memberIndex (dword index into the 444-byte Entity). See entity-members.md. */
+/* Entity-member access (M / S scopes). PINNED address rule:                    */
+/* poolBase + entityIndex*444 + memberIndex*4 (entity-members.md §0). The engine  */
+/* computes DAT_005245d0 + (entityIndex*0x6f + memberIndex)*4; the port keeps a   */
+/* pool base + index instead of a single borrowed entity.                          */
 /* ------------------------------------------------------------------------ */
 
 /*
- * Resolve selfEntity + 4*member, faulting WITHOUT touching the stack when no
- * entity is bound (PCVM_UNIMPLEMENTED, the prior stage's fault) or when the
- * member would read/write past the 444-byte entity (PCVM_MEMBER_RANGE — the
- * port is stricter than the engine, which adds the raw byte operand with no
- * bound). Returns a pointer to the 4-byte member, or NULL with vm->fault set.
+ * Pre-check shared by the M and S member ops, run BEFORE any pop (PD-V14): a pool
+ * must be bound (else PCVM_UNIMPLEMENTED, the prior stage's fault) and the member
+ * operand must lie inside the 444-byte entity (else PCVM_MEMBER_RANGE — the port
+ * is stricter than the engine, which adds the raw byte operand with no bound).
+ * Returns 1 when the access may proceed, 0 with vm->fault set and the stack
+ * untouched.
  */
-static uint8_t *vm_member_addr(PcodeVm *vm, unsigned member)
+static int vm_member_precheck(PcodeVm *vm, unsigned member)
 {
-    if (vm->selfEntity == NULL) {
+    if (vm->entityPoolBase == NULL) {
         vm->fault = PCVM_UNIMPLEMENTED;
-        return NULL;
+        return 0;
     }
     if (member >= (unsigned)PC_ENTITY_MEMBER_COUNT) {   /* 4*member + 4 > 444 */
         vm->fault = PCVM_MEMBER_RANGE;
-        return NULL;
+        return 0;
     }
-    return (uint8_t *)vm->selfEntity + (size_t)member * 4u;
+    return 1;
 }
 
 /*
- * I_EXM<type> / I_EXS<type>: read the 4-byte member at selfEntity + 4*member and
- * push it tagged per the type letter (the raw bytes are identical for every type;
- * only the tag differs, exactly as in the engine). The M scope first consumes the
- * entity reference on top of the stack (rccobj.h `e *[m_1] <type>`); the S scope
- * pushes without popping (self is implicit). Bounds are checked before the pop.
- *
- * PD-V23 (single-entity port): the engine indexes its 512-entity array with the
- * popped index; PcodeVm has one entity (selfEntity), so the reference is consumed
- * but the access always targets selfEntity. For the self-referential sequences
- * (I_SELF then a member op) this is the engine's behaviour exactly.
+ * Resolve poolBase + index*444 + member*4 once the entity index is known. The
+ * index is bounds-checked against the 512-slot pool (else PCVM_ENTITY_RANGE); the
+ * engine clamps an out-of-range popped index to entity 0, but the port faults
+ * instead — a bad index is a bug, not a silent fallback to entity 0. The member
+ * bound is already covered by vm_member_precheck. Returns the 4-byte member
+ * address, or NULL with vm->fault set.
+ */
+static uint8_t *vm_entity_member(PcodeVm *vm, int index, unsigned member)
+{
+    if (index < 0 || index >= PC_ENTITY_MAX_SLOTS) {
+        vm->fault = PCVM_ENTITY_RANGE;
+        return NULL;
+    }
+    return (uint8_t *)vm->entityPoolBase
+         + (size_t)index * (size_t)PC_ENTITY_SIZE_BYTES
+         + (size_t)member * 4u;
+}
+
+/*
+ * I_EXM<type> / I_EXS<type>: read the 4-byte member and push it tagged per the
+ * type letter (the raw bytes are identical for every type; only the tag differs,
+ * exactly as in the engine). The M scope pops the entity INDEX on top of the stack
+ * and addresses it (rccobj.h `e *[m_1] <type>`); the S scope uses the self index
+ * and pushes without popping (self is implicit). The member operand and the pool
+ * binding are checked before any pop; the popped index is checked after it is read
+ * (the engine likewise pops the index before using it).
  */
 static int vm_extract_member(PcodeVm *vm, int scope, int type, unsigned member)
 {
-    uint8_t   *addr = vm_member_addr(vm, member);
-    uint32_t   raw;
-    PcodeValue pushed;
+    int         index;
+    uint8_t    *addr;
+    uint32_t    raw;
+    PcodeValue  pushed;
 
-    if (addr == NULL) {
+    if (!vm_member_precheck(vm, member)) {
         return -1;                       /* faulted before touching the stack */
     }
-    if (scope == PC_SCOPE_MEMBER) {      /* consume the entity reference (top) */
+    if (scope == PC_SCOPE_MEMBER) {      /* pop the entity index (top) */
         PcodeValue ref;
         if (vm_pop(vm, &ref) != 0) {
             return -1;
         }
+        index = ref.v.i;
+    } else {
+        index = vm->selfIndex;
+    }
+    addr = vm_entity_member(vm, index, member);
+    if (addr == NULL) {
+        return -1;                       /* entity index out of range */
     }
     raw = pc_rd32(addr);
     switch (type) {
@@ -1099,40 +1138,49 @@ static int vm_extract_member(PcodeVm *vm, int scope, int type, unsigned member)
 }
 
 /*
- * I_DPM<type> / I_DPS<type>: pop the value (and, for the M scope, the entity
- * reference above it — rccobj.h `d e *[m_1]`, entity on top) and store its 32-bit
- * form at selfEntity + 4*member. The type letter only decides the float<->int
+ * I_DPM<type> / I_DPS<type>: pop the value (and, for the M scope, the entity INDEX
+ * above it — rccobj.h `d e *[m_1]`, entity index on top) and store its 32-bit
+ * form at poolBase + entityIndex*444 + member*4 (the M scope uses the popped
+ * index, the S scope the self index). The type letter only decides the float<->int
  * coercion, matching the engine (only the F cases differ from the grouped
  * I/S/C/E cases in the decomp): an F member stores a float (int->float if the
  * pushed value was int); any other member stores an int (float->int if it was
  * float). A resolved PCV_STRING (a pointer) is not a member dword and faults
- * PCVM_TYPE; a PCV_STRING_INDEX round-trips as the index. Bounds are checked
- * before any pop.
+ * PCVM_TYPE; a PCV_STRING_INDEX round-trips as the index. The pool binding and
+ * member operand are checked before any pop; the popped index after it is read.
  */
 static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member)
 {
-    uint8_t   *addr = vm_member_addr(vm, member);
-    PcodeValue ref;
-    PcodeValue val;
-    uint32_t   payload;
-    int        need;
-    int        isFloat;
+    int         index;
+    uint8_t    *addr;
+    PcodeValue  ref;
+    PcodeValue  val;
+    uint32_t    payload;
+    int         need;
+    int         isFloat;
 
-    if (addr == NULL) {
-        return -1;
+    if (!vm_member_precheck(vm, member)) {
+        return -1;                       /* pool/member bounds, before any pop */
     }
-    need = (scope == PC_SCOPE_MEMBER) ? 2 : 1;   /* entity ref + value, or value alone */
+    need = (scope == PC_SCOPE_MEMBER) ? 2 : 1;   /* entity index + value, or value alone */
     if (vm->sp < need) {                          /* bounds before any pop (PD-V14) */
         vm->fault = PCVM_STACK_UNDERFLOW;
         return -1;
     }
     if (scope == PC_SCOPE_MEMBER) {
-        if (vm_pop(vm, &ref) != 0) {              /* entity reference is on top */
+        if (vm_pop(vm, &ref) != 0) {              /* entity index is on top */
             return -1;
         }
+        index = ref.v.i;
+    } else {
+        index = vm->selfIndex;
     }
     if (vm_pop(vm, &val) != 0) {
         return -1;
+    }
+    addr = vm_entity_member(vm, index, member);
+    if (addr == NULL) {
+        return -1;                       /* entity index out of range */
     }
     if (val.tag == (uint8_t)PCV_STRING) {         /* a resolved string is a pointer, not a dword */
         vm->fault = PCVM_TYPE;
@@ -1373,12 +1421,29 @@ void PcodeVm_SetNatReadOnly(PcodeVm *vm, unsigned index, int readOnly)
     vm->nats[index].readOnly = (uint8_t)(readOnly ? 1 : 0);
 }
 
-void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity)
+void PcodeVm_SetSelf(PcodeVm *vm, void *poolBase, int index)
 {
     if (vm == NULL) {
         return;
     }
-    vm->selfEntity = entity;
+    if (poolBase == NULL || index < 0 || index >= PC_ENTITY_MAX_SLOTS) {
+        vm->entityPoolBase = NULL;
+        vm->selfEntity     = NULL;
+        vm->selfIndex      = 0;
+        return;
+    }
+    vm->entityPoolBase = poolBase;
+    vm->selfIndex      = index;
+    vm->selfEntity     = (uint8_t *)poolBase + (size_t)index * (size_t)PC_ENTITY_SIZE_BYTES;
+}
+
+void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity)
+{
+    /* Compatibility shim: a bare entity pointer is bound as a one-slot pool, so the
+     * derived self index is 0 and member access addresses entity + 4*member exactly
+     * as the earlier single-entity model did. PcodeVm_SetSelf is the engine-faithful
+     * path (real pool base + slot index, cross-entity addressing). */
+    PcodeVm_SetSelf(vm, entity, 0);
 }
 
 #define PCVM_PUSH(value)   do { if (vm_push(vm, (value)) != 0) { goto finished; } } while (0)
@@ -1516,19 +1581,15 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             continue;
 
         case PC_OP_SELF:
-            /* Push the self entity as PCV_ENTITY (rccobj.h `* e`). The engine
-             * pushes its self INDEX (DAT_006d4a64); the port has one entity and
-             * no index space, so it pushes the self-entity POINTER as the
-             * reference (entity-members.md). With no entity bound it faults as
-             * before (PCVM_UNIMPLEMENTED). */
-            if (vm->selfEntity == NULL) {
+            /* Push the self entity INDEX as PCV_ENTITY (rccobj.h `* e`), matching
+             * the engine, which pushes DAT_006d4a64 (the self index). The M-scope
+             * ops address the index they pop and the S ops use this same self
+             * index, both as poolBase + index*444 + member*4 (entity-members.md).
+             * With no pool bound it faults as before (PCVM_UNIMPLEMENTED). */
+            if (vm->entityPoolBase == NULL) {
                 PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
             }
-            {
-                PcodeValue e = pc_value((uint8_t)PCV_ENTITY);
-                e.v.s = (const char *)vm->selfEntity;
-                PCVM_PUSH(e);
-            }
+            PCVM_PUSH(pc_entity(vm->selfIndex));
             pc = instr.nextPc;
             continue;
 

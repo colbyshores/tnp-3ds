@@ -85,6 +85,7 @@ void PAL_Log(const char *msg)
 #define F_CALL_TARGET_OOB "call-target-out-of-range"
 #define F_PRIM_UNREG   "prim-unregistered"
 #define F_MEMBER_RANGE "member-index-out-of-range"
+#define F_ENTITY_RANGE "entity-index-out-of-range"
 #define F_NAT_READONLY "natural-read-only"
 #define F_LOCALS_OVERFLOW "locals-window-overflow"
 
@@ -2536,12 +2537,49 @@ static float entity_f32_at(const uint8_t *e, unsigned m)
     return f;
 }
 
+/* Bind self by pool base + index (the engine's model) and run. */
+static int run_self_at(PcodeVm *vm, const Asm *a, void *pool, int index)
+{
+    int rc;
+
+    PcodeVm_Init(vm);
+    PcodeVm_SetSelf(vm, pool, index);
+    rc = PcodeVm_Execute(vm, a->code, a->len, 0);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d outside 0..%d",
+           vm->sp, PC_STACK_MAX);
+    CHECKF((rc == 0) == (vm->fault == 0),
+           "return %d and vm->fault %d disagree", rc, vm->fault);
+    return rc;
+}
+
+/* Read a dword / float at slot `slot`, member `m` of a pool
+ * (base + slot*444 + m*4) — the engine's DAT_005245d0 + (slot*0x6f + m)*4. */
+static uint32_t pool_u32_at(const uint8_t *pool, int slot, unsigned m)
+{
+    const uint8_t *p = pool + (size_t)slot * PC_ENTITY_SIZE_BYTES + (size_t)m * 4u;
+
+    return (uint32_t)p[0]
+         | ((uint32_t)p[1] << 8)
+         | ((uint32_t)p[2] << 16)
+         | ((uint32_t)p[3] << 24);
+}
+
+static float pool_f32_at(const uint8_t *pool, int slot, unsigned m)
+{
+    uint32_t bits = pool_u32_at(pool, slot, m);
+    float    f;
+
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
 static void asm_self(Asm *a)
 {
     asm_b(a, I_SELF);
 }
 
-/* I_SELF pushes the bound entity as PCV_ENTITY (the pointer is the reference). */
+/* I_SELF pushes the self entity INDEX as PCV_ENTITY (the engine's convention,
+ * DAT_006d4a64). Via the SetSelfEntity compatibility shim the self index is 0. */
 static void test_self_pushes_entity(void)
 {
     PcodeVm vm;
@@ -2558,8 +2596,9 @@ static void test_self_pushes_entity(void)
     expect_sp(&vm, 1);
     CHECKF(vm.stack[0].tag == (uint8_t)PCV_ENTITY,
            "I_SELF pushed tag %d, expected PCV_ENTITY", vm.stack[0].tag);
-    CHECKF((const void *)vm.stack[0].v.s == (const void *)ent,
-           "I_SELF did not push the bound entity pointer");
+    CHECKF(vm.stack[0].v.i == 0,
+           "I_SELF pushed index %d, expected 0 (single-entity self index)",
+           vm.stack[0].v.i);
 
     /* With no entity bound, I_SELF faults (prior-stage behaviour). */
     asm_reset(&a);
@@ -2833,6 +2872,151 @@ static void test_member_resolved_string_fault(void)
 }
 
 /*
+ * The index convention (the engine's model). A synthetic entity at pool index 5:
+ * I_SELF pushes 5, and both the self (S) and member (M) ops address
+ * poolBase + 5*444 + m*4 — DAT_005245d0 + (5*0x6f + m)*4 in the engine.
+ */
+static void test_self_index_pool(void)
+{
+    enum { SLOTS = 6, SELF = 5 };
+    PcodeVm vm;
+    Asm     a;
+    uint8_t pool[SLOTS * PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(pool, 0, sizeof pool);
+
+    /* I_SELF pushes the self index (5), not a pointer. */
+    asm_reset(&a);
+    asm_self(&a);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, SELF);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 1);
+    CHECKF(vm.stack[0].tag == (uint8_t)PCV_ENTITY && vm.stack[0].v.i == SELF,
+           "I_SELF pushed tag %d i=%d, expected entity index %d",
+           vm.stack[0].tag, vm.stack[0].v.i, SELF);
+
+    /* DPS writes through selfIndex (5): pool + 5*444 + m*4, not slot 0. */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 3.5f);
+    asm_var(&a, I_DPSF, 7);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, SELF);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 0);
+    CHECKF(pool_f32_at(pool, SELF, 7) == 3.5f,
+           "DPSF stored at slot 5 member 7, got %g", (double)pool_f32_at(pool, SELF, 7));
+    CHECKF(pool_f32_at(pool, 0, 7) == 0.0f, "DPSF must not touch slot 0");
+
+    /* EXS reads it back through selfIndex. */
+    asm_reset(&a);
+    asm_var(&a, I_EXSF, 7);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, SELF);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 3.5f);
+
+    /* DPM with I_SELF (pushes 5) writes through the popped index 5. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 999u);
+    asm_self(&a);
+    asm_var(&a, I_DPMI, 9);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, SELF);
+    expect_clean(&vm, rc);
+    CHECKF(pool_u32_at(pool, SELF, 9) == 999u,
+           "DPMI via I_SELF stored at slot 5 member 9, got %u", pool_u32_at(pool, SELF, 9));
+
+    /* EXM with I_SELF reads it back through the popped index 5. */
+    asm_reset(&a);
+    asm_self(&a);
+    asm_var(&a, I_EXMI, 9);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, SELF);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 999);
+}
+
+/*
+ * Cross-entity: the M ops address the index they POP, not the self index. Self is
+ * slot 5, but the member op targets the index pushed below it (slot 2) — the case
+ * the old single-entity port could not express.
+ */
+static void test_member_cross_entity_index(void)
+{
+    enum { SLOTS = 6, SELF = 5, OTHER = 2 };
+    PcodeVm vm;
+    Asm     a;
+    uint8_t pool[SLOTS * PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(pool, 0, sizeof pool);
+
+    /* value below, entity index on top (rccobj.h I_DPMI = `d e *[m_1]`). */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 4242u);
+    asm_b(&a, I_PSHID); asm_u32(&a, (uint32_t)OTHER);
+    asm_var(&a, I_DPMI, 4);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, SELF);
+    expect_clean(&vm, rc);
+    CHECKF(pool_u32_at(pool, OTHER, 4) == 4242u,
+           "DPMI addressed the popped index (slot 2), got %u", pool_u32_at(pool, OTHER, 4));
+    CHECKF(pool_u32_at(pool, SELF, 4) == 0u,
+           "DPMI must address the popped index, not self (slot 5 untouched)");
+
+    /* EXMI with the popped index reads slot 2 back. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, (uint32_t)OTHER);
+    asm_var(&a, I_EXMI, 4);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, SELF);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 4242);
+}
+
+/*
+ * An entity index outside the 512-slot pool faults PCVM_ENTITY_RANGE (the engine
+ * clamps an out-of-range popped index to entity 0; the port faults instead). A bad
+ * index at bind time unbinds, so I_SELF then faults as unimplemented.
+ */
+static void test_member_entity_index_range(void)
+{
+    enum { SLOTS = 6 };
+    PcodeVm vm;
+    Asm     a;
+    uint8_t pool[SLOTS * PC_ENTITY_SIZE_BYTES];
+    int     rc;
+
+    memset(pool, 0, sizeof pool);
+
+    /* popped index 512 (== PC_ENTITY_MAX_SLOTS) is out of range. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 50u);
+    asm_b(&a, I_PSHID); asm_u32(&a, 512u);
+    asm_var(&a, I_DPMI, 0);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, 0);
+    expect_fault(&vm, rc, F_ENTITY_RANGE);
+
+    /* EXMI with a negative popped index (-1) faults too. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 0xFFFFFFFFu);
+    asm_var(&a, I_EXMI, 0);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, 0);
+    expect_fault(&vm, rc, F_ENTITY_RANGE);
+
+    /* SetSelf with an out-of-range index unbinds: I_SELF then faults. */
+    asm_reset(&a);
+    asm_self(&a);
+    asm_ret(&a);
+    rc = run_self_at(&vm, &a, pool, 512);
+    expect_fault(&vm, rc, F_UNIMPL);
+}
+
+/*
  * Regression (COMPANY stack-underflow): CALL/CALLD operands are object-BASE-relative
  * code addresses, but the VM runs the object's code region, which starts
  * OBJECT_HEADER_SIZE (0x14) past the object base. A routine call must read its
@@ -2970,6 +3154,9 @@ int main(void)
     test_member_range_fault();
     test_member_deposit_underflow();
     test_member_resolved_string_fault();
+    test_self_index_pool();
+    test_member_cross_entity_index();
+    test_member_entity_index_range();
 
     printf("pcode vm: %d checks, %d failures\n", checks, failures);
     if (failures != 0) {
