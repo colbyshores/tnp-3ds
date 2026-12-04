@@ -1,0 +1,203 @@
+/*
+ * prims.h — PC_PRIM host-function FRAMEWORK for the Take No Prisoners pcode VM.
+ * Phase 3, C11. Lane: this file + prims.c + tests/prims_selftest.c
+ * (+ tests/Makefile.prims). This lane does NOT touch vm.c/vm.h, values.c,
+ * opcodes.* or object.* — it only adds the registry and a few self-contained
+ * prims that the interpreter will later call when a script invokes a registered
+ * primitive.
+ *
+ * WHAT A "PRIM" IS
+ *   The `.RPC` object's Prims table (object.h: `ObjectEntry` with `field2` =
+ *   native identity `0xffff - i` and `aux` = declared arity) names the native C
+ *   functions a script may call. The retail engine keeps a separate registry of
+ *   host implementations and binds them to the loaded table LAZILY, by name, on
+ *   first call (scripting.md §6): `PC_RegisterPrim(name, fn)` prepends a
+ *   `{ name, fn, next }` record to a list, and `PC_Interpret` walks that list,
+ *   compares the registered name against the loaded record's name byte-wise
+ *   (CASE-SENSITIVE), caches the pointer, and faults with
+ *   `"PC_Parse: Primary (%s) unregistered!"` when nothing matches. This file is
+ *   the port's equivalent of that registry: a name-keyed table of host
+ *   implementations, plus an optional object-identity binding so the interpreter
+ *   can also resolve a prim by the `0xffff - i` value it read from bytecode.
+ *
+ *   The registry is the seam between the interpreter (which owns the value stack
+ *   and the loaded object) and the engine subsystems (which own the actual
+ *   effects). A prim here must be self-contained: it may not reach into the
+ *   entity table, netcode, or the loaded object, because none of that is wired
+ *   yet. The prims implemented in prims.c are exactly the ones that need nothing
+ *   beyond their arguments and a log sink.
+ *
+ * ONLY REGISTER WHAT YOU IMPLEMENT
+ *   The retail engine registers 234 prims; the shipped objects declare 238, and
+ *   eight of those (e.g. `rand`, `setFaceFlags`, `thrustStraffe`) are declared
+ *   but NEVER registered and fault at run time (scripting.md §7). This port
+ *   registers only the prims it actually implements and leaves the rest
+ *   unregistered, so an unimplemented prim resolves to NULL and the interpreter
+ *   faults exactly as the original does for an unregistered prim. A prim whose
+ *   NAME and ARITY are pinned but whose exact semantics are inferred is marked
+ *   PORT DECISION in prims.c; a prim whose semantics cannot be pinned at all is
+ *   not registered.
+ *
+ * CALLING CONVENTION — PORT DECISION (PD-P1)
+ *   Retail calls a prim as `fn(argc, &values[sp], &tags[sp])` (cdecl, three
+ *   args) and the callee pushes its own result onto the shared value stack, so
+ *   the callee owns stack discipline (scripting.md §6). That convention hands a
+ *   raw stack pointer and a parallel tag array to every native, which is the
+ *   wrong shape for a portable port. This framework instead uses the signature
+ *   the lane brief specifies: the interpreter pops `argc` arguments into a
+ *   contiguous `args[]` array, calls the prim, and pushes `*ret` when the prim
+ *   returns 0 and wrote a non-void value. The prim never touches the stack.
+ *   Return 0 = ok; nonzero = fault (see the PCODE_PRIM_ERR_* codes).
+ *
+ * STRING ARGUMENTS — PORT DECISION (PD-P2)
+ *   A string the compiler emitted as a literal reaches the VM as
+ *   `PCV_STRING_INDEX` (vm.h): a raw string-table INDEX, not a `char *`. Only
+ *   the interpreter, which holds the loaded object's string table, can turn that
+ *   index into text. A prim therefore accepts BOTH shapes:
+ *     - `PCV_STRING`  -> the resolved `char *`, used directly;
+ *     - `PCV_STRING_INDEX` or `PCV_INT` -> an UNRESOLVED index, rendered as
+ *       `<str #N>` (N = the integer value). A printing prim must not crash or
+ *       `strcmp` an integer; it prints the placeholder and returns success.
+ *   The interpreter is expected to resolve indices before calling, but the prims
+ *   are written to survive an unresolved one.
+ *
+ * LOOKUP KEYS
+ *   Name lookup is CASE-SENSITIVE, matching retail's byte-wise lazy binding
+ *   (scripting.md §6) — note this is the OPPOSITE of the object table's
+ *   case-insensitive `Object_Find*` (object.h), so the two must not be
+ *   conflated. Identity lookup matches the bound `nativeId` (`0xffff - i`); a
+ *   prim registered without an identity (`nativeId == -1`) is found by name only
+ *   until the interpreter binds it with PcodePrims_BindIdentity while walking a
+ *   loaded object's Prims table.
+ *
+ * Storage: a fixed static table (PCODE_PRIMS_MAX rows). Retail uses a bump
+ * arena; a static table is simpler, allocation-free, and large enough for the
+ * 234 retail prims with headroom. Names are BORROWED (a string literal for a
+ * built-in, or a pointer into a loaded object's blob for an interpreter-registered
+ * prim) and must outlive the entry — the same lifetime rule as object.h.
+ *
+ * Platform surface: PAL_Log only (the default log sink), plus libm
+ * (sinf/cosf/floorf) for the math prims. No libc string/memory calls — the
+ * integer/float formatters are hand-rolled so `make -C src/engine boundary`
+ * stays clean (sprintf is not on the engine's allowlist).
+ *
+ * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative. The
+ * decompiled tnp.exe bodies cited by address are specification only — nothing
+ * here is copied from the binary.
+ */
+#ifndef TNP_PCODE_PRIMS_H
+#define TNP_PCODE_PRIMS_H
+
+#include <stddef.h>
+#include "vm.h"   /* PcodeValue, PcodeVm */
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Registry capacity. The retail engine registers 234 prims; this leaves room. */
+#define PCODE_PRIMS_MAX 256
+
+/*
+ * Result codes for PcodePrimFn and the registry helpers. 0 = success (the brief's
+ * "0 = ok"); nonzero = a fault the interpreter should treat as a prim failure.
+ */
+enum {
+    PCODE_PRIM_OK        = 0,
+    PCODE_PRIM_ERR_ARG   = 1,  /* wrong argc, or an argument of the wrong type */
+    PCODE_PRIM_ERR_STATE = 2   /* bad registration: NULL/dup name, dup id, full */
+};
+
+/*
+ * A host primitive. `args` holds `argc` already-popped arguments in source order
+ * (args[0] is the first/outermost argument, the deepest on the stack). `ret` is
+ * where the prim writes its result; a void prim leaves it PCV_VOID. Returns 0 on
+ * success, nonzero (a PCODE_PRIM_ERR_*) to fault. `vm` is provided for prims that
+ * will later need VM context; the self-contained prims in this lane ignore it.
+ */
+typedef int (*PcodePrimFn)(PcodeVm *vm, const PcodeValue *args, int argc,
+                           PcodeValue *ret);
+
+/* One registry entry. Fields are read directly by the interpreter. */
+typedef struct PcodePrim {
+    const char  *name;     /* script-visible name, borrowed, never NULL         */
+    PcodePrimFn  fn;       /* host implementation, never NULL                   */
+    int          arity;    /* declared arg count (object Prims `aux`), >= 0     */
+    int          nativeId; /* bound object identity (0xffff - i), or -1 unbound */
+} PcodePrim;
+
+/* ------------------------------------------------------------------ */
+/* Registry lifecycle                                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Register the built-in prims implemented in prims.c. Idempotent: a name already
+ * present is left untouched, so calling it after the interpreter has registered
+ * its own prims is safe. Built-ins are registered with nativeId = -1 (their real
+ * identity is object-specific) and are found by name until bound.
+ */
+void PcodePrims_Init(void);
+
+/* Drop every registration (used by tests; the engine does not call this). */
+void PcodePrims_Reset(void);
+
+/* ------------------------------------------------------------------ */
+/* Register / query                                                    */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Register `fn` under `name`. `arity` is the declared argument count.
+ * `nativeId` is the object identity to bind now, or -1 to leave unbound.
+ * Returns PCODE_PRIM_OK, or PCODE_PRIM_ERR_STATE on a NULL name/fn, a negative
+ * arity, a full table, a duplicate name (case-sensitive — retail refuses
+ * duplicates via PC_PrimExists, scripting.md §1), or a nativeId already taken.
+ */
+int PcodePrims_Register(const char *name, int nativeId, int arity, PcodePrimFn fn);
+
+/*
+ * Attach (or change) the object identity of an already-registered prim. The
+ * interpreter calls this while walking a loaded object's Prims table so that
+ * PcodePrims_Find can resolve the `0xffff - i` value from bytecode. Returns
+ * PCODE_PRIM_OK, or PCODE_PRIM_ERR_STATE if `name` is unknown or `nativeId`
+ * (>= 0) is already bound to a different prim.
+ */
+int PcodePrims_BindIdentity(const char *name, int nativeId);
+
+/* First prim whose bound identity == nativeIdentity, or NULL. A negative
+ * identity never matches (unbound prims are -1). */
+PcodePrim *PcodePrims_Find(int nativeIdentity);
+
+/* First prim whose name == `name` (CASE-SENSITIVE), or NULL. NULL name -> NULL. */
+PcodePrim *PcodePrims_FindByName(const char *name);
+
+/* Number of registered prims. */
+int PcodePrims_Count(void);
+
+/* ------------------------------------------------------------------ */
+/* Invoke helper                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Null-safe dispatch: returns PCODE_PRIM_ERR_STATE if `prim` or its fn is NULL
+ * (so a missing prim faults the same way an unregistered one does), otherwise
+ * forwards to prim->fn(vm, args, argc, ret).
+ */
+int PcodePrim_Call(const PcodePrim *prim, PcodeVm *vm, const PcodeValue *args,
+                   int argc, PcodeValue *ret);
+
+/* ------------------------------------------------------------------ */
+/* Log sink seam                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The printing prims emit through this sink. It defaults to PAL_Log; the engine
+ * can redirect it (e.g. to the console ring) and tests install a capture sink.
+ * Passing NULL restores PAL_Log. The sink must not modify `msg`.
+ */
+void PcodePrims_SetLogSink(void (*sink)(const char *msg));
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TNP_PCODE_PRIMS_H */

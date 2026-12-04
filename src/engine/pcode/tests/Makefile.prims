@@ -1,0 +1,54 @@
+# src/engine/pcode/tests — prim registry + built-in prims validation harness
+#
+# Kept in its own makefile, like the object lane's Makefile.object and the VM
+# lane's Makefile.vm, so the pcode harnesses build and clean independently and
+# none clobbers another's objects.
+#
+# Builds one harness:
+#
+#   prims_selftest   synthetic, asset-less. Exercises the registry (register /
+#                    find-by-identity / find-by-name / count, duplicate and
+#                    unknown refusals, identity binding) and the built-in prims
+#                    (sysprint/dprint emit through a capture sink and the default
+#                    PAL_Log stub; sin/cos/floor return values and fault on bad
+#                    args). No `.RPC`, no entity system, no real PAL — a local
+#                    PAL_Log stub backs the default sink.
+#
+#   make                build the selftest
+#   make check          build and run it
+#   make asan           rebuild + run under ASan/UBSan
+#   make clean
+#
+# prims.c references only PAL_Log (the default sink) and libm (sinf/cosf/floorf),
+# so the harness links -lm and a stub PAL_Log from the test itself — it does not
+# pull src/pal/libpal.a.
+
+CC      ?= cc
+CSTD    := -std=c11
+WARN    := -Wall -Wextra -Wno-unused-parameter
+
+PCODE   := ..
+PAL     := ../../../pal
+
+CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(PAL)
+LDLIBS  := -lm
+
+SELF := prims_selftest
+SRCS  = prims_selftest.c $(PCODE)/prims.c
+
+.PHONY: all check asan clean
+
+all: $(SELF)
+
+$(SELF): $(SRCS) $(PCODE)/prims.h $(PCODE)/vm.h
+	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
+
+check: $(SELF)
+	./$(SELF)
+
+asan: $(SRCS)
+	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
+	./$(SELF)-asan
+
+clean:
+	rm -f $(SELF) $(SELF)-asan
