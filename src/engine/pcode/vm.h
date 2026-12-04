@@ -24,6 +24,16 @@
 #define PC_GLOBALS_MAX 256
 #define PC_LOCALS_MAX   64
 
+/* Call / exec frames (rcc-pcode.md "Routine frame"; doc/rccobj.txt:40-48).
+ * Each call owns its own window of PC_LOCALS_PER_FRAME slots inside the shared
+ * locals[] array: the frame at depth d owns
+ * locals[d*PC_LOCALS_PER_FRAME .. d*PC_LOCALS_PER_FRAME + PC_LOCALS_PER_FRAME).
+ * The entry frame is depth 0 (base 0), so a local slot index is always relative
+ * to the current frame's window base. PC_FRAME_MAX * PC_LOCALS_PER_FRAME tiles
+ * PC_LOCALS_MAX exactly, so disjoint frames cannot overlap. */
+#define PC_FRAME_MAX          16
+#define PC_LOCALS_PER_FRAME    4   /* PC_LOCALS_MAX / PC_FRAME_MAX */
+
 /* Tags match the engine's per-slot tags (rcc-pcode.md, loader-validation §6.1). */
 typedef enum {
     PCV_VOID   = 0,
@@ -55,6 +65,20 @@ int Pcode_ValueArith   (int op, PcodeValue a, PcodeValue b, PcodeValue *out);
 int Pcode_ValueCompare (int op, PcodeValue a, PcodeValue b, int *outBool);
 int Pcode_ValueConvert (int op, PcodeValue in, PcodeValue *out);
 
+/*
+ * One saved exec frame. A CALL stores the caller's resume state here so I_RET
+ * can restore it; the callee then runs in the next locals window. `selfEntity`
+ * is the frame's self / alternate-self slot — always NULL this stage because the
+ * entity system is not wired (I_CALLAS/I_CALLDAS fault), but the slot exists so
+ * the alternate-self stage has somewhere to put it without another layout change.
+ */
+typedef struct {
+    size_t   returnPc;        /* pc to resume in the caller (just past the CALL) */
+    int      savedLocalCount; /* caller's localCount, restored on I_RET          */
+    int      localsBase;      /* caller's locals[] window base, restored on I_RET */
+    void    *selfEntity;      /* frame self / alternate-self (NULL this stage)   */
+} PcodeFrame;
+
 /* ---- vm.c — execution state + loop ------------------------------------ */
 typedef struct {
     PcodeValue stack[PC_STACK_MAX];
@@ -68,16 +92,26 @@ typedef struct {
     /* self/entity context: NULL until the entity system is wired; member (M) and
      * self (S) variable ops and I_SELF FAULT while this is NULL. */
     void      *selfEntity;
+    /* Call / exec frames. frameDepth counts the active frames INCLUDING the entry
+     * frame (PcodeVm_Execute sets it to 1 on entry); localsBase is the current
+     * frame's base offset into locals[]. frames[d] holds the caller state that
+     * returning from frame d restores. Bounded by PC_FRAME_MAX: a deeper call
+     * faults rather than overflowing. */
+    PcodeFrame frames[PC_FRAME_MAX];
+    int        frameDepth;
+    int        localsBase;
 } PcodeVm;
 
 void PcodeVm_Init(PcodeVm *vm);
 
-/* Run bytecode `code[0..len)` starting at `entryPc` until I_RET/I_END, the
- * step cap, or a fault. Returns 0 on clean stop, nonzero on fault/truncation.
- * Branch targets resolve as: target = address-of-offset-field + int16 (the
- * decoder's convention). Implements the stack/arith/compare/jump/convert
- * opcodes; variable access, calls and prims are out of scope for this stage
- * (a fault of PCV_* unimplemented opcode). */
+/* Run bytecode `code[0..len)` starting at `entryPc` until the entry frame's
+ * I_RET / I_END, the step cap, or a fault. Returns 0 on clean stop, nonzero on
+ * fault/truncation. Branch targets resolve as: target = address-of-offset-field
+ * + int16 (the decoder's convention). Implements the stack/arith/compare/jump/
+ * convert opcodes, GLOBAL (G) / LOCAL (L) variable access, and calls
+ * (I_CALL/I_CALLD with a bounded exec-frame stack; I_RET pops a frame). Prims,
+ * natural (N) / member (M) / self (S) variable access, the alternate-self calls
+ * (I_CALLAS/I_CALLDAS), I_JTAB and I_RAND still fault as unimplemented. */
 int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc);
 
 #endif /* TNP_PCODE_VM_H */

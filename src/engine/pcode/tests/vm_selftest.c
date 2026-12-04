@@ -54,6 +54,8 @@ extern const char *PcodeVm_FaultText(int fault);
 #define F_SUSPEND  "process-suspend"
 #define F_ABORT    "abort"
 #define F_VAR_RANGE "variable-index-out-of-range"
+#define F_FRAME_OVERFLOW "call-frame-overflow"
+#define F_CALL_TARGET_OOB "call-target-out-of-range"
 
 static int checks;
 static int failures;
@@ -175,6 +177,39 @@ static void asm_push_int(Asm *a, int value)
 {
     asm_b(a, I_PSHIB);
     asm_b(a, (unsigned)value & 0xffu);
+}
+
+/* I_PUSHC: push a CODE value (a bytecode offset) — the indirect-call target. */
+static void asm_push_code(Asm *a, uint32_t code)
+{
+    asm_b(a, I_PUSHC);
+    asm_u32(a, code);
+}
+
+/* Patch a 4-byte little-endian operand already emitted at `at`. */
+static void asm_patch32(Asm *a, size_t at, uint32_t u)
+{
+    a->code[at]     = (uint8_t)(u & 0xffu);
+    a->code[at + 1] = (uint8_t)((u >> 8) & 0xffu);
+    a->code[at + 2] = (uint8_t)((u >> 16) & 0xffu);
+    a->code[at + 3] = (uint8_t)((u >> 24) & 0xffu);
+}
+
+/* I_CALLD: direct call with a 4-byte code-address operand. Emits the opcode and
+ * a zero placeholder; returns the offset of the operand field to patch. */
+static size_t asm_calld(Asm *a)
+{
+    size_t mark = a->len;
+
+    asm_b(a, I_CALLD);
+    asm_u32(a, 0);
+    return mark + 1;            /* operand field starts one byte after the opcode */
+}
+
+/* I_CALL: indirect call — pops the CODE value on top of the stack. */
+static void asm_call(Asm *a)
+{
+    asm_b(a, I_CALL);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -886,13 +921,15 @@ static void test_stops(void)
 static void test_unimplemented(void)
 {
     /* Only opcodes that still fault this stage: I_SELF, the natural (N) and
-     * member/self (M/S) variable ops (no storage / no selfEntity), and the
-     * call / jump-table / random group. The G/L variable ops that used to be
-     * here (I_EXGF, I_DPGI, I_DPLE, I_ALTLA, I_INCG, I_DECL) now run and are
-     * covered by test_var_* below. */
+     * member/self (M/S) variable ops (no storage / no selfEntity), the
+     * alternate-self calls (I_CALLAS/I_CALLDAS, PD-V20), and the jump-table /
+     * random group. The direct/indirect calls (I_CALL/I_CALLD) now run and are
+     * covered by test_call_* below; the G/L variable ops that used to be here
+     * (I_EXGF, I_DPGI, I_DPLE, I_ALTLA, I_INCG, I_DECL) run and are covered by
+     * test_var_* below. */
     static const unsigned unimplemented[] = {
         I_SELF, I_EXNI, I_EXMS, I_EXSE, I_DPSE, I_ALTNA,
-        I_JTAB, I_CALL, I_CALLD, I_CALLAS, I_CALLDAS, I_RAND
+        I_JTAB, I_CALLAS, I_CALLDAS, I_RAND
     };
     PcodeVm vm;
     Asm a;
@@ -1422,6 +1459,195 @@ static void test_var_scope_faults(void)
     }
 }
 
+/* ------------------------------------------------------------------------ */
+/* 8. calls / exec frames                                                    */
+/* ------------------------------------------------------------------------ */
+
+/* A callee that pushes a value and RETs returns control to the caller, which
+ * then continues exactly after the CALLD. The stack order proves the return
+ * landed where the call left off. */
+static void test_call_nested(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld, callee;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 1);                 /* caller: push 1 */
+    calld = asm_calld(&a);               /* CALLD callee */
+    asm_push_int(&a, 3);                 /* caller resumes here: push 3 */
+    asm_ret(&a);                         /* entry-frame RET: clean stop */
+    callee = asm_here(&a);
+    asm_push_int(&a, 2);                 /* callee: push 2 */
+    asm_ret(&a);                         /* pop frame, return to caller */
+    asm_patch32(&a, calld, (uint32_t)callee);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 3);                   /* [1, 2, 3] */
+    expect_int_at(&vm, 0, 1);
+    expect_int_at(&vm, 1, 2);
+    expect_int_at(&vm, 2, 3);
+}
+
+/* Two levels of nesting: caller -> mid -> leaf, unwinding in order. */
+static void test_call_nested2(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t call_mid, call_leaf, mid, leaf;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 1);                 /* caller push 1 */
+    call_mid = asm_calld(&a);
+    asm_push_int(&a, 4);                 /* caller resumes: push 4 */
+    asm_ret(&a);
+
+    mid = asm_here(&a);
+    asm_push_int(&a, 2);                 /* mid push 2 */
+    call_leaf = asm_calld(&a);
+    asm_push_int(&a, 3);                 /* mid resumes: push 3 */
+    asm_ret(&a);                         /* back to caller */
+
+    leaf = asm_here(&a);
+    asm_push_int(&a, 99);                /* leaf push 99 */
+    asm_ret(&a);                         /* back to mid */
+
+    asm_patch32(&a, call_mid, (uint32_t)mid);
+    asm_patch32(&a, call_leaf, (uint32_t)leaf);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 5);                   /* [1, 2, 99, 3, 4] */
+    expect_int_at(&vm, 0, 1);
+    expect_int_at(&vm, 1, 2);
+    expect_int_at(&vm, 2, 99);
+    expect_int_at(&vm, 3, 3);
+    expect_int_at(&vm, 4, 4);
+}
+
+/* I_CALL (indirect, code pointer off the stack) reaches the same callee as
+ * I_CALLD; the code pointer itself is consumed and is not left on the stack. */
+static void test_call_indirect(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t pushc, callee;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 1);                 /* caller push 1 */
+    pushc = a.len;
+    asm_push_code(&a, 0);                /* PUSHC <callee> (patched) */
+    asm_call(&a);                        /* CALL pops the code value, calls it */
+    asm_push_int(&a, 3);                 /* caller resumes: push 3 */
+    asm_ret(&a);
+    callee = asm_here(&a);
+    asm_push_int(&a, 2);                 /* callee push 2 */
+    asm_ret(&a);
+    asm_patch32(&a, pushc + 1, (uint32_t)callee);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 3);                   /* [1, 2, 3] — the code ptr was consumed */
+    expect_int_at(&vm, 0, 1);
+    expect_int_at(&vm, 1, 2);
+    expect_int_at(&vm, 2, 3);
+}
+
+/* A local written in the callee must not clobber the caller's local of the same
+ * index: each frame owns its own locals window (PD-V17). */
+static void test_call_locals_isolation(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld, callee;
+    int rc;
+
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 100);
+    asm_var(&a, I_DPLI, 0);              /* caller local[0] = 100 */
+    calld = asm_calld(&a);
+    asm_var(&a, I_EXLI, 0);              /* caller reads local[0] back */
+    asm_ret(&a);
+    callee = asm_here(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 200);
+    asm_var(&a, I_DPLI, 0);              /* callee local[0] = 200 (own window) */
+    asm_ret(&a);
+    asm_patch32(&a, calld, (uint32_t)callee);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 100);            /* the caller's local survived the call */
+    CHECKF(vm.locals[0].tag == (uint8_t)PCV_INT && vm.locals[0].v.i == 100,
+           "caller local window (base 0) clobbered: tag %d i=%d",
+           vm.locals[0].tag, vm.locals[0].v.i);
+    CHECKF(vm.locals[PC_LOCALS_PER_FRAME].tag == (uint8_t)PCV_INT &&
+           vm.locals[PC_LOCALS_PER_FRAME].v.i == 200,
+           "callee local window (base %d) not written: tag %d i=%d",
+           PC_LOCALS_PER_FRAME, vm.locals[PC_LOCALS_PER_FRAME].tag,
+           vm.locals[PC_LOCALS_PER_FRAME].v.i);
+}
+
+/* A routine that calls itself recurses until the frame cap, then faults. The
+ * value stack never grows, so the frame bound (not the stack bound) stops it. */
+static void test_call_frame_overflow(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld;
+    int rc;
+
+    asm_reset(&a);
+    calld = asm_calld(&a);               /* CALLD self (target 0) */
+    asm_ret(&a);
+    asm_patch32(&a, calld, 0);
+
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_FRAME_OVERFLOW);
+    CHECKF(vm.sp == 0,
+           "frame overflow must not have grown the value stack (sp=%d)", vm.sp);
+}
+
+/* A CALLD whose code address is past the buffer faults without touching the
+ * frame or the stack. */
+static void test_call_target_oob(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 7);
+    calld = asm_calld(&a);
+    asm_ret(&a);
+    asm_patch32(&a, calld, 9999u);       /* beyond the buffer */
+
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_CALL_TARGET_OOB);
+    CHECKF(vm.sp == 1 && vm.stack[0].v.i == 7,
+           "bad call target must leave the stack alone (sp=%d)", vm.sp);
+}
+
+/* I_CALL on a non-CODE value is a type fault (the popped value is not a target). */
+static void test_call_indirect_type(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 7);                 /* an INT, not a CODE pointer */
+    asm_call(&a);
+    asm_ret(&a);
+
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_TYPE);
+}
+
 int main(void)
 {
     test_init();
@@ -1444,6 +1670,13 @@ int main(void)
     test_var_string_roundtrip();
     test_var_bounds();
     test_var_scope_faults();
+    test_call_nested();
+    test_call_nested2();
+    test_call_indirect();
+    test_call_locals_isolation();
+    test_call_frame_overflow();
+    test_call_target_oob();
+    test_call_indirect_type();
 
     printf("pcode vm: %d checks, %d failures\n", checks, failures);
     if (failures != 0) {

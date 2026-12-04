@@ -15,19 +15,64 @@
  *            arithmetic / logic / compare / convert set (delegated to values.c),
  *            the stack shufflers (POP1..POP8, POP, POPD, DUP, XCHG, DUPX), every
  *            jump form (JMP, JZ, JNZ, DJNZ, JEQ..JGE, JGTZ..JLEZ), the
- *            terminators I_RET / I_END, and GLOBAL (G) / LOCAL (L) variable
- *            access: extract (I_EXGI..I_EXLE), deposit (I_DPGI..I_DPLE),
- *            compound alter (I_ALTGA..I_ALTLD) and inc/dec (I_INCG..I_DECL).
+ *            terminators I_RET / I_END, GLOBAL (G) / LOCAL (L) variable access:
+ *            extract (I_EXGI..I_EXLE), deposit (I_DPGI..I_DPLE), compound alter
+ *            (I_ALTGA..I_ALTLD) and inc/dec (I_INCG..I_DECL), and the calls
+ *            I_CALL (indirect, code ptr off the stack) / I_CALLD (direct, 4-byte
+ *            code-address operand) over a bounded exec-frame stack (PD-V17..V19).
  *   FAULTS — NATURAL (N) variable ops (I_EXNI..I_DECL with an N scope letter):
  *            PcodeVm backs only globals[] and locals[], so engine "nats" have no
  *            storage here — they need the Nats-table / natural-variable stage.
  *            MEMBER (M) and SELF (S) variable ops and I_SELF fault too: they need
  *            vm->selfEntity, which is NULL until the entity system is wired.
- *            Also faults: calls (I_CALL/I_CALLD/I_CALLAS/I_CALLDAS), I_JTAB,
- *            I_RAND. Each sets vm->fault and stops; none can crash the loop.
+ *            The alternate-self calls I_CALLAS / I_CALLDAS fault for the same
+ *            reason (PD-V20). Also faults: I_JTAB, I_RAND. Each sets vm->fault
+ *            and stops; none can crash the loop.
  *            Process control (I_SUS/I_DLY) and I_ABORT stop too, with their own
  *            codes: they are *stops*, not clean returns, because the process
  *            model they belong to is a later stage.
+ *
+ * CALL / EXEC-FRAME MODEL (rcc-pcode.md "Routine frame"; doc/rccobj.txt:40-48)
+ *   A CALL pushes an exec frame recording where to resume the caller and the
+ *   caller's locals window, then sets pc to the callee's code address. I_RET
+ *   pops the frame and resumes the caller; an I_RET in the entry frame (depth 1)
+ *   is the clean top-level stop it always was. The frame stack is bounded by
+ *   PC_FRAME_MAX; a deeper call faults PCVM_FRAME_OVERFLOW (PD-V17).
+ *
+ * PORT DECISIONS for calls (unpinned by rccobj.h / PC_Interpret, chosen here)
+ *   PD-V17 frame stack + locals windows. The engine keeps the exec/locals frame
+ *          in a second stack (DAT_006d4a68) and grows a routine's locals area by
+ *          the routine-frame DWORD 0 (doc/rccobj.txt:42-44). PcodeVm has one
+ *          fixed locals[] array, so each frame owns a fixed window of
+ *          PC_LOCALS_PER_FRAME slots (base = depth * PC_LOCALS_PER_FRAME) and a
+ *          local slot index is relative to that base. This guarantees per-call
+ *          isolation by construction (disjoint windows) at the cost of capping
+ *          each frame's addressable locals to the window; dynamic locals growth
+ *          is deferred to the routine-table stage. The entry frame is depth 0.
+ *   PD-V18 calling convention. A CALL transfers control only: it does NOT move
+ *          arguments off the value stack. Per doc/rccobj.txt:44-46 the engine
+ *          copies args from the expression stack into the callee's locals at
+ *          entry (routine-frame DWORD 1 = arg count), which needs the routine
+ *          table this stage does not have. So here arguments simply stay on the
+ *          shared value stack and the callee reads them via locals/natural scope
+ *          in a later stage. I_CALL additionally pops the CODE value it calls
+ *          (that value is the target, not an argument).
+ *   PD-V19 I_RET operand. rccobj.h writes I_RET as `*[u_1]` and doc/rccobj.txt:46-48
+ *          pins it as "the amount to adjust the execution stack" (the exec/locals
+ *          frame, not the expression stack); loader-validation.md §6.1 records the
+ *          opcode as "return (pops exec frame), 1 B". Under the fixed-window model
+ *          the frame pop already releases the callee's locals window, so the
+ *          adjustment is decoded (the decoder consumes the byte for nextPc) and
+ *          realised by the frame pop itself — it is NOT used to pop the value
+ *          stack (that would be a different, wrong convention). A dynamic locals
+ *          allocator would use the value to reclaim the exec stack.
+ *   PD-V20 alternate self. I_CALLAS (`e c *`) and I_CALLDAS (`e *[c_4]`) pop an
+ *          entity to use as the callee's self. selfEntity is NULL this stage and
+ *          every M/S variable op faults regardless of the frame's self slot, so
+ *          setting the frame self would be unobservable; both fault
+ *          PCVM_UNIMPLEMENTED, consistent with I_SELF and the M/S ops. The frame
+ *          already carries a selfEntity slot for the stage that wires entities.
+ *
  *
  * JUMP CONVENTION (pinned in opcodes.c, restated here because the loop depends
  * on it) — a jump's 2-byte operand is an int16 offset relative to the address of
@@ -85,9 +130,11 @@
  *          PCV_VOID placeholder as `b`, because vm.h gives values.c one two-
  *          operand entry point for the whole arithmetic group.
  *   PD-V8  I_RET's 1-byte operand is the exec-frame adjustment
- *          (rccobj.h `*[u_1]`, doc/rccobj.txt:40-48). With no call frame in this
- *          stage it is decoded (so pc is right) and ignored; I_RET is a clean
- *          stop.
+ *          (rccobj.h `*[u_1]`, doc/rccobj.txt:40-48). With the exec-frame stack
+ *          now in place (PD-V17/V19) an I_RET in a callee frame pops that frame
+ *          and resumes the caller; an I_RET in the entry frame is the clean
+ *          top-level stop it was before. The operand is decoded and applied as
+ *          the frame pop (PD-V19), not as a value-stack adjustment.
  *   PD-V9  operand bytes are read little-endian by hand (the retail image is
  *          x86). Explicit byte assembly rather than a pun, so the port is correct
  *          on a big-endian host too.
@@ -305,7 +352,9 @@ enum PcodeVmFault {
     PCVM_SUSPEND         = 10, /* I_SUS / I_DLY: process control, later stage  */
     PCVM_ABORT           = 11, /* I_ABORT: emitted by the compiler on an error */
     PCVM_VAR_RANGE       = 12, /* global/local slot index out of range (PD-V15) */
-    PCVM_VAR_UNINIT      = 13  /* ALT/INC/DEC on a never-written slot (audit)      */
+    PCVM_VAR_UNINIT      = 13, /* ALT/INC/DEC on a never-written slot (audit)      */
+    PCVM_FRAME_OVERFLOW  = 14, /* call deeper than PC_FRAME_MAX (PD-V17)           */
+    PCVM_CALL_TARGET_OOB = 15  /* CALL/CALLD code address outside code[0..len)     */
 };
 
 static const char *const g_pcodeFaultText[] = {
@@ -322,7 +371,9 @@ static const char *const g_pcodeFaultText[] = {
     "process-suspend",
     "abort",
     "variable-index-out-of-range",
-    "variable-uninitialized"
+    "variable-uninitialized",
+    "call-frame-overflow",
+    "call-target-out-of-range"
 };
 
 #define PCVM_MAX_STEPS 1000000
@@ -539,6 +590,63 @@ static int pc_zero_like(const PcodeValue *a, PcodeValue *zero)
 }
 
 /* ------------------------------------------------------------------------ */
+/* Call / exec frames (PD-V17).                                               */
+/* ------------------------------------------------------------------------ */
+
+/*
+ * Enter a callee frame: validate the code target, save the caller's resume state
+ * (return pc, locals window base, localCount, self) into frames[frameDepth], and
+ * switch the VM to the callee's locals window. Returns 0 with *pcOut = target, or
+ * -1 with vm->fault set (target outside the buffer, or the frame stack full).
+ *
+ * The value stack is left untouched (PD-V18): arguments stay where the caller
+ * pushed them. I_CALL pops its own code-pointer before calling this.
+ */
+static int vm_enter_frame(PcodeVm *vm, size_t returnPc, size_t target,
+                          size_t len, size_t *pcOut)
+{
+    int idx;
+
+    if (target >= len) {                       /* code address outside the buffer */
+        vm->fault = PCVM_CALL_TARGET_OOB;
+        return -1;
+    }
+    if (vm->frameDepth >= PC_FRAME_MAX) {      /* call deeper than the cap (PD-V17) */
+        vm->fault = PCVM_FRAME_OVERFLOW;
+        return -1;
+    }
+    idx = vm->frameDepth;                      /* the callee's frame index */
+    vm->frames[idx].returnPc        = returnPc;
+    vm->frames[idx].savedLocalCount = vm->localCount;
+    vm->frames[idx].localsBase      = vm->localsBase;
+    vm->frames[idx].selfEntity      = vm->selfEntity;
+    vm->localsBase = idx * PC_LOCALS_PER_FRAME;
+    vm->frameDepth = idx + 1;
+    *pcOut = target;
+    return 0;
+}
+
+/*
+ * Leave the current frame on I_RET: restore the caller's locals window base,
+ * localCount and self from the frame the callee occupies, and report the pc to
+ * resume. The caller must have checked frameDepth > 1 (an entry-frame I_RET is a
+ * clean stop, not a frame pop). The RET operand (exec-stack adjustment, PD-V19)
+ * is realised by this window release.
+ */
+static size_t vm_leave_frame(PcodeVm *vm)
+{
+    int         idx = vm->frameDepth - 1;      /* the callee's frame index */
+    const PcodeFrame *f = &vm->frames[idx];
+    size_t      returnPc = f->returnPc;
+
+    vm->localsBase = f->localsBase;
+    vm->localCount = f->savedLocalCount;
+    vm->selfEntity = f->selfEntity;
+    vm->frameDepth = idx;                      /* caller is now the top frame */
+    return returnPc;
+}
+
+/* ------------------------------------------------------------------------ */
 /* Variable access (G / L scopes). N faults (PD-V12); M / S fault (entity).   */
 /* ------------------------------------------------------------------------ */
 
@@ -582,14 +690,22 @@ static int vm_slot(PcodeVm *vm, int scope, unsigned idx, PcodeValue **slotOut)
         *slotOut = &vm->globals[idx];
         return 0;
     }
-    /* PC_SCOPE_LOCAL */
-    if (idx >= (unsigned)PC_LOCALS_MAX ||
-        (vm->localCount > 0 && (int)idx >= vm->localCount)) {
-        vm->fault = PCVM_VAR_RANGE;
-        return -1;
+    /* PC_SCOPE_LOCAL: the slot index is relative to the current frame's locals
+     * window (PD-V17). The window is PC_LOCALS_PER_FRAME slots wide; a declared
+     * localCount smaller than the window is still honoured as the bound, and the
+     * array bound is a defensive check (the window partition already guarantees
+     * localsBase + idx < PC_LOCALS_MAX for any in-range frame). */
+    {
+        int bound = (vm->localCount > 0 && vm->localCount < PC_LOCALS_PER_FRAME)
+                    ? vm->localCount : PC_LOCALS_PER_FRAME;
+
+        if ((int)idx >= bound || vm->localsBase + (int)idx >= PC_LOCALS_MAX) {
+            vm->fault = PCVM_VAR_RANGE;
+            return -1;
+        }
+        *slotOut = &vm->locals[vm->localsBase + (int)idx];
+        return 0;
     }
-    *slotOut = &vm->locals[idx];
-    return 0;
 }
 
 /* True for the scopes this stage can back; N/M/S fault with their own note. */
@@ -819,6 +935,11 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
     }
 
     pc = entryPc;
+
+    /* Each Execute run starts in the entry frame (depth 1, locals window 0).
+     * localCount / globalCount are caller-set and left as-is. */
+    vm->frameDepth = 1;
+    vm->localsBase = 0;
 
     for (steps = 0; steps < PCVM_MAX_STEPS; steps++) {
         /*
@@ -1110,10 +1231,44 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             continue;
         }
 
+        /* ---- calls (PD-V17/V18) ----------------------------------------- */
+        case PC_OP_CALL: {         /* indirect: pop a CODE value and call it */
+            PcodeValue codeVal;
+            size_t     newPc;
+
+            PCVM_POP(codeVal);
+            if (codeVal.tag != (uint8_t)PCV_CODE) {
+                PCVM_SET_FAULT(PCVM_TYPE);
+            }
+            if (vm_enter_frame(vm, instr.nextPc, (size_t)codeVal.v.code,
+                               len, &newPc) != 0) {
+                goto finished;
+            }
+            pc = newPc;
+            continue;
+        }
+
+        case PC_OP_CALLD: {        /* direct: 4-byte code-address operand */
+            size_t newPc;
+
+            if (vm_enter_frame(vm, instr.nextPc, (size_t)pc_rd32(code + pc + 1),
+                               len, &newPc) != 0) {
+                goto finished;
+            }
+            pc = newPc;
+            continue;
+        }
+
         /* ---- stops ------------------------------------------------------ */
-        case PC_OP_RET:            /* PD-V8: operand is the frame adjustment */
+        case PC_OP_RET:            /* PD-V8/V19: pops the exec frame */
+            if (vm->frameDepth <= 1) {
+                goto finished;      /* return from the entry frame: clean stop */
+            }
+            pc = vm_leave_frame(vm);
+            continue;
+
         case PC_OP_END:
-            goto finished;          /* clean stop: vm->fault stays PCVM_OK */
+            goto finished;          /* terminate the process: clean stop */
 
         case PC_OP_SUS:
         case PC_OP_DLY:
@@ -1126,10 +1281,8 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
         case PC_OP_JTAB:           /* deferred: JT record walk is a later pass */
         case PC_OP_SELF:           /* needs the self/entity context           */
         case PC_OP_RAND:           /* needs the process RNG                   */
-        case PC_OP_CALL:
-        case PC_OP_CALLD:
-        case PC_OP_CALLAS:
-        case PC_OP_CALLDAS:
+        case PC_OP_CALLAS:         /* alternate self: needs the entity system  */
+        case PC_OP_CALLDAS:        /* (PD-V20) — selfEntity is NULL this stage */
             PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
 
         default:
