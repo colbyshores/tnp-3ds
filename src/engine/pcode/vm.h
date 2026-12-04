@@ -4,7 +4,15 @@
  * The VM is the stack machine PC_Interpret (FUN_00455a40) runs:
  *   - a value stack (global DAT_006d4924; stack pointer index 0x100),
  *   - per-slot type tags (+0x80 from the stack, tags 1=int 2=float 3=string 4=code),
- *   - an exec/locals frame (DAT_006d4a68).
+ *   - an exec/locals stack (DAT_006d4a68, SP at index 0x100) whose per-frame window
+ *     is the LOCAL (L) scope: `DAT_006d4a68[v + frameBase]`, where frameBase is
+ *     PC_Interpret's second parameter. CALL copies routine arguments from the value
+ *     stack into that window, so arguments are L scope, never N scope.
+ *   - a per-object natural-variable table (DAT_0052e5f0, the object's Nats info
+ *     table) which is the NATURAL (N) scope: `*(DAT_0052e5f0 + 8 + n*0x10)` is a
+ *     lazily created variable block whose value lives at +0xc. N is module-level
+ *     engine-provided data (rcc.txt:65-69), NOT call state.
+ * See research/notes/analysis/pcode-calling.md for the citations.
  *
  * This header is the seam between two modules:
  *   values.c  — pure typed-value semantics (arith / compare / convert), no VM state.
@@ -24,6 +32,12 @@
 /* Variable storage (object Globals table + per-call locals). */
 #define PC_GLOBALS_MAX 256
 #define PC_LOCALS_MAX   64
+/*
+ * Natural (N) scope capacity. The engine indexes its Nats table with the raw
+ * operand byte (`DAT_0052e5f0 + 8 + n*0x10`, PC_Interpret cases 0x23..0x27 /
+ * 0x3c..0x40), so 256 slots is the widest a one-byte operand can ever address.
+ */
+#define PC_NATS_MAX    256
 
 /*
  * The engine's Entity is 444 bytes (0x1bc) — OBJECT_ENTITY_SIZE_ENGINE. A member
@@ -36,15 +50,23 @@
 #define PC_ENTITY_SIZE_BYTES   444
 #define PC_ENTITY_MEMBER_COUNT (PC_ENTITY_SIZE_BYTES / 4)   /* 111 */
 
-/* Call / exec frames (rcc-pcode.md "Routine frame"; doc/rccobj.txt:40-48).
- * Each call owns its own window of PC_LOCALS_PER_FRAME slots inside the shared
- * locals[] array: the frame at depth d owns
- * locals[d*PC_LOCALS_PER_FRAME .. d*PC_LOCALS_PER_FRAME + PC_LOCALS_PER_FRAME).
- * The entry frame is depth 0 (base 0), so a local slot index is always relative
- * to the current frame's window base. PC_FRAME_MAX * PC_LOCALS_PER_FRAME tiles
- * PC_LOCALS_MAX exactly, so disjoint frames cannot overlap. */
+/* Call / exec frames (rcc-pcode.md "Routine frame"; doc/rccobj.txt:40-48 as
+ * corrected by PC_Interpret's CALL epilogue, LAB_00458597).
+ *
+ * The engine keeps one exec/locals stack (DAT_006d4a68, SP at index 0x100) and
+ * tiles it: a CALL sets the callee's frame base to the current exec SP and then
+ * advances that SP by the routine's declared locals size, so frame windows are
+ * contiguous and disjoint, and the callee's locals are
+ * `DAT_006d4a68[v + frameBase]`. PcodeVm mirrors that with one shared locals[]
+ * array: a frame owns locals[localsBase .. localsBase + window) where window is
+ * the frame's declared locals count (localCount, defaulting to
+ * PC_LOCALS_PER_FRAME when nothing declares one), and a CALL starts the callee at
+ * localsBase + window — the same tiling, with the array bound checked instead of
+ * the engine's absence of checks. The entry frame is depth 1 with base 0, exactly
+ * like PC_Interpret's callers, which pass frameBase = 0
+ * (e.g. PC_Con_RunService: PC_Interpret(routineAddr + 1 + objectBase, 0)). */
 #define PC_FRAME_MAX          16
-#define PC_LOCALS_PER_FRAME    4   /* PC_LOCALS_MAX / PC_FRAME_MAX */
+#define PC_LOCALS_PER_FRAME    4   /* default window when no locals count is declared */
 
 /* Tags match the engine's per-slot tags (rcc-pcode.md, loader-validation §6.1). */
 typedef enum {
@@ -70,6 +92,28 @@ typedef struct {
     } v;
 } PcodeValue;
 
+/*
+ * One natural (N-scope) variable slot.
+ *
+ * The engine's natural is a per-object variable declared with the RCC `natural`
+ * keyword — "Naturals are data provided by the game engine" (rcc.txt:65-69) — and
+ * it lives in the object's Nats info-table, NOT in a call frame:
+ *   record n = DAT_0052e5f0 + n*0x10   (name at +0, valueType at +4, block ptr at +8)
+ *   block    = MM_Malloc(0x24,"unnatural") via PC_CreateObjectVars (0x459a60),
+ *              registered as a console variable; value dword at +0xc, string data
+ *              pointer at +8, flags at +0x18 with bit 8 = read-only.
+ * Every N-scope opcode lazily creates the block when the pointer is NULL, and a
+ * write to a block whose read-only bit is set prints
+ * "Attempted write to Read Only Natural %s" and stores nothing
+ * (PC_Interpret cases 0x3c..0x40). `readOnly` is that bit; the engine sets it when
+ * it registers an engine-owned natural, so the port exposes PcodeVm_SetNatReadOnly()
+ * as the equivalent knob (default: writable).
+ */
+typedef struct {
+    PcodeValue value;            /* stored value; tag PCV_VOID until first written */
+    uint8_t    readOnly;         /* engine var+0x18 bit 8 equivalent               */
+} PcodeNat;
+
 /* ---- values.c — typed-value semantics (no VM state) ------------------- *
  * Each returns 0 on success, nonzero on a type error.
  * `op` is a PCODE_OPCODE_* value (add/sub/.. /teq../cvif/cvfi). */
@@ -79,10 +123,13 @@ int Pcode_ValueConvert (int op, PcodeValue in, PcodeValue *out);
 
 /*
  * One saved exec frame. A CALL stores the caller's resume state here so I_RET
- * can restore it; the callee then runs in the next locals window. `selfEntity`
- * is the frame's self / alternate-self slot — always NULL this stage because the
- * entity system is not wired (I_CALLAS/I_CALLDAS fault), but the slot exists so
- * the alternate-self stage has somewhere to put it without another layout change.
+ * can restore it; the callee then runs in the next locals window. The engine
+ * pushes exactly this triple, in this order, onto DAT_006d4a68 (CALL epilogue
+ * LAB_00458597: self, return pc, frame base) and pops it in reverse on I_RET
+ * (case 0x7c). `selfEntity` is the frame's self / alternate-self slot — always
+ * NULL this stage because the entity system is not wired (I_CALLAS/I_CALLDAS
+ * fault), but the slot exists so the alternate-self stage has somewhere to put it
+ * without another layout change.
  */
 typedef struct {
     size_t   returnPc;        /* pc to resume in the caller (just past the CALL) */
@@ -98,9 +145,19 @@ typedef struct {
     int        fault;            /* set on stack under/overflow or bad op */
     /* Variable access (G/L scopes). Indices in the bytecode are the slot index. */
     PcodeValue globals[PC_GLOBALS_MAX];
-    int        globalCount;      /* set from the object Globals table when known */
+    int        globalCount;      /* set from the object's Globals table when known */
     PcodeValue locals[PC_LOCALS_MAX];
-    int        localCount;
+    int        localCount;       /* current frame's declared locals count = its window
+                                  * size; 0 means "undeclared" -> PC_LOCALS_PER_FRAME.
+                                  * A CALL sets it from the routine entry header and
+                                  * I_RET restores the caller's value. */
+    /* Natural (N) scope: one slot per `natural` declared by the bound object,
+     * indexed by the operand byte (the engine's DAT_0052e5f0 Nats table). Set from
+     * the object's Nats count when bound (PcodeVm_BindObject); an unbound VM bounds
+     * N access by PC_NATS_MAX capacity instead, exactly like globals[]. */
+    PcodeNat   nats[PC_NATS_MAX];
+    int        natCount;
+
     /* self/entity context: NULL until an entity is bound with
      * PcodeVm_SetSelfEntity. When NULL, I_SELF and the member (M) / self (S)
      * variable ops FAULT; when set it points at a PC_ENTITY_SIZE_BYTES (444) byte
@@ -109,9 +166,13 @@ typedef struct {
     void      *selfEntity;
     /* Call / exec frames. frameDepth counts the active frames INCLUDING the entry
      * frame (PcodeVm_Execute sets it to 1 on entry); localsBase is the current
-     * frame's base offset into locals[]. frames[d] holds the caller state that
-     * returning from frame d restores. Bounded by PC_FRAME_MAX: a deeper call
-     * faults rather than overflowing. */
+     * frame's base offset into locals[], and the frame's window is
+     * locals[localsBase .. localsBase + localCount) (localCount 0 -> the default
+     * window). A CALL starts the callee at localsBase + window, which is the
+     * port's stand-in for the engine's exec-stack pointer, so windows tile without
+     * overlapping. frames[d] holds the caller state that returning from frame d
+     * restores. Bounded by PC_FRAME_MAX: a deeper call faults rather than
+     * overflowing, and so does a window that would run past locals[]. */
     PcodeFrame frames[PC_FRAME_MAX];
     int        frameDepth;
     int        localsBase;
@@ -149,13 +210,26 @@ void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *obj);
  */
 void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity);
 
+/*
+ * Mark natural variable `index` read-only (or writable again). This is the port's
+ * equivalent of the engine's read-only bit on a natural's variable block
+ * (var+0x18 bit 8): a deposit / alter / inc / dec on a read-only natural stores
+ * nothing and faults, where retail prints
+ * "Attempted write to Read Only Natural %s" and keeps running
+ * (PC_Interpret cases 0x3c..0x40). Out-of-range indices are ignored. NULL vm is a
+ * no-op. N slots start writable.
+ */
+void PcodeVm_SetNatReadOnly(PcodeVm *vm, unsigned index, int readOnly);
+
 /* Run bytecode `code[0..len)` starting at `entryPc` until the entry frame's
  * I_RET / I_END, the step cap, or a fault. Returns 0 on clean stop, nonzero on
  * fault/truncation. Branch targets resolve as: target = address-of-offset-field
  * + int16 (the decoder's convention). Implements the stack/arith/compare/jump/
- * convert opcodes, GLOBAL (G) / LOCAL (L) variable access, and calls
- * (I_CALL/I_CALLD with a bounded exec-frame stack; I_RET pops a frame). Prims,
- * natural (N) / member (M) / self (S) variable access, the alternate-self calls
+ * convert opcodes, GLOBAL (G) / LOCAL (L) / NATURAL (N) variable access, and calls
+ * (I_CALL/I_CALLD with a bounded exec-frame stack; the routine entry header's
+ * arg count moves arguments from the value stack into the callee's locals; I_RET
+ * pops a frame). Prims dispatch through the bound object's Prims table. The
+ * member (M) / self (S) variable ops need a bound entity, the alternate-self calls
  * (I_CALLAS/I_CALLDAS), I_JTAB and I_RAND still fault as unimplemented. */
 int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc);
 

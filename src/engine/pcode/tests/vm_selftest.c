@@ -85,6 +85,8 @@ void PAL_Log(const char *msg)
 #define F_CALL_TARGET_OOB "call-target-out-of-range"
 #define F_PRIM_UNREG   "prim-unregistered"
 #define F_MEMBER_RANGE "member-index-out-of-range"
+#define F_NAT_READONLY "natural-read-only"
+#define F_LOCALS_OVERFLOW "locals-window-overflow"
 
 static int checks;
 static int failures;
@@ -239,6 +241,19 @@ static size_t asm_calld(Asm *a)
 static void asm_call(Asm *a)
 {
     asm_b(a, I_CALL);
+}
+
+/*
+ * Routine entry header (PD-V17/V18, PINNED at PC_Interpret LAB_00458597): the two
+ * bytes AT the code address a CALL targets are [0] = locals dwords to reserve and
+ * [1] = count of args to move from the value stack into locals[0..n); the body
+ * starts at address+2. Emit this immediately after asm_here() at every address a
+ * test calls.
+ */
+static void asm_routine(Asm *a, unsigned localsReserve, unsigned argCount)
+{
+    asm_b(a, localsReserve);
+    asm_b(a, argCount);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -949,15 +964,16 @@ static void test_stops(void)
 
 static void test_unimplemented(void)
 {
-    /* Only opcodes that still fault this stage: I_SELF, the natural (N) and
-     * member/self (M/S) variable ops (no storage / no selfEntity), the
-     * alternate-self calls (I_CALLAS/I_CALLDAS, PD-V20), and the jump-table /
-     * random group. The direct/indirect calls (I_CALL/I_CALLD) now run and are
-     * covered by test_call_* below; the G/L variable ops that used to be here
-     * (I_EXGF, I_DPGI, I_DPLE, I_ALTLA, I_INCG, I_DECL) run and are covered by
-     * test_var_* below. */
+    /* Only opcodes that still fault this stage: I_SELF, the member/self (M/S)
+     * variable ops (no selfEntity), the alternate-self calls (I_CALLAS/I_CALLDAS,
+     * PD-V20), and the jump-table / random group. The direct/indirect calls
+     * (I_CALL/I_CALLD) now run and are covered by test_call_* below; the G/L
+     * variable ops that used to be here (I_EXGF, I_DPGI, I_DPLE, I_ALTLA, I_INCG,
+     * I_DECL) run and are covered by test_var_* below; and the natural (N) ops
+     * that used to be here (I_EXNI, I_ALTNA, ...) now run against nats[] and are
+     * covered by test_var_natural below (PD-V12). */
     static const unsigned unimplemented[] = {
-        I_SELF, I_EXNI, I_EXMS, I_EXSE, I_DPSE, I_ALTNA,
+        I_SELF, I_EXMS, I_EXSE, I_DPSE,
         I_JTAB, I_CALLAS, I_CALLDAS, I_RAND
     };
     PcodeVm vm;
@@ -1457,19 +1473,207 @@ static void test_var_bounds(void)
     expect_int_top(&vm, 3);
 }
 
+/* ------------------------------------------------------------------------ */
+/* 7b. natural (N) scope                                                     */
+/*                                                                           */
+/* PD-V12, pinned at PC_Interpret: N is the object's Nats table (DAT_0052e5f0 */
+/* + 8 + n*0x10 -> var block, value at +0xc), a module-level namespace that   */
+/* has nothing to do with a call frame. Routine arguments are LOCALS (see     */
+/* test_call_args), so nothing here is call state.                            */
+/* ------------------------------------------------------------------------ */
+
+static int run_nats(PcodeVm *vm, const Asm *a, int natCount)
+{
+    int rc;
+
+    PcodeVm_Init(vm);
+    vm->natCount = natCount;
+    rc = PcodeVm_Execute(vm, a->code, a->len, 0);
+    CHECKF(vm->sp >= 0 && vm->sp <= PC_STACK_MAX, "sp %d outside 0..%d",
+           vm->sp, PC_STACK_MAX);
+    CHECKF((rc == 0) == (vm->fault == 0), "return %d and vm->fault %d disagree",
+           rc, vm->fault);
+    return rc;
+}
+
+static void test_var_natural(void)
+{
+    PcodeVm vm;
+    Asm a;
+    int rc;
+
+    /* DPNI / EXNI round trip, and N is its own namespace: the same index in N, G
+     * and L holds three independent values. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 42);
+    asm_var(&a, I_DPNI, 3);
+    asm_var(&a, I_EXNI, 3);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 42);
+    CHECKF(vm.nats[3].value.tag == (uint8_t)PCV_INT && vm.nats[3].value.v.i == 42,
+           "natural 3 is tag %d i=%d, expected int 42",
+           vm.nats[3].value.tag, vm.nats[3].value.v.i);
+    CHECKF(vm.globals[3].tag == (uint8_t)PCV_VOID &&
+           vm.locals[3].tag == (uint8_t)PCV_VOID,
+           "natural aliased global or local (g tag %d, l tag %d)",
+           vm.globals[3].tag, vm.locals[3].tag);
+
+    /* float natural round trip (DPNF / EXNF) */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 2.5f);
+    asm_var(&a, I_DPNF, 1);
+    asm_var(&a, I_EXNF, 1);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 2.5f);
+
+    /* a string natural round-trips the unresolved index, as a string global does */
+    asm_reset(&a);
+    asm_b(&a, I_PUSHS); asm_i16(&a, 9);
+    asm_var(&a, I_DPNS, 2);
+    asm_var(&a, I_EXNS, 2);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_string_index_top(&vm, 9u);
+
+    /* compound alter family: ALTNA add, ALTNS sub, ALTNM mul, ALTND div */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 10);
+    asm_var(&a, I_DPNI, 0);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_ALTNA, 0);             /* 10 + 5 = 15 */
+    asm_b(&a, I_PSHID); asm_u32(&a, 3);
+    asm_var(&a, I_ALTNS, 0);             /* 15 - 3 = 12 */
+    asm_b(&a, I_PSHID); asm_u32(&a, 2);
+    asm_var(&a, I_ALTNM, 0);             /* 12 * 2 = 24 */
+    asm_b(&a, I_PSHID); asm_u32(&a, 6);
+    asm_var(&a, I_ALTND, 0);             /* 24 / 6 = 4.0 (DIV is always float) */
+    asm_var(&a, I_EXNF, 0);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 4.0f);
+
+    /* inc / dec on a natural */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 7);
+    asm_var(&a, I_DPNI, 4);
+    asm_var(&a, I_INCN, 4);              /* 8 */
+    asm_var(&a, I_INCN, 4);              /* 9 */
+    asm_var(&a, I_DECN, 4);              /* 8 */
+    asm_var(&a, I_EXNI, 4);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 8);
+
+    /* read-only natural: the deposit faults and stores nothing, and the value it
+     * would have written stays on the stack (retail prints "Attempted write to
+     * Read Only Natural %s" and keeps running; this port faults instead). */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 1);
+    asm_var(&a, I_DPNI, 1);              /* first write: allowed */
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    CHECKF(vm.nats[1].value.v.i == 1, "first write to a natural was refused (i=%d)",
+           vm.nats[1].value.v.i);
+
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 99);
+    asm_var(&a, I_DPNI, 1);              /* now read-only */
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    vm.nats[1].value.tag = (uint8_t)PCV_INT;
+    vm.nats[1].value.v.i = 1;            /* as if written above */
+    PcodeVm_SetNatReadOnly(&vm, 1, 1);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_fault(&vm, rc, F_NAT_READONLY);
+    CHECKF(vm.sp == 1 && vm.stack[0].v.i == 99,
+           "read-only deposit must not pop (sp=%d)", vm.sp);
+    CHECKF(vm.nats[1].value.v.i == 1, "read-only deposit stored anyway (i=%d)",
+           vm.nats[1].value.v.i);
+    /* clearing the flag makes it writable again */
+    PcodeVm_SetNatReadOnly(&vm, 1, 0);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_clean(&vm, rc);
+    CHECKF(vm.nats[1].value.v.i == 99, "writable natural lost the write (i=%d)",
+           vm.nats[1].value.v.i);
+
+    /* DELIBERATE retail asymmetry: the read-only test lives only on the deposit
+     * path in PC_Interpret (cases 0x3c..0x40). I_ALTNA (0x55) and I_INCN (0x61)
+     * write the same var+0xc with no such test, so a read-only natural is still
+     * alterable and incrementable there. The port mirrors that rather than tidying
+     * it — see vm.c's vm_writable() and pcode-calling.md. */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 1);
+    asm_var(&a, I_ALTNA, 2);             /* retail: no read-only test here */
+    asm_var(&a, I_INCN, 2);              /* retail: nor here */
+    asm_var(&a, I_EXNI, 2);
+    asm_ret(&a);
+    PcodeVm_Init(&vm);
+    vm.nats[2].value.tag = (uint8_t)PCV_INT;
+    vm.nats[2].value.v.i = 5;
+    PcodeVm_SetNatReadOnly(&vm, 2, 1);
+    rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 7);
+
+    /* type mismatch: stored int, extracted as float (PD-V13 applies to N too) */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 5);
+    asm_var(&a, I_DPNI, 0);
+    asm_var(&a, I_EXNF, 0);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_TYPE);
+
+    /* underflow: a deposit with nothing to deposit faults and consumes nothing */
+    asm_reset(&a);
+    asm_var(&a, I_DPNI, 0);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNDER);
+    expect_sp(&vm, 0);
+
+    /* an alter on an unwritten natural is an uninitialised use, as for G/L */
+    asm_reset(&a);
+    asm_b(&a, I_PSHID); asm_u32(&a, 1);
+    asm_var(&a, I_ALTNA, 6);
+    asm_ret(&a);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, "variable-uninitialized");
+
+    /* bounds: with a declared Nats count the index must be inside it, and an
+     * in-range-but-unwritten natural reads back a typed zero */
+    asm_reset(&a);
+    asm_var(&a, I_EXNI, 5);
+    asm_ret(&a);
+    rc = run_nats(&vm, &a, 2);
+    expect_fault(&vm, rc, F_VAR_RANGE);
+
+    asm_reset(&a);
+    asm_var(&a, I_EXNI, 1);
+    asm_ret(&a);
+    rc = run_nats(&vm, &a, 2);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 0);
+}
+
 static void test_var_scope_faults(void)
 {
-    /* Member (M) and self (S) variable ops fault (need selfEntity); natural (N)
-     * ops fault (no Nats storage). None may touch the stack or crash. */
+    /* Member (M) and self (S) variable ops fault while no selfEntity is bound.
+     * None may touch the stack or crash. The natural (N) ops that used to be in
+     * this list now run — see test_var_natural (PD-V12). */
     static const unsigned faulting[] = {
         I_EXMI, I_EXMF, I_EXMS, I_EXME,   /* member extract */
         I_DPMI, I_DPMS,                    /* member deposit */
         I_EXSI, I_EXSF, I_EXSE,            /* self extract   */
-        I_DPSI, I_DPSS, I_DPSE,            /* self deposit   */
-        I_EXNI, I_EXNF,                    /* natural extract*/
-        I_DPNI,                            /* natural deposit*/
-        I_ALTNA, I_ALTNS,                  /* natural alter  */
-        I_INCN, I_DECN                     /* natural inc/dec*/
+        I_DPSI, I_DPSS, I_DPSE             /* self deposit   */
     };
     PcodeVm vm;
     Asm a;
@@ -1508,6 +1712,7 @@ static void test_call_nested(void)
     asm_push_int(&a, 3);                 /* caller resumes here: push 3 */
     asm_ret(&a);                         /* entry-frame RET: clean stop */
     callee = asm_here(&a);
+    asm_routine(&a, 4, 0);               /* header: 4 locals, 0 args */
     asm_push_int(&a, 2);                 /* callee: push 2 */
     asm_ret(&a);                         /* pop frame, return to caller */
     asm_patch32(&a, calld, (uint32_t)callee);
@@ -1535,12 +1740,14 @@ static void test_call_nested2(void)
     asm_ret(&a);
 
     mid = asm_here(&a);
+    asm_routine(&a, 4, 0);               /* header: 4 locals, 0 args */
     asm_push_int(&a, 2);                 /* mid push 2 */
     call_leaf = asm_calld(&a);
     asm_push_int(&a, 3);                 /* mid resumes: push 3 */
     asm_ret(&a);                         /* back to caller */
 
     leaf = asm_here(&a);
+    asm_routine(&a, 4, 0);               /* header: 4 locals, 0 args */
     asm_push_int(&a, 99);                /* leaf push 99 */
     asm_ret(&a);                         /* back to mid */
 
@@ -1555,6 +1762,191 @@ static void test_call_nested2(void)
     expect_int_at(&vm, 2, 99);
     expect_int_at(&vm, 3, 3);
     expect_int_at(&vm, 4, 4);
+}
+
+/* ------------------------------------------------------------------------ */
+/* 8b. argument passing (PD-V18)                                             */
+/*                                                                           */
+/* PINNED at PC_Interpret's CALL epilogue (LAB_00458597): the caller pushes   */
+/* the args then the code value, and the CALL itself copies the top argc      */
+/* value-stack dwords into the callee's locals[0..argc) (deepest = locals[0]  */
+/* = leftmost argument) and pops them. So arguments are LOCAL (L) scope — a   */
+/* callee reads them with I_EXL*, never I_EXN* — and the value stack holds no */
+/* arguments by the time the callee's first instruction runs. The earlier     */
+/* "args stay on the value stack" reading (PD-V18 as first written) is wrong. */
+/* ------------------------------------------------------------------------ */
+
+/* routine add2(int a, int b) { return a + b; } driven through I_CALLD. */
+static void test_call_args(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld, callee;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 7);                  /* arg0 — leftmost, pushed first */
+    asm_push_int(&a, 35);                 /* arg1 */
+    calld = asm_calld(&a);                /* header moves 2 args */
+    asm_ret(&a);                          /* caller: result is on the stack */
+
+    callee = asm_here(&a);
+    asm_routine(&a, 4, 2);                /* 4 locals reserved, 2 args moved */
+    asm_var(&a, I_EXLI, 0);               /* a */
+    asm_var(&a, I_EXLI, 1);               /* b */
+    asm_b(&a, I_ADD);
+    asm_ret(&a);                          /* leaves the sum, returns to caller */
+    asm_patch32(&a, calld, (uint32_t)callee);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 42);              /* only the result is left on the stack */
+    /* The args landed in the callee's own window (entry frame window is
+     * PC_LOCALS_PER_FRAME, so the callee's base is PC_LOCALS_PER_FRAME) in source
+     * order: locals[0] = 7, locals[1] = 35. */
+    CHECKF(vm.locals[PC_LOCALS_PER_FRAME].v.i == 7 &&
+           vm.locals[PC_LOCALS_PER_FRAME + 1].v.i == 35,
+           "args did not land in the callee's locals: %d, %d",
+           vm.locals[PC_LOCALS_PER_FRAME].v.i,
+           vm.locals[PC_LOCALS_PER_FRAME + 1].v.i);
+    CHECKF(vm.locals[0].tag == (uint8_t)PCV_VOID &&
+           vm.locals[1].tag == (uint8_t)PCV_VOID,
+           "arg move wrote the caller's window (l0 tag %d, l1 tag %d)",
+           vm.locals[0].tag, vm.locals[1].tag);
+}
+
+/* Mixed-type arguments keep their tags through the move, and the callee reads
+ * each one with the matching I_EXL<type>. */
+static void test_call_args_types(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld, callee;
+    int rc;
+
+    asm_reset(&a);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 1.5f);/* arg0 float */
+    asm_push_int(&a, 4);                  /* arg1 int */
+    calld = asm_calld(&a);
+    asm_ret(&a);
+
+    callee = asm_here(&a);
+    asm_routine(&a, 4, 2);
+    asm_var(&a, I_EXLF, 0);               /* float arg */
+    asm_var(&a, I_EXLI, 1);               /* int arg */
+    asm_b(&a, I_ADD);                     /* values.c promotes to float: 5.5 */
+    asm_ret(&a);
+    asm_patch32(&a, calld, (uint32_t)callee);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_float_top(&vm, 5.5f);
+}
+
+/* The same convention through the indirect I_CALL form: the code value is pushed
+ * AFTER the args and is popped as the target, not moved as an argument. */
+static void test_call_args_indirect(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t pushc, callee;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 20);                 /* arg0 */
+    asm_push_int(&a, 22);                 /* arg1 */
+    pushc = asm_here(&a);
+    asm_push_code(&a, 0);                 /* target (patched) — not an argument */
+    asm_call(&a);
+    asm_ret(&a);
+
+    callee = asm_here(&a);
+    asm_routine(&a, 4, 2);
+    asm_var(&a, I_EXLI, 0);
+    asm_var(&a, I_EXLI, 1);
+    asm_b(&a, I_ADD);
+    asm_ret(&a);
+    asm_patch32(&a, pushc + 1, (uint32_t)callee);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 42);
+}
+
+/* Two levels, each with its own arguments: mid(a,b) returns a+b and passes the
+ * sum plus a third value down to leaf(x,y) = x+y. Each frame's args land in its
+ * own window and the caller's window is untouched. */
+static void test_call_args_nested(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t call_mid, call_leaf, mid, leaf;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 7);                  /* mid arg0 */
+    asm_push_int(&a, 35);                 /* mid arg1 */
+    call_mid = asm_calld(&a);
+    asm_ret(&a);                          /* caller: leaf's result is on the stack */
+
+    mid = asm_here(&a);
+    asm_routine(&a, 4, 2);
+    asm_var(&a, I_EXLI, 0);
+    asm_var(&a, I_EXLI, 1);
+    asm_b(&a, I_ADD);                     /* 42, left on the stack as leaf's arg0 */
+    asm_push_int(&a, 100);                /* leaf arg1 */
+    call_leaf = asm_calld(&a);
+    asm_ret(&a);                          /* back to the caller with leaf's result */
+
+    leaf = asm_here(&a);
+    asm_routine(&a, 4, 2);
+    asm_var(&a, I_EXLI, 0);
+    asm_var(&a, I_EXLI, 1);
+    asm_b(&a, I_ADD);                     /* 142 */
+    asm_ret(&a);
+
+    asm_patch32(&a, call_mid, (uint32_t)mid);
+    asm_patch32(&a, call_leaf, (uint32_t)leaf);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 142);
+    /* mid's args are in its window (base PC_LOCALS_PER_FRAME), leaf's in the next
+     * window up (base 2*PC_LOCALS_PER_FRAME). */
+    CHECKF(vm.locals[PC_LOCALS_PER_FRAME].v.i == 7,
+           "mid arg0 clobbered: %d", vm.locals[PC_LOCALS_PER_FRAME].v.i);
+    CHECKF(vm.locals[2 * PC_LOCALS_PER_FRAME].v.i == 42 &&
+           vm.locals[2 * PC_LOCALS_PER_FRAME + 1].v.i == 100,
+           "leaf args wrong: %d, %d",
+           vm.locals[2 * PC_LOCALS_PER_FRAME].v.i,
+           vm.locals[2 * PC_LOCALS_PER_FRAME + 1].v.i);
+}
+
+/* A routine that declares 0 args must not touch the value stack, and one called
+ * with no args must not read any: argc 0 is the no-op case of the move. */
+static void test_call_args_none(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld, callee;
+    int rc;
+
+    asm_reset(&a);
+    asm_push_int(&a, 5);                  /* a value, not an argument */
+    calld = asm_calld(&a);
+    asm_ret(&a);
+
+    callee = asm_here(&a);
+    asm_routine(&a, 4, 0);                /* takes nothing */
+    asm_push_int(&a, 6);
+    asm_ret(&a);
+    asm_patch32(&a, calld, (uint32_t)callee);
+
+    rc = run(&vm, &a, 0);
+    expect_clean(&vm, rc);
+    expect_sp(&vm, 2);                    /* the caller's 5 is still there */
+    expect_int_at(&vm, 0, 5);
+    expect_int_at(&vm, 1, 6);
 }
 
 /* I_CALL (indirect, code pointer off the stack) reaches the same callee as
@@ -1574,6 +1966,7 @@ static void test_call_indirect(void)
     asm_push_int(&a, 3);                 /* caller resumes: push 3 */
     asm_ret(&a);
     callee = asm_here(&a);
+    asm_routine(&a, 4, 0);               /* header: 4 locals, 0 args */
     asm_push_int(&a, 2);                 /* callee push 2 */
     asm_ret(&a);
     asm_patch32(&a, pushc + 1, (uint32_t)callee);
@@ -1602,6 +1995,7 @@ static void test_call_locals_isolation(void)
     asm_var(&a, I_EXLI, 0);              /* caller reads local[0] back */
     asm_ret(&a);
     callee = asm_here(&a);
+    asm_routine(&a, 4, 0);               /* header: 4 locals, 0 args */
     asm_b(&a, I_PSHID); asm_u32(&a, 200);
     asm_var(&a, I_DPLI, 0);              /* callee local[0] = 200 (own window) */
     asm_ret(&a);
@@ -1621,8 +2015,89 @@ static void test_call_locals_isolation(void)
 }
 
 /* A routine that calls itself recurses until the frame cap, then faults. The
- * value stack never grows, so the frame bound (not the stack bound) stops it. */
+ * value stack never grows, so the frame bound (not the stack bound) stops it.
+ * The entry point is NOT a routine entry: PC_Interpret's prologue starts
+ * executing at the address it is given and takes the locals base from its
+ * caller, so only the CALLED routine carries an entry header. */
 static void test_call_frame_overflow(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t entry_call, self_call, routine;
+    int rc;
+
+    asm_reset(&a);
+    entry_call = asm_calld(&a);          /* entry: CALLD routine */
+    asm_ret(&a);
+    routine = asm_here(&a);
+    asm_routine(&a, 4, 0);               /* header: 4 locals, 0 args */
+    self_call = asm_calld(&a);           /* routine: CALLD self */
+    asm_ret(&a);
+    asm_patch32(&a, entry_call, (uint32_t)routine);
+    asm_patch32(&a, self_call, (uint32_t)routine);
+
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_FRAME_OVERFLOW);
+    CHECKF(vm.sp == 0,
+           "frame overflow must not have grown the value stack (sp=%d)", vm.sp);
+}
+
+/* Three ways a routine's declared locals/args cannot be honoured, each faulting
+ * WITHOUT consuming anything (the engine has no such checks — it trusts the
+ * compiler and would run off its frame arena). */
+static void test_call_locals_overflow(void)
+{
+    PcodeVm vm;
+    Asm a;
+    size_t calld, callee;
+    int rc;
+
+    /* (a) the declared window does not fit locals[]: reserve 200 > PC_LOCALS_MAX */
+    asm_reset(&a);
+    calld = asm_calld(&a);
+    asm_ret(&a);
+    callee = asm_here(&a);
+    asm_b(&a, 200); asm_b(&a, 0);        /* header: 200 locals, 0 args */
+    asm_ret(&a);
+    asm_patch32(&a, calld, (uint32_t)callee);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_LOCALS_OVERFLOW);
+    CHECKF(vm.sp == 0, "locals overflow must leave the stack alone (sp=%d)", vm.sp);
+
+
+    /* (b) argc > reserve: 2 args to move into a 1-slot window */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    asm_push_int(&a, 2);
+    calld = asm_calld(&a);
+    asm_ret(&a);
+    callee = asm_here(&a);
+    asm_routine(&a, 1, 2);               /* 1 local, 2 args — cannot fit */
+    asm_ret(&a);
+    asm_patch32(&a, calld, (uint32_t)callee);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_LOCALS_OVERFLOW);
+    CHECKF(vm.sp == 2, "arg move must not consume on a fault (sp=%d)", vm.sp);
+
+    /* (c) fewer values on the stack than the header's arg count: underflow, and
+     * the one value that IS there stays put */
+    asm_reset(&a);
+    asm_push_int(&a, 1);
+    calld = asm_calld(&a);
+    asm_ret(&a);
+    callee = asm_here(&a);
+    asm_routine(&a, 4, 3);               /* wants 3 args, only 1 is pushed */
+    asm_ret(&a);
+    asm_patch32(&a, calld, (uint32_t)callee);
+    rc = run(&vm, &a, 0);
+    expect_fault(&vm, rc, F_UNDER);
+    CHECKF(vm.sp == 1 && vm.stack[0].v.i == 1,
+           "arg underflow must leave the stack alone (sp=%d)", vm.sp);
+}
+
+/* A CALLD whose target has no room for its 2-byte entry header faults as an
+ * out-of-range call target (the header read is part of validating the target). */
+static void test_call_header_truncated(void)
 {
     PcodeVm vm;
     Asm a;
@@ -1630,14 +2105,14 @@ static void test_call_frame_overflow(void)
     int rc;
 
     asm_reset(&a);
-    calld = asm_calld(&a);               /* CALLD self (target 0) */
-    asm_ret(&a);
-    asm_patch32(&a, calld, 0);
+    calld = asm_calld(&a);               /* CALLD at 0, operand at 1..4 */
+    asm_ret(&a);                          /* RET at 5, operand at 6 */
+    asm_b(&a, 4);                         /* one header byte at 7 = len-1 */
+    asm_patch32(&a, calld, 7u);           /* target = last byte: header truncated */
 
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, F_FRAME_OVERFLOW);
-    CHECKF(vm.sp == 0,
-           "frame overflow must not have grown the value stack (sp=%d)", vm.sp);
+    expect_fault(&vm, rc, F_CALL_TARGET_OOB);
+    CHECKF(vm.sp == 0, "truncated header must leave the stack alone (sp=%d)", vm.sp);
 }
 
 /* A CALLD whose code address is past the buffer faults without touching the
@@ -2378,12 +2853,20 @@ int main(void)
     test_var_type_mismatch();
     test_var_string_roundtrip();
     test_var_bounds();
+    test_var_natural();
     test_var_scope_faults();
     test_call_nested();
     test_call_nested2();
+    test_call_args();
+    test_call_args_types();
+    test_call_args_indirect();
+    test_call_args_nested();
+    test_call_args_none();
     test_call_indirect();
     test_call_locals_isolation();
     test_call_frame_overflow();
+    test_call_locals_overflow();
+    test_call_header_truncated();
     test_call_target_oob();
     test_call_indirect_type();
     test_bind_string_resolution();
