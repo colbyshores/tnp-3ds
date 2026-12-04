@@ -165,6 +165,79 @@ static void probe_report(void)
 }
 
 /*
+ * Unregistered-prim name tally (the prims-lane analogue of the fault probe above).
+ *
+ * The 40 `prim-unregistered` faults each stop an actor at the FIRST unregistered
+ * prim it reaches; the VM records no name, so the registry's observer seam (see
+ * prims.h) reports the unresolved name once per miss. Installed only around the
+ * canonical "with prims" pass, so the tally is exactly the names behind those 40
+ * faults (one per faulting actor), not the 0-prim baseline.
+ */
+#define UNREG_MAX_ROWS 64
+
+typedef struct {
+    const char *name;
+    int         count;
+} UnregRow;
+
+static UnregRow g_unreg[UNREG_MAX_ROWS];
+static size_t   g_unreg_n;
+static int      g_unreg_dropped;
+
+static void unreg_observer(const char *name)
+{
+    size_t i;
+
+    for (i = 0; i < g_unreg_n; i++) {
+        if (strcmp(g_unreg[i].name, name) == 0) {
+            g_unreg[i].count++;
+            return;
+        }
+    }
+    if (g_unreg_n < UNREG_MAX_ROWS) {
+        g_unreg[g_unreg_n].name  = name;   /* borrowed from the object blob */
+        g_unreg[g_unreg_n].count = 1;
+        g_unreg_n++;
+        return;
+    }
+    g_unreg_dropped++;
+}
+
+static int unreg_cmp(const void *a, const void *b)
+{
+    const UnregRow *x = (const UnregRow *)a;
+    const UnregRow *y = (const UnregRow *)b;
+
+    if (x->count != y->count) return (y->count > x->count) - (y->count < x->count);
+    return strcmp(x->name, y->name);
+}
+
+static void unreg_report(void)
+{
+    static UnregRow sorted[UNREG_MAX_ROWS];
+    size_t n = g_unreg_n;
+    size_t i;
+    int    total = 0;
+
+    if (n == 0) {
+        printf("\n(no unregistered-prim faults)\n");
+        return;
+    }
+    memcpy(sorted, g_unreg, n * sizeof sorted[0]);
+    qsort(sorted, n, sizeof sorted[0], unreg_cmp);
+    printf("\n=== (c) prim-unregistered fault names (with prims, first-fault per actor) ===\n");
+    printf("    %-26s %s\n", "prim", "faults");
+    for (i = 0; i < n; i++) {
+        printf("    %-26s %d\n", sorted[i].name, sorted[i].count);
+        total += sorted[i].count;
+    }
+    printf("    %-26s %d  (%zu distinct prims)\n", "TOTAL", total, n);
+    if (g_unreg_dropped != 0) {
+        printf("\n    (unregistered rows dropped: %d)\n", g_unreg_dropped);
+    }
+}
+
+/*
  * KV provider for the entity-bound keyValue prim: resolves a world-actor key to a
  * float through the loaded map (KV_FloatForKey's equivalent). Installed only for
  * the "with prims" pass so the baseline stays provider-free.
@@ -327,9 +400,14 @@ int main(int argc, char **argv)
     g_probeRows_n = 0;
     g_probeDropped = 0;
     PcodeVm_FaultProbe = fault_probe;
+    g_unreg_n = 0;
+    g_unreg_dropped = 0;
+    PcodePrims_SetUnregisteredObserver(unreg_observer);
     fault_histogram(&world, &pool, map, obj, slots, types, n, "with prims");
+    PcodePrims_SetUnregisteredObserver(NULL);
     PcodeVm_FaultProbe = NULL;
     probe_report();
+    unreg_report();
 
     Object_Free(obj);
     if (rpcBuf != NULL) Resource_Free(rpcBuf);

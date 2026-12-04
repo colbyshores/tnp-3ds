@@ -208,7 +208,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 27, "Init registers exactly 27 built-ins");
+    CHECK(PcodePrims_Count() == 30, "Init registers exactly 30 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -239,6 +239,12 @@ static void test_registry_basics(void)
     CHECK(p && p->arity == 2, "setAnim arity 2");
     p = PcodePrims_FindByName("spawn");
     CHECK(p && p->arity == 1, "spawn arity 1");
+    p = PcodePrims_FindByName("frand");
+    CHECK(p && p->arity == 1, "frand arity 1");
+    p = PcodePrims_FindByName("linkSubactor");
+    CHECK(p && p->arity == 2, "linkSubactor arity 2");
+    p = PcodePrims_FindByName("offsetSubactor");
+    CHECK(p && p->arity == 4, "offsetSubactor arity 4");
     /* Multi-value prims: registered with a multifn and no single-value fn. */
     p = PcodePrims_FindByName("keyNormalFor");
     CHECK(p && p->arity == 1 && p->multifn != NULL && p->fn == NULL,
@@ -255,8 +261,10 @@ static void test_registry_basics(void)
     CHECK(PcodePrims_FindByName("rand") == NULL, "rand is not registered");
     CHECK(PcodePrims_FindByName("setFaceFlags") == NULL, "setFaceFlags is not registered");
     CHECK(PcodePrims_FindByName("angleToActor") == NULL, "entity prim not registered");
-    /* frand is registered by retail but draws from an unpinned RNG; not ported. */
-    CHECK(PcodePrims_FindByName("frand") == NULL, "frand is not registered (RNG unpinned)");
+    /* runService / setIntensityColor reach subsystems this lane cannot fake. */
+    CHECK(PcodePrims_FindByName("runService") == NULL, "runService not registered (dispatch)");
+    CHECK(PcodePrims_FindByName("setIntensityColor") == NULL,
+          "setIntensityColor not registered (renderer)");
 
     /* Case-sensitive binding (PD-P6): retail lazy binding is byte-wise. */
     CHECK(PcodePrims_FindByName("SysPrint") == NULL, "name lookup is case-sensitive");
@@ -264,7 +272,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 27, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 30, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -1640,6 +1648,157 @@ static void test_many_key_values_for(void)
     PcodePrims_SetKvFindProvider(NULL, NULL);
 }
 
+/* ------------------------------------------------------------------ */
+/* frand (RNG seam)                                                    */
+/* ------------------------------------------------------------------ */
+
+static uint32_t g_rand_value;
+static int      g_rand_calls;
+static uint32_t test_rand_provider(void *user)
+{
+    (void)user;
+    g_rand_calls++;
+    return g_rand_value;
+}
+
+static void test_frand(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[1];
+    PcodeValue  ret;
+    int         rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    p = PcodePrims_FindByName("frand");
+    if (p == NULL) { CHECK(0, "frand registered"); return; }
+
+    /* No provider: draw is 0 -> pushes 0.0f (float), no crash. */
+    PcodePrims_SetRandProvider(NULL, NULL);
+    args[0] = vf(10.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && ret.v.f == 0.0f,
+          "frand no provider -> 0.0 float");
+
+    /* Provider: rng 16384 = 32768/2 -> (16384/32768)*scale = 0.5*scale. */
+    g_rand_calls = 0; g_rand_value = 16384u;
+    PcodePrims_SetRandProvider(test_rand_provider, NULL);
+    args[0] = vf(2.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_FLOAT && float_eq(ret.v.f, 1.0f),
+          "frand(2.0) rng=16384 -> 1.0");
+    CHECK(g_rand_calls == 1, "frand draws once per call");
+
+    /* int scale widened to float: rng 16384, scale 4 -> 0.5*4 = 2.0. */
+    g_rand_value = 16384u;
+    args[0] = vi(4);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 2.0f), "frand(4) int scale -> 2.0");
+
+    /* rng 0 -> 0.0 regardless of scale. */
+    g_rand_value = 0u;
+    args[0] = vf(100.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 0.0f, "frand rng=0 -> 0.0");
+
+    /* rng drawn as SIGNED int: 0xFFFFFFFF -> (int)-1 -> -1/32768*scale. */
+    g_rand_value = 0xFFFFFFFFu;
+    args[0] = vf(32768.0f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, -1.0f),
+          "frand rng=0xFFFFFFFF -> -1.0 (signed cast)");
+
+    /* Wrong arity faults. */
+    rc = PcodePrim_Call(p, NULL, args, 0, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "frand argc!=1 faults");
+
+    PcodePrims_SetRandProvider(NULL, NULL);
+}
+
+/* ------------------------------------------------------------------ */
+/* linkSubactor / offsetSubactor (subactor seam)                       */
+/* ------------------------------------------------------------------ */
+
+static int    g_sub_calls;
+static int    g_sub_actor, g_sub_sub;
+static float  g_sub_dx, g_sub_dy, g_sub_dz;
+static int test_subactor_provider(void *user, int actorIndex, int subactorIndex,
+                                  float dx, float dy, float dz)
+{
+    (void)user;
+    g_sub_calls++;
+    g_sub_actor = actorIndex;
+    g_sub_sub   = subactorIndex;
+    g_sub_dx = dx; g_sub_dy = dy; g_sub_dz = dz;
+    return 0;
+}
+
+static void test_subactors(void)
+{
+    PcodePrim  *plink, *poff;
+    PcodeValue  args[4];
+    PcodeValue  ret;
+    int         rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    plink = PcodePrims_FindByName("linkSubactor");
+    poff  = PcodePrims_FindByName("offsetSubactor");
+    if (plink == NULL || poff == NULL) { CHECK(0, "subactor prims registered"); return; }
+
+    /* No provider: void no-op, no crash. */
+    PcodePrims_SetSubactorProvider(NULL, NULL);
+    args[0] = vi(3); args[1] = vi(5);
+    rc = PcodePrim_Call(plink, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "linkSubactor no provider -> void ok");
+    args[0] = vi(3); args[1] = vf(1.0f); args[2] = vf(2.0f); args[3] = vf(3.0f);
+    rc = PcodePrim_Call(poff, NULL, args, 4, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "offsetSubactor no provider -> void ok");
+
+    /* linkSubactor provider: actor + subactor indices, zero offsets. */
+    g_sub_calls = 0; g_sub_actor = -999; g_sub_sub = -999;
+    g_sub_dx = g_sub_dy = g_sub_dz = -1.0f;
+    PcodePrims_SetSubactorProvider(test_subactor_provider, NULL);
+    args[0] = vi(3); args[1] = vi(5);
+    rc = PcodePrim_Call(plink, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "linkSubactor returns void");
+    CHECK(g_sub_calls == 1 && g_sub_actor == 3 && g_sub_sub == 5,
+          "linkSubactor passes actor/sub indices");
+    CHECK(g_sub_dx == 0.0f && g_sub_dy == 0.0f && g_sub_dz == 0.0f,
+          "linkSubactor passes zero offsets");
+
+    /* float actor index truncated to int (PD-P12 convention). */
+    g_sub_calls = 0;
+    args[0] = vf(7.9f); args[1] = vi(1);
+    rc = PcodePrim_Call(plink, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && g_sub_actor == 7, "linkSubactor truncates float index");
+
+    /* offsetSubactor provider: actor + three offset floats, subactor 0. */
+    g_sub_calls = 0; g_sub_actor = -999; g_sub_sub = -999;
+    args[0] = vi(2); args[1] = vf(1.5f); args[2] = vf(-2.0f); args[3] = vf(4.0f);
+    rc = PcodePrim_Call(poff, NULL, args, 4, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID, "offsetSubactor returns void");
+    CHECK(g_sub_calls == 1 && g_sub_actor == 2 && g_sub_sub == 0,
+          "offsetSubactor passes actor, subactor 0");
+    CHECK(float_eq(g_sub_dx, 1.5f) && float_eq(g_sub_dy, -2.0f) && float_eq(g_sub_dz, 4.0f),
+          "offsetSubactor passes dx/dy/dz");
+
+    /* Non-numeric actor index skips the provider (PD-P20). */
+    g_sub_calls = 0;
+    args[0] = vs("nope"); args[1] = vi(1);
+    rc = PcodePrim_Call(plink, NULL, args, 2, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.tag == PCV_VOID && g_sub_calls == 0,
+          "linkSubactor non-numeric actor -> void no-op");
+
+    /* Wrong arity faults. */
+    rc = PcodePrim_Call(plink, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "linkSubactor argc!=2 faults");
+    rc = PcodePrim_Call(poff, NULL, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_ERR_ARG, "offsetSubactor argc!=4 faults");
+
+    PcodePrims_SetSubactorProvider(NULL, NULL);
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -1659,6 +1818,8 @@ int main(void)
     test_link_unlink_actor();
     test_set_anim();
     test_spawn();
+    test_frand();
+    test_subactors();
     test_key_normal_for();
     test_many_key_values_for();
 

@@ -31,6 +31,8 @@
  *     atan2                2      PINNED           atan2(y=arg0, x=arg1) -> float
  *     asin                 1      PINNED           asin (radians) -> float
  *     addNormalizedAngles  2      PINNED           one-step normalised angle sum
+ *     frand                1      PINNED           (float)(int)rng * 2^-15 * scale
+ *                                                  -> float, rng via host seam
  *
  *   PINNED-semantics prims cite their retail body by address in the function
  *   comment above each implementation. The print prims' names/arities are pinned
@@ -61,8 +63,25 @@
  *       is the entity lane's Entity_GridLink/Entity_GridUnlink (entity.h), reached
  *       through a host seam (PcodePrims_SetActorGridProvider); with no provider both
  *       are void no-ops.
+ *     - `linkSubactor(actorIndex, subactorIndex)` (0x45a050) attaches a subactor to
+ *       an actor and `offsetSubactor(actorIndex, dx, dy, dz)` (0x45a170) offsets a
+ *       subactor's position (FUN_00402f10 / FUN_00402fe0); void return. The subactor
+ *       lists live in the entity pool, so both run through a host seam
+ *       (PcodePrims_SetSubactorProvider); with no provider both are void no-ops.
+ *     - `frand(scale)` (0x451e30) is a thin wrapper over the engine RNG FUN_004aed40:
+ *       it pushes `(float)(int)rng * 2^-15 * scale` as a float. The RNG seed/state is
+ *       engine-owned and unpinned, so — like the level clock on spawn — the draw is
+ *       read through a host seam (PcodePrims_SetRandProvider) rather than a fabricated
+ *       LCG; with no provider the draw is 0 and the prim pushes 0.0f.
  *   The remaining top COMPANY-spawn prims stay unregistered because their decomp
  *   bodies need a subsystem this lane cannot reach:
+ *     - runService (0x44eaf0) snapshots the whole VM exec+value stacks and dispatches
+ *       another service inline — the script/service-dispatch subsystem, not reachable
+ *       from a self-contained prim.
+ *     - setIntensityColor (0x45c200) reads an entity index plus four bytes and drives
+ *       the renderer/lighting routine — the renderer subsystem.
+ *   Both are named in the probe's COMPANY-spawn frequency table (tests/prims_probe.c)
+ *   and the realtest's unregistered-name tally (tests/prims_realtest.c).
  *     - keyNormalFor (0x453400) pushes THREE floats (the entity's `normal` KV, or
  *       0,0,1 when absent) and manyKeyValuesFor (0x4535b0) pushes N floats plus a
  *       count int (every KV matching the key). Both are MULTI-VALUE and are now
@@ -85,17 +104,19 @@
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
  *   prims the shipped objects DECLARE but the engine never REGISTERS
  *   (scripting.md §7), so a port that registered `rand` would diverge from the
- *   original (which faults "Primary (rand) unregistered!"). `frand` (117 calls) is
- *   registered by retail but draws from the engine RNG (FUN_004aed40, an LCG whose
- *   seed/state is not pinned here) and returns a non-deterministic value, so it is
- *   left unregistered rather than inventing a seed. The entity-bound prims whose
+ *   original (which faults "Primary (rand) unregistered!"). `frand` is registered
+ *   and its formula is PINNED (0x451e30), but the random draw itself is engine RNG
+ *   state (FUN_004aed40, an LCG whose seed/state is not pinned here), so the value
+ *   is read through the host random seam rather than a fabricated seed — the prim
+ *   is registered, the RNG is not invented. The entity-bound prims whose
  *   bodies reach a subsystem this lane cannot touch directly are split two ways:
  *   those with a clean host seam are registered and run through it — keyValue /
  *   keyValueFor / keyString / keyStringFor / keyNormalFor / manyKeyValuesFor (KV
- *   table), remove (destroy), linkActor / unlinkActor (actor grid), and setAnim /
- *   spawn (SEQ / Entity_Spawn) — while the rest (findActorNamed, runService,
- *   playSound, postMsg, thrust, moveActor, and the angleToActor / distToActor
- *   family named in the brief) stay pinned by name+arity but UNREGISTERED, so the
+ *   table), remove (destroy), linkActor / unlinkActor (actor grid), linkSubactor /
+ *   offsetSubactor (subactor lists), frand (RNG), and setAnim / spawn (SEQ /
+ *   Entity_Spawn) — while the rest (findActorNamed, runService, playSound, postMsg,
+ *   thrust, moveActor, setIntensityColor, and the angleToActor / distToActor family
+ *   named in the brief) stay pinned by name+arity but UNREGISTERED, so the
  *   interpreter faults on them exactly as an unregistered prim rather than
  *   fabricating a subsystem effect.
  *
@@ -340,6 +361,34 @@ void PcodePrims_SetKvNormalProvider(PcodePrimKvNormalFn fn, void *user)
     g_kv_normal_user = user;
 }
 
+/* Random-value seam for frand (see prims.h). NULL until the engine sets one. */
+static PcodePrimRandFn g_rand_fn;
+static void           *g_rand_user;
+
+void PcodePrims_SetRandProvider(PcodePrimRandFn fn, void *user)
+{
+    g_rand_fn   = fn;
+    g_rand_user = user;
+}
+
+/* Subactor seam for linkSubactor / offsetSubactor (see prims.h). NULL until set. */
+static PcodePrimSubactorFn g_subactor_fn;
+static void               *g_subactor_user;
+
+void PcodePrims_SetSubactorProvider(PcodePrimSubactorFn fn, void *user)
+{
+    g_subactor_fn   = fn;
+    g_subactor_user = user;
+}
+
+/* Unregistered-prim observer (measurement instrumentation, see prims.h). */
+static void (*g_unreg_obs)(const char *name);
+
+void PcodePrims_SetUnregisteredObserver(void (*obs)(const char *name))
+{
+    g_unreg_obs = obs;
+}
+
 /* Case-sensitive name equality (retail lazy binding is byte-wise). */
 static int prim_name_eq(const char *a, const char *b)
 {
@@ -440,6 +489,11 @@ PcodePrim *PcodePrims_FindByName(const char *name)
         if (prim_name_eq(g_prims[i].name, name)) {
             return &g_prims[i];
         }
+    }
+    /* Measurement seam: report the unresolved name once (vm.c faults the miss on
+     * the caller's side; this only observes it). NULL observer = shipped build. */
+    if (g_unreg_obs != NULL) {
+        g_unreg_obs(name);
     }
     return NULL;
 }
@@ -865,6 +919,42 @@ static int prim_add_normalized_angles(PcodeVm *vm, const PcodeValue *args,
     return PCODE_PRIM_OK;
 }
 
+/*
+ * frand(scale) — PINNED name+arity+semantics (PC_Prim_frand @ 0x451e30, decomp
+ * tnp_decompiled.c:74537). Reads the scale argument as a float (arg0 tag 2 = float
+ * used directly, else the int widened to float — decomp 74542-74547), draws one
+ * raw unsigned value from the engine RNG FUN_004aed40, and pushes
+ * `(float)(int)rng * (1.0f/32768.0f) * scale` as a float (decomp 74548-74551;
+ * 3.051851e-05 is Ghidra's display of the exactly-representable 2^-15 = 1/32768).
+ * With the RNG yielding [0, 32768) this is a pseudo-random float in [0, scale).
+ * The RNG's seed/state is engine-owned and unpinned, so the draw is read through
+ * the host random seam (PcodePrims_SetRandProvider) rather than a fabricated LCG —
+ * the same pattern as the level clock on spawn. PORT DECISION PD-P19: with no
+ * provider the draw is 0, so the prim pushes 0.0f (the deterministic "no RNG
+ * wired" stand-in, retail's always-returns shape); a non-numeric scale is read as
+ * 0.0 rather than reproducing retail's raw-bit reinterpretation of a non-number
+ * (the PD-P10/PD-P12 convention). The pushed value is always a float (retail tag 2).
+ */
+static int prim_frand(PcodeVm *vm, const PcodeValue *args, int argc,
+                      PcodeValue *ret)
+{
+    float    scale = 0.0f;
+    uint32_t rng   = 0u;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    (void)arg_as_float(&args[0], &scale);   /* PD-P19: non-numeric -> 0.0 */
+    if (g_rand_fn != NULL) {
+        rng = g_rand_fn(g_rand_user);
+    }
+    ret->tag = (uint8_t)PCV_FLOAT;          /* PINNED: float result (tag 2) */
+    ret->v.f = (float)(int32_t)rng * (1.0f / 32768.0f) * scale;
+    return PCODE_PRIM_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* Entity-bound prims (read/write vm->selfEntity members)              */
 /* ------------------------------------------------------------------ */
@@ -1228,6 +1318,82 @@ static int prim_unlink_actor(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /* ------------------------------------------------------------------ */
+/* Subactor prims (linkSubactor / offsetSubactor)                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * linkSubactor(actorIndex, subactorIndex) — PINNED name+arity+semantics
+ * (PC_Prim_linkSubactor @ 0x45a050, decomp tnp_decompiled.c:83101): resolve the
+ * actor index (arg0) and the subactor index (arg1) — each a float truncated to
+ * int, else an int (retail `if (tag==2) CRT_FloatToInteger else read int` on BOTH
+ * args, decomp 83108-83121) — resolve both entities (EntityFromIndex), and call
+ * the entity lane's subactor-link routine FUN_00402f10(actor, subactor). Returns
+ * void — retail pushes nothing. The subactor lists live in the entity pool, out of
+ * this lane's reach, so the effect runs through the host subactor seam
+ * (PcodePrims_SetSubactorProvider); with no provider installed the prim is a void
+ * no-op (the PD-P17 convention), matching retail's always-returns shape.
+ * PORT DECISION PD-P20: a non-numeric argument (not int/float) is treated as an
+ * invalid index and the provider is skipped (the PD-P12 convention), rather than
+ * reproducing retail's raw read of a non-number's bits.
+ */
+static int prim_link_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
+                              PcodeValue *ret)
+{
+    int actor = -1;
+    int sub   = -1;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (arg_as_index(&args[0], &actor) != 0 ||
+        arg_as_index(&args[1], &sub) != 0) {
+        return PCODE_PRIM_OK;            /* PD-P20: non-numeric arg -> void no-op */
+    }
+    if (g_subactor_fn != NULL) {
+        (void)g_subactor_fn(g_subactor_user, actor, sub, 0.0f, 0.0f, 0.0f);
+    }
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * offsetSubactor(actorIndex, dx, dy, dz) — PINNED name+arity+semantics
+ * (PC_Prim_offsetSubactor @ 0x45a170, decomp tnp_decompiled.c:83207): resolve the
+ * actor index (arg0, float truncated to int, else int — decomp 83216-83222) and
+ * three offset floats (arg1..arg3, each read as a float in both tag branches —
+ * decomp 83223-83240), resolve the entity (EntityFromIndex), and call the entity
+ * lane's subactor-offset routine FUN_00402fe0(actor, dx, dy, dz). Returns void —
+ * retail pushes nothing. The effect runs through the host subactor seam
+ * (PcodePrims_SetSubactorProvider); with no provider installed the prim is a void
+ * no-op (PD-P17). PORT DECISION PD-P20: a non-numeric actor index skips the
+ * provider (PD-P12); a non-numeric offset is read as 0.0 rather than reproducing
+ * retail's raw-bit reinterpretation of a non-number (PD-P10).
+ */
+static int prim_offset_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
+                                PcodeValue *ret)
+{
+    int   actor = -1;
+    float dx = 0.0f, dy = 0.0f, dz = 0.0f;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 4) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (arg_as_index(&args[0], &actor) != 0) {
+        return PCODE_PRIM_OK;            /* PD-P20: non-numeric actor -> void no-op */
+    }
+    (void)arg_as_float(&args[1], &dx);   /* PD-P20: non-numeric offset -> 0.0 */
+    (void)arg_as_float(&args[2], &dy);
+    (void)arg_as_float(&args[3], &dz);
+    if (g_subactor_fn != NULL) {
+        (void)g_subactor_fn(g_subactor_user, actor, 0, dx, dy, dz);
+    }
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* Animation-state prim (setAnim)                                      */
 /* ------------------------------------------------------------------ */
 
@@ -1469,6 +1635,7 @@ static const struct {
     { "atan2",               2, prim_atan2                },
     { "normalizeAngle",      1, prim_normalize_angle      },
     { "addNormalizedAngles", 2, prim_add_normalized_angles},
+    { "frand",               1, prim_frand                },
     { "keyValue",            2, prim_key_value            },
     { "keyValueFor",         3, prim_key_value_for        },
     { "keyString",           2, prim_key_string           },
@@ -1476,6 +1643,8 @@ static const struct {
     { "remove",              1, prim_remove               },
     { "linkActor",           1, prim_link_actor           },
     { "unlinkActor",         1, prim_unlink_actor         },
+    { "linkSubactor",        2, prim_link_subactor        },
+    { "offsetSubactor",      4, prim_offset_subactor      },
     { "setAnim",             2, prim_set_anim             },
     { "spawn",               1, prim_spawn                },
 };

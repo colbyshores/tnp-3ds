@@ -448,6 +448,72 @@ void PcodePrims_SetLevelClockProvider(PcodePrimClockFn fn, void *user);
 typedef int (*PcodePrimSpawnFn)(void *user, int spawnerIndex, float levelClock);
 void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user);
 
+/* ------------------------------------------------------------------ */
+/* Random-value seam (frand prim)                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `frand` prim (PC_Prim_frand @ 0x451e30, decomp tnp_decompiled.c:74537) is a
+ * thin wrapper over the engine RNG FUN_004aed40: it reads its scale argument
+ * (float, or int widened to float), draws one unsigned integer from the RNG, and
+ * pushes `(float)(int)rng * (1.0f/32768.0f) * scale` as a float — i.e. a
+ * pseudo-random float in [0, scale) when the RNG yields [0, 32768). The RNG's
+ * seed/state is engine-owned and not pinned here, so — exactly as the level clock
+ * is read through PcodePrims_SetLevelClockProvider rather than invented — the
+ * random draw is read through this host callback rather than a fabricated LCG.
+ * `user` is the provider's context; the provider returns the next raw unsigned
+ * RNG value (the value the retail `(int)FUN_004aed40()` would have produced).
+ * Passing fn = NULL clears the provider, after which `frand` draws 0 and pushes
+ * 0.0f (the deterministic "no RNG wired" stand-in, the same always-returns shape
+ * as spawn's no-provider path), so the prim is safe to register before the RNG is
+ * wired.
+ */
+typedef uint32_t (*PcodePrimRandFn)(void *user);
+void PcodePrims_SetRandProvider(PcodePrimRandFn fn, void *user);
+
+/* ------------------------------------------------------------------ */
+/* Subactor seam (linkSubactor / offsetSubactor prims)                 */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `linkSubactor` (0x45a050) / `offsetSubactor` (0x45a170) prims attach a
+ * subactor to an actor and offset a subactor's position. Retail resolves the
+ * actor index (float truncated to int, else int) — and for linkSubactor the
+ * subactor index the same way — then calls the entity lane's subactor routines
+ * (FUN_00402f10 link / FUN_00402fe0 offset). Both return void and push nothing.
+ * The subactor lists live in the entity pool, which a self-contained prim may not
+ * reach, so the effect runs through this host callback — the same injection
+ * pattern as the destroy / actor-grid / setAnim providers. `actorIndex` is the
+ * resolved actor pool slot; `subactorIndex` is the resolved subactor slot (0 for
+ * offsetSubactor, which does not take one); `dx`/`dy`/`dz` are the offset floats
+ * (0 for linkSubactor, which does not take them). The provider owns the bounds
+ * check (retail passes the indices straight to EntityFromIndex). Passing fn =
+ * NULL clears the provider, after which both prims are void no-ops that still
+ * return void success (retail's always-returns shape), so they are safe to
+ * register before the subactor lists are wired.
+ */
+typedef int (*PcodePrimSubactorFn)(void *user, int actorIndex, int subactorIndex,
+                                   float dx, float dy, float dz);
+void PcodePrims_SetSubactorProvider(PcodePrimSubactorFn fn, void *user);
+
+/* ------------------------------------------------------------------ */
+/* Unregistered-prim observer (measurement instrumentation)            */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Measurement seam, the prims-lane analogue of vm.h's PcodeVm_FaultProbe. The VM
+ * faults PCVM_PRIM_UNREGISTERED (vm.c vm_call_prim) when a prim name has no
+ * registered host fn, but records no name; this lane may not edit vm.c. So the
+ * registry itself observes the miss: PcodePrims_FindByName invokes this hook with
+ * the name it failed to resolve, exactly once per failed lookup. A measurement
+ * harness installs it around a spawn pass to build a name->count frequency table
+ * of the prims the shipped scripts actually reach but this port has not
+ * registered. The hook observes only — it cannot change the lookup result, and the
+ * miss still faults the VM exactly as before. NULL (the only state a shipped
+ * build ever has) costs nothing. A NULL `name` is never reported.
+ */
+void PcodePrims_SetUnregisteredObserver(void (*obs)(const char *name));
+
 #ifdef __cplusplus
 }
 #endif
