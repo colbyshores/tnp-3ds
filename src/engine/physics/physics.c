@@ -493,12 +493,14 @@ phys_result Phys_CellBoxFromBlock(PhysMoveBlock *block)
     smaxy = oy + r;
     smaxz = oz + h;
 
-    emin = ox + block->delta[0];
-    emax = emin;
+    /* End hull must be expanded by the radius on X/Y (Z uses base..base+h).
+     * Omitting +/-r missed end-of-move contacts (physics-trace-audit). */
+    emin = ox + block->delta[0] - r;
+    emax = ox + block->delta[0] + r;
     if (emin < sminx) { sminx = emin; }
     if (emax > smaxx) { smaxx = emax; }
-    emin = oy + block->delta[1];
-    emax = emin;
+    emin = oy + block->delta[1] - r;
+    emax = oy + block->delta[1] + r;
     if (emin < sminy) { sminy = emin; }
     if (emax > smaxy) { smaxy = emax; }
     emin = oz + block->delta[2];
