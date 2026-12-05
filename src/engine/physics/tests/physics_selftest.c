@@ -26,8 +26,10 @@
  * expected number below is derived by hand from the CORRECTED formulas
  * (physics-collision.md §5.3/§5.4 as corrected by verification/physics-audit.md
  * §5.2, rows #64/#65/#66/#70/#71):
- *   slide against a 60°-tilted face: f = 0.45, so the origin advances
- *     delta*f*0.95 = 42.75 (the advance the draft omitted), the remainder is
+ *   slide against a 60°-tilted face: the hull support is the retail ellipsoid
+ *     support sqrt((n.x*r)^2+(n.z*h/2)^2) = 5 (not the AABB corner 6.830127), so
+ *     f = 0.4711325 and the origin advances delta*f*0.95 = 44.757588 (the advance
+ *     the draft omitted), the remainder is
  *     (1-f)*dot(delta,contour)*ph_friction with delta.z forced to 0, and the
  *     leftover slide is then applied with the 0.99 free-move shrink;
  *   the corner case proves the 2-iteration cap (audit #64): two hits, then the
@@ -285,6 +287,82 @@ static void run_synthetic(Zone *zone)
     free_map(sm);
 }
 
+/*
+ * PD-P1 regression: the swept hull uses the retail ellipsoid support
+ * sqrt((n.x*r)^2 + (n.y*r)^2 + (n.z*h/2)^2) (PH_FaceTraceSetup 0x465080), whose
+ * horizontal cross-section is a circle of radius r. The old AABB corner support
+ * r*|n.x| + r*|n.y| over-inflated diagonal normals to r*sqrt(2) and blocked
+ * approaches the retail cylinder clears. A wall whose normal is the 45-degree
+ * diagonal (-1/sqrt2, -1/sqrt2, 0) separates the two: for a mover r5 driven
+ * (10,10,0) the cylinder support is exactly r = 5 while the AABB corner is
+ * 5*sqrt(2) = 7.071068.
+ */
+static void diag_wall(float dist, FaceSpec *out)
+{
+    const float inv = 0.7071068f;        /* 1/sqrt(2) */
+    const float cx = dist * -inv;        /* plane point closest to the origin */
+    const float cy = dist * -inv;
+    const float ux = inv, uy = -inv;     /* in-plane horizontal direction */
+    const float ax = 200.0f, az = 100.0f;
+
+    out->n[0] = -inv; out->n[1] = -inv; out->n[2] = 0.0f;
+    out->dist = dist;
+    out->flags = 0u;
+    out->v[0][0] = cx + ax * ux; out->v[0][1] = cy + ax * uy; out->v[0][2] =  az;
+    out->v[1][0] = cx + ax * ux; out->v[1][1] = cy + ax * uy; out->v[1][2] = -az;
+    out->v[2][0] = cx - ax * ux; out->v[2][1] = cy - ax * uy; out->v[2][2] = -az;
+    out->v[3][0] = cx - ax * ux; out->v[3][1] = cy - ax * uy; out->v[3][2] =  az;
+}
+
+static void run_cylinder_support(Zone *zone)
+{
+    FaceSpec wall;
+    SynthMap *sm;
+    PhysGrids grids;
+    PhysMoveBlock block;
+    float frac;
+    char detail[160];
+
+    printf("\nswept-hull cylinder support (PD-P1)\n");
+
+    /*
+     * Clears: plane x+y = 20*sqrt2 (dist -20). Cylinder support 5 gives
+     * g0 = 20 - 5 = 15, |n.delta| = 10*sqrt2 = 14.142136, t = 1.060660 > 1, so
+     * the hull passes. The AABB corner (support 7.071068) would give
+     * g0 = 12.928932, t = 0.914216 and wrongly block it.
+     */
+    diag_wall(-20.0f, &wall);
+    sm = build_map(&wall, 1u);
+    sm->map.zone = zone;
+    check(Phys_BuildGrids(&sm->map, &grids) == PHYS_OK, "Phys_BuildGrids (diag clear)", NULL);
+    setup_block(&block, 0.0f, 0.0f, 20.0f, 10.0f, 10.0f, 0.0f);
+    frac = Phys_TraceHull(&sm->map, &grids, &block);
+    snprintf(detail, sizeof detail, "fraction=%.6f hit=%u", frac, block.traceA.hit);
+    check(frac == 1.0f && block.traceA.hit == 0u,
+          "diagonal approach the cylinder clears (AABB corner would block)", detail);
+    Phys_FreeGrids(&grids);
+    free_map(sm);
+
+    /*
+     * Still blocks: plane x+y = 15*sqrt2 (dist -15). Cylinder support 5 gives
+     * g0 = 15 - 5 = 10, t = 10/14.142136 = 0.707107, a genuine hit inside the
+     * footprint — the cylinder does not tunnel through a wall it really meets.
+     */
+    diag_wall(-15.0f, &wall);
+    sm = build_map(&wall, 1u);
+    sm->map.zone = zone;
+    check(Phys_BuildGrids(&sm->map, &grids) == PHYS_OK, "Phys_BuildGrids (diag block)", NULL);
+    setup_block(&block, 0.0f, 0.0f, 20.0f, 10.0f, 10.0f, 0.0f);
+    frac = Phys_TraceHull(&sm->map, &grids, &block);
+    snprintf(detail, sizeof detail, "fraction=%.6f hit=%u n=(%.4f,%.4f,%.4f)",
+             frac, block.traceA.hit,
+             block.traceA.normal[0], block.traceA.normal[1], block.traceA.normal[2]);
+    check(block.traceA.hit == 1u && nearf(frac, 0.707107f, 1e-3f),
+          "diagonal approach the cylinder still blocks", detail);
+    Phys_FreeGrids(&grids);
+    free_map(sm);
+}
+
 /* ------------------------------------------------------------------ */
 /* Part 2 — slide / step / slope                                       */
 /* ------------------------------------------------------------------ */
@@ -358,15 +436,18 @@ static void run_slide(Zone *zone)
     check(Phys_BuildGrids(&sm->map, &grids) == PHYS_OK, "Phys_BuildGrids (slanted)", NULL);
 
     /*
-     * Mover (0,0,0) r5 h10 driven (100,0,0). The swept box enters the plane at
-     * t = 0.45 exactly (g0 = 38.971143, |n.delta| = 86.60254), so
-     *   f = 45/100 = 0.45
-     *   advance = delta*f*0.95 = (42.75, 0, 0)
+     * Mover (0,0,0) r5 h10 driven (100,0,0). The hull support along the plane
+     * normal is the retail ellipsoid support sqrt((n.x*r)^2 + (n.z*h/2)^2) =
+     * sqrt(18.75 + 6.25) = 5 (the AABB corner would be 6.830127), so the swept
+     * box enters the plane at t = 0.4711325 (g0 = 2.5 + 43.30127 - 5 = 40.80127,
+     * |n.delta| = 86.60254), so
+     *   f = 40.80127/86.60254 = 0.4711325
+     *   advance = delta*f*0.95 = (44.757588, 0, 0)
      *   contour dir = (-n.y, n.x)/|..| = (0,-1); dot(delta.xy, dir) = 0
-     *   s = (1-0.45)*0*0.9 = 0
+     *   s = (1-f)*0*0.9 = 0
      *   slide = (s*dir + n) = (-0.8660254, 0, 0), slide.z = 0
      * Iteration 2 sweeps away from the plane, misses, and applies the 0.99
-     * shrink: origin = (42.75 - 0.8660254*0.99, 0, 0) = (41.892635, 0, 0).
+     * shrink: origin = (44.757588 - 0.8660254*0.99, 0, 0) = (43.900222, 0, 0).
      */
     setup_block(&block, 0.0f, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f);
     rc = Phys_SlideMove(&sm->map, &grids, &block, &params);
@@ -375,7 +456,7 @@ static void run_slide(Zone *zone)
              rc, block.origin[0], block.origin[1], block.origin[2],
              block.slideDelta[0], block.slideDelta[1], block.slideDelta[2]);
     check(rc == 1
-          && nearf(block.origin[0], 41.892635f, 1e-3f)
+          && nearf(block.origin[0], 43.900222f, 1e-3f)
           && nearf(block.origin[1], 0.0f, 1e-6f)
           && nearf(block.origin[2], 0.0f, 1e-6f),
           "slide: origin = advance(delta*f*0.95) then free-move 0.99", detail);
@@ -389,17 +470,17 @@ static void run_slide(Zone *zone)
         float advance = block.origin[0] - 0.0f - block.slideDelta[0] * PHYS_SHRINK_FREE;
 
         snprintf(detail, sizeof detail, "advance=%.6f expected=%.6f (delta*f*0.95)",
-                 advance, 100.0f * 0.45f * 0.95f);
-        check(nearf(advance, 100.0f * 0.45f * 0.95f, 1e-3f),
+                 advance, 100.0f * 0.4711325f * 0.95f);
+        check(nearf(advance, 100.0f * 0.4711325f * 0.95f, 1e-3f),
               "slide: origin advance is exactly delta*f*0.95", detail);
     }
 
     /*
      * Same face, driven in at an angle so the contour term is non-zero:
-     * delta = (100,-80,0), |delta| = 128.06248, f is still 0.45 (only delta.x
-     * crosses the plane), so advance = delta*0.45*0.95 = (42.75,-34.2,0);
-     * dir = (0,-1), dot = 80, s = 0.55*80*0.9 = 39.6,
-     * slide = (0 - 0.8660254, -39.6, 0).
+     * delta = (100,-80,0), |delta| = 128.06248, f is still 0.4711325 (only
+     * delta.x crosses the plane), so advance = delta*f*0.95 = (44.757588,
+     * -35.806070, 0); dir = (0,-1), dot = 80, s = (1-f)*80*0.9 = 38.078460,
+     * slide = (0 - 0.8660254, -38.078460, 0).
      */
     setup_block(&block, 0.0f, 0.0f, 0.0f, 100.0f, -80.0f, 0.0f);
     rc = Phys_SlideMove(&sm->map, &grids, &block, &params);
@@ -407,7 +488,7 @@ static void run_slide(Zone *zone)
              rc, block.slideDelta[0], block.slideDelta[1], block.slideDelta[2]);
     check(rc == 1
           && nearf(block.slideDelta[0], -0.8660254f, 1e-5f)
-          && nearf(block.slideDelta[1], -39.6f, 1e-3f)
+          && nearf(block.slideDelta[1], -38.078460f, 1e-3f)
           && block.slideDelta[2] == 0.0f,
           "slide: remainder = (1-f)*dot(delta,contour)*ph_friction", detail);
     {
@@ -417,8 +498,8 @@ static void run_slide(Zone *zone)
         float advx = block.origin[0] - block.slideDelta[0] * PHYS_SHRINK_FREE;
         float advy = block.origin[1] - block.slideDelta[1] * PHYS_SHRINK_FREE;
 
-        snprintf(detail, sizeof detail, "advance=(%.4f,%.4f) expected=(42.75,-34.2)", advx, advy);
-        check(nearf(advx, 42.75f, 1e-3f) && nearf(advy, -34.2f, 1e-3f),
+        snprintf(detail, sizeof detail, "advance=(%.4f,%.4f) expected=(44.7576,-35.8061)", advx, advy);
+        check(nearf(advx, 44.757588f, 1e-3f) && nearf(advy, -35.806070f, 1e-3f),
               "slide: advance uses the full delta, not the axis that hit", detail);
     }
     Phys_FreeGrids(&grids);
@@ -998,6 +1079,7 @@ int main(int argc, char **argv)
     Zone_SetCurrent(zone);
 
     run_synthetic(zone);
+    run_cylinder_support(zone);
     run_slide(zone);
     printf("\n");
     run_real_map("maps\\company.vbm");

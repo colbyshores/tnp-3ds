@@ -551,10 +551,27 @@ static void phys_face_plane(const MapFace *face, float n[3], float *dist)
     *dist = flip ? -p->dist : p->dist;
 }
 
-/* Support radius of the box in direction n: sum |n_k| * e_k. */
+/*
+ * Hull support in direction n (PD-P1). The retail trace inflates every face and
+ * edge plane by the hull's extent along that plane's normal, and the extent it
+ * uses is the length of the componentwise product of the normal with the hull
+ * semi-axes: sqrt((n.x*r)^2 + (n.y*r)^2 + (n.z*h/2)^2). That is the support of
+ * the ellipsoid with semi-axes (r, r, h/2) — a circular horizontal cross-section
+ * (radius r in any horizontal direction), not the AABB corner r*|n.x| + r*|n.y|
+ * that over-inflates diagonal normals. Pinned by PH_FaceTraceSetup (FUN_00465080)
+ * at 0x465080: local_c/local_8/local_4 = (n.x*r, n.y*r, n.z*h*0.5) then
+ * FUN_0043e6e0 = sqrt(sum of squares), applied to the face plane and, in the
+ * loop at 0x465080, to every edge plane. The same routine is called by both the
+ * point-hull and moved-hull traces (0x466cd0 line 91802), so it is the live
+ * support for the swept hull.
+ */
 static float phys_support(const float n[3], const float e[3])
 {
-    return fabsf(n[0]) * e[0] + fabsf(n[1]) * e[1] + fabsf(n[2]) * e[2];
+    float sx = e[0] * n[0];
+    float sy = e[1] * n[1];
+    float sz = e[2] * n[2];
+
+    return sqrtf(sx * sx + sy * sy + sz * sz);
 }
 
 /*

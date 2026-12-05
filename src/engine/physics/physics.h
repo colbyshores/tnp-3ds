@@ -532,21 +532,23 @@ const uint32_t *Phys_CellEntries(const PhysGrid *grid, uint32_t cell,
 /* ------------------------------------------------------------------ */
 
 /*
- * Phys_TraceHull — sweep the mover AABB along block->delta against the world
- * face grid and record the FIRST (nearest) hit in block->traceA. Returns the
- * parametric hit fraction in [0,1]; 1.0 means no hit.
+ * Phys_TraceHull — sweep the mover along block->delta against the world face grid
+ * and record the FIRST (nearest) hit in block->traceA. Returns the parametric hit
+ * fraction in [0,1]; 1.0 means no hit.
  *
- * The mover hull is the axis-aligned bounding box of the cylinder at
+ * The mover support is the retail ellipsoid with a circular XY cross-section at
  * (block->origin, radius, height): centre (origin.x, origin.y, origin.z +
- * height/2), half-extents (radius, radius, height/2). PORT DECISION PD-P1: the
- * original materialises the cylinder as pooled face records (PH_AllocActorFloor
- * Face etc., §6.4) and clips against them; the bounding box is the AABB stand-in
- * for this slice (the cylinder-hull clip is the next slice).
+ * height/2), semi-axes (radius, radius, height/2). PH_FaceTraceSetup (0x465080)
+ * computes sqrt((n.x*r)^2 + (n.y*r)^2 + (n.z*h/2)^2) for face and edge planes;
+ * the port's phys_support matches it. The candidate BROADPHASE is still the
+ * hull's AABB (a conservative superset, as in the retail grid query), so only
+ * the candidate count differs, not the clip result.
  *
- * For each candidate face in the cells the swept AABB overlaps, the test is a
- * swept-AABB vs convex-face clip: the face plane plus its inward edge planes form
- * a convex prism, and the face is hit iff the box's earliest entry time through
- * that prism is achieved by the FACE plane (not an edge plane) and lies in [0,1].
+ * For each candidate face in the cells the swept AABB overlaps, the test sweeps
+ * that support against the convex-face clip: the face plane plus its inward edge
+ * planes form a convex prism, and the face is hit iff the earliest entry time
+ * through that prism is achieved by the FACE plane (not an edge plane) and lies
+ * in [0,1].
  * The earliest hit over all candidates is recorded:
  *   traceA.distance  = fraction * |delta|   (the hit DISTANCE — audit #41/#53)
  *   traceA.normal    = the face's effective plane normal (FF_DISAGREE applied)
