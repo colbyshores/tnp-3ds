@@ -18,6 +18,7 @@ HUDDIR  := ..
 OBJS    := hud.o hud_selftest.o
 BIN     := hud_selftest
 PLAYER  := hud_player_test
+EFFECTS := hud_effects_test
 
 .PHONY: all check clean
 
@@ -35,10 +36,18 @@ $(BIN): $(OBJS)
 $(PLAYER): hud_player_test.c $(HUDDIR)/hud_player.c $(HUDDIR)/hud_player.h ../../entity/entity.c
 	$(CC) $(CSTD) $(WARN) -I.. -I../.. -I../../entity -I../../zone -I../../map hud_player_test.c $(HUDDIR)/hud_player.c ../../entity/entity.c -o $@
 
-check: $(BIN) $(PLAYER)
+# hud_effects.c plugs into the net_effects.h provider seam (types only — the
+# router/store call no net function), so it needs the engine-root include path
+# plus the entity/zone/map headers dispatch.h pulls in. No net .c is linked.
+$(EFFECTS): hud_effects_test.c $(HUDDIR)/hud_effects.c $(HUDDIR)/hud_effects.h
+	$(CC) $(CSTD) $(WARN) -I.. -I../.. -I../../entity -I../../zone -I../../map hud_effects_test.c $(HUDDIR)/hud_effects.c -o $@
+
+check: $(BIN) $(PLAYER) $(EFFECTS)
 	./$(BIN)
 	@echo
 	@./$(PLAYER)
+	@echo
+	@./$(EFFECTS)
 
 clean:
-	rm -f $(OBJS) $(BIN) $(PLAYER)
+	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS)

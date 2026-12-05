@@ -36,9 +36,10 @@
  * the audio lane's state is process-wide (entity pool, listener, mixer). A host
  * may still pass a ctx; it is ignored. Install with
  *     NetEffects_Init(&fx, &EngineAudio_NetEffectsProvider, NULL);
- * and drain from the frame loop. The provider must be installed after
- * EngineAudio_Init: with no mixer the events are inert no-ops, which is the
- * same failure mode as the pcode seam.
+ * and drain from the frame loop. Installing the combined provider before
+ * EngineAudio_Init is safe (the engine does this so text still works headless):
+ * no drain runs before init completes, and the audio slots are readiness-guarded
+ * with no mixer. Install the combined provider after the audio slots exist.
  */
 #ifndef TNP_NET_EFFECTS_AUDIO_H
 #define TNP_NET_EFFECTS_AUDIO_H

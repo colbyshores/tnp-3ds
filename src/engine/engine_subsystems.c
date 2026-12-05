@@ -114,6 +114,7 @@
 #include "net/stat_write.h"
 #include "net/net_effects.h"
 #include "audio/net_effects_audio.h"
+#include "hud/hud_effects.h"
 #include "net/stat_live.h"
 
 #include "pal.h"
@@ -546,6 +547,7 @@ static NetLive           g_net_live;
 static NetEntityBaseline g_net_baselines[ENTITY_MAX_SLOTS];
 static NetStatState      g_net_prev;
 static NetEffects        g_net_effects;
+static NetEffectsProvider g_fx_provider;   /* audio sound slots + HUD text/transition/newlevel */
 static int               g_net_up = 0;
 static uint8_t           g_net_send_buf[NET_LIVE_MAX_MESSAGE];
 
@@ -1065,11 +1067,23 @@ void NET_Shutdown(void) { }
  */
 int AUD_Init(void)
 {
-    if (EngineAudio_Init() != 0)
+    int audio_ok;
+
+    /* Combine the audio lane's sound provider with the HUD lane's §7 text /
+     * transition / newlevel provider into the single consumer NetEffects_Drain
+     * uses (net_effects.h: one provider per NetEffects). Installed before the
+     * audio-failure early return so the non-sound effects are wired even on a
+     * headless / no-mixer boot; the sound slots are inert until the mixer is
+     * ready (engine-net-effects.md F1: early install is safe because the
+     * provider is only invoked post-init from the frame-loop drain). */
+    Hud_Effects_CombineProvider(&EngineAudio_NetEffectsProvider, &g_fx_provider);
+    NetEffects_Init(&g_net_effects, &g_fx_provider, NULL);
+
+    audio_ok = (EngineAudio_Init() == 0);
+    if (!audio_ok)
         return ENGINE_OK;
     EngineAudio_SetEntityPool(Engine_EntityPool());
     PcodePrims_SetSoundProvider(EngineAudio_SoundProvider, NULL);
-    NetEffects_Init(&g_net_effects, &EngineAudio_NetEffectsProvider, NULL);
     PAL_Log("AUD: mixer up (11025 Hz, 31 voices), entity sound provider wired");
     return ENGINE_OK;
 }
@@ -1077,6 +1091,7 @@ void AUD_Shutdown(void)
 {
     PcodePrims_SetSoundProvider(NULL, NULL);
     NetEffects_Init(&g_net_effects, NULL, NULL);
+    Hud_Effects_Reset();
     EngineAudio_Shutdown();
 }
 
