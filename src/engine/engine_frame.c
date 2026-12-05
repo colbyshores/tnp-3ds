@@ -151,10 +151,11 @@ static void publish_audio_listener(void)
                             a[0] - 1.5707963267948966f);
 }
 
-/* Route the menu's pending item text by its pinned type (menu-ui.md §2.4).
- * Type 1 toggles a boolean cvar; type 0 is a console command line; slider/
- * choice/spin values are unpinned, so their cvar is shown via a console query
- * instead of inventing a value. */
+/* Route the menu's pending item text by its pinned type (menu-ui.md §2.4,
+ * menu-values.md). Type 1 toggles a boolean cvar; type 0 is a console command
+ * line; type 2/4/6 item values are pinned (lo/hi/step, menu-values.md) and
+ * route as "<cvar> <value>". INPUT_MENU_LEFT/RIGHT are not wired, so the
+ * adjust path is currently only reachable through the console. */
 static void apply_menu_command(void)
 {
     const char *cmd = Menu_PendingCommand();

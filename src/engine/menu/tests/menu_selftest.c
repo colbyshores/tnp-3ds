@@ -1,7 +1,11 @@
-/* menu_selftest.c — menu state machine + drawing with a synthetic font. */
+/* menu_selftest.c — menu state machine, pinned value sets, and drawing with a
+ * synthetic font. The value-set checks encode the shipped record bytes and the
+ * MNU_Responder step/clamp rules (research/notes/analysis/menu-values.md §2-§3);
+ * they fail if a bound, a step, a retail default or a choice label is changed. */
 #include "menu/menu.h"
 #include "resource.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,17 +18,28 @@ static void check(int ok, const char *what)
     printf("  FAIL  %s\n", what);
 }
 
+static int nearly(float a, float b) { return fabsf(a - b) < 1e-4f; }
+
 static void put32(uint8_t *p, int32_t v)
 {
     p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);p[2]=(uint8_t)(v>>16);p[3]=(uint8_t)(v>>24);
 }
 static void put16(uint8_t *p, int v){p[0]=(uint8_t)v;p[1]=(uint8_t)(v>>8);}
 
+static const char *value_text(int index)
+{
+    static char buf[32];
+    buf[0] = '\0';
+    (void)Menu_ItemValueText(index, buf, sizeof(buf));
+    return buf;
+}
+
 int main(void)
 {
     uint8_t  blob[4 + 4 * 4 + 4 * (8 + 4)];
     uint8_t  fb[64 * 64];
     TextFont f;
+    float    lo, hi, step, val;
     int      i, off;
 
     /* four 2x2 glyphs 'A'..'D' */
@@ -89,31 +104,28 @@ int main(void)
           "options items match the retail order (menu-ui.md 2.5)");
     check(strcmp(Menu_Title(), "OPTIONS") == 0, "options title");
 
-    /* Options -> Controls submenu (menu-ui.md 2.5, 0x507A78): 7 retail items +
-     * this lane's Back. Each cvar item records its pinned cvar name; Remap
-     * Controls (item 7) is a parked no-op (out of scope, entry item pinned). */
+    /* Controls (menu-ui.md 2.5, 0x507A78): record order is Remap Controls first,
+     * then the toggles and sensitivity pairs; + this lane's Back. */
     Menu_Activate();                       /* Controls */
     check(Menu_IsOpen() && strcmp(Menu_Title(), "CONTROLS") == 0 &&
           Menu_ItemCount() == 8, "controls submenu opens (7 items + Back)");
-    check(strcmp(Menu_ItemName(0), "Joystick") == 0 &&
-          strcmp(Menu_ItemName(6), "Remap Controls") == 0 &&
+    check(strcmp(Menu_ItemName(0), "Remap Controls") == 0 &&
+          strcmp(Menu_ItemName(1), "Joystick") == 0 &&
+          strcmp(Menu_ItemName(4), "Mouse") == 0 &&
           strcmp(Menu_ItemName(7), "Back") == 0,
-          "controls item names/order (menu-ui.md 2.5)");
+          "controls item names/order (menu-values.md 3.1 record order)");
     memset(fb, 0x7f, sizeof(fb));
     check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "controls submenu draws (data-driven)");
-    Menu_Activate();                       /* Joystick -> JOYSTICK */
-    check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 && Menu_IsOpen() &&
-          Menu_Selected() == 0, "Joystick records its pinned cvar, stays open");
-    check(strcmp(Menu_TakePendingCommand(), "JOYSTICK") == 0 &&
-          Menu_PendingCommand()[0] == '\0', "TakePendingCommand consumes once");
-    Menu_Move(1); Menu_Activate();         /* X Sensitivity -> JoySensitivityX */
-    check(strcmp(Menu_PendingCommand(), "JoySensitivityX") == 0,
-          "Joy X sensitivity records JoySensitivityX");
-    Menu_Move(2); Menu_Activate();         /* Mouse -> MOUSE */
-    check(strcmp(Menu_PendingCommand(), "MOUSE") == 0, "Mouse records MOUSE");
-    Menu_Move(3); Menu_Activate();         /* Remap Controls (parked) */
+    Menu_Activate();                       /* Remap Controls (parked) */
     check(Menu_IsOpen() && Menu_PendingCommand()[0] == '\0',
           "Remap Controls is a parked no-op (invents no command)");
+    Menu_Move(1); Menu_Activate();         /* Joystick -> JOYSTICK */
+    check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 && Menu_IsOpen() &&
+          Menu_Selected() == 1, "Joystick records its pinned cvar, stays open");
+    check(strcmp(Menu_TakePendingCommand(), "JOYSTICK") == 0 &&
+          Menu_PendingCommand()[0] == '\0', "TakePendingCommand consumes once");
+    Menu_Move(3); Menu_Activate();         /* Mouse -> MOUSE */
+    check(strcmp(Menu_PendingCommand(), "MOUSE") == 0, "Mouse records MOUSE");
     Menu_Back();                           /* Escape from Controls */
     check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 0,
           "controls back returns to the Controls item");
@@ -131,35 +143,165 @@ int main(void)
     Menu_Activate();                       /* MIDI -> MIDI_ACTIVE */
     check(strcmp(Menu_PendingCommand(), "MIDI_ACTIVE") == 0,
           "MIDI records MIDI_ACTIVE");
-    Menu_Move(1); Menu_Activate();         /* MIDI Volume -> MIDI_VOLUME */
-    check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME") == 0,
-          "MIDI Volume records MIDI_VOLUME");
-    Menu_Move(2); Menu_Activate();         /* CD Volume -> CD_VOLUME */
-    check(strcmp(Menu_PendingCommand(), "CD_VOLUME") == 0,
-          "CD Volume records CD_VOLUME");
+    Menu_Move(1); Menu_Activate();         /* MIDI Volume: retail Enter is a no-op */
+    check(Menu_PendingCommand()[0] == '\0' && Menu_Selected() == 1,
+          "Enter on a slider records nothing (retail Enter switch has no type 2)");
+    Menu_Move(2); Menu_Activate();         /* CD Volume */
+    check(Menu_PendingCommand()[0] == '\0', "CD Volume: Enter records nothing");
     Menu_Back();
     check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 1,
           "audio back returns to the Audio item");
 
-    /* Video submenu (0x50DA00): the note pins 4 of the 6 items; the 2 unnamed
-     * items (incl. the Choose Mode entry) are omitted, not invented. */
+    /* Video submenu (0x50DA00): all six record items are pinned now — Video
+     * Modes (parked submenu), three sliders, two choices; + this lane's Back. */
     Menu_Open();
     Menu_Move(2); Menu_Activate();         /* Options */
     Menu_Move(2); Menu_Activate();         /* Video */
     check(Menu_IsOpen() && strcmp(Menu_Title(), "VIDEO") == 0 &&
-          Menu_ItemCount() == 5, "video submenu opens (4 pinned items + Back)");
-    check(strcmp(Menu_ItemName(0), "GAMMA") == 0 &&
-          strcmp(Menu_ItemName(3), "Blit Overlays") == 0,
-          "video item names/order (menu-ui.md 2.5)");
-    Menu_Activate();                       /* GAMMA -> GAMMA */
-    check(strcmp(Menu_PendingCommand(), "GAMMA") == 0,
-          "GAMMA records its pinned cvar");
-    Menu_Move(3); Menu_Activate();         /* Blit Overlays (choice, cvar unpinned) */
+          Menu_ItemCount() == 7, "video submenu opens (6 record items + Back)");
+    check(strcmp(Menu_ItemName(0), "Video Modes") == 0 &&
+          strcmp(Menu_ItemName(1), "Gamma Correction") == 0 &&
+          strcmp(Menu_ItemName(2), "Brightness") == 0 &&
+          strcmp(Menu_ItemName(3), "Contrast") == 0 &&
+          strcmp(Menu_ItemName(4), "Screen Size") == 0 &&
+          strcmp(Menu_ItemName(5), "Blit Overlays") == 0,
+          "video item names/order (menu-values.md 3.2, MENU.TXT 64/62/130/131/63/138)");
+    Menu_Activate();                       /* Video Modes (parked submenu) */
     check(Menu_IsOpen() && Menu_PendingCommand()[0] == '\0',
-          "Blit Overlays is a disclosed no-op (cvar name unpinned)");
+          "Video Modes is a parked no-op (runtime-populated submenu)");
+
+    /* ---- pinned value sets (menu-values.md 3.1) ---- */
+    check(Menu_ItemValueSet(1, &lo, &hi, &step) && nearly(lo, 0.3f) &&
+          nearly(hi, 1.0f) && nearly(step, 0.05f),
+          "GAMMA slider is [0.3, 1.0] step 0.05 (record 0x50DA00[1])");
+    check(Menu_ItemValueSet(2, &lo, &hi, &step) && nearly(lo, 0.0f) &&
+          nearly(hi, 1.0f) && nearly(step, 0.05f), "BRIGHTNESS slider is [0.0, 1.0]");
+    check(Menu_ItemValueSet(3, &lo, &hi, &step) && nearly(lo, 0.0f) &&
+          nearly(hi, 1.0f), "CONTRAST slider is [0.0, 1.0]");
+    check(Menu_ItemValueSet(4, &lo, &hi, &step) && nearly(lo, 0.0f) &&
+          nearly(hi, 6.0f) && nearly(step, 1.0f),
+          "Screen Size choice is index [0, 6]");
+    check(Menu_ItemValueSet(5, &lo, &hi, &step) && nearly(lo, 0.0f) &&
+          nearly(hi, 2.0f) && nearly(step, 1.0f),
+          "Blit Overlays choice is index [0, 2]");
+    check(!Menu_ItemValueSet(0, &lo, &hi, &step), "a submenu entry has no value set");
+    check(!Menu_ItemValueSet(6, &lo, &hi, &step), "Back has no value set");
+    check(Menu_ItemType(1) == 2 && Menu_ItemType(4) == 4 && Menu_ItemType(5) == 4 &&
+          Menu_ItemType(0) == 0 && Menu_ItemType(6) == 0,
+          "video item types (menu-ui.md 2.4)");
+
+    /* retail cvar defaults seed the lane's values (menu-values.md 3.1) */
+    check(nearly(Menu_ItemValue(1), 0.8f), "GAMMA starts at the retail default 0.8");
+    check(nearly(Menu_ItemValue(2), 0.5f), "BRIGHTNESS starts at 0.5");
+    check(nearly(Menu_ItemValue(3), 0.5f), "CONTRAST starts at 0.5");
+    check(strcmp(value_text(1), "0.80") == 0, "slider value text is the value");
+    check(strcmp(value_text(5), "AUTO") == 0,
+          "Blit Overlays starts at index 0 = AUTO (0x513E44)");
+    check(strcmp(value_text(4), "0") == 0, "Screen Size starts at index 0 (bar, no text)");
+
+    /* ---- slider adjustment: retail keys 172/174 (menu-values.md 2) ---- */
+    Menu_Move(1);                          /* select Gamma Correction */
+    check(Menu_Selected() == 1, "gamma selected");
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "GAMMA 0.75") == 0 &&
+          Menu_PendingType() == 2,
+          "decrement composes \"<cvar> <value>\" at the retail 0.05 step");
+    check(Menu_PendingValue(&val) && nearly(val, 0.75f),
+          "Menu_PendingValue exposes 0.75 for Console_SetFloat");
+    (void)Menu_TakePendingCommand();
+    check(!Menu_PendingValue(&val), "the pending value is consumed with the command");
+    Menu_Adjust(1);
+    check(strcmp(Menu_PendingCommand(), "GAMMA 0.80") == 0,
+          "increment returns to 0.80");
+    (void)Menu_TakePendingCommand();
+    for (i = 0; i < 15; i++) Menu_Adjust(-1);
+    check(strcmp(value_text(1), "0.30") == 0,
+          "repeated decrement clamps at the pinned lower bound 0.30");
+    Menu_Adjust(-1);
+    check(Menu_PendingCommand()[0] == '\0',
+          "decrement at the bound is a silent no-op (retail sound gate)");
+    for (i = 0; i < 30; i++) Menu_Adjust(1);
+    check(strcmp(value_text(1), "1.00") == 0, "increment clamps at 1.00");
+    Menu_Adjust(1);
+    check(Menu_PendingCommand()[0] == '\0', "increment at the bound is a no-op");
+    check(Menu_SetItemValue(1, 0.5f) && strcmp(value_text(1), "0.50") == 0,
+          "Menu_SetItemValue syncs the lane's value from the owning subsystem");
+    check(Menu_SetItemValue(4, 99.0f) && Menu_ItemValue(4) == 6.0f,
+          "choice set clamps to hi (no out-of-range shadow)");
+    check(Menu_SetItemValue(4, -5.0f) && Menu_ItemValue(4) == 0.0f,
+          "choice set clamps to lo");
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "GAMMA 0.45") == 0,
+          "a synced value steps from the synced value");
+    (void)Menu_TakePendingCommand();
+
+    /* ---- choice adjustment: clamped, no wrap, no cvar write ---- */
+    Menu_Move(4);                          /* Blit Overlays (index 5) */
+    check(Menu_Selected() == 5, "blit selected");
+    Menu_Adjust(-1);
+    check(Menu_PendingCommand()[0] == '\0' && strcmp(value_text(5), "AUTO") == 0,
+          "choice clamps at index 0 and does not wrap");
+    Menu_Adjust(1);
+    check(Menu_PendingCommand()[0] == '\0' && strcmp(value_text(5), "ON") == 0,
+          "choice index 1 = ON (0x513E4C) and writes no cvar");
+    Menu_Adjust(1);
+    check(strcmp(value_text(5), "OFF") == 0, "choice index 2 = OFF (0x513E50)");
+    Menu_Adjust(1);
+    check(strcmp(value_text(5), "OFF") == 0, "choice clamps at its upper bound");
+    Menu_Adjust(-1);
+    check(strcmp(value_text(5), "ON") == 0, "choice steps back down");
+    Menu_Move(-1);                         /* Screen Size (index 4) */
+    for (i = 0; i < 6; i++) Menu_Adjust(1);
+    check(strcmp(value_text(4), "6") == 0, "Screen Size reaches index 6");
+    Menu_Adjust(1);
+    check(strcmp(value_text(4), "6") == 0, "Screen Size clamps at 6");
     Menu_Back();
     check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 2,
           "video back returns to the Video item");
+
+    /* values survive leaving and re-entering a screen (retail keeps them in cvars) */
+    Menu_Activate();                       /* Video */
+    check(Menu_ItemCount() == 7 && nearly(Menu_ItemValue(1), 0.45f),
+          "slider values persist across screens");
+    Menu_Back(); Menu_Back();
+
+    /* Controls/Audio slider bounds and defaults (menu-values.md 3.1) */
+    Menu_Open();
+    Menu_Move(2); Menu_Activate();         /* Options */
+    Menu_Move(0); Menu_Activate();         /* Controls */
+    check(Menu_ItemValueSet(2, &lo, &hi, &step) && nearly(lo, 0.0f) &&
+          nearly(hi, 1.0f) && nearly(step, 0.05f) &&
+          nearly(Menu_ItemValue(2), 0.5f),
+          "JoySensitivityX is [0,1] step 0.05 starting at 0.5");
+    check(Menu_ItemValueSet(3, &lo, &hi, &step) && nearly(hi, 1.0f) &&
+          nearly(Menu_ItemValue(3), 0.5f), "JoySensitivityY is [0,1] starting at 0.5");
+    check(Menu_ItemValueSet(5, &lo, &hi, &step) && nearly(hi, 1.0f) &&
+          nearly(Menu_ItemValue(5), 0.5f), "MouseSensitivityX is [0,1] starting at 0.5");
+    check(Menu_ItemValueSet(6, &lo, &hi, &step) && nearly(hi, 1.0f) &&
+          nearly(Menu_ItemValue(6), 0.5f), "MouseSensitivityY is [0,1] starting at 0.5");
+    check(!Menu_ItemValueSet(1, &lo, &hi, &step),
+          "a type-1 toggle has no slider value set (retail set is {0,1})");
+    Menu_Move(2);                          /* JoySensitivityX */
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "JoySensitivityX 0.45") == 0,
+          "JoySensitivityX decrement writes 0.45");
+    (void)Menu_TakePendingCommand();
+    Menu_Back();
+    Menu_Move(1); Menu_Activate();         /* Audio */
+    check(nearly(Menu_ItemValue(1), 1.0f), "MIDI_VOLUME starts at the retail default 1.0");
+    check(nearly(Menu_ItemValue(3), 0.2f), "CD_VOLUME starts at the retail default 0.2");
+    check(nearly(Menu_ItemValue(5), 0.5f), "SND_VOLUME starts at the retail default 0.5");
+    Menu_Move(1);
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME 0.95") == 0,
+          "MIDI_VOLUME decrement writes 0.95");
+    (void)Menu_TakePendingCommand();
+    Menu_Move(2);
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "CD_VOLUME 0.15") == 0,
+          "CD_VOLUME decrement writes 0.15");
+    (void)Menu_TakePendingCommand();
+    Menu_Back();
 
     Menu_Back();                           /* Escape from Options */
     check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 2,
@@ -168,6 +310,7 @@ int main(void)
     check(!Menu_IsOpen(), "back from main closes the menu");
 
     /* item types / overloaded pending text (menu-ui.md §2.4) */
+    Menu_Init();
     Menu_Open();
     Menu_Move(2); Menu_Activate();            /* Options */
     Menu_Move(1); Menu_Activate();            /* Audio */
@@ -176,22 +319,19 @@ int main(void)
           Menu_PendingType() == 1, "MIDI is a type-1 toggle with its cvar name");
     Menu_TakePendingCommand();
     Menu_Move(1); Menu_Activate();            /* MIDI Volume slider */
-    check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME") == 0 &&
-          Menu_PendingType() == 2, "MIDI Volume is a type-2 slider");
-    Menu_TakePendingCommand();
+    check(Menu_PendingCommand()[0] == '\0' && Menu_PendingType() == 0,
+          "a slider activation records no type (retail Enter does nothing)");
     Menu_Back(); Menu_Back();                 /* back to Main (Options selected) */
     Menu_Activate();                          /* Main -> Options */
     Menu_Move(2); Menu_Activate();            /* Video */
-    Menu_Move(0); Menu_Activate();            /* GAMMA slider */
-    check(strcmp(Menu_PendingCommand(), "GAMMA") == 0 &&
-          Menu_PendingType() == 2, "GAMMA is a type-2 slider");
-    Menu_TakePendingCommand();
-    Menu_Move(3); Menu_Activate();            /* Blit Overlays choice */
-    check(Menu_PendingType() == 4, "Blit Overlays is a type-4 choice");
+    Menu_Move(1); Menu_Activate();            /* GAMMA slider */
+    check(Menu_PendingCommand()[0] == '\0', "GAMMA activation records nothing");
+    Menu_Move(4); Menu_Activate();            /* Blit Overlays choice */
+    check(Menu_PendingCommand()[0] == '\0', "Blit Overlays activation records nothing");
     Menu_Back(); Menu_Back();                 /* Video -> Options -> Main */
     Menu_Activate();                          /* Main -> Options */
     Menu_Move(0); Menu_Activate();            /* Controls */
-    Menu_Move(0); Menu_Activate();            /* Joystick toggle */
+    Menu_Move(1); Menu_Activate();            /* Joystick toggle */
     check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 &&
           Menu_PendingType() == 1, "Joystick is a type-1 toggle");
     Menu_TakePendingCommand();
@@ -203,6 +343,10 @@ int main(void)
     check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "draw writes text");
     check(fb[0] == 0 && fb[63] == 0, "draw clears the backdrop");
     check(Menu_Draw(NULL, 64, 64, &f, 9) == 0, "NULL framebuffer is a no-op");
+    Menu_Open();
+    Menu_Move(2); Menu_Activate();
+    Menu_Move(2); Menu_Activate();
+    check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "value rows draw");
 
     Menu_Shutdown();
     printf("\n%d checks, %d failures\n", checks, failures);

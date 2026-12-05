@@ -19,83 +19,115 @@ typedef enum {
 } menu_screen;
 
 /*
- * Each item carries its display name and its pinned item+0x80 text (menu-ui.md
- * §2.3/§4.2). That field is overloaded by item type: for a type-0 action it is a
- * console command line ("QUIT", "RULE_SKILL n"); for a toggle/slider/choice it
- * is the cvar NAME the retail menu writes through CON_FindVariable +
- * CON_SetVariableValue (§4.2). This lane records the pinned text verbatim and
- * never calls the console; the engine routes it (see menu.h). An empty cmd means
- * a disclosed no-op — a parked submenu entry, or an item whose command/cvar the
- * note does not pin. The lane never invents a toggle/slider/choice value.
+ * Each item carries its display name, its pinned item+0x80 text (menu-ui.md
+ * §2.3/§4.2) and its pinned value set (menu-values.md §3). The +0x80 field is
+ * overloaded by item type: for a type-0 action it is a console command line
+ * ("QUIT", "RULE_SKILL n"); for a value item it is the cvar NAME the retail menu
+ * writes through CON_FindVariable + CON_SetVariableValue (§4.2). This lane
+ * records pinned text only and never calls the console; the engine routes it
+ * (see menu.h). An empty cmd means a disclosed no-op — a parked submenu entry or
+ * an item retail itself writes no cvar for.
+ *
+ * lo/hi are the shipped item_t+0x10/+0x14 bounds, step the retail step (0.05 for
+ * every type-2 slider, 1 for a type-4 index), choices the per-index labels when
+ * retail's item callback supplies text, and vdef the retail starting value — the
+ * registered cvar default for a slider, the record's initial index for a choice.
  */
 typedef struct {
-    const char *name;
-    const char *cmd;
-    unsigned char type;   /* menu-ui.md §2.4 item type (0 action .. 6 spin) */
+    const char       *name;
+    const char       *cmd;
+    unsigned char     type;      /* menu-ui.md §2.4 item type (0 action .. 6 spin) */
+    float             lo, hi, step;
+    const char *const *choices;  /* type 4: hi+1 labels, or NULL for no text */
+    float             vdef;
 } menu_item;
 
 #define NELEMS(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
+#define ACT(nm, c)           { nm, c, 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f }
+#define PARK(nm)             { nm, "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f }
+#define TOG(nm, c)           { nm, c, 1, 0.0f, 0.0f, 0.0f, NULL, 0.0f }
+#define SLD(nm, c, l, h, d)  { nm, c, 2, l, h, 0.05f, NULL, d }
+#define CHC(nm, c, n, ch, d) { nm, c, 4, 0.0f, (float)(n), 1.0f, ch, (float)(d) }
+
 static const menu_item k_main[] = {
-    { "Single Player", "", 0 }, { "Multiplayer", "", 0 }, { "Options", "", 0 },
-    { "Quit", "QUIT", 0 }
+    { "Single Player", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Multiplayer",   "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Options",       "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    ACT("Quit", "QUIT")
 };
 static const menu_item k_skill[] = {
-    { "Recruit", "", 0 }, { "Mercenary", "", 0 }, { "Commando", "", 0 },
-    { "Legionnaire", "", 0 }, { "Back", "", 0 }
+    { "Recruit",     "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Mercenary",   "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Commando",    "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Legionnaire", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    ACT("Back", "")
 };
 static const menu_item k_multi[] = {
-    { "Host Game", "", 0 }, { "Join Game", "", 0 }, { "Back", "", 0 }
+    { "Host Game", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Join Game", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    ACT("Back", "")
 };
 /* Options (menu-ui.md §2.5, 0x505AA0): three submenu items in retail order,
  * plus this lane's Back (retail pops the parent chain on Escape). */
 static const menu_item k_opts[] = {
-    { "Controls", "", 0 }, { "Audio", "", 0 }, { "Video", "", 0 }, { "Back", "", 0 }
+    { "Controls", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Audio",    "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Video",    "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    ACT("Back", "")
 };
 /*
- * Controls (menu-ui.md §2.5, 0x507A78): 7 retail items. The note abbreviates the
- * two sensitivity pairs as "X/Y Sensitivity"; they are separate X and Y items
- * (that is what makes the count 7). Each records its pinned cvar name. Item 7
- * "Remap Controls" (submenu 0x509A50, 30 bind rows) is out of scope and parked
- * as a no-op because its entry item is pinned. Back is the lane's Escape
+ * Controls (0x507A78), record order: item 0 is the Remap Controls submenu entry
+ * (0x509A50, 30 bind rows) and items 1..6 the toggles and sensitivity pairs
+ * (menu-values.md §3.1). Remap Controls is out of scope and parked as a no-op
+ * because its entry item is pinned. The slider bounds are the shipped
+ * item_t+0x10/+0x14 (0..1 for all four) and the starting value is the registered
+ * cvar default (0.5 at tnp_decompiled.c:49857-49860). Back is the lane's Escape
  * equivalent.
  */
 static const menu_item k_controls[] = {
-    { "Joystick", "JOYSTICK", 1 },
-    { "X Sensitivity", "JoySensitivityX", 2 },
-    { "Y Sensitivity", "JoySensitivityY", 2 },
-    { "Mouse", "MOUSE", 1 },
-    { "X Sensitivity", "MouseSensitivityX", 2 },
-    { "Y Sensitivity", "MouseSensitivityY", 2 },
-    { "Remap Controls", "", 0 },
-    { "Back", "", 0 }
-};
-/* Audio (menu-ui.md §2.5, 0x50BA28): 6 retail items, each a pinned cvar name. */
-static const menu_item k_audio[] = {
-    { "MIDI", "MIDI_ACTIVE", 1 },
-    { "MIDI Volume", "MIDI_VOLUME", 2 },
-    { "CD", "CD_ACTIVE", 1 },
-    { "CD Volume", "CD_VOLUME", 2 },
-    { "SFX", "SND_ACTIVE", 1 },
-    { "SFX Volume", "SND_VOLUME", 2 },
-    { "Back", "", 0 }
+    PARK("Remap Controls"),
+    TOG("Joystick", "JOYSTICK"),
+    SLD("X Sensitivity", "JoySensitivityX",  0.0f, 1.0f, 0.5f),
+    SLD("Y Sensitivity", "JoySensitivityY",  0.0f, 1.0f, 0.5f),
+    TOG("Mouse", "MOUSE"),
+    SLD("X Sensitivity", "MouseSensitivityX", 0.0f, 1.0f, 0.5f),
+    SLD("Y Sensitivity", "MouseSensitivityY", 0.0f, 1.0f, 0.5f),
+    ACT("Back", "")
 };
 /*
- * Video (menu-ui.md §2.5, 0x50DA00): the record has 6 items but the note pins
- * only four names — GAMMA, BRIGHTNESS, CONTRAST (sliders) and "Blit Overlays"
- * (a choice). The other two items are unnamed in the note (one is the "Choose
- * Mode" submenu entry, 0x50F9D8, whose entry-item label is not pinned), so they
- * are omitted here rather than invented. "Blit Overlays" is named but its cvar
- * name is not pinned, so it is a disclosed no-op. The slider display labels are
- * not pinned either, so the pinned cvar name is used as the label. Back is the
- * lane's Escape equivalent.
+ * Audio (0x50BA28): 6 retail items, each a pinned cvar name. Slider bounds
+ * 0..1; starting values are the registered defaults midi_volume 1.0
+ * (tnp_decompiled.c:140692), cd_volume 0.2 (:132935), snd_volume 0.5 (:135671).
  */
+static const menu_item k_audio[] = {
+    TOG("MIDI", "MIDI_ACTIVE"),
+    SLD("MIDI Volume", "MIDI_VOLUME", 0.0f, 1.0f, 1.0f),
+    TOG("CD", "CD_ACTIVE"),
+    SLD("CD Volume", "CD_VOLUME",     0.0f, 1.0f, 0.2f),
+    TOG("SFX", "SND_ACTIVE"),
+    SLD("SFX Volume", "SND_VOLUME",   0.0f, 1.0f, 0.5f),
+    ACT("Back", "")
+};
+/*
+ * Video (0x50DA00), record order: Video Modes (submenu 0x50F9D8, runtime
+ * populated, parked), the three sliders, then two choices. GAMMA's lower bound
+ * is 0.3, not the cvar's own clamp of 0 (menu-values.md §3.1); its starting
+ * value is the registered default 0.8 (DAT_006bc5ec at tnp_decompiled.c:113261).
+ * Screen Size is a 7-way choice retail draws as a bar with no text (flags 0x12),
+ * Blit Overlays a 3-way choice whose labels are the strings at 0x513E44/4C/50
+ * that its item callback appends (menu-values.md §3.2). Neither choice writes a
+ * cvar in retail, so neither records a command here.
+ */
+static const char *const k_blit[] = { "AUTO", "ON", "OFF" };
 static const menu_item k_video[] = {
-    { "GAMMA", "GAMMA", 2 },
-    { "BRIGHTNESS", "BRIGHTNESS", 2 },
-    { "CONTRAST", "CONTRAST", 2 },
-    { "Blit Overlays", "", 4 },
-    { "Back", "", 0 }
+    PARK("Video Modes"),
+    SLD("Gamma Correction", "GAMMA",      0.3f, 1.0f, 0.8f),
+    SLD("Brightness",       "BRIGHTNESS", 0.0f, 1.0f, 0.5f),
+    SLD("Contrast",         "CONTRAST",   0.0f, 1.0f, 0.5f),
+    CHC("Screen Size",   "", 6, NULL,    0),
+    CHC("Blit Overlays", "", 2, k_blit, 0),
+    ACT("Back", "")
 };
 
 static menu_screen g_screen = MENU_CLOSED;
@@ -104,9 +136,19 @@ static int         g_skill;
 static MenuAction  g_action;
 static char        g_pending_cmd[64];
 static int         g_pending_type;
+static float       g_pending_value;
+static int         g_pending_has_value;
 static char        g_taken_cmd[64];
 static TextFont    g_font;
 static int         g_font_ok;
+
+/* The lane's copy of each value item's current value. Retail keeps these in the
+ * cvars (and re-seeds Blit Overlays from the renderer globals when the Video
+ * menu opens, 0x444820); this lane cannot read cvars, so it seeds from the
+ * retail defaults and is corrected by Menu_SetItemValue. */
+static float v_controls[NELEMS(k_controls)];
+static float v_audio[NELEMS(k_audio)];
+static float v_video[NELEMS(k_video)];
 
 static const menu_item *items(int *count)
 {
@@ -122,12 +164,38 @@ static const menu_item *items(int *count)
     }
 }
 
+static float *screen_values(int *count)
+{
+    switch (g_screen) {
+    case MENU_CONTROLS: *count = NELEMS(k_controls); return v_controls;
+    case MENU_AUDIO:    *count = NELEMS(k_audio);    return v_audio;
+    case MENU_VIDEO:    *count = NELEMS(k_video);    return v_video;
+    default:            *count = 0; return NULL;
+    }
+}
+
+static void seed_screen(const menu_item *items, float *vals, int n)
+{
+    int i;
+    for (i = 0; i < n; i++)
+        vals[i] = items[i].vdef;
+}
+
+static void seed_values(void)
+{
+    seed_screen(k_controls, v_controls, NELEMS(k_controls));
+    seed_screen(k_audio, v_audio, NELEMS(k_audio));
+    seed_screen(k_video, v_video, NELEMS(k_video));
+}
+
 static void set_pending(const char *cmd, int type)
 {
     g_pending_cmd[0] = '\0';
     if (cmd != NULL)
         strncat(g_pending_cmd, cmd, sizeof(g_pending_cmd) - 1);
     g_pending_type = type;
+    g_pending_value = 0.0f;
+    g_pending_has_value = 0;
 }
 
 void Menu_Init(void)
@@ -141,6 +209,7 @@ void Menu_Init(void)
     g_skill = 0;
     g_action = MENU_ACT_NONE;
     set_pending(NULL, 0);
+    seed_values();
     g_font_ok = Text_FontLoad("fonts\\scifnt.sfd", 0x20, &g_font);
 }
 
@@ -200,6 +269,85 @@ const char *Menu_ItemName(int index)
 
 int Menu_Selected(void) { return g_sel; }
 
+int Menu_ItemType(int index)
+{
+    int n = 0;
+    const menu_item *v = items(&n);
+    return (v != NULL && index >= 0 && index < n) ? (int)v[index].type : -1;
+}
+
+int Menu_ItemValueSet(int index, float *lo, float *hi, float *step)
+{
+    int n = 0;
+    const menu_item *v = items(&n);
+
+    if (v == NULL || index < 0 || index >= n)
+        return 0;
+    if ((v[index].type != 2 && v[index].type != 4) || !(v[index].lo < v[index].hi))
+        return 0;
+    if (lo != NULL)
+        *lo = v[index].lo;
+    if (hi != NULL)
+        *hi = v[index].hi;
+    if (step != NULL)
+        *step = v[index].step;
+    return 1;
+}
+
+float Menu_ItemValue(int index)
+{
+    int n = 0, vn = 0;
+    const menu_item *v = items(&n);
+    float *vals = screen_values(&vn);
+
+    if (v == NULL || vals == NULL || vn != n || index < 0 || index >= n)
+        return 0.0f;
+    return vals[index];
+}
+
+int Menu_SetItemValue(int index, float value)
+{
+    int n = 0, vn = 0;
+    const menu_item *v = items(&n);
+    float *vals = screen_values(&vn);
+
+    if (v == NULL || vals == NULL || vn != n || index < 0 || index >= n)
+        return 0;
+    if ((v[index].type != 2 && v[index].type != 4) || !(v[index].lo < v[index].hi))
+        return 0;
+    if (value < v[index].lo) value = v[index].lo;
+    if (value > v[index].hi) value = v[index].hi;
+    vals[index] = value;
+    return 1;
+}
+
+int Menu_ItemValueText(int index, char *out, int outsz)
+{
+    int n = 0, vn = 0;
+    const menu_item *v = items(&n);
+    float *vals = screen_values(&vn);
+
+    if (out == NULL || outsz <= 0)
+        return 0;
+    out[0] = '\0';
+    if (v == NULL || vals == NULL || vn != n || index < 0 || index >= n)
+        return 0;
+
+    if (v[index].type == 4 && v[index].lo < v[index].hi) {
+        int idx = (int)vals[index];
+        if (v[index].choices != NULL && idx >= 0 && idx <= (int)v[index].hi)
+            snprintf(out, (size_t)outsz, "%s", v[index].choices[idx]);
+        else
+            snprintf(out, (size_t)outsz, "%d", idx);
+        return 1;
+    }
+    if (v[index].type == 2 && v[index].lo < v[index].hi) {
+        snprintf(out, (size_t)outsz, "%.2f", (double)vals[index]);
+        return 1;
+    }
+    return 0;
+}
+
 void Menu_Move(int delta)
 {
     int n = Menu_ItemCount();
@@ -211,12 +359,25 @@ void Menu_Move(int delta)
         g_sel += n;
 }
 
+/* Retail's Enter switch (MNU_Responder :55355) handles types 0, 1, 3 and 5.
+ * A type-0 item stuffs its command line, a type-1 item flips its cvar, and
+ * types 2/4/6 fall through to `return 1` having done nothing — values move on
+ * the 172/174 pair, which this lane exposes as Menu_Adjust. */
+static void activate_value_item(const menu_item *it)
+{
+    if (it->type == 1 && it->cmd[0] != '\0')
+        set_pending(it->cmd, 1);
+    else if (it->type == 0 && it->cmd[0] != '\0')
+        set_pending(it->cmd, 0);
+}
+
 void Menu_Activate(void)
 {
     int n = Menu_ItemCount();
+    const menu_item *v = items(&n);
 
-    /* An activation records a command only for a command item; navigation and
-     * no-op items leave the pending command empty. */
+    /* An activation records a command only for a command or toggle item;
+     * navigation, parked and value items leave the pending command empty. */
     set_pending(NULL, 0);
     switch (g_screen) {
     case MENU_MAIN:
@@ -256,18 +417,78 @@ void Menu_Activate(void)
         break;
     case MENU_CONTROLS:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 0; }   /* Back */
-        else set_pending(k_controls[g_sel].cmd, k_controls[g_sel].type);
+        else if (v != NULL) activate_value_item(&v[g_sel]);
         break;
     case MENU_AUDIO:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 1; }   /* Back */
-        else set_pending(k_audio[g_sel].cmd, k_audio[g_sel].type);
+        else if (v != NULL) activate_value_item(&v[g_sel]);
         break;
     case MENU_VIDEO:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 2; }   /* Back */
-        else set_pending(k_video[g_sel].cmd, k_video[g_sel].type);
+        else if (v != NULL) activate_value_item(&v[g_sel]);
         break;
     default:
         break;
+    }
+}
+
+void Menu_Adjust(int delta)
+{
+    int n = 0, vn = 0, i;
+    const menu_item *v = items(&n);
+    float *vals = screen_values(&vn);
+    int dir;
+
+    set_pending(NULL, 0);
+    if (delta == 0 || v == NULL || vals == NULL || vn != n)
+        return;
+    if (g_sel < 0 || g_sel >= n)
+        return;
+    dir = delta > 0 ? 1 : -1;
+    i = g_sel;
+
+    if (v[i].type == 2 && v[i].cmd[0] != '\0' && v[i].lo < v[i].hi) {
+        float val = vals[i];
+        char buf[64];
+        /* Retail: decrement only when lo < value, increment only when
+         * value < hi, then clamp to the bound (MNU_Responder :55475, :55570). */
+        if (dir < 0) {
+            if (!(v[i].lo < val))
+                return;
+            val -= v[i].step;
+            if (val < v[i].lo)
+                val = v[i].lo;
+        } else {
+            if (!(val < v[i].hi))
+                return;
+            val += v[i].step;
+            if (val > v[i].hi)
+                val = v[i].hi;
+        }
+        vals[i] = val;
+        snprintf(buf, sizeof(buf), "%s %.2f", v[i].cmd, (double)val);
+        set_pending(buf, 2);
+        g_pending_value = val;
+        g_pending_has_value = 1;
+        return;
+    }
+    if (v[i].type == 4 && v[i].lo < v[i].hi) {
+        int idx = (int)vals[i];
+        int lo = (int)v[i].lo, hi = (int)v[i].hi;
+        /* Retail clamps the index at both ends and does not wrap
+         * (MNU_Responder :55494, :55600; the sound gate at :55514/:55620
+         * confirms it). The sink is the item callback, not a cvar, so no
+         * command is recorded. */
+        if (dir < 0) {
+            if (idx <= lo)
+                return;
+            idx--;
+        } else {
+            if (idx >= hi)
+                return;
+            idx++;
+        }
+        vals[i] = (float)idx;
     }
 }
 
@@ -281,12 +502,22 @@ int Menu_PendingType(void)
     return g_pending_type;
 }
 
+int Menu_PendingValue(float *value)
+{
+    if (value == NULL || !g_pending_has_value)
+        return 0;
+    *value = g_pending_value;
+    return 1;
+}
+
 const char *Menu_TakePendingCommand(void)
 {
     strncpy(g_taken_cmd, g_pending_cmd, sizeof(g_taken_cmd) - 1);
     g_taken_cmd[sizeof(g_taken_cmd) - 1] = '\0';
     g_pending_cmd[0] = '\0';
     g_pending_type = 0;
+    g_pending_value = 0.0f;
+    g_pending_has_value = 0;
     return g_taken_cmd;
 }
 
@@ -327,9 +558,16 @@ int Menu_Draw(uint8_t *fb, int w, int h, const TextFont *font, int ink)
     y = 12 + f->lineHeight + 8;
     for (i = 0; i < n; i++) {
         char line[96];
+        char val[32];
         line[0] = '\0';
         strncat(line, (i == g_sel) ? "> " : "  ", sizeof(line) - 1);
         strncat(line, Menu_ItemName(i), sizeof(line) - strlen(line) - 1);
+        /* Retail shows a type-4 choice as text inside the label and a type-2
+         * slider as a bar; the port prints both as text (menu.h). */
+        if (Menu_ItemValueText(i, val, sizeof(val)) && val[0] != '\0') {
+            strncat(line, " ", sizeof(line) - strlen(line) - 1);
+            strncat(line, val, sizeof(line) - strlen(line) - 1);
+        }
         drawn += Text_Draw(fb, w, h, 16, y, line, f, ink);
         y += f->lineHeight + 4;
     }
