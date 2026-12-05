@@ -38,6 +38,7 @@
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
 | Netcode: message dispatch | open | netcode.md §7; the next slice |
+| HUD health/ammo/armor from live player state | complete | `hud-player-state.md`; +0xec health, +0xb4 armor mask (numeric placeholder = popcount), +0x144 current weapon validated against the +0x140 chain, +0x2c ammo, +0x58 key; stat[]/item icons deferred |
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer and camera pose remain unpinned (disclosed) |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 

@@ -924,7 +924,8 @@ int Engine_Main(int argc, char **argv)
         pal = Tex_Palette();                 /* 768 B VAMPIRE.PAL, or NULL */
         if (want_hud) {
             Hud_State st;
-            st.health = 999; st.ammo = 22; st.armor = 80; st.weaponIndex = -1;
+            st.health = 999; st.ammo = 22; st.armor = 80;
+            st.armorMask = 0; st.weaponIndex = -1;
             Hud_Draw(fb, DW, DH, &st);
         }
         distinct = eng_count_distinct_colors(fb, DW, DH, pal);

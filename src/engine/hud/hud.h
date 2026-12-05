@@ -128,8 +128,9 @@ extern "C" {
 typedef struct Hud_State {
     int health;       /* drawn "%03d" (red)   */
     int ammo;         /* drawn "%03d" (green) */
-    int armor;        /* drawn "%03d" (green) */
-    int weaponIndex;  /* reserved, -1 = none  */
+    int armor;        /* drawn "%03d" (green); port placeholder = armor-bit count */
+    int armorMask;    /* entity +0xb4 armor-equipment mask (retail draws icons) */
+    int weaponIndex;  /* current weapon +0x58 key, -1 = none  */
 } Hud_State;
 
 /*

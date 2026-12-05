@@ -17,6 +17,7 @@ CFLAGS  := $(CSTD) $(WARN) -I..
 HUDDIR  := ..
 OBJS    := hud.o hud_selftest.o
 BIN     := hud_selftest
+PLAYER  := hud_player_test
 
 .PHONY: all check clean
 
@@ -31,8 +32,13 @@ hud_selftest.o: hud_selftest.c $(HUDDIR)/hud.h
 $(BIN): $(OBJS)
 	$(CC) $(CFLAGS) $(OBJS) -o $(BIN)
 
-check: $(BIN)
+$(PLAYER): hud_player_test.c $(HUDDIR)/hud_player.c $(HUDDIR)/hud_player.h ../../entity/entity.c
+	$(CC) $(CSTD) $(WARN) -I.. -I../.. -I../../entity -I../../zone -I../../map hud_player_test.c $(HUDDIR)/hud_player.c ../../entity/entity.c -o $@
+
+check: $(BIN) $(PLAYER)
 	./$(BIN)
+	@echo
+	@./$(PLAYER)
 
 clean:
-	rm -f $(OBJS) $(BIN)
+	rm -f $(OBJS) $(BIN) $(PLAYER)

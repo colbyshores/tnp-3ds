@@ -24,6 +24,7 @@
 #include "entity/entity.h"
 #include "input/input.h"
 #include "hud/hud.h"
+#include "hud/hud_player.h"
 #include "menu/menu.h"
 #include "audio/engine_audio.h"
 #include "console/console.h"
@@ -411,19 +412,12 @@ static void phase_render(void)
                                          &cam, NULL, 0, Engine_EntityPool(), NULL);
     PAL_FpuEndRender();
 
-    /* Live statbar. Health comes from the player entity; ammo/armor are pcode
-     * inventory state the port has not mapped yet, so they stay 0 (the dump
-     * path's richer --hud values are visual placeholders, not live state). */
+    /* Live statbar from the player entity (FUN_0047b850 mapping): health
+     * +0xec, armor mask +0xb4, current weapon ammo from the +0x144 weapon
+     * entity (+0x2c, key +0x58). */
     {
         Hud_State st;
-        st.health = 0;
-        st.ammo = 0;
-        st.armor = 0;
-        st.weaponIndex = -1;
-        if (pslot >= 0 && Entity_IsLive(Engine_EntityPool(), pslot)) {
-            const Entity *pe = Entity_ConstAt(Engine_EntityPool(), pslot);
-            st.health = (int)Entity_Health(pe);
-        }
+        Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
         Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
     }
 
