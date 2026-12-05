@@ -118,8 +118,10 @@ realtest: $(REAL_SRCS) $(HDRS)
 # itself names no Phys_* symbol, which is why world_selftest stays asset-free.
 
 
-motiontest: $(MOTION_SRCS) $(MOTION_HDRS)
-	$(CC) $(CPPFLAGS) $(MOTION_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $(MOTION)
+$(MOTION): $(MOTION_SRCS) $(MOTION_HDRS)
+	$(CC) $(CPPFLAGS) $(MOTION_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $@
+
+motiontest: $(MOTION)
 
 # Synthetic-only motion checks (no pack needed).
 motioncheck: motiontest
