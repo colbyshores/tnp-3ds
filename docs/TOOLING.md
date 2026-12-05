@@ -90,3 +90,14 @@ make -C src/engine/zone test
 make -C tools/assets test
 cd tools/parity && python3 -m parity selftest
 ```
+
+## 3. Provenance and naming
+
+- `docs/LIFT-MAP.md` is the crosswalk from retail anchors (`FUN_<VA>` / recovered names) to port
+  functions, behavior, evidence, and residual status. Update it with every lifted slice.
+- `DECOMPILER-RUNBOOK.md` is the methodology for turning the read-only decomp into testable
+  evidence; `docs/LIFT-MAP.md` is the resulting index.
+- Code comments carry a short provenance header (anchor, behavior, map pointer). The long
+  explanation lives in the map/audit so it cannot drift across several files.
+- Ledger renames remain evidence-gated: caller/anchor evidence, the `DEDUP.md` three-rule
+  validation, a workspace snapshot, and a serial apply. `FUN_*` stays where no name is defensible.

@@ -1,0 +1,131 @@
+# LIFT-MAP — retail anchor → port implementation
+
+Status: active · maintained with each lifted slice.
+Purpose: keep the semantic port code and the stripped-binary evidence connected without
+renaming retail functions on hope. This is a **provenance map**, not a Ghidra name apply.
+
+## Policy
+
+1. **Port names are semantic.** `NetStat_WriteDelta`, `Camera_Follow`, `Clactors_EntitySpawned`,
+   etc. describe behavior; they do not pretend to be retail symbol names.
+2. **Retail anchors stay exact.** `FUN_<VA>` is an address anchor, not a name. Where a name is
+   recovered (`CL_StatInfo`, `SV_WriteEntityDelta`, `PH_FaceTraceSetup`,
+   `CL_UpdateConsolePlayerCamera`), cite the name **and** the address.
+3. **Rename only with evidence.** A ledger rename needs a registration site, caller anchor, or
+   unique xref; the name ledger must stay a bijection; apply serially after a snapshot and run the
+   three-rule validator. A comment cannot justify a name.
+4. **Never edit the decomp snapshot** (`tnp_snapshot_v2/decomp/tnp_decompiled.c`). Its lines and
+   addresses are the audit coordinates.
+5. **Comments in code:** one 2–4 line provenance header per lifted unit with the anchor, the
+   behavior, and a pointer to this map. Keep the long explanation here; do not duplicate it in
+   several files where it can drift.
+6. **Update this file** when a function is lifted, a name is pinned, or a residual changes. A new
+   `FUN_*` reference in `src/engine` without a row is a map gap.
+
+Status legend: **lifted** = behavior ported and tested; **partial** = some paths ported;
+**referenced** = used only as an anchor/comment, not lifted; **blocked** = evidence missing.
+
+## Lifted / named anchors
+
+| Anchor | Name / role | Behavior lifted | Port location | Evidence / audit |
+|---|---|---|---|---|
+| `FUN_0047b850` | stat delta writer | Actor/inventory → STATINFO masks, fields, one-count-per-message, mask-0 gate | `net/stat_write.c` `NetStat_WriteDelta` | `net-stat-write.md` PASS |
+| `FUN_0041b220` | `CL_StatInfo` | STATINFO reader order, clamps, list rebuild | `net/stat.c` `NetStat_Read` | `net-dispatch.md` PASS |
+| `FUN_0043e500` | inventory key → index | msb/bit-index mapping for item/weapon arrays | `net/stat_live.c` snapshot | `stat-live.md` PASS |
+| `FUN_0047abb0` | `SV_WriteEntityDelta` | entity mask/wire order, angle16/I8/Frac8/F16 | `net/entity_delta.c` | `net-entity-delta.md` PASS |
+| `FUN_0041b8d0` | `CL_ReadEntityDelta` | flag bytes → record +0x28; camera entity pitch/yaw → CLACTORS +0x10/+0x0c | `net/entity_delta.c`; `clactors_entity.c` | `net-entity-delta.md`; `camera-escalation.md` |
+| `FUN_004493d0` | network tick | retransmit, 33×33 seq, 25-retry drop/purge | `net/reliable.c` `Net_Tick` | `net-reliable.md` PASS |
+| `FUN_00419f80` | `CL_HandleMsgs` | type dispatch + leftover arm | `net/dispatch.c` | `net-dispatch.md`, `net-dispatch-handlers.md` |
+| `FUN_00487860` | particle classifier | type-classified trailing block (3×RS / 3×RF / none) | `net/dispatch.c` | `net-live.md` PASS |
+| `FUN_004766e0` | sound-start router | event fields only; audio routing not ported | `net/dispatch.c` | `net-live.md` |
+| `FUN_00421150` | HUD text/centerprint | event text only; HUD text path not ported | `net/dispatch.c` | `net-live.md` |
+| `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
+| `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store sound events; no audio call | `net/dispatch.c` | `net-live.md` |
+| `FUN_00415330` | `CAM_UpdatePosition` | native camera service call / frame order | `engine_frame.c` follow step | `camera-wiring.md`, `camera-escalation.md` |
+| `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | shipping COPY_ONLY view pitch/yaw copy | not applied; residual | `camera-angles.md`, `camera-escalation.md` |
+| `FUN_0046f1b0` | entity angle slew | constant-rate entity orientation; not the view source | not applied; residual | `camera-escalation.md` |
+| `FUN_00480a10` | `VP_Frame` | actor tick → camera → view → render order | `engine_frame.c` frame loop | `camera-escalation.md` |
+| `FUN_00402b80` | `Actor_TickEntities` | actor/physics tick ordering | `engine_frame.c`, `world` | `camera-escalation.md` |
+| `FUN_00465080` | `PH_FaceTraceSetup` | ellipsoid support `sqrt((nx r)²+(ny r)²+(nz h/2)²)` | `physics/physics.c` `phys_support` | `pd-p1-cylinder.md` PASS |
+| `FUN_0043e6e0` | support helper | `sqrt(sum of squares)` | `physics/physics.c` | `pd-p1-cylinder.md` |
+| `FUN_00401460` | `Actor_Create` | entity slot allocation/spawn | `entity/entity.c` `Entity_Spawn` | player-spawn/physics audits |
+| `FUN_00401370` | entity initializer | field/default initialization | `entity/entity.c` `Entity_Init*` | entity tests |
+| `FUN_00402980` / `FUN_00402a60` | `Actor_GridLink` / `Actor_GridUnlink` | cell-grid insert/remove | `entity/entity.h` | entity/motion audits |
+| `FUN_00497620` | `SV_SpawnWorldActors` | map entity spawn pass | `world/world_entity.c`, `entity/entity.c` | integration audit |
+| `FUN_0048bd30` | `HUD_ComposeFrame` | 2-D HUD/status composition | `hud/hud.c` | HUD audits |
+| `FUN_0048f250` | `R_TransformPoly` | projection transform | `render/project/project.c` | renderer recovery |
+| `FUN_0048e520` | clipped rasterizer | partial: polygon clipping | `render/project/project.c` | renderer notes |
+| `FUN_0048d670` / `FUN_0048d6c0` | span depth tests | z-test semantics | `render/span.c` | renderer notes |
+| `FUN_00486670` | view sub-rect centering | letterbox/sub-rect math only | `render/fb.h` (deferred) | renderer notes |
+| `FUN_00443050` | menu value bar | type-2 bar draw semantics | `menu/menu.c` | `menu-values.md` PASS |
+| `FUN_00455a40` | `PC_Interpret` | VM opcode dispatch | `pcode/opcodes.c` | VM audits |
+| `FUN_004546c0` | `PC_LoadObject` | RCC object load/info tables | `pcode/object.c` | script-provider audits |
+| `FUN_00459d70` | script lookup | routine/name index resolution | `pcode/object.c`, `engine_subsystems.c` | script-spawn audit |
+| `FUN_00459280` | `PC_CallScriptFunction` | name → routine call | `world/world_script.c`, `pcode` | script-spawn audit |
+| `FUN_00451ea0` / `FUN_00451ef0` / `FUN_00451fc0` | playSound / forceSound / stopSound prims | prim names/arity/order; audio mapping still open | `pcode/prims.c` | prims audit |
+| `FUN_004542c0` | particle prim | particle fields; spawn not ported | `pcode/prims.c` | prims audit |
+| `FUN_0047f7a0` | `WinMain` | init → frame → shutdown lifecycle | `engine_main.c` | engine tests |
+| `FUN_004a47a0` | `VID_SwapBuffers` thunk | present/page flip | `engine_frame.c` | renderer notes |
+| `FUN_00449830` | demo step | demo/VCR phase | `engine_frame.c` | engine_frame notes |
+
+## Frontier — referenced but not lifted
+
+These are anchors used in port comments but whose behavior is not (fully) ported. They are the
+next naming/lifting candidates; keep the row even if the name is still a `FUN_*`.
+
+| Anchor | Known role | Port location | Status |
+|---|---|---|---|
+| `FUN_00401000` | map grid builder (rows×cols) | `map/map.h` | referenced |
+| `FUN_00401170` | `a_momentummax` registration | `engine_frame.c`, `camera.h` | referenced (value pinned) |
+| `FUN_00401310` | entity pool indexing | `entity/entity.h` | referenced |
+| `FUN_00401560` | `moveActor` origin write | `pcode/prims.c` | referenced |
+| `FUN_00402f10` / `FUN_00402fe0` | link / offset prims | `pcode/prims.h` | referenced |
+| `FUN_0043e510` | float truncation helper | `entity/entity.c` | referenced |
+| `FUN_0043e720` / `FUN_00484640` | view/frustum matrix | `render/view` | partial |
+| `FUN_0043fc70` | angle add with single wrap | `pcode/prims.c` | referenced |
+| `FUN_0044db30` / `FUN_0044db70` | player lookup prims | `pcode/prims.h` | referenced |
+| `FUN_00455900` / `FUN_00455940` | push-float / player-flag prims | `pcode/prims.c` | referenced |
+| `FUN_0046d100` | reciprocal-sqrt LUT | `pcode/prims.c` | referenced |
+| `FUN_0046ff70` | zone magic `0x1d4a11` | `zone/zone.h` | referenced |
+| `FUN_00470370` / `FUN_00470c00` / `FUN_00475850` | init chain | `engine_subsystems.c` | referenced |
+| `FUN_00475c70` | scene animation driver | `scene/scene.c` | referenced |
+| `FUN_00475f30` | SEQ lookup | `seq/seq.h` | referenced |
+| `FUN_00478fd0` / `FUN_004791d0` | sound net routers | `pcode/prims.h` | referenced |
+| `FUN_0047e360` | view effect | `render/view` | referenced |
+| `FUN_0047f190` / `FUN_0047f210` | `Sys_Error` / `Sys_Log` | `zone/zone.c` | referenced |
+| `FUN_004878f0` | particle spawn | `net/dispatch.c` | referenced |
+| `FUN_0048cfc0` | surface selector | `render/project` | referenced |
+| `FUN_0048d890` | `R_DrawFace` front half | `render/project` | partial |
+| `FUN_0048f460` | view transform | `render/view` | partial |
+| `FUN_0048fe80` | bbox rejection | `render/project` | referenced |
+| `FUN_0048ff60` / `FUN_00499120` | span path | `render/project` | referenced |
+| `FUN_00498080`…`FUN_004981a0` | spawn-key handlers | `entity/entity.c` | partial |
+| `FUN_004980c0` | script index lookup | `engine_subsystems.c` | referenced |
+| `FUN_00499780` | `R_PolysetDrawSpans` | `render/project` | referenced |
+| `FUN_004acd30` | parse int | `entity/entity.c` | referenced |
+| `FUN_004ad270` | parse/truncate float | `entity/entity.c` | referenced |
+| `FUN_004aeb1a` | fmod | `pcode/values.c` | referenced |
+| `FUN_004aed40` | RNG | `pcode/prims.h` | referenced |
+| `FUN_004aed70` | asin | `pcode/prims.c` | referenced |
+| `FUN_004af930` / `FUN_004b7ca0` | sscanf helpers | `pcode/prims.c` | referenced |
+
+## How to keep it current
+
+Inventory anchors currently referenced in the port:
+
+```sh
+rg -o 'FUN_[0-9a-fA-F]{6,8}' src/engine --glob '*.c' --glob '*.h' | sort -u
+```
+
+For each new anchor:
+1. Add a row (or extend the existing row) with the anchor, known role, port location, status.
+2. If a name is proposed, record the evidence **in the row** and in the relevant analysis note.
+3. If behavior is lifted, add the audit path and the test lane.
+4. Do not rename the decomp; the map is the crosswalk.
+
+## Naming candidates (next gated apply)
+
+High-value anchors for a future ledger apply, in rough order: `FUN_0047abb0`,
+`FUN_0047b850`, `FUN_0041b8d0`, `FUN_004493d0`, `FUN_00465080`, `FUN_00455a40`,
+`FUN_004546c0`, `FUN_0048f250`, `FUN_0048bd30`. Each needs caller/anchor evidence and the
+`DEDUP.md` three-rule validation before it enters the live Ghidra workspace.
