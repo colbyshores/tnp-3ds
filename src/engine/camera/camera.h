@@ -10,10 +10,17 @@
  *
  * The camera is a physics actor: the recovered service writes the camera's
  * velocity and writes position only on the reach-snap branches; the engine's
- * integrator advances position otherwise. This module reproduces that service-side math (it is compiled by the
- * engine wildcard but has no callers yet) — no PAL, no
- * entity/scene/engine dependency, only <math.h>. No global state, no malloc: the
- * whole state is a caller-owned CameraFollowState passed in and out.
+ * integrator advances position otherwise. This module reproduces that service-side
+ * math — no PAL, no entity/scene/engine dependency, only <math.h>. No global
+ * state, no malloc: the whole state is a caller-owned CameraFollowState passed in
+ * and out.
+ *
+ * LIVE CALLER. engine_frame.c `camera_follow_step()` drives this service once per
+ * frame (post world tick) and feeds the resulting eye ORIGIN to the renderer and
+ * the audio listener. The caller owns the persistent CameraFollowState, seeds it
+ * from the calibrated overhead pose, and integrates pos += vel*dt per the caller
+ * contract below. The view ANGLES stay the existing calibrated source
+ * (Scene_FollowCamera); this module still produces position only.
  *
  * SCOPE — POSITION ONLY. The view-angle / look-down-pitch plumbing is UNRESOLVED
  * (camera-pcode.md §6.1: the entity->client-record angle sync is not traced, so
@@ -43,9 +50,11 @@
  * PORT interface decisions (the note pins the math, not the C surface):
  *   - The three structs (Vec3 / State / Target / Params) and the field names.
  *   - `momentumMax` is an INPUT, not a constant: nat[12] a_momentummax is read by
- *     the service (§2) but its default value is NOT recorded in the note, so the
- *     slew threshold `speed < momentumMax/2` takes it from the caller. Hardcoding
- *     a value would be invention.
+ *     the service (§2), so the slew threshold `speed < momentumMax/2` takes it from
+ *     the caller rather than baking a value into the service. The engine caller
+ *     supplies the pinned default 300.0f (decomp 97, FUN_00401170 registers
+ *     a_momentummax = 0x43960000 = 300.0); see engine_frame.c. The service itself
+ *     stays value-agnostic.
  *   - `heightAdjust` (the §3 aimdown `adj` in {0,-64}) is an INPUT, not derived
  *     here: the pitch->adj selection is V-pinned (§3), but its pitch source is
  *     view bridge (§6.1), so the position function takes the already-chosen adj.
@@ -100,6 +109,11 @@ extern "C" {
 #define CAMERA_SLEW_SLOW 1200.0f
 #define CAMERA_SLEW_FAST 2400.0f
 
+/* a_momentummax default: FUN_0042f910(&DAT_006e9600,"a_momentummax",
+ * 0x43960000,0) at decomp 99; 0x43960000 = 300.0f. Also
+ * PHYS_PH_SLOPESLIDE_DEFAULT. Caller default; no live cvar override is pinned. */
+#define CAMERA_MOMENTUM_MAX_DEFAULT 300.0f
+
 /* Sentinel ceiling on desired Z (camera-pcode.md §4.2, 0x11ba8-0x11bb1 per audit
  * L2). A no-op for normal world coordinates; reproduced verbatim. */
 #define CAMERA_Z_SENTINEL 999999.0f
@@ -139,7 +153,8 @@ typedef struct CameraFollowTarget {
  *                 V-pinned, but the pitch source is part of the unresolved view
  *                 bridge (§6.1), so the caller supplies it.
  *                 Pass 0 for the level / position-only case.
- *   momentumMax   nat[12] a_momentummax. INPUT: value not pinned in the note.
+ *   momentumMax   nat[12] a_momentummax. INPUT: the service stays value-agnostic;
+ *                 the engine caller passes the pinned default 300.0f (decomp 97).
  *   dt            FrameTime, nat[7] (seconds). */
 typedef struct CameraFollowParams {
     float heightPreset;

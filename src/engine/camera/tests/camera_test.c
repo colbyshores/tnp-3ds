@@ -7,7 +7,9 @@
  * Coverage: each height preset, floor clamp, Z-spring convergence, slew limits and
  * slew selection, snap-on-reach, dt==0, XY==target exactly (no behind-offset), the
  * XY snap threshold, the Z sentinel cap, the faithful XY-position-not-integrated
- * asymmetry, and NULL safety.
+ * asymmetry, NULL safety, the engine caller integration contract (pos += vel*dt on
+ * all axes, mirroring engine_frame.c camera_follow_step), and the pinned default
+ * momentumMax = 300.0 slew threshold (decomp 97).
  *
  * Tolerance: exact == where the recovered step is an assignment or an exactly
  * representable float sum (snaps, dt==0, integer-valued presets); a small float
@@ -345,6 +347,62 @@ int main(void)
         Camera_Follow(&c, &t, NULL);
         check(c.pos.x == 7.0f && c.pos.y == 8.0f && c.pos.z == 9.0f,
               "NULL args are a no-op (state untouched)");
+    }
+
+    /* ================================================================= */
+    /* 14. Engine caller contract: integrate pos += vel*dt on ALL axes.   */
+    /*     Mirrors engine_frame.c camera_follow_step (the live wiring):    */
+    /*     the service sets velocity + writes pos on snaps; the engine      */
+    /*     integrator advances every axis each frame.                       */
+    /* ================================================================= */
+    {
+        /* Player walks +x at 100 u/s from x=0; camera starts 200 behind at the
+         * preset height. The XY spring (rate 7.5) must close the gap and track. */
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f,
+                                         CAMERA_MOMENTUM_MAX_DEFAULT, 0.05f);
+        CameraFollowState c = mk_state(-200.0f, -200.0f, 384.0f);
+        float px = 0.0f, py = 0.0f;
+        int i;
+        for (i = 0; i < 200; i++) {
+            CameraFollowTarget t;
+            px += 100.0f * p.dt;             /* world tick advances the player */
+            py += 50.0f * p.dt;
+            t = mk_target(px, py, 0.0f, 0.0f, 16.0f, 111.8f);
+            t.vel.x = 100.0f; t.vel.y = 50.0f;
+            /* engine order: integrate the previous velocity, then the service */
+            c.pos.x += c.vel.x * p.dt;
+            c.pos.y += c.vel.y * p.dt;
+            c.pos.z += c.vel.z * p.dt;
+            Camera_Follow(&c, &t, &p);
+        }
+        check(fabsf(c.pos.x - px) <= 10.0f,
+              "engine order: camera X tracks a moving player");
+        check(fabsf(c.pos.y - py) <= 10.0f,
+              "engine order: camera Y tracks a moving player");
+        check(c.pos.x > 0.0f,
+              "engine order: camera moved from behind toward the player");
+        check_exact(c.pos.z, 384.0f,
+              "engine integration: camera Z holds the preset height");
+    }
+
+    /* ================================================================= */
+    /* 15. momentumMax = 300.0 (pinned default, decomp 99) slew threshold. */
+    /*     Threshold is speed < momentumMax/2 = 150. Pins the value the     */
+    /*     engine caller passes (FRAME_CAMERA_MOMENTUM_MAX).                 */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 100000.0f, 0.0f, 0.0f, 149.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f,
+                                         CAMERA_MOMENTUM_MAX_DEFAULT, 0.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        Camera_Follow(&c, &t, &p);
+        check_exact(c.vel.z, CAMERA_SLEW_SLOW,
+              "momentumMax 300: speed 149 (< 150) -> slow slew 1200");
+        t.speed = 150.0f;
+        c = mk_state(0.0f, 0.0f, 0.0f);
+        Camera_Follow(&c, &t, &p);
+        check_exact(c.vel.z, CAMERA_SLEW_FAST,
+              "momentumMax 300: speed 150 (>= 150) -> fast slew 2400");
     }
 
     printf("\n%d checks, %d failures\n", checks, failures);

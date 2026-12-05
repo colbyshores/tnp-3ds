@@ -16,6 +16,28 @@
  * PAL FPU bracket around the render span). PAL_Input_Pump and PAL_Video_Update
  * are init-guarded no-ops until their subsystems call PAL_Input_Init /
  * PAL_Video_Init, so the loop is headless-safe.
+ *
+ * CAMERA VIEW-ANGLE BRIDGE — what is wired and what is not.
+ *   WIRED (PINNED): the shipping follow POSITION. camera_follow_step() drives the
+ *   recovered position subset of `CameraUpdatePosition` (camera-pcode.md §7) once
+ *   per frame and feeds the resulting eye ORIGIN to the renderer and the audio
+ *   listener. The eye ANGLES stay the existing calibrated source (Scene_FollowCamera:
+ *   player yaw + fixed tilt), so FOV/projection are unchanged.
+ *   BRIDGE TRACED (this task): the pcode look-down pitch is written to self[52]
+ *   (+0xd0) and yaw to self[54] (+0xd8); FUN_0046f1b0 (decomp 97690-97784, called
+ *   per-entity from the tick loop at decomp 1419) slews the ENTITY pitch self[42]
+ *   (+0xa8) toward self[52] at rate self[49] (+0xc4) and the ENTITY yaw self[41]
+ *   (+0xa4) toward self[54] at rate self[51] (+0xcc). So self[52] reaches the
+ *   ENTITY pitch (+0xa8). The next hop — entity angle -> client-actor record
+ *   (CL_UpdateConsolePlayerCamera COPY_ONLY reads camRec+0x10/+0x0c, decomp
+ *   19227-19229) — is the unresolved link.
+ *   RESIDUAL (NOT wired, no invention): (a) the camera-entity -> client-actor
+ *   record (camRec+0x10/+0x0c) angle copy is not pinned in the decomp; (b) the
+ *   self[52] = +Tilt value is in the pcode's own convention, and the mapping to a
+ *   render view pitch (the calibrated -(90 - CameraTilt) = -65) is an empirical
+ *   calibration, not a pcode-pinned view pitch. Per the task gate ("do NOT invent
+ *   a look-down formula"), the view keeps Scene_FollowCamera's tilt; the look-down
+ *   is not re-derived from self[52].
  */
 #include "engine_frame.h"
 #include "engine_subsystems.h"
@@ -31,9 +53,11 @@
 #include "console/console.h"
 #include "console/ui.h"
 #include "trace/trace.h"
+#include "camera/camera.h"
 
 #include "pal.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -57,6 +81,133 @@ static int g_player_trace;
 static int g_quit_requested;
 static int g_menu_skill = -1;
 static int g_console_was_open;
+
+/* --- follow-camera POSITION wiring (camera/camera.h) -------------------- */
+/*
+ * Live wiring of the recovered shipping follow POSITION (camera-pcode.md §7).
+ * camera_follow_step() advances the spring exactly once per frame (post world
+ * tick) and caches the eye ORIGIN; the renderer and the audio listener both read
+ * that cached origin so they agree. The eye ANGLES are untouched here.
+ */
+#define FRAME_CAMERA_HEIGHT_PRESET CAMERA_HEIGHT_384 /* retail default (camera.md §3, decomp 19165) */
+/*
+ * momentumMax (camera-pcode.md §4.2 slew threshold `speed < momentumMax/2`) is
+ * the pcode global nat[12] `a_momentummax`. Its default IS pinned: the engine
+ * registers it at FUN_00401170 (decomp line 99) `FUN_0042f910(&DAT_006e9600,
+ * "a_momentummax", 0x43960000, 0)` = 300.0f (0x43960000 decodes to 300.0; the
+ * same float is pinned as PHYS_PH_SLOPESLIDE_DEFAULT in physics.h:256). The port
+ * registers no live cvar for it (physics treats it as a dead cvar, physics.h:271-
+ * 275), so the camera uses the pinned default. Retail could override the nat via
+ * config, but no override is pinned, so the recorded default is used verbatim.
+ */
+#define FRAME_CAMERA_MOMENTUM_MAX  CAMERA_MOMENTUM_MAX_DEFAULT
+
+static CameraFollowState g_cam_follow;   /* persistent spring state        */
+static int   g_cam_follow_ready;         /* spring seeded from a live pose */
+static float g_cam_origin[3];            /* last follow eye origin         */
+static int   g_cam_origin_ready;         /* g_cam_origin is valid          */
+
+/* Fill `rig` from the live player (or the pinned spawn fallback) and report
+ * whether a live player backed it. The rig carries the player origin + yaw that
+ * Scene_FollowCamera turns into the view ANGLES (fixed tilt + player yaw); the
+ * follow spring owns the eye POSITION. */
+static int camera_build_rig(Scene_FollowRig *rig)
+{
+    EntityPool *pool = Engine_EntityPool();
+    int         slot = Engine_FindPlayerSlot();
+
+    rig->boom   = SCENE_FOLLOW_BOOM_DEFAULT;
+    rig->height = SCENE_FOLLOW_HEIGHT_DEFAULT;
+    if (pool != NULL && slot >= 0 && Entity_IsLive(pool, slot)) {
+        const Entity *e = Entity_ConstAt(pool, slot);
+        float o[3], a[3];
+        Entity_GetOrigin(e, o);
+        Entity_GetAngles(e, a);
+        rig->playerOrigin[0] = o[0];
+        rig->playerOrigin[1] = o[1];
+        rig->playerOrigin[2] = o[2];
+        rig->playerYawDeg    = a[0] * 57.29577951308232f;   /* entity angles are radians */
+        return 1;
+    }
+    rig->playerOrigin[0] = SCENE_SPAWN_X;
+    rig->playerOrigin[1] = SCENE_SPAWN_Y;
+    rig->playerOrigin[2] = SCENE_SPAWN_Z;
+    rig->playerYawDeg    = SCENE_SPAWN_YAW_DEG;
+    return 0;
+}
+
+/*
+ * Advance the recovered follow-camera POSITION spring once per frame and cache
+ * the eye origin. This is the live wiring of the pinned position subset of
+ * `CameraUpdatePosition` (camera-pcode.md §7): desired XY = player XY, desired Z
+ * = player.z + preset + adjust (floor-clamped), Z/XY springs with snap-on-reach,
+ * then the engine integrator pos += vel*dt (camera.h caller contract).
+ *
+ * The eye ANGLES are NOT touched here — see the file-header bridge disclosure.
+ */
+static void camera_follow_step(void)
+{
+    EntityPool         *pool = Engine_EntityPool();
+    int                 slot = Engine_FindPlayerSlot();
+    float               dt   = (float)Engine_FrameTime();
+    if (!(dt > 0.0f) || dt > 0.1f)
+        dt = 0.1f;                       /* PORT: clamp spikes; retail clamp unpinned */
+    const Entity       *e;
+    CameraFollowTarget  t;
+    CameraFollowParams  p;
+    float               o[3], v[3];
+
+    if (pool == NULL || slot < 0 || !Entity_IsLive(pool, slot)) {
+        g_cam_follow_ready = 0;
+        g_cam_origin_ready = 0;
+        return;
+    }
+    e = Entity_ConstAt(pool, slot);
+    Entity_GetOrigin(e, o);
+    Entity_GetVelocity(e, v);
+
+    /* Seed the spring from the calibrated overhead pose the first time a live
+     * player appears, so the follow starts on the overhead camera rather than
+     * springing up from the world origin. */
+    if (!g_cam_follow_ready) {
+        Scene_FollowRig rig;
+        Scene_Camera    seed;
+        camera_build_rig(&rig);
+        Scene_FollowCamera(&seed, &rig);
+        g_cam_follow.pos.x = seed.origin[0];
+        g_cam_follow.pos.y = seed.origin[1];
+        g_cam_follow.pos.z = seed.origin[2];
+        g_cam_follow.vel.x = g_cam_follow.vel.y = g_cam_follow.vel.z = 0.0f;
+        g_cam_follow_ready = 1;
+    }
+
+    t.pos.x = o[0]; t.pos.y = o[1]; t.pos.z = o[2];
+    t.height = Entity_GetFloat(e, 56);   /* member[56] collider height (+0xe0) */
+    t.radius = Entity_GetFloat(e, 55);   /* member[55] collider radius (+0xdc) */
+    t.speed  = sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]);
+    t.vel.x  = v[0]; t.vel.y = v[1]; t.vel.z = v[2];
+
+    p.heightPreset = FRAME_CAMERA_HEIGHT_PRESET;
+    p.heightAdjust = 0.0f;               /* adj rule is V-pinned (pitch<0 -> -64);
+                                            the port has no live pitch source yet */
+    p.momentumMax  = FRAME_CAMERA_MOMENTUM_MAX;
+    p.dt           = dt;
+
+    /* Retail order: the actor tick integrates the PREVIOUS frame's velocity,
+     * then CameraUpdatePosition sets the new velocity (and snaps position).
+     * Consuming the new velocity in the same frame would lead retail by one
+     * step. */
+    g_cam_follow.pos.x += g_cam_follow.vel.x * dt;
+    g_cam_follow.pos.y += g_cam_follow.vel.y * dt;
+    g_cam_follow.pos.z += g_cam_follow.vel.z * dt;
+
+    Camera_Follow(&g_cam_follow, &t, &p);
+
+    g_cam_origin[0] = g_cam_follow.pos.x;
+    g_cam_origin[1] = g_cam_follow.pos.y;
+    g_cam_origin[2] = g_cam_follow.pos.z;
+    g_cam_origin_ready = 1;
+}
 
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
 
@@ -115,15 +266,14 @@ static void publish_player_commands(int clear)
 /* The camera-actor pan field DAT_006b8088 reads -pi at the pinned spawn while
  * the measured player yaw is -1.5646363 rad (nominal -pi/2), so the port derives
  * the pan yaw as playerYaw - pi/2. Only the spawn relation is live-pinned; this
- * tracks a moving player with that documented nominal offset. Eye = the
- * follow-camera origin (boom 0, pinned height). */
+ * tracks a moving player with that documented nominal offset. Eye position is the
+ * follow spring origin when available (so audio tracks the same eye the renderer
+ * draws), else the instantaneous overhead pose. */
 #define FRAME_PAN_PI (-3.14159265358979f)
 static void publish_audio_listener(void)
 {
-    EntityPool *pool = Engine_EntityPool();
-    int         slot = Engine_FindPlayerSlot();
-    const Entity *e;
-    float       o[3], a[3];
+    EntityPool     *pool = Engine_EntityPool();
+    int             slot = Engine_FindPlayerSlot();
     Scene_FollowRig rig;
     Scene_Camera    cam;
 
@@ -134,21 +284,19 @@ static void publish_audio_listener(void)
                                 FRAME_PAN_PI);
         return;
     }
-    e = Entity_ConstAt(pool, slot);
-    Entity_GetOrigin(e, o);
-    Entity_GetAngles(e, a);
-
-    rig.playerOrigin[0] = o[0];
-    rig.playerOrigin[1] = o[1];
-    rig.playerOrigin[2] = o[2];
-    /* The live actor yaw is -1.5646363 rad (-89.64 deg); -pi/2 is the nominal
-     * roll-key value. panYaw = yaw - pi/2 reproduces the pinned -pi at spawn. */
-    rig.playerYawDeg    = a[0] * 57.29577951308232f;
-    rig.boom            = SCENE_FOLLOW_BOOM_DEFAULT;
-    rig.height          = SCENE_FOLLOW_HEIGHT_DEFAULT;
-    Scene_FollowCamera(&cam, &rig);
-    EngineAudio_SetListener(cam.origin[0], cam.origin[1], cam.origin[2],
-                            a[0] - 1.5707963267948966f);
+    {
+        const Entity *e = Entity_ConstAt(pool, slot);
+        float         a[3];
+        Entity_GetAngles(e, a);
+        camera_build_rig(&rig);
+        Scene_FollowCamera(&cam, &rig);   /* view angles (fixed tilt + player yaw) */
+        if (g_cam_origin_ready)
+            EngineAudio_SetListener(g_cam_origin[0], g_cam_origin[1], g_cam_origin[2],
+                                    a[0] - 1.5707963267948966f);
+        else
+            EngineAudio_SetListener(cam.origin[0], cam.origin[1], cam.origin[2],
+                                    a[0] - 1.5707963267948966f);
+    }
 }
 
 /* Route the menu's pending item text by its pinned type (menu-ui.md §2.4,
@@ -413,6 +561,14 @@ static void phase_render(void)
     rig.boom            = SCENE_FOLLOW_BOOM_DEFAULT;
     rig.height          = SCENE_FOLLOW_HEIGHT_DEFAULT;
     Scene_FollowCamera(&cam, &rig);
+    /* Replace the instantaneous overhead eye with the follow spring origin
+     * (camera-pcode.md §7 position), keeping Scene_FollowCamera's yaw/pitch/roll
+     * (the existing view-angle source) and FOV/projection unchanged. */
+    if (g_cam_origin_ready) {
+        cam.origin[0] = g_cam_origin[0];
+        cam.origin[1] = g_cam_origin[1];
+        cam.origin[2] = g_cam_origin[2];
+    }
 
     Engine_SyncClactors();
     PAL_FpuBeginRender();
@@ -490,7 +646,7 @@ static size_t fmt_long(char *buf, size_t cap, size_t pos, long v)
 
 static void report_frame_stats(void)
 {
-    char line[256];
+    char line[384];
     size_t p = 0;
     p = fmt_append(line, sizeof(line), p, "frame ");
     p = fmt_ulong(line, sizeof(line), p, (unsigned long)fr.frame_count);
@@ -523,6 +679,14 @@ static void report_frame_stats(void)
             p = fmt_long(line, sizeof(line), p, (long)v[1]); p = fmt_append(line, sizeof(line), p, ",");
             p = fmt_long(line, sizeof(line), p, (long)v[2]); p = fmt_append(line, sizeof(line), p, " yaw ");
             p = fmt_long(line, sizeof(line), p, (long)(a[0] * 57.29577951308232f));
+            /* Follow spring eye origin the renderer + audio listener use, so the
+             * trace shows the camera tracking the player (camera-pcode.md §7). */
+            if (g_cam_origin_ready) {
+                p = fmt_append(line, sizeof(line), p, " cam (");
+                p = fmt_long(line, sizeof(line), p, (long)g_cam_origin[0]); p = fmt_append(line, sizeof(line), p, ",");
+                p = fmt_long(line, sizeof(line), p, (long)g_cam_origin[1]); p = fmt_append(line, sizeof(line), p, ",");
+                p = fmt_long(line, sizeof(line), p, (long)g_cam_origin[2]); p = fmt_append(line, sizeof(line), p, ")");
+            }
         } else {
             p = fmt_append(line, sizeof(line), p, " player none");
         }
@@ -561,6 +725,11 @@ void Engine_Frame(void)
     phase_input();
     phase_client_update();
     phase_server_update();
+
+    /* Advance the follow-camera POSITION spring once per frame, after the world
+     * tick so it reads the player's post-tick origin, then publish the listener
+     * and render against the same cached eye origin. */
+    camera_follow_step();
 
     /* Re-publish the listener after the world tick so the 10 Hz audio refresh
      * pairs the post-tick player origin with the post-tick listener origin (the
