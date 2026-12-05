@@ -26,7 +26,7 @@
 CC      ?= cc
 CSTD    := -std=c11
 WARN    := -Wall -Wextra -Wno-unused-parameter
-CPPFLAGS := $(CSTD) $(WARN) -I. -I../pal
+CPPFLAGS := $(CSTD) $(WARN) -MMD -MP -I. -I../pal
 
 PKGCONFIG ?= pkg-config
 PAL_LIB   := ../pal/libpal.a
@@ -55,6 +55,8 @@ $(BIN): $(OBJS) $(PAL_LIB) $(ASSET_LIB)
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(INCS) -c $< -o $@
 
+-include $(OBJS:.o=.d)
+
 
 
 
@@ -69,4 +71,4 @@ boundary: $(OBJS)
 	 echo "PAL boundary OK"
 
 clean:
-	rm -f $(OBJS) $(BIN)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(BIN)
