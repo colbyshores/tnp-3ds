@@ -28,7 +28,7 @@
 | CLACTORS render-object array + 6-channel cap seam | complete (seam; entity/render-flag wiring pending) | `qwen-round2-review.md` PASS; clactors 47/0, audio 81/18/108 |
 | Menu Options + console exec/config loader | complete | `0e398bd`/`df416f6`; `verification/menu-console-2.md` PASS; menu, console 62/0; exec searches VPK/TC and refuses oversize |
 | Menu Controls/Audio/Video submenus + type-aware cvar routing | complete | `menu-cvar-routing.md`; toggles flip, sliders/choices now have pinned [lo,hi]/step and values route; `menu-values.md`; menu 96/0 |
-| Menu slider/choice value sets | complete | `menu-values.md`; 17 records [lo,hi], step 0.05, clamp/no-wrap, choice labels; Menu_SetItemValue clamps; INPUT_MENU_LEFT/RIGHT unwired (disclosed) |
+| Menu slider/choice value sets | complete | `menu-values.md`; 17 records [lo,hi], step 0.05, clamp/no-wrap, choice labels; Menu_SetItemValue clamps; INPUT_MENU_LEFT/RIGHT wired via `menu-input.md`; both arrows toggle type-1 too |
 | Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims*.md` PASS; named queries/moveActor in `136ffa2`; prims 337/0 |
 | Player class spawn (`player_spawn`, health/routine) | complete | `600470b`; `verification/player-class-spawn.md` PASS WITH LOW; rc=0, health=599, routine player_ai; input wins at the motion boundary |
 | Player spawn placement (valid single-player S06; tangential-contact fix) | complete | `verification/spawn-placement.md`; live W at S06 moved 74 units; PD-P1 AABB corner remains a disclosed limit |

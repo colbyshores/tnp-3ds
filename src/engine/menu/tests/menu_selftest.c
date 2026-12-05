@@ -335,6 +335,13 @@ int main(void)
     check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 &&
           Menu_PendingType() == 1, "Joystick is a type-1 toggle");
     Menu_TakePendingCommand();
+    Menu_Adjust(1);
+    check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 &&
+          Menu_PendingType() == 1, "right arrow toggles a type-1 item");
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 &&
+          Menu_PendingType() == 1, "left arrow toggles a type-1 item");
+    Menu_TakePendingCommand();
     Menu_Back(); Menu_Back();
     Menu_Close();
 

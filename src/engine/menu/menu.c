@@ -447,6 +447,13 @@ void Menu_Adjust(int delta)
     dir = delta > 0 ? 1 : -1;
     i = g_sel;
 
+    /* Retail: both arrows toggle a type-1 item, same as Enter (:55367, :55467,
+     * :55565). */
+    if (v[i].type == 1 && v[i].cmd[0] != '\0') {
+        set_pending(v[i].cmd, 1);
+        return;
+    }
+
     if (v[i].type == 2 && v[i].cmd[0] != '\0' && v[i].lo < v[i].hi) {
         float val = vals[i];
         char buf[64];

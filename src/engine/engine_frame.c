@@ -153,9 +153,10 @@ static void publish_audio_listener(void)
 
 /* Route the menu's pending item text by its pinned type (menu-ui.md §2.4,
  * menu-values.md). Type 1 toggles a boolean cvar; type 0 is a console command
- * line; type 2/4/6 item values are pinned (lo/hi/step, menu-values.md) and
- * route as "<cvar> <value>". INPUT_MENU_LEFT/RIGHT are not wired, so the
- * adjust path is currently only reachable through the console. */
+ * line; a type-2 slider write composed by Menu_Adjust (INPUT_MENU_LEFT/RIGHT,
+ * the port's stand-in for retail's 172/174 arrow pair) arrives as
+ * "<cvar> <value>" and goes through the console, whose set path is
+ * Console_SetFloat — the same sink retail's CON_SetVariableValue is. */
 static void apply_menu_command(void)
 {
     const char *cmd = Menu_PendingCommand();
@@ -246,6 +247,11 @@ static void phase_input(void)
             else if (a == INPUT_MENU_DOWN)     Menu_Move(1);
             else if (a == INPUT_MENU_ACTIVATE) Menu_Activate();
             else if (a == INPUT_MENU_BACK)     Menu_Back();
+            /* Retail's 172/174 pair: adjust the selected slider/choice, then
+             * run the same pending-command apply path as every other menu event
+             * so a slider write reaches the console (menu-values.md §6.1). */
+            else if (a == INPUT_MENU_LEFT)     Menu_Adjust(-1);
+            else if (a == INPUT_MENU_RIGHT)    Menu_Adjust(1);
             apply_menu_command();
             if (!Menu_IsOpen())
                 break;

@@ -175,6 +175,16 @@ void Input_HandleKey(pal_key key, int down)
             input_push_menu(INPUT_MENU_UP);
         else if (key == PAL_KEY_DOWN || key == PAL_KEY_S)
             input_push_menu(INPUT_MENU_DOWN);
+        /* Retail adjusts a slider/choice/spin with the other two arrows, keys
+         * 172/174 (menu-values.md §0.2); the binary key-name table pins them as
+         * LEFTARROW/RIGHTARROW (VA 0x4f0798/0x4f0790). They are menu-only: in
+         * gameplay the same keys still turn
+         * the player in Input_Frame, and the engine drops queued menu edges
+         * whenever the menu is closed. */
+        else if (key == PAL_KEY_LEFT)
+            input_push_menu(INPUT_MENU_LEFT);
+        else if (key == PAL_KEY_RIGHT)
+            input_push_menu(INPUT_MENU_RIGHT);
     }
     g_key[key] = down ? 1 : 0;
 }

@@ -30,13 +30,25 @@ void Input_Shutdown(void);
  * in seconds (clamped internally). */
 void Input_Frame(struct EntityPool *pool, int playerSlot, float dt);
 
-/* PAL handler entry points, also callable by tests. */
+/* PAL handler entry points, also callable by tests.
+ *
+ * LEFT/RIGHT are the port's stand-in for retail's value-adjust arrow pair: the
+ * MNU_Responder keys Ghidra decodes as 172 (decrement) and 174 (increment),
+ * which are the two arrows other than the pair that moves the selection
+ * (research/notes/analysis/menu-values.md §0.2/§2). The binary's key-name table
+ * pins 0xAC/0xAE as LEFTARROW/RIGHTARROW (VA 0x4f0798/0x4f0790), so the physical
+ * mapping is V-grade; PAL_KEY_LEFT/RIGHT are the direct port analogue of the
+ * already-mapped up/down arrows (INPUT_MENU_UP/DOWN). No joystick axis is mapped:
+ * the record pins the menu only inside the key-dispatcher chain (menu-ui.md §5),
+ * and no menu-on-joystick path is pinned anywhere. */
 typedef enum {
     INPUT_MENU_NONE = 0,
     INPUT_MENU_UP,
     INPUT_MENU_DOWN,
     INPUT_MENU_ACTIVATE,
-    INPUT_MENU_BACK
+    INPUT_MENU_BACK,
+    INPUT_MENU_LEFT,
+    INPUT_MENU_RIGHT
 } InputMenuAction;
 
 void Input_HandleKey(pal_key key, int down);

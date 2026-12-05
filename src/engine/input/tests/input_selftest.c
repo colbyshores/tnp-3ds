@@ -3,13 +3,22 @@
  *
  * No pack is needed: PAL_Input_Init is headless-safe, and the handlers are
  * called directly (the same entry points PAL_Input_Pump dispatches to).
+ *
+ * The last section is the menu-adjust seam: key edges taken from the input queue
+ * drive Menu_Adjust the way engine_frame.c's menu branch does, and the recorded
+ * pending command is checked against the pinned value sets
+ * (research/notes/analysis/menu-values.md §3). The console apply step itself is
+ * not linked here — menu-values.md §7 covers "<cvar> <value>" -> Console_SetFloat
+ * through the engine's apply path.
  */
 #include "input/input.h"
 #include "entity/entity.h"
+#include "menu/menu.h"
 #include "pal.h"
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static int checks, failures;
 
@@ -19,6 +28,40 @@ static void check(int ok, const char *what)
     if (ok) { printf("  ok    %s\n", what); return; }
     failures++;
     printf("  FAIL  %s\n", what);
+}
+
+/* Mirror of engine_frame.c's menu branch: take one queued edge, route it, then
+ * consume the pending command the way apply_menu_command() does. Returns the
+ * action taken so the caller can assert on it. */
+static InputMenuAction route_menu_action(char *cmd, int cmdsz)
+{
+    InputMenuAction a = Input_TakeMenuAction();
+
+    if (cmd != NULL && cmdsz > 0)
+        cmd[0] = '\0';
+    if (a == INPUT_MENU_NONE)
+        return a;
+    if (a == INPUT_MENU_UP)            Menu_Move(-1);
+    else if (a == INPUT_MENU_DOWN)     Menu_Move(1);
+    else if (a == INPUT_MENU_ACTIVATE) Menu_Activate();
+    else if (a == INPUT_MENU_BACK)     Menu_Back();
+    else if (a == INPUT_MENU_LEFT)     Menu_Adjust(-1);
+    else if (a == INPUT_MENU_RIGHT)    Menu_Adjust(1);
+    if (cmd != NULL)
+        strncpy(cmd, Menu_TakePendingCommand(), (size_t)cmdsz - 1);
+    else
+        (void)Menu_TakePendingCommand();
+    return a;
+}
+
+/* Press and release a key, then route the single edge it produced. */
+static InputMenuAction press(pal_key key, char *cmd, int cmdsz)
+{
+    InputMenuAction a;
+    Input_HandleKey(key, 1);
+    a = route_menu_action(cmd, cmdsz);
+    Input_HandleKey(key, 0);
+    return a;
 }
 
 static void vel(EntityPool *pool, int slot, float out[3])
@@ -133,6 +176,47 @@ int main(void)
     Input_ClearMenuActions();
     check(Input_TakeMenuAction() == INPUT_MENU_NONE, "clear drops queued actions");
 
+    /* left/right arrows queue retail's 172/174 value-adjust pair (the two arrows
+     * other than the selection pair, menu-values.md §0.2). */
+    Input_HandleKey(PAL_KEY_LEFT, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_LEFT, "left arrow queues adjust down");
+    check(Input_TakeMenuAction() == INPUT_MENU_NONE, "adjust down is consumed once");
+    Input_HandleKey(PAL_KEY_LEFT, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_NONE, "a held key does not re-queue");
+    Input_HandleKey(PAL_KEY_LEFT, 0);
+    Input_HandleKey(PAL_KEY_LEFT, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_LEFT, "left repeat from a new edge queues");
+    Input_HandleKey(PAL_KEY_LEFT, 0);
+    Input_HandleKey(PAL_KEY_RIGHT, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_RIGHT, "right arrow queues adjust up");
+    Input_HandleKey(PAL_KEY_RIGHT, 0);
+    check(Input_TakeMenuAction() == INPUT_MENU_NONE, "adjust up is consumed once");
+
+    /* Both arrows in one frame keep their order, and the other edges are intact. */
+    Input_HandleKey(PAL_KEY_LEFT, 1);
+    Input_HandleKey(PAL_KEY_RIGHT, 1);
+    Input_HandleKey(PAL_KEY_UP, 1);
+    check(Input_TakeMenuAction() == INPUT_MENU_LEFT &&
+          Input_TakeMenuAction() == INPUT_MENU_RIGHT &&
+          Input_TakeMenuAction() == INPUT_MENU_UP &&
+          Input_TakeMenuAction() == INPUT_MENU_NONE,
+          "left/right/up queue in press order without dropping edges");
+    Input_HandleKey(PAL_KEY_LEFT, 0);
+    Input_HandleKey(PAL_KEY_RIGHT, 0);
+    Input_HandleKey(PAL_KEY_UP, 0);
+    Input_ClearMenuActions();
+    check(Input_TakeMenuAction() == INPUT_MENU_NONE, "clear drops queued adjust edges");
+
+    /* The adjust keys stay menu-only: with no menu the engine drops the edges and
+     * the same keys still turn the player. */
+    Input_HandleKey(PAL_KEY_LEFT, 1);
+    Input_ClearMenuActions();
+    Input_Frame(&pool, slot, 0.1f);
+    ang(&pool, slot, a);
+    check(fabsf(a[0] - (-1.8151424f)) < 1e-4f,
+          "held left still turns the player after the menu queue is cleared");
+    Input_HandleKey(PAL_KEY_LEFT, 0);
+
     /* console events */
     {
         int ch = -1;
@@ -178,7 +262,81 @@ int main(void)
         Input_SetConsoleMode(0);
     }
 
+    /* --- menu-adjust seam: input edges -> Menu_Adjust -> pending command -----
+     * Same routing as engine_frame.c's menu branch (route_menu_action above).
+     * Video is the screen with the pinned value sets: Gamma Correction is the
+     * [0.3, 1.0] slider with retail default 0.8 and the 0.05 step, Blit Overlays
+     * the [0, 2] AUTO/ON/OFF choice whose retail sink is the item callback, not a
+     * cvar (menu-values.md §3.1/§3.2). */
+    {
+        char cmd[64];
+        float v;
+
+        Menu_Init();
+        Menu_Open();                       /* MAIN, sel 0 */
+        Menu_Move(2); Menu_Activate();     /* -> OPTIONS, sel 0 */
+        Menu_Move(2); Menu_Activate();     /* -> VIDEO, sel 0 */
+        check(strcmp(Menu_Title(), "VIDEO") == 0, "navigated to the Video screen");
+        Input_ClearMenuActions();
+
+        Menu_Move(1);                      /* sel 1 = Gamma Correction */
+        check(strcmp(Menu_ItemName(Menu_Selected()), "Gamma Correction") == 0,
+              "selection is the Gamma Correction slider");
+        check(fabsf(Menu_ItemValue(Menu_Selected()) - 0.8f) < 1e-5f,
+              "slider starts at the retail default 0.8");
+
+        check(press(PAL_KEY_RIGHT, cmd, sizeof(cmd)) == INPUT_MENU_RIGHT &&
+              strcmp(cmd, "GAMMA 0.85") == 0,
+              "right arrow steps the slider +0.05 and records GAMMA 0.85");
+        check(fabsf(Menu_ItemValue(1) - 0.85f) < 1e-5f, "slider shadow is 0.85");
+        check(Menu_PendingCommand()[0] == '\0', "the routed command is consumed once");
+
+        check(press(PAL_KEY_LEFT, cmd, sizeof(cmd)) == INPUT_MENU_LEFT &&
+              strcmp(cmd, "GAMMA 0.80") == 0,
+              "left arrow steps the slider -0.05 and records GAMMA 0.80");
+        check(fabsf(Menu_ItemValue(1) - 0.8f) < 1e-5f, "slider shadow is back to 0.8");
+
+        Menu_Adjust(1);
+        check(Menu_PendingValue(&v) && fabsf(v - 0.85f) < 1e-5f &&
+              strcmp(Menu_PendingCommand(), "GAMMA 0.85") == 0,
+              "Menu_PendingValue exposes the value the engine writes");
+        (void)Menu_TakePendingCommand();
+
+        Menu_SetItemValue(1, 0.3f);        /* the pinned low bound of GAMMA */
+        press(PAL_KEY_LEFT, cmd, sizeof(cmd));
+        check(cmd[0] == '\0' && fabsf(Menu_ItemValue(1) - 0.3f) < 1e-5f,
+              "left arrow at the low bound is a silent no-op");
+        Menu_SetItemValue(1, 1.0f);
+        press(PAL_KEY_RIGHT, cmd, sizeof(cmd));
+        check(cmd[0] == '\0' && fabsf(Menu_ItemValue(1) - 1.0f) < 1e-5f,
+              "right arrow at the high bound is a silent no-op");
+
+        Menu_Move(4);                      /* sel 5 = Blit Overlays (choice) */
+        check(strcmp(Menu_ItemName(Menu_Selected()), "Blit Overlays") == 0,
+              "selection is the Blit Overlays choice");
+        press(PAL_KEY_RIGHT, cmd, sizeof(cmd));
+        check(cmd[0] == '\0', "a choice adjustment records no command (retail sink is the callback)");
+        (void)Menu_ItemValueText(5, cmd, sizeof(cmd));
+        check(strcmp(cmd, "ON") == 0 && fabsf(Menu_ItemValue(5) - 1.0f) < 1e-5f,
+              "right arrow steps the choice to ON");
+        Menu_SetItemValue(5, 2.0f);
+        press(PAL_KEY_RIGHT, cmd, sizeof(cmd));
+        check(cmd[0] == '\0' && fabsf(Menu_ItemValue(5) - 2.0f) < 1e-5f,
+              "choice clamps at its high index");
+        Menu_SetItemValue(5, 0.0f);
+        press(PAL_KEY_LEFT, cmd, sizeof(cmd));
+        check(cmd[0] == '\0' && fabsf(Menu_ItemValue(5) - 0.0f) < 1e-5f,
+              "choice clamps at its low index");
+
+        Menu_Move(-5);                     /* sel 0 = Video Modes (parked, no value) */
+        press(PAL_KEY_RIGHT, cmd, sizeof(cmd));
+        check(cmd[0] == '\0', "adjusting an item with no value set records nothing");
+
+        Menu_Back();
+        Menu_Shutdown();
+    }
+
     Input_Shutdown();
     printf("\n%d checks, %d failures\n", checks, failures);
-    return failures ? 1 : 0;
+    return failures != 0;
 }
