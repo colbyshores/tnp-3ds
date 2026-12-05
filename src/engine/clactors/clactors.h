@@ -1,0 +1,202 @@
+/*
+ * clactors.h — the CLACTORS render-object array (DAT_005253cc), Phase 3.
+ *
+ * WHAT THIS IS. The renderer walks a 512-slot array of 0xb0-byte render objects
+ * at DAT_005253cc (analysis/renderer.md §11 line 600-601: "walks the actor array
+ * at DAT_005253cc, stride 0xb0, bound 0x16000 (= 512 slots — matches the CLACTORS
+ * pool from names/map.csv CL_LoadLevel)"). This is a DIFFERENT array from the
+ * runtime entity pool (DAT_005245d0, stride 444) that the entity lane models;
+ * entity.h §"WHICH ARRAY" explicitly leaves this one out ("deliberately NOT
+ * modelled here"). This module is that render-object array's home.
+ *
+ * WHY IT EXISTS NOW. SND_Play's per-emitter concurrency cap reads one bit out of
+ * this array: the emitter's render-object record +0x28 bit 0x04000000 raises the
+ * cap from 3 to 6 channels (decomp SND_Play 107992, branch 108006-108019; see
+ * research/notes/verification/audio-sndpow.md "Cap-flag stop is evidence-backed").
+ * The audio lane cannot read that bit from the entity pool (the entity pool's
+ * +0x28 is an UNKNOWN field and its flag word is +0x11c, which has no bit 26), so
+ * the render-object array has to be modelled and wired to the provider. This lane
+ * models the array and exposes the flag; the coordinator wires the two together.
+ *
+ * PINNED (backed by the cited authority ranges):
+ *   - stride 0xb0, 512 slots, base DAT_005253cc   renderer.md §11 line 600-601
+ *   - +0x24 model handle (= frame index drawn this frame)
+ *                                                 actor-defs.md §2.1 line 159-160,
+ *                                                 §4 line 270
+ *   - +0x28 render flags                          renderer.md §11 line 602,
+ *                                                 actor-defs.md §2.1 line 160,
+ *                                                 §4 line 271
+ *   - +0x28 bit 31 = present                      renderer.md §11 line 602
+ *   - +0x28 bit 26 (0x04000000) = audio 6-channel cap flag
+ *                                                 decomp SND_Play 107992
+ *
+ * NOT PINNED / DISCLOSED (this is the honest gap, per the task's stop rule):
+ *   - +0x20 "entity index". The task directs a slot<-entity back-pointer at +0x20,
+ *     and this module provides it, but NO cited authority range pins +0x20's retail
+ *     meaning. renderer.md and actor-defs.md characterise +0x24 and +0x28 and say
+ *     nothing about +0x20; SND_Play indexes this array DIRECTLY by the actor index
+ *     (`param_1 * 0xb0 + 0x28`, decomp 107992) and never reads +0x20. So +0x20 here
+ *     is a PORT-SIDE back-pointer the coordinator uses to associate a render slot
+ *     with the entity that owns it — it is not a claim about the retail record.
+ *   - The CLACTORS slot <-> entity-slot mapping is NOT pinned. In retail the value
+ *     SND_Play uses to index this array (param_1, the actor index) is the same
+ *     value stored as the channel emitter; whether that equals the entity-pool
+ *     index the audio provider holds is not established by any cited range. This
+ *     module therefore offers NO reverse entity->slot lookup: doing so would invent
+ *     that mapping. The audio lane reaches the flag through a host callback
+ *     (EngineAudio_SetRenderFlagsProvider) so the coordinator — who owns the wiring
+ *     and the index convention — decides how an emitter index becomes a render
+ *     record, not this lane.
+ *
+ * LIFETIME / OWNERSHIP. Like the entity pool (entity.h PD-E5), the array is a plain
+ * object the caller places in static storage, the zone, or the heap; this lane links
+ * nothing and allocates nothing. It is 512 * 0xb0 = 0x16000 (~88 KB), so never put
+ * one on a stack. All access is byte-wise little-endian (no alignment or
+ * strict-aliasing exposure, no host-endianness dependency), matching entity.c.
+ *
+ * Platform surface: none beyond <stdint.h>/<stddef.h>/<string.h> (memset only).
+ *
+ * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative. Decompiled
+ * bodies are cited by address as specification only; nothing here is copied from
+ * the binary.
+ */
+#ifndef TNP_CLACTORS_H
+#define TNP_CLACTORS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ------------------------------------------------------------------ */
+/* Pinned geometry                                                     */
+/* ------------------------------------------------------------------ */
+
+/* Record stride 0xb0 = 176 (renderer.md §11 line 600). */
+#define CLACTORS_STRIDE_BYTES 0xb0u
+
+/* 512 slots: the renderer's bound 0x16000 / 0xb0 (renderer.md §11 line 601). */
+#define CLACTORS_MAX_SLOTS 512
+
+/* ------------------------------------------------------------------ */
+/* Pinned field offsets (byte offsets from the record base)            */
+/* ------------------------------------------------------------------ */
+
+/* +0x20 — PORT-SIDE slot<-entity back-pointer. NOT retail-pinned (see the header
+ * disclosure). Written by Clactors_Link, read by Clactors_GetEntity. */
+#define CLACTORS_O_ENTITY_INDEX 0x20u
+/* +0x24 — model handle = the frame-table index drawn this frame (PINNED). */
+#define CLACTORS_O_MODEL_HANDLE 0x24u
+/* +0x28 — render flags (PINNED). */
+#define CLACTORS_O_RENDER_FLAGS 0x28u
+
+/* ------------------------------------------------------------------ */
+/* Pinned render-flag bits (+0x28)                                     */
+/* ------------------------------------------------------------------ */
+
+/* bit 31 — "present" (renderer.md §11 line 602). The port uses it as the
+ * linked/live marker for a render slot: Clactors_Link sets it, Clactors_Unlink
+ * clears it, Clactors_IsLinked tests it. */
+#define CLACTORS_FLAG_PRESENT     0x80000000u
+/* bit 26 — raises SND_Play's per-emitter cap from 3 to 6 channels
+ * (decomp SND_Play 107992). The audio provider reads this bit. */
+#define CLACTORS_FLAG_AUDIO_CAP6  0x04000000u
+
+/* ------------------------------------------------------------------ */
+/* Result codes                                                        */
+/* ------------------------------------------------------------------ */
+
+typedef enum clactors_result {
+    CLACTORS_OK      =  0,
+    CLACTORS_ERR_ARG = -1   /* NULL array, or slot outside 0..511 */
+} clactors_result;
+
+/* Stable text for a clactors_result. Static storage, never NULL. */
+const char *Clactors_StatusText(clactors_result r);
+
+/* ------------------------------------------------------------------ */
+/* Record / array                                                      */
+/* ------------------------------------------------------------------ */
+
+/* One render object: exactly 0xb0 raw bytes, little-endian, byte-compatible with
+ * the retail array on any host (all access is byte-wise). */
+typedef struct ClactorsRecord {
+    uint8_t bytes[CLACTORS_STRIDE_BYTES];
+} ClactorsRecord;
+
+/* The 512-slot array. Caller-owned storage (static / zone / heap), never a stack
+ * temporary (~88 KB). */
+typedef struct ClactorsArray {
+    ClactorsRecord slots[CLACTORS_MAX_SLOTS];
+} ClactorsArray;
+
+#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
+_Static_assert(sizeof(ClactorsRecord) == CLACTORS_STRIDE_BYTES,
+               "render object must stay 0xb0 bytes: the renderer indexes it as such");
+_Static_assert((unsigned)CLACTORS_MAX_SLOTS * CLACTORS_STRIDE_BYTES == 0x16000u,
+               "512 slots x 0xb0 must equal the renderer's 0x16000 bound");
+#endif
+
+/*
+ * Zero the whole array (every byte of every slot). After this, no slot is present
+ * (bit 31 clear) and every field reads 0. Clactors_Reset is an alias. NULL is a
+ * no-op.
+ */
+void Clactors_Init(ClactorsArray *a);
+void Clactors_Reset(ClactorsArray *a);
+
+/* Borrowed pointer to a slot, NULL when out of range. Valid for the array's
+ * lifetime (slots are never moved). */
+ClactorsRecord       *Clactors_At      (ClactorsArray *a, int slot);
+const ClactorsRecord *Clactors_ConstAt (const ClactorsArray *a, int slot);
+
+/* ------------------------------------------------------------------ */
+/* slot <- entity association (PORT-SIDE, +0x20)                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Associate render `slot` with `entityIndex`: write the entity index at +0x20 and
+ * set the pinned present bit (bit 31) at +0x28. The coordinator calls this from
+ * entity spawn. Returns CLACTORS_OK, or CLACTORS_ERR_ARG for a NULL array or a
+ * slot outside 0..511.
+ */
+int Clactors_Link(ClactorsArray *a, int slot, int entityIndex);
+
+/* Clear the present bit on `slot` (the render object is no longer live). The +0x20
+ * back-pointer is left in place; test Clactors_IsLinked, not Clactors_GetEntity,
+ * to decide whether a slot is live. Returns CLACTORS_OK or CLACTORS_ERR_ARG. */
+int Clactors_Unlink(ClactorsArray *a, int slot);
+
+/* The entity index stored at +0x20 (the raw port-side back-pointer). Returns
+ * CLACTORS_ERR_ARG for a bad slot; otherwise the stored int32 (0 for a slot that
+ * was never linked — check Clactors_IsLinked for liveness). */
+int Clactors_GetEntity(const ClactorsArray *a, int slot);
+
+/* 1 when the slot carries the present bit (bit 31), else 0. 0 for a bad slot. */
+int Clactors_IsLinked(const ClactorsArray *a, int slot);
+
+/* ------------------------------------------------------------------ */
+/* Model handle (+0x24, PINNED)                                        */
+/* ------------------------------------------------------------------ */
+
+int      Clactors_SetModelHandle(ClactorsArray *a, int slot, int32_t handle);
+int32_t  Clactors_GetModelHandle(const ClactorsArray *a, int slot);
+
+/* ------------------------------------------------------------------ */
+/* Render flags (+0x28, PINNED)                                        */
+/* ------------------------------------------------------------------ */
+
+int      Clactors_SetFlags(ClactorsArray *a, int slot, uint32_t flags);
+uint32_t Clactors_GetFlags(const ClactorsArray *a, int slot);
+int      Clactors_OrFlags (ClactorsArray *a, int slot, uint32_t mask);
+int      Clactors_AndFlags(ClactorsArray *a, int slot, uint32_t mask);
+/* 1 when every bit in `mask` is set on the slot, else 0 (0 for a bad slot). */
+int      Clactors_HasFlag (const ClactorsArray *a, int slot, uint32_t mask);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* TNP_CLACTORS_H */

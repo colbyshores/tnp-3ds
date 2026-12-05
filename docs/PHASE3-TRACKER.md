@@ -25,12 +25,15 @@
 | Console UI overlay (256x64 ring, input line, history, console.sfd) | complete | `verification/console-ui.md`; selftest 21/0; backquote opens, `echo hi` runs live |
 | Script spawn providers + integration fixes | complete | `verification/phase3-integration.md` PASS (INT-03 intentional); spawn selftest 13/0; map-only boot spawns 258+player; menu START stuffs RULE_SKILL |
 | Audio snd_pow seam + cvar (1.04f pinned) | complete | `5066038`; `verification/audio-sndpow.md` PASS; cvar wiring in the wiring commit |
-| 6-channel audio cap | blocked: needs the CLACTORS render-object array | flag at DAT_005253cc stride 0xb0 +0x28 bit 0x04000000 (audio-sndpow.md) |
+| CLACTORS render-object array + 6-channel cap seam | complete (seam; entity/render-flag wiring pending) | `qwen-round2-review.md` PASS; clactors 47/0, audio 81/18/108 |
 | Menu Options + console exec/config loader | in verification | `verification/menu-console-2.md`; menu 29/0, console 62/0; exec now searches VPK/TC case-insensitively and refuses oversize |
 | Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims.md` PASS; named queries/moveActor in `136ffa2`; prims 337/0; no unregistered prims in COMPANY |
-| Netcode, player class binding, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
+| Player class spawn (`player_spawn`, health/routine) | in verification | `verification/player-class-spawn.md`; rc=0, health=599, routine set; script control supersedes the direct input seam |
+| CLACTORS render-object array + 6-channel audio cap | in progress (builder) | unblocks the cap flag and camera entity |
+| Menu Controls/Audio/Video submenus | complete | `qwen-round2-review.md` PASS; menu 45/0; cvar-name routing wiring pending |
+| Netcode, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
 
-Known open items: 6-channel cap (needs the CLACTORS render-object array); moving listener (no camera actor yet); scripted player class/health (player_spawn reaches a type fault); HUD ammo/armor from pcode; menu Controls/Audio/Video submenus; netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD), so header edits need a forced rebuild.
+Known open items: CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu cvar-value routing (values unpinned); moving listener (no camera actor yet); scripted player input boundary (implemented, spawn geometry still cramped); HUD ammo/armor from pcode; netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
 
 ---
 

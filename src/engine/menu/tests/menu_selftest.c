@@ -88,13 +88,79 @@ int main(void)
           strcmp(Menu_ItemName(3), "Back") == 0,
           "options items match the retail order (menu-ui.md 2.5)");
     check(strcmp(Menu_Title(), "OPTIONS") == 0, "options title");
-    Menu_Activate();                       /* Controls parked */
-    check(Menu_IsOpen() && Menu_Selected() == 0, "Controls submenu is parked");
-    Menu_Move(1); Menu_Activate();         /* Audio parked */
-    check(Menu_IsOpen() && Menu_Selected() == 1, "Audio submenu is parked");
-    Menu_Move(1); Menu_Activate();         /* Video parked */
-    check(Menu_IsOpen() && Menu_Selected() == 2, "Video submenu is parked");
-    check(Menu_PendingCommand()[0] == '\0', "parked submenu invents no command");
+
+    /* Options -> Controls submenu (menu-ui.md 2.5, 0x507A78): 7 retail items +
+     * this lane's Back. Each cvar item records its pinned cvar name; Remap
+     * Controls (item 7) is a parked no-op (out of scope, entry item pinned). */
+    Menu_Activate();                       /* Controls */
+    check(Menu_IsOpen() && strcmp(Menu_Title(), "CONTROLS") == 0 &&
+          Menu_ItemCount() == 8, "controls submenu opens (7 items + Back)");
+    check(strcmp(Menu_ItemName(0), "Joystick") == 0 &&
+          strcmp(Menu_ItemName(6), "Remap Controls") == 0 &&
+          strcmp(Menu_ItemName(7), "Back") == 0,
+          "controls item names/order (menu-ui.md 2.5)");
+    memset(fb, 0x7f, sizeof(fb));
+    check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "controls submenu draws (data-driven)");
+    Menu_Activate();                       /* Joystick -> JOYSTICK */
+    check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 && Menu_IsOpen() &&
+          Menu_Selected() == 0, "Joystick records its pinned cvar, stays open");
+    check(strcmp(Menu_TakePendingCommand(), "JOYSTICK") == 0 &&
+          Menu_PendingCommand()[0] == '\0', "TakePendingCommand consumes once");
+    Menu_Move(1); Menu_Activate();         /* X Sensitivity -> JoySensitivityX */
+    check(strcmp(Menu_PendingCommand(), "JoySensitivityX") == 0,
+          "Joy X sensitivity records JoySensitivityX");
+    Menu_Move(2); Menu_Activate();         /* Mouse -> MOUSE */
+    check(strcmp(Menu_PendingCommand(), "MOUSE") == 0, "Mouse records MOUSE");
+    Menu_Move(3); Menu_Activate();         /* Remap Controls (parked) */
+    check(Menu_IsOpen() && Menu_PendingCommand()[0] == '\0',
+          "Remap Controls is a parked no-op (invents no command)");
+    Menu_Back();                           /* Escape from Controls */
+    check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 0,
+          "controls back returns to the Controls item");
+
+    /* Audio submenu (0x50BA28): 6 retail items + Back, each a pinned cvar. */
+    Menu_Open();
+    Menu_Move(2); Menu_Activate();         /* Options */
+    Menu_Move(1); Menu_Activate();         /* Audio */
+    check(Menu_IsOpen() && strcmp(Menu_Title(), "AUDIO") == 0 &&
+          Menu_ItemCount() == 7, "audio submenu opens (6 items + Back)");
+    check(strcmp(Menu_ItemName(0), "MIDI") == 0 &&
+          strcmp(Menu_ItemName(1), "MIDI Volume") == 0 &&
+          strcmp(Menu_ItemName(5), "SFX Volume") == 0,
+          "audio item names/order (menu-ui.md 2.5)");
+    Menu_Activate();                       /* MIDI -> MIDI_ACTIVE */
+    check(strcmp(Menu_PendingCommand(), "MIDI_ACTIVE") == 0,
+          "MIDI records MIDI_ACTIVE");
+    Menu_Move(1); Menu_Activate();         /* MIDI Volume -> MIDI_VOLUME */
+    check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME") == 0,
+          "MIDI Volume records MIDI_VOLUME");
+    Menu_Move(2); Menu_Activate();         /* CD Volume -> CD_VOLUME */
+    check(strcmp(Menu_PendingCommand(), "CD_VOLUME") == 0,
+          "CD Volume records CD_VOLUME");
+    Menu_Back();
+    check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 1,
+          "audio back returns to the Audio item");
+
+    /* Video submenu (0x50DA00): the note pins 4 of the 6 items; the 2 unnamed
+     * items (incl. the Choose Mode entry) are omitted, not invented. */
+    Menu_Open();
+    Menu_Move(2); Menu_Activate();         /* Options */
+    Menu_Move(2); Menu_Activate();         /* Video */
+    check(Menu_IsOpen() && strcmp(Menu_Title(), "VIDEO") == 0 &&
+          Menu_ItemCount() == 5, "video submenu opens (4 pinned items + Back)");
+    check(strcmp(Menu_ItemName(0), "GAMMA") == 0 &&
+          strcmp(Menu_ItemName(3), "Blit Overlays") == 0,
+          "video item names/order (menu-ui.md 2.5)");
+    Menu_Activate();                       /* GAMMA -> GAMMA */
+    check(strcmp(Menu_PendingCommand(), "GAMMA") == 0,
+          "GAMMA records its pinned cvar");
+    Menu_Move(3); Menu_Activate();         /* Blit Overlays (choice, cvar unpinned) */
+    check(Menu_IsOpen() && Menu_PendingCommand()[0] == '\0',
+          "Blit Overlays is a disclosed no-op (cvar name unpinned)");
+    Menu_Back();
+    check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 2,
+          "video back returns to the Video item");
+
     Menu_Back();                           /* Escape from Options */
     check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 2,
           "options back returns to the Options item");

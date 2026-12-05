@@ -8,18 +8,28 @@
  *   Main: Single Player / Multiplayer / Options / Quit
  *   Single Player: Recruit / Mercenary / Commando / Legionnaire / Back
  *   Multiplayer: Host Game / Join Game / Back        (parked: netcode)
- *   Options: Controls / Audio / Video / Back         (submenus parked)
+ *   Options: Controls / Audio / Video / Back
+ *     Controls (0x507A78): Joystick / X,Y JoySensitivity / Mouse /
+ *                          X,Y MouseSensitivity / Remap Controls(parked) / Back
+ *     Audio    (0x50BA28): MIDI / MIDI Volume / CD / CD Volume / SFX /
+ *                          SFX Volume / Back
+ *     Video    (0x50DA00): GAMMA / BRIGHTNESS / CONTRAST / Blit Overlays / Back
  *
  * The Options screen (menu-ui.md §2.5, record 0x505AA0) has exactly three
- * retail items — Controls, Audio, Video — all submenu pushes; Back is this
- * lane's navigation convention (retail pops the parent chain on Escape). The
- * Controls/Audio/Video submenu screens are NOT implemented: their items drive
- * cvars through the console's cvar-write path (CON_FindVariable +
- * CON_SetVariableValue, menu-ui.md §4.2), which this PAL-free lane must not
- * call, and the note pins only the cvar *names* (JOYSTICK, MOUSE, MIDI_VOLUME,
- * GAMMA, ...) — not the toggle states, slider min/max, or choice lists needed
- * to reproduce their behaviour. Activating them is therefore a no-op; no
- * command is invented. See the lane report for the exact omitted set.
+ * retail items — Controls, Audio, Video — all submenu pushes; Back on every
+ * screen is this lane's navigation convention (retail pops the parent chain on
+ * Escape). The Controls/Audio/Video submenu screens are implemented from the
+ * pinned item names/order and cvar names; the sensitivity rows' display labels
+ * are descriptive (their exact label strings are not pinned). Each item records
+ * its pinned item+0x80 text (see the
+ * pending-command contract below) on activation; the lane never calls the
+ * console and never invents a toggle/slider/choice value (the note pins only
+ * cvar names, not the value sets). Out of scope and parked as explicit no-op
+ * items where the entry item is pinned: Remap Controls (0x509A50, 30 bind rows)
+ * and Choose Mode (0x50F9D8, runtime-populated). Video's record has 6 items but
+ * the note pins only 4 names; the 2 unnamed items are omitted, not invented.
+ * Main's Save/Load/Credits and Multiplayer's Dedicated Server/Choose Protocol
+ * are likewise not implemented (not pinned/needed for the single-player path).
  *
  * The rendering is text over a solid palette index using the text lane's
  * scifnt.sfd font, not the retail background art (documented port choice).
@@ -59,12 +69,28 @@ void Menu_Move(int delta);
 void Menu_Activate(void);
 void Menu_Back(void);
 MenuAction Menu_TakeAction(void);   /* pop the pending action */
-/* The console command line for the last command-string activation, or "" when
- * the last activation carried no command. Mirrors the retail item+0x80 command
- * field (menu-ui.md §4.2): "RULE_SKILL n" for a skill, "QUIT" for Quit. The
- * engine stuffs this through Console_StuffCmd; this lane never calls the
- * console. Cleared by Menu_Init/Menu_Open. */
+/* The pinned item+0x80 text for the last activation, or "" when the last
+ * activation carried none. Mirrors the retail item command field (menu-ui.md
+ * §2.3/§4.2), which is OVERLOADED by item type:
+ *   - type-0 action: a console command line — "RULE_SKILL n" for a skill
+ *     (menu-ui.md:250), "QUIT" for Quit (§4.2). The engine stuffs this through
+ *     Console_StuffCmd.
+ *   - toggle / slider / choice (types 1/2/4, and type 6 on the same overloaded
+ *     field): the cvar NAME the retail menu
+ *     writes via CON_FindVariable + CON_SetVariableValue (§4.2) — e.g.
+ *     "JOYSTICK", "MOUSE", "MIDI_VOLUME", "GAMMA". The engine must route these
+ *     through the cvar-write path, NOT Console_StuffCmd; the lane records the
+ *     pinned name only and never computes a value (the value sets are unpinned).
+ * This lane never calls the console. Cleared by Menu_Init/Menu_Open and at the
+ * start of every Menu_Move/Menu_Activate/Menu_Back, so it always reflects the
+ * most recent input event. */
 const char *Menu_PendingCommand(void);
+/* Consume the pending command: returns the same text as Menu_PendingCommand()
+ * and clears it, so the engine stuffs each recorded command exactly once. The
+ * returned pointer stays valid until the next Menu_TakePendingCommand() call.
+ * Recommended engine pattern: after each menu input event call this and, if the
+ * result is non-empty, route it per the type rules above. */
+const char *Menu_TakePendingCommand(void);
 
 const char *Menu_Title(void);
 int         Menu_ItemCount(void);

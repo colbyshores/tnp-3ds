@@ -110,3 +110,4 @@ src/engine/menu/tests/menu_selftest
 src/engine/world/tests/world_script_selftest
 src/engine/console/tests/console_ui_selftest
 *-asan
+src/engine/clactors/tests/clactors_test

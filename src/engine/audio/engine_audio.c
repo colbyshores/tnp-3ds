@@ -20,6 +20,16 @@
  * movement will replace this when the player camera actor is modelled. */
 #define ENGINE_AUDIO_SPAWN_PAN_YAW (-3.14159265358979f)
 
+/* SND_Play's per-emitter concurrency cap (decomp 107992, branch 108006-108019).
+ * Walking channels in ascending index order, every matching (emitter, loop-flag)
+ * channel past the stop threshold is stopped before the new one is allocated.
+ * The threshold is 2 (two survivors + the new channel = 3) unless the emitter's
+ * render flags carry bit 0x04000000, which raises it to 5 (five + new = 6). The
+ * flags come from the host seam; with no seam the threshold stays 2. */
+#define ENGINE_AUDIO_CAP6_FLAG  0x04000000u
+#define ENGINE_AUDIO_CAP_STOP_3 2
+#define ENGINE_AUDIO_CAP_STOP_6 5
+
 /* The SEQ sound records are copied here at load, so the provider never depends
  * on the shared SEQ registry staying mounted. The engine SEQ subsystem (slot 6)
  * owns that registry; this lane only borrows it and never shuts down a blob it
@@ -28,6 +38,12 @@
 #define EAG_NAME_MAX   32     /* retail max is 9; headroom, logged if exceeded */
 
 static struct EntityPool *g_pool;
+
+/* Host seam supplying the render flags for an emitter (see the header). NULL =
+ * no seam, which keeps the fixed 3-channel cap. The provider passes the emitter
+ * index it already holds; the host owns the emitter-index -> render-record map. */
+static EngineAudioRenderFlagsFn g_render_flags_fn;
+static void *g_render_flags_user;
 
 static float g_listener_x;
 static float g_listener_y;
@@ -126,6 +142,12 @@ void EngineAudio_SetEntityPool(struct EntityPool *pool)
     g_pool = pool;
 }
 
+void EngineAudio_SetRenderFlagsProvider(EngineAudioRenderFlagsFn fn, void *user)
+{
+    g_render_flags_fn = fn;
+    g_render_flags_user = user;
+}
+
 void EngineAudio_SetListener(float x, float y, float z, float panYawRadians)
 {
     g_listener_x = x;
@@ -182,6 +204,8 @@ void EngineAudio_Shutdown(void)
 {
     clear_all_voice_maps();
     g_pool = NULL;
+    g_render_flags_fn = NULL;
+    g_render_flags_user = NULL;
     g_snd_count = 0;
     g_active = 1;
     Audio_Shutdown();
@@ -364,12 +388,20 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
     }
 
     /* SND_Play's per-emitter loop-flag cap: walking channels in index order,
-     * every matching channel past the second is stopped, then the new one is
-     * allocated into a freed slot. Net effect: the two lowest matching channel
-     * indices survive plus the new channel (3 total); this is not an
-     * oldest-play eviction. */
+     * every matching channel past the stop threshold is stopped, then the new one
+     * is allocated into a freed slot. Net effect: the lowest `stop_at` matching
+     * channel indices survive plus the new channel; this is not an oldest-play
+     * eviction. The threshold is 2 (3 total) unless the host seam reports the
+     * emitter's render flags with bit 0x04000000 set, which raises it to 5
+     * (6 total) — the retail branch at decomp 108006-108019. */
     {
         int count = 0, vv;
+        int stop_at = ENGINE_AUDIO_CAP_STOP_3;
+
+        if (g_render_flags_fn != NULL &&
+            (g_render_flags_fn(entityIndex, g_render_flags_user)
+             & ENGINE_AUDIO_CAP6_FLAG) != 0)
+            stop_at = ENGINE_AUDIO_CAP_STOP_6;
 
         for (vv = 1; vv <= AUDIO_MAX_VOICES; vv++) {
             if (g_voice_entity[vv] != entityIndex ||
@@ -377,7 +409,7 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
                 !Audio_IsVoiceActive(vv))
                 continue;
             count++;
-            if (count > 2) {
+            if (count > stop_at) {
                 Audio_Stop(vv);
                 clear_voice_map(vv);
             }

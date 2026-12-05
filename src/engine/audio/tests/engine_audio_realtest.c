@@ -22,6 +22,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdint.h>
 #include <limits.h>
 #include <math.h>
 
@@ -39,6 +40,18 @@ static void check(int ok, const char *what)
     printf("  FAIL  %s\n", what);
 }
 
+/* Render-flags seam used by the cap test. The provider returns whatever the test
+ * sets here; bit 0x04000000 (SND_Play decomp 107992) raises the cap to 6. The
+ * audio lane is decoupled from the CLACTORS lane, so the test drives the seam with
+ * a raw flag value rather than including clactors.h. */
+static uint32_t g_test_render_flags;
+static uint32_t test_render_flags_provider(int emitterIndex, void *user)
+{
+    (void)emitterIndex;
+    (void)user;
+    return g_test_render_flags;
+}
+
 int main(int argc, char **argv)
 {
     const char *vpk;
@@ -46,7 +59,7 @@ int main(int argc, char **argv)
     int slot;
     int v, v2;
     int handle;
-    char path[64], spath[4][64];
+    char path[64], spath[7][64];
     int  sk;
 
     if (argc < 2) {
@@ -68,7 +81,7 @@ int main(int argc, char **argv)
     check(Seq_SoundName(0) != NULL && strcmp(Seq_SoundName(0), "swim2") == 0,
           "sound 0 is swim2 (retail)");
     check(Seq_SoundPath(0, path, sizeof(path)) == SEQ_OK, "sound 0 path");
-    for (sk = 0; sk < 4; sk++)
+    for (sk = 0; sk < 7; sk++)
         check(Seq_SoundPath(sk, spath[sk], sizeof(spath[sk])) == SEQ_OK,
               "sound path for the cap test");
     Seq_Shutdown();
@@ -175,6 +188,98 @@ int main(int argc, char **argv)
               "cap keeps the two lowest channels plus the new one");
         check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
                   Audio_ActiveVoices() == 0, "cap test cleanup stops all");
+    }
+
+    /* --- per-emitter cap via the render-flags seam: 3 vs 6 ---------- */
+    {
+        int k, active, all;
+        int hs[6], seen[6];
+        const uint32_t CAP6 = 0x04000000u;   /* SND_Play decomp 107992 */
+
+        /* seam installed but flag clear: the cap stays the 3-channel form */
+        g_test_render_flags = 0;
+        EngineAudio_SetRenderFlagsProvider(test_render_flags_provider, NULL);
+        for (k = 0; k < 6; k++)
+            check(EngineAudio_SoundProvider(NULL, slot, k, PCODE_PRIM_SOUND_PLAY) >= 1,
+                  "cap6 (flag off) starts a sound");
+        for (k = 0; k < 6; k++)
+            hs[k] = Audio_FindSound(spath[k]);
+        active = Audio_ActiveVoices();
+        check(active == 3, "flag off: per-emitter cap holds 3 loop-0 channels");
+        for (k = 0; k < 6; k++) seen[k] = 0;
+        for (k = 1; k <= AUDIO_MAX_VOICES; k++) {
+            int q;
+            if (!Audio_IsVoiceActive(k))
+                continue;
+            for (q = 0; q < 6; q++)
+                if (Audio_VoiceSound(k) == hs[q])
+                    seen[q] = 1;
+        }
+        /* cap 3 keeps the two lowest channels (sounds 0,1) plus the newest (5) */
+        check(seen[0] && seen[1] && !seen[2] && !seen[3] && !seen[4] && seen[5],
+              "flag off: two lowest channels plus the new one survive");
+        check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+                  Audio_ActiveVoices() == 0, "cap6 (flag off) cleanup");
+
+        /* seam installed with bit 0x04000000: the cap rises to 6 */
+        g_test_render_flags = CAP6;
+        for (k = 0; k < 6; k++)
+            check(EngineAudio_SoundProvider(NULL, slot, k, PCODE_PRIM_SOUND_PLAY) >= 1,
+                  "cap6 (flag on) starts a sound");
+        active = Audio_ActiveVoices();
+        check(active == 6, "flag on: per-emitter cap holds 6 loop-0 channels");
+        for (k = 0; k < 6; k++) seen[k] = 0;
+        for (k = 1; k <= AUDIO_MAX_VOICES; k++) {
+            int q;
+            if (!Audio_IsVoiceActive(k))
+                continue;
+            for (q = 0; q < 6; q++)
+                if (Audio_VoiceSound(k) == hs[q])
+                    seen[q] = 1;
+        }
+        all = 1;
+        for (k = 0; k < 6; k++)
+            if (!seen[k])
+                all = 0;
+        check(all, "flag on: all six channels survive (cap raised to 6)");
+        /* a seventh play must evict the oldest, not add a seventh */
+        {
+            int h6;
+            int seen6 = 0, seen5 = 0;
+            check(EngineAudio_SoundProvider(NULL, slot, 6, PCODE_PRIM_SOUND_PLAY) >= 1,
+                  "flag on: seventh play starts");
+            h6 = Audio_FindSound(spath[6]);
+            check(h6 >= 0, "flag on: seventh clip cached");
+            check(Audio_ActiveVoices() == 6,
+                  "flag on: seventh play keeps the cap at 6");
+            for (k = 1; k <= AUDIO_MAX_VOICES; k++) {
+                if (!Audio_IsVoiceActive(k))
+                    continue;
+                if (Audio_VoiceSound(k) == h6) seen6 = 1;
+                if (Audio_VoiceSound(k) == hs[5]) seen5 = 1;
+            }
+            /* ascending-index rule: the sixth matching channel (sound 5) is
+             * stopped, the first five survive plus the new sound 6. */
+            printf("DBG7 spath6=[%s] hs5=%d h6=%d active=%d seen5=%d seen6=%d\n",
+                   spath[6],
+                   hs[5], h6, Audio_ActiveVoices(), seen5, seen6);
+            for (k = 1; k <= AUDIO_MAX_VOICES; k++)
+                if (Audio_IsVoiceActive(k)) printf("  v%d sound=%d\n", k, Audio_VoiceSound(k));
+            check(seen6 && !seen5,
+                  "flag on: seventh play evicts the sixth channel and adds the new sound");
+        }
+        check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+                  Audio_ActiveVoices() == 0, "cap6 (flag on) cleanup");
+
+        /* removing the seam restores the fixed 3-channel cap */
+        EngineAudio_SetRenderFlagsProvider(NULL, NULL);
+        g_test_render_flags = 0;
+        for (k = 0; k < 6; k++)
+            check(EngineAudio_SoundProvider(NULL, slot, k, PCODE_PRIM_SOUND_PLAY) >= 1,
+                  "cap6 (no seam) starts a sound");
+        check(Audio_ActiveVoices() == 3, "no seam: cap is back to 3 channels");
+        check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+                  Audio_ActiveVoices() == 0, "cap6 (no seam) cleanup");
     }
 
     /* --- 10 Hz positional refresh ----------------------------------- */

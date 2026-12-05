@@ -43,18 +43,22 @@
  *   - The listener is fixed at the pinned COMPANY spawn pose. There is no
  *     player/camera actor in the port yet, so EngineAudio_SetListener has no
  *     production caller; spatialisation is spawn-only until that actor exists.
- *   - The per-emitter cap is the 3-channel loop-flag form: the two lowest
- *     matching channel indices survive plus the new channel (retail stops the
- *     3rd and later matching channels in index order). The 6-channel variant
- *     is NOT modelled. Retail raises the cap to 6 when the emitter's CLACTORS
- *     render-object record has +0x28 bit 0x04000000 set (SND_Play decomp
- *     107992, branch 108006-108019). That render-object array (DAT_005253cc,
- *     stride 0xb0) is a DIFFERENT array from the entity pool this provider
- *     reads (DAT_005245d0, stride 444): the entity pool carries no such flag
- *     (its +0x28 is an UNKNOWN field and its flag word is +0x11c, which has no
- *     bit 26). Raising the cap faithfully requires the render-object array to
- *     be modelled and wired to the provider by another lane; reading the entity
- *     pool's +0x28 instead would be an invented mapping, so it is left undone.
+ *   - The per-emitter cap is the loop-flag form: walking channels in ascending
+ *     index order, every matching channel past the threshold is stopped, then the
+ *     new one is allocated. The threshold is 2 (3 survivors) by default and 5
+ *     (6 survivors) when the emitter's render flags carry bit 0x04000000
+ *     (SND_Play decomp 107992, branch 108006-108019). The flags come from a host
+ *     provider seam (EngineAudio_SetRenderFlagsProvider): with no provider
+ *     installed the cap stays the 3-channel form, exactly as before this seam
+ *     existed. The render-object array that owns that bit (DAT_005253cc, stride
+ *     0xb0) is a DIFFERENT array from the entity pool this provider reads
+ *     (DAT_005245d0, stride 444) — the entity pool carries no such flag (its
+ *     +0x28 is an UNKNOWN field and its flag word is +0x11c, which has no bit
+ *     26) — so the provider does NOT read the entity pool for it. It asks the
+ *     host seam, keyed on the emitter index it already holds, and the coordinator
+ *     (who owns the CLACTORS lane and the emitter-index convention) decides how
+ *     that index becomes a render record. The seam keeps this lane from inventing
+ *     the CLACTORS-slot <-> entity-slot mapping, which is not pinned.
  *   - The attenuation exponent is settable (EngineAudio_SetSoundPower) but no
  *     retail cvar is bound to it in this lane; the coordinator wires the cvar.
  *     The retail snd_pow cvar range is not pinned (audio §11 shows no clamp),
@@ -73,6 +77,8 @@
 #ifndef TNP_ENGINE_AUDIO_H
 #define TNP_ENGINE_AUDIO_H
 
+#include <stdint.h>   /* uint32_t for the render-flags provider seam */
+
 struct EntityPool;
 
 /* Attenuation-exponent (snd_pow analogue) clamp. The retail snd_pow cvar
@@ -86,6 +92,20 @@ struct EntityPool;
 /* Install the entity pool the provider reads emitter origins from. NULL makes
  * positive/restart events no-ops (stop events still key on the stored ids). */
 void EngineAudio_SetEntityPool(struct EntityPool *pool);
+
+/*
+ * Host seam for the per-emitter render flags that drive the 3-vs-6 channel cap.
+ * The provider calls `fn(emitterIndex, user)` with the emitter index it already
+ * holds (the entity index the pcode prim resolved) and uses the returned flags'
+ * bit 0x04000000 to pick the cap threshold (set -> 6 survivors, clear -> 3). The
+ * host decides how an emitter index maps to a render record — typically the
+ * CLACTORS lane (src/engine/clactors) — so this lane never assumes that mapping.
+ * Pass NULL to remove the seam and restore the fixed 3-channel cap. The provider
+ * treats a NULL seam, or a seam that returns flags without bit 0x04000000, as the
+ * 3-channel case.
+ */
+typedef uint32_t (*EngineAudioRenderFlagsFn)(int emitterIndex, void *user);
+void EngineAudio_SetRenderFlagsProvider(EngineAudioRenderFlagsFn fn, void *user);
 
 /* Set the listener used for attenuation and pan. The default is the pinned
  * COMPANY spawn camera: eye (960,-824,432.457), pan yaw -180 degrees. */
