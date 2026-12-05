@@ -50,10 +50,25 @@ int main(void)
     check(Clactors_GetEntity(&arr, a) == a, "back-pointer is the entity index");
     check((Clactors_GetFlags(&arr, a) & CLACTORS_FLAG_PRESENT) != 0,
           "present bit set");
+    check(Clactors_GetFlags(&arr, a) == Entity_Flags(Entity_At(&pool, a)),
+          "render flags mirror the actor flag word");
+
+    /* Direct spawn path with the cap6 bit already in +0x11c. */
+    {
+        Entity *se = Entity_At(&pool, a);
+        Entity_OrFlags(se, 0x04000000u);
+        Clactors_EntitySpawned(&arr, se, a);
+        check((Clactors_GetFlags(&arr, a) & CLACTORS_FLAG_AUDIO_CAP6) != 0,
+              "spawn path mirrors cap6");
+        Entity_AndFlags(se, ~0x04000000u);
+    }
 
     e = Entity_At(&pool, a);
+    Entity_OrFlags(e, 0x04000000u);              /* player / audio cap6 */
     Entity_SetInt(e, 0x08 / 4, 8);
     Clactors_SyncAll(&arr, &pool);
+    check((Clactors_GetFlags(&arr, a) & CLACTORS_FLAG_AUDIO_CAP6) != 0,
+          "cap6 flag is produced from entity +0x11c");
     check(Clactors_GetModelHandle(&arr, a) == 8, "model handle follows +0x08");
 
     b = Entity_Spawn(&pool, 4, 5, 6, 0, 0, 0);

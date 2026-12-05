@@ -20,9 +20,11 @@ void Clactors_EntitySpawned(ClactorsArray *a, const Entity *e, int slot)
 {
     if (a == NULL || slot < 0 || slot >= CLACTORS_MAX_SLOTS)
         return;
-    /* Start from a clean flag word so a reused slot cannot inherit a previous
-     * occupant's render bits. */
-    Clactors_SetFlags(a, slot, CLACTORS_FLAG_PRESENT);
+    /* CL_ReadEntityDelta writes the entity-delta flag bytes into
+     * CLACTORS[id*0xb0+0x28] (decomp 24676-24705); the wire source is actor
+     * +0x11c. In single-player the same loopback semantics are the actor flag
+     * word, so mirror it whole (bit31 present, bit26 audio cap6, polyobj, ...). */
+    Clactors_SetFlags(a, slot, e != NULL ? Entity_Flags(e) : 0u);
     Clactors_SetModelHandle(a, slot, entity_model_handle(e));
     if (e != NULL)
         Clactors_Link(a, slot, slot);
@@ -55,8 +57,7 @@ void Clactors_SyncEntity(ClactorsArray *a, const Entity *e, int slot)
         Clactors_SetModelHandle(a, slot, 0);
         return;
     }
-    if (!Clactors_IsLinked(a, slot))
-        Clactors_Link(a, slot, slot);
+    Clactors_SetFlags(a, slot, Entity_Flags(e));
     Clactors_SetModelHandle(a, slot, entity_model_handle(e));
 }
 

@@ -12,11 +12,10 @@
  *   - +0x24 model handle = the frame index drawn this frame; synced from the
  *     entity's +0x08 frame index (actor-defs.md §2.1/§4).
  *
- * NOT PINNED / DISCLOSED: who sets +0x28 bit 26 (the SND_Play 6-channel cap).
- * audio-audit.md records the bit's effect; audio-sndpow.md explicitly finds no
- * entity+0x11c bit 26, and no cited code links the two structures. This binding
- * therefore does not fabricate a producer; the cap stays 3 until that hop is
- * pinned, and the audio provider still reads the live record.
+ * +0x28 is the actor flag word: CL_ReadEntityDelta writes the delta flag bytes
+ * (source actor +0x11c) into CLACTORS[idx*0xb0+0x28] (decomp 24676-24705), so
+ * the SND_Play 6-channel cap bit 0x04000000 is produced by mirroring +0x11c.
+ * The audio provider reads the live record.
  *
  * Polyobj actors use entity +0x08 as a poly index, not a sprite frame, so the
  * model-handle producer leaves those records at 0 until the polyobj render

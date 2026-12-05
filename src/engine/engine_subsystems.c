@@ -880,6 +880,7 @@ static int Engine_SpawnPlayerEntity(void)
             pcsav = Entity_GetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u);
             pcsav |= 0x00004000u;
             Entity_SetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u, pcsav);
+            Clactors_SyncEntity(&g_clactors, pe, slot);
         }
         {
             sub_line_t l;

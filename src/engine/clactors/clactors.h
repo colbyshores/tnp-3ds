@@ -44,11 +44,11 @@
  *     that identity: render slot N mirrors entity slot N. The audio provider still
  *     reaches the flag through EngineAudio_SetRenderFlagsProvider so the host owns
  *     the emitter-index convention.
- *   - Who sets +0x28 bit 26 (the 6-channel cap) is NOT pinned. audio-audit.md
- *     records the bit's effect; audio-sndpow.md denies that entity+0x11c carries
- *     the same bit, and no code links the two structures. The binding produces
- *     only pinned fields (present, model handle for sprite actors); cap 3 stands
- *     until that hop is pinned. It does not fabricate a producer.
+ *   - +0x28 bit 26 (the 6-channel cap) IS mirrored from the actor flag word:
+ *     CL_ReadEntityDelta writes the entity-delta flag bytes into
+ *     CLACTORS[idx*0xb0+0x28] (decomp 24676-24705), and the delta's source is
+ *     actor +0x11c. The binding copies +0x11c into +0x28; audio-sndpow.md's
+ *     "no link" observation predates that reader finding.
  *
  * LIFETIME / OWNERSHIP. Like the entity pool (entity.h PD-E5), the array is a plain
  * object the caller places in static storage, the zone, or the heap; this lane links
