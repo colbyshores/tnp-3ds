@@ -28,6 +28,11 @@
  *     not require the entity to still be alive.
  *   - Priority and instance count come from the SEQ SoundRecord (p0/p1); the
  *     loop flag is flags bit0 (p2 & 1).
+ *   - The attenuation exponent is the retail snd_pow analogue (audio §6/§11).
+ *     It defaults to AUDIO_SND_POW_DEFAULT and is settable with
+ *     EngineAudio_SetSoundPower; the provider uses the current value for both
+ *     the spawn attenuation and the 10 Hz refresh. No cvar is bound in this
+ *     lane (see NOT YET MODELLED).
  *
  * The sound records are copied into audio-owned storage at load, so the
  * provider does not depend on the shared SEQ registry staying mounted. The
@@ -40,8 +45,21 @@
  *     production caller; spatialisation is spawn-only until that actor exists.
  *   - The per-emitter cap is the 3-channel loop-flag form: the two lowest
  *     matching channel indices survive plus the new channel (retail stops the
- *     3rd and later matching channels in index order); the 6 variant (the
- *     actor-flag bonus) is not modelled.
+ *     3rd and later matching channels in index order). The 6-channel variant
+ *     is NOT modelled. Retail raises the cap to 6 when the emitter's CLACTORS
+ *     render-object record has +0x28 bit 0x04000000 set (SND_Play decomp
+ *     107992, branch 108006-108019). That render-object array (DAT_005253cc,
+ *     stride 0xb0) is a DIFFERENT array from the entity pool this provider
+ *     reads (DAT_005245d0, stride 444): the entity pool carries no such flag
+ *     (its +0x28 is an UNKNOWN field and its flag word is +0x11c, which has no
+ *     bit 26). Raising the cap faithfully requires the render-object array to
+ *     be modelled and wired to the provider by another lane; reading the entity
+ *     pool's +0x28 instead would be an invented mapping, so it is left undone.
+ *   - The attenuation exponent is settable (EngineAudio_SetSoundPower) but no
+ *     retail cvar is bound to it in this lane; the coordinator wires the cvar.
+ *     The retail snd_pow cvar range is not pinned (audio §11 shows no clamp),
+ *     so the setter clamps to ENGINE_AUDIO_SND_POW_MIN..ENGINE_AUDIO_SND_POW_MAX
+ *     as a port-chosen safety seam and rejects non-finite input.
  *   - Voices are reaped and re-positioned together at 10 Hz (the SND_Update
  *     cadence). A destroyed emitter's channel FREEZES at its last volume/pan
  *     (audio §6); the refresh skips it rather than stopping it.
@@ -57,6 +75,14 @@
 
 struct EntityPool;
 
+/* Attenuation-exponent (snd_pow analogue) clamp. The retail snd_pow cvar
+ * (audio §11) ships no documented clamp, so these are a port-chosen safety
+ * seam: the exponent must stay positive, because a non-positive exponent makes
+ * pow(distance, snd_pow) non-monotonic and blows up at distance 0. The retail
+ * default AUDIO_SND_POW_DEFAULT (1.04f, bits 0x3f851eb8) lies inside this range. */
+#define ENGINE_AUDIO_SND_POW_MIN 0.1f
+#define ENGINE_AUDIO_SND_POW_MAX 4.0f
+
 /* Install the entity pool the provider reads emitter origins from. NULL makes
  * positive/restart events no-ops (stop events still key on the stored ids). */
 void EngineAudio_SetEntityPool(struct EntityPool *pool);
@@ -67,6 +93,17 @@ void EngineAudio_SetListener(float x, float y, float z, float panYawRadians);
 
 /* snd_active analogue: 0 makes the provider drop every event. Default on. */
 void EngineAudio_SetActive(int on);
+
+/* Set the attenuation exponent used by the provider's spawn and 10 Hz refresh
+ * (the retail snd_pow cvar analogue, audio §6/§11). Non-finite input (NaN/inf)
+ * is rejected and leaves the current value unchanged; finite input is clamped
+ * to [ENGINE_AUDIO_SND_POW_MIN, ENGINE_AUDIO_SND_POW_MAX]. Default is
+ * AUDIO_SND_POW_DEFAULT. The engine binds the retail snd_pow cvar to this
+ * setter in CON_Init. */
+void  EngineAudio_SetSoundPower(float sndPow);
+
+/* The current attenuation exponent (introspection / tests). */
+float EngineAudio_SoundPower(void);
 
 /* Bring up the mixer (11025 Hz, 31 voices) and copy the ANIMS.SEQ sound
  * records. Returns 0 on success, -1 when the PAL has no usable mixer (the

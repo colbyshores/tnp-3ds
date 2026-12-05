@@ -354,3 +354,7 @@ make -C .../src/engine/audio/tests test VPK=.../TC/TNP.VPK
 make -C .../src/engine boundary
   → "engine-object undefined symbols:" / "PAL boundary OK"  exit 0
 ```
+
+## Coordinator correction (2026-12-05)
+
+`AUDIO_SND_POW_DEFAULT` is now **1.04f**, bit-exact with the pinned `0x3f851eb8` (the prior `1.039437f` was a decimal-conversion slip). The d=100, priority-5 literal in this note is therefore **-120** (not -119); the current realtest uses -120. See `audio-sndpow.md`.

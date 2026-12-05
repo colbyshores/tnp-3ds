@@ -23,6 +23,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <limits.h>
+#include <math.h>
 
 static int checks;
 static int failures;
@@ -100,8 +101,8 @@ int main(int argc, char **argv)
 
     check(Audio_VoiceCentibels(v) == -170,
           "literal: Manhattan 140, priority 5 -> -170 centibels");
-    check(Audio_VoiceCentibels(v) != -119,
-          "attenuation is not the Euclidean-100 value (-119)");
+    check(Audio_VoiceCentibels(v) != -120,
+          "attenuation is not the Euclidean-100 value (-120)");
     check(Audio_VoicePan(v) == 600,
           "emitter at (60,80) with yaw 0 pans 600");
 
@@ -184,12 +185,66 @@ int main(int argc, char **argv)
         Entity_SetOrigin(pe, 0.0f, 100.0f, 0.0f);   /* Manhattan 100, pan centre */
     }
     EngineAudio_RefreshPositions();
-    check(Audio_VoiceCentibels(v) == -119,
-          "refresh recomputes attenuation (d=100, priority 5 -> -119)");
+    check(Audio_VoiceCentibels(v) == -120,
+          "refresh recomputes attenuation (d=100, priority 5 -> -120)");
     check(Audio_VoicePan(v) == 0,
           "refresh recomputes pan at (0,100) with yaw 0 -> 0");
     check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
               Audio_ActiveVoices() == 0, "refresh test cleanup");
+
+    /* --- snd_pow configuration seam --------------------------------- */
+    {
+        int cb_default, cb_pow2;
+        Entity *pe = Entity_At(&pool, slot);
+        Entity_SetOrigin(pe, 20.0f, 0.0f, 0.0f);   /* Manhattan 20, pan centred */
+
+        check(EngineAudio_SoundPower() == AUDIO_SND_POW_DEFAULT,
+              "snd_pow defaults to AUDIO_SND_POW_DEFAULT");
+        v = EngineAudio_SoundProvider(NULL, slot, 0, PCODE_PRIM_SOUND_PLAY);
+        check(v >= 1, "play for the snd_pow test");
+        cb_default = Audio_VoiceCentibels(v);
+        check(cb_default == -22,
+              "snd_pow default: d=20 priority 5 -> -22 centibels");
+
+        EngineAudio_SetSoundPower(2.0f);
+        check(EngineAudio_SoundPower() == 2.0f, "setter stores snd_pow");
+        EngineAudio_RefreshPositions();
+        cb_pow2 = Audio_VoiceCentibels(v);
+        check(cb_pow2 == -400,
+              "snd_pow 2.0 refresh: d=20 priority 5 -> -400 centibels");
+        check(cb_pow2 != cb_default, "snd_pow change alters attenuation");
+
+        /* the spawn path uses the configured exponent too: stop, replay */
+        check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+                  Audio_ActiveVoices() == 0, "snd_pow mid-test stop");
+        v = EngineAudio_SoundProvider(NULL, slot, 0, PCODE_PRIM_SOUND_PLAY);
+        check(v >= 1 && Audio_VoiceCentibels(v) == -400,
+              "snd_pow 2.0 spawn attenuation matches refresh (-400)");
+        check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
+                  Audio_ActiveVoices() == 0, "snd_pow spawn-path cleanup");
+
+        /* clamping / validation (retail range is not pinned; port seam) */
+        EngineAudio_SetSoundPower(0.0f);
+        check(EngineAudio_SoundPower() == ENGINE_AUDIO_SND_POW_MIN,
+              "snd_pow below range clamps to the minimum");
+        EngineAudio_SetSoundPower(-3.0f);
+        check(EngineAudio_SoundPower() == ENGINE_AUDIO_SND_POW_MIN,
+              "negative snd_pow clamps to the minimum");
+        EngineAudio_SetSoundPower(1e9f);
+        check(EngineAudio_SoundPower() == ENGINE_AUDIO_SND_POW_MAX,
+              "snd_pow above range clamps to the maximum");
+        EngineAudio_SetSoundPower(1.5f);
+        EngineAudio_SetSoundPower(NAN);
+        check(EngineAudio_SoundPower() == 1.5f,
+              "NaN snd_pow is rejected (mid value unchanged)");
+        EngineAudio_SetSoundPower(INFINITY);
+        check(EngineAudio_SoundPower() == 1.5f,
+              "infinite snd_pow is rejected (mid value unchanged)");
+
+        EngineAudio_SetSoundPower(AUDIO_SND_POW_DEFAULT);
+        check(EngineAudio_SoundPower() == AUDIO_SND_POW_DEFAULT,
+              "snd_pow restored to default for later tests");
+    }
 
     /* --- snd_active gate (EngineAudio_SetActive) --------------------- */
     check(EngineAudio_SoundProvider(NULL, slot, 0, PCODE_PRIM_SOUND_PLAY) >= 1,

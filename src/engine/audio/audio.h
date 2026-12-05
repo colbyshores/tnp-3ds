@@ -116,8 +116,9 @@ typedef enum audio_result {
  * >= 2304 (i.e. >= 48 world units); inside that radius pan is centred (0). */
 #define AUDIO_PAN_MIN_DIST2 2304.0f
 
-/* §6: the snd_pow cvar default (0x3f851eb8). */
-#define AUDIO_SND_POW_DEFAULT 1.039437f
+/* §6: the snd_pow cvar default, pinned bits 0x3f851eb8 == 1.04f exactly.
+ * (An earlier 1.039437f was a decimal-conversion slip: the same bits.) */
+#define AUDIO_SND_POW_DEFAULT 1.04f
 
 /* Name buffer for a cached sound. The original's SoundRecord name was an inline
  * MAX_QPATH-ish field (§2); 64 is ample for "SOUNDS\NAME.WAV". */

@@ -47,6 +47,7 @@ static int g_voice_priority[AUDIO_MAX_VOICES + 1];
 static int g_voice_loop[AUDIO_MAX_VOICES + 1];
 static int g_voice_handle[AUDIO_MAX_VOICES + 1];
 static double g_last_refresh = -1.0;
+static float  g_snd_pow = AUDIO_SND_POW_DEFAULT;
 
 static int copy_name(char *dst, size_t cap, const char *src)
 {
@@ -138,6 +139,27 @@ void EngineAudio_SetActive(int on)
     g_active = on ? 1 : 0;
 }
 
+/* Retail snd_pow analogue (audio §6/§11). The retail cvar ships no documented
+ * clamp, so this is a port-chosen safety seam: reject non-finite input (keep
+ * the current value) and clamp finite input to a positive range so the
+ * attenuation stays monotonic and pow(distance, snd_pow) stays well-defined at
+ * distance 0. The coordinator binds the retail cvar to this setter. */
+void EngineAudio_SetSoundPower(float sndPow)
+{
+    if (!isfinite(sndPow))
+        return;
+    if (sndPow < ENGINE_AUDIO_SND_POW_MIN)
+        sndPow = ENGINE_AUDIO_SND_POW_MIN;
+    else if (sndPow > ENGINE_AUDIO_SND_POW_MAX)
+        sndPow = ENGINE_AUDIO_SND_POW_MAX;
+    g_snd_pow = sndPow;
+}
+
+float EngineAudio_SoundPower(void)
+{
+    return g_snd_pow;
+}
+
 int EngineAudio_Init(void)
 {
     EngineAudio_SetListener(SCENE_SPAWN_X, SCENE_SPAWN_Y,
@@ -146,6 +168,7 @@ int EngineAudio_Init(void)
     clear_all_voice_maps();
     g_active = 1;
     g_last_refresh = -1.0;
+    g_snd_pow = AUDIO_SND_POW_DEFAULT;
 
     if (Audio_Init(11025, AUDIO_MAX_VOICES) != AUDIO_OK) {
         PAL_Log("AUD: mixer unavailable; sound events are inert");
@@ -188,7 +211,7 @@ void EngineAudio_RefreshPositions(void)
         (void)Audio_SetVoiceAt(v,
                                Audio_AttenuationCentibels(distance,
                                                           g_voice_priority[v],
-                                                          AUDIO_SND_POW_DEFAULT),
+                                                          g_snd_pow),
                                Audio_PanFromOffset(dx, dy, g_listener_yaw));
     }
 }
@@ -368,7 +391,7 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
 
     voice = Audio_Play(handle,
                        Audio_AttenuationCentibels(distance, priority,
-                                                  AUDIO_SND_POW_DEFAULT),
+                                                  g_snd_pow),
                        Audio_PanFromOffset(dx, dy, g_listener_yaw),
                        loop);
     if (voice >= 1 && voice <= AUDIO_MAX_VOICES) {
