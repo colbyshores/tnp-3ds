@@ -141,3 +141,115 @@ Checked against decomp:
 - `engine_frame.c` diff is camera wiring only (`Camera_Follow`, `Scene_FollowCamera`);
   `net/*` is an independent lane. Neither contains menu/input/scene changes, so they
   are not attributed to this slice.
+
+---
+
+# Re-audit — 2026-12-05 (second pass)
+
+Scope: the `f2d1b90` delta that folded the first-pass fixes in; clean working tree.
+No Ghidra; decomp text at `/home/coleshores/tools/ws/tnp_snapshot_v2/decomp/tnp_decompiled.c`
+only. The original F1–F6 body above is left intact; this section supersedes the
+boundary result (F6) and adjudicates the fixes.
+
+**Verdict: PASS WITH FINDINGS** — F1 and F3 are fixed; F2 is fixed in substance but
+leaves one inverted accessor comment; F4 is fixed with a test-scope caveat; the
+boundary is green. No functional claim fails.
+
+## (a) PAL controller cache — FIXED, with two low lifecycle residuals
+
+Evidence (`src/pal/desktop/pal_input.c:172-227`):
+- Exactly one `SDL_GameControllerOpen` call site and one `SDL_GameControllerClose`,
+  both inside the `g_gc[index] == NULL` reopen branch; the old per-call open is gone.
+  `nm pal_input.o` shows `g_gc.1` / `g_gc_id.0` and one `SDL_GameControllerOpen` U.
+- Cache hit requires `SDL_GameControllerGetAttached(g_gc[index])` **and**
+  `g_gc_id[index] == SDL_JoystickGetDeviceInstanceID(i)`; otherwise it closes,
+  nulls, and opens once. So repeated polls do not open, and a hotplug/id change
+  cannot return the old controller: it is closed before use.
+- Ordinal churn (controller A leaves, B becomes ordinal 0) has a different instance
+  id and/or a detached cached handle → close/reopen; no wrong-device axes.
+- No `SDL_CONTROLLERDEVICE*` handler frees the handle behind the cache, and no
+  pthread is introduced; callers are the frame-thread `Input_TakeMenuAction` only
+  (`input.c:118`). The cache is non-reentrant but has no concurrent caller.
+
+**R1 (LOW):** if the polled slot has no controller at all (e.g. last pad detached),
+the loop never reaches the slot, so the cached handle is not closed until a
+controller reappears at that ordinal. Bounded (≤4 slots; only index 0 is polled),
+not the old unbounded leak. Prefer closing it on the absent-ordinal path or on
+`SDL_CONTROLLERDEVICEREMOVED`.
+
+**R2 (LOW/INFO):** the cache is function-local `static` and is never reset.
+`PAL_Shutdown` calls `SDL_Quit()` (`pal_desktop.c:40`); `PAL_Input_Shutdown` does
+not close the cache. Under the documented one-shot process-wide lifecycle this is
+benign (OS teardown). If an embedder does `PAL_Init → PAL_Shutdown → PAL_Init` in
+one process, the stale handles are dangling and the next poll calls
+`SDL_GameControllerGetAttached` on freed memory. Move the cache to file scope and
+close/reset it in `PAL_Input_Shutdown`, or document the one-shot contract.
+
+Runtime caveat: this host has no joystick (`/dev/input/js*` absent,
+`/proc/bus/input/devices` has none), so the open/close path was verified statically,
+not exercised live.
+
+## (b) 0x41d8c0 — FIXED in substance, one inverted comment remains
+
+Decomp `FUN_0041d8c0` (`tnp_decompiled.c:25776`): arg != 0 → `FUN_0044d4d0`
+(clears bit `0x80`) on the four statbar sprite records `DAT_005257b8`,
+`DAT_00525608`, `DAT_00525760`, `DAT_00525480`; arg == 0 → `FUN_0044d4c0` (sets
+bit `0x80`) on the same four. Those globals are the `statbar\weaplist`, `weapcur`,
+`itemlist`, `itemcur` sprites (`:25064-25067`). The new "statbar sprite bit-0x80
+toggle" wording in `scene.h`/`scene.c`/tests matches.
+
+Sink still records, does not apply: `Scene_ScreenSizeFlags` is read only by the
+selftest; `engine_frame.c` never reads it. `Scene_SetScreenSize` stores 1 for index
+5 and 0 for index 6, matching the arguments `0x444f20` passes (`:59121/:59131`).
+The engine-side entry stores `Scene_ScreenSizeIndex()` / `Scene_BlitOverlayIndex()`
+into Video items 4/5 and writes the sink on LEFT/RIGHT; it does not touch the
+renderer.
+
+**R3 (LOW):** `scene.h:425` says the accessor is `1 set, 0 clear`, which is
+inverted for the bit: `0x41d8c0(1)` clears bit `0x80`, `0x41d8c0(0)` sets it. The
+returned value is the request argument, not the bit state. Reword to
+"1 = arg 1 (bit cleared), 0 = arg 0 (bit set), -1 none".
+
+## (c) Citations — FIXED
+
+Verified against the decomp text:
+- Blit pair `:58565`/`:58602`/`:58639` are the AUTO/ON/OFF `force_on` writes
+  (pairs at 58565/58566, 58602/58603, 58639/58640). Correct as `force_on` anchors.
+- Consumer `:134383` and `:134560` are the two `if (force_off <= 0.5)` sites.
+- Re-seed `:58331-:58340` covers the `0x444820` index derivation.
+- Screen Size `:59100-:59134` covers the switch, scale table, and nudge writes.
+
+## (d) Deadzone/FIFO tests — FIXED; mutation-checked
+
+`input_selftest.c:357-393` adds exactly four checks (62→66).
+- **Deadzone:** `eqx`/`eqy` at exactly `0.5` expect `NONE`, plus 0.4 inside and 0.9
+  outside. Mutation: changing the four comparisons to inclusive (`>=` / `<=`) makes
+  exactly those two checks fail (2/66). Strong boundary discrimination.
+- **FIFO:** keyboard DOWN queued, then gamepad RIGHT, drained as DOWN then RIGHT.
+  Mutation: popping the queue tail (LIFO) fails `keyboard edge drains first`,
+  `gamepad edge follows in FIFO order`, and the existing press-order check (3/66).
+  So it discriminates queue order.
+- **Caveat (INFO):** the FIFO test feeds `Input_GamepadSample` directly, so it does
+  not exercise the `Input_TakeMenuAction` poll gate. A regression that polls and
+  prioritizes the pad before draining keyboard edges would not be caught by this
+  test (a tail-append still yields keyboard-first). The production gate remains
+  statically verified only.
+
+## (e) Results reproduced
+
+- `make -C src/engine/input/tests test` — 66 checks, 0 failures
+- `make -C src/engine/menu/tests test` — 98 checks, 0 failures
+- `make -C src/engine/console/tests test` — 62 checks, 0 failures
+- `make -C src/engine/scene/tests sinktest` — 29 checks, 0 failures
+- `make -C src/engine` — clean
+- `make -C src/engine boundary` — `PAL boundary OK` (exit 0; `Camera_` now allowed)
+
+## Re-audit tally
+
+| Finding | Status |
+|---|---|
+| F1 per-poll PAL leak | Fixed; residual R1 (detached-slot retention), R2 (re-init dangling cache) |
+| F2 `0x41d8c0` wording | Fixed; residual R3 (inverted accessor comment) |
+| F3 citation drift | Fixed |
+| F4 deadzone/FIFO tests | Fixed; FIFO poll-gate scope caveat |
+| F6 boundary | Fixed |

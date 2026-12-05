@@ -83,7 +83,7 @@ int main(void)
     check(nearly(Scene_ScreenScaleNudge(), 0.8f), "index 5 rising -> nudge +0.8");
     check(Scene_ScreenSizeFlags() == 1, "index 5 requests 0x41d8c0(1)");
 
-    Scene_SetScreenSize(6);     /* 1.0 == 1.0 -> nudge unchanged, flags clear */
+    Scene_SetScreenSize(6);     /* 1.0 == 1.0 -> nudge unchanged, 0x41d8c0(0) set request */
     check(nearly(Scene_ScreenScale(), 1.0f), "index 6 -> scale 1.0");
     check(nearly(Scene_ScreenScaleNudge(), 0.8f), "index 6 equal -> nudge unchanged");
     check(Scene_ScreenSizeFlags() == 0, "index 6 requests 0x41d8c0(0)");

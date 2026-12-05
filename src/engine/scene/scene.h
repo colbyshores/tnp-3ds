@@ -422,7 +422,7 @@ int   Scene_BlitOverlayDecision(void);
 void  Scene_SetScreenSize(int index);
 float Scene_ScreenScale(void);        /* DAT_006bc5d4 (retail init 1.0, :114908) */
 float Scene_ScreenScaleNudge(void);   /* DAT_006b8068 */
-int   Scene_ScreenSizeFlags(void);    /* last 0x41d8c0 request: 1 set, 0 clear, -1 none */
+int   Scene_ScreenSizeFlags(void);    /* last 0x41d8c0 arg: 1 = clear request, 0 = set request, -1 none */
 int   Scene_ScreenSizeIndex(void);    /* last index written (6 until first set) */
 
 #ifdef __cplusplus
