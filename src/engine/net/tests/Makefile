@@ -4,7 +4,7 @@ WARN    := -Wall -Wextra -Wno-unused-parameter
 ENGINE  := ../..
 CPPFLAGS := $(CSTD) $(WARN) -I$(ENGINE)
 LDLIBS   := -lm
-BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test dispatch_test
+BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test stat_live_test dispatch_test
 .PHONY: all test clean
 all: $(BINS)
 huffman_test: huffman_test.c ../huffman.c ../huffman.h
@@ -19,6 +19,8 @@ entity_delta_test: entity_delta_test.c ../entity_delta.c ../entity_delta.h ../si
 	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map entity_delta_test.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
 stat_test: stat_test.c ../stat.c ../stat.h ../sizebuf.c
 	$(CC) $(CPPFLAGS) stat_test.c ../stat.c ../sizebuf.c $(LDLIBS) -o $@
+stat_live_test: stat_live_test.c ../stat_live.c ../stat_live.h ../stat.c ../stat.h ../sizebuf.c ../../entity/entity.c
+	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map stat_live_test.c ../stat_live.c ../stat.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
 dispatch_test: dispatch_test.c ../dispatch.c ../dispatch.h ../stat.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c
 	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map dispatch_test.c ../dispatch.c ../stat.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
 test: $(BINS)
@@ -33,6 +35,8 @@ test: $(BINS)
 	@./entity_delta_test
 	@echo
 	@./stat_test
+	@echo
+	@./stat_live_test
 	@echo
 	@./dispatch_test
 clean:

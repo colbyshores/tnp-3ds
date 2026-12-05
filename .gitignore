@@ -124,3 +124,4 @@ src/engine/clactors/tests/clactors_entity_test
 src/engine/hud/tests/hud_player_test
 src/engine/net/tests/stat_test
 src/engine/net/tests/dispatch_test
+src/engine/net/tests/stat_live_test

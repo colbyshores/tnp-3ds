@@ -55,6 +55,12 @@ typedef struct NetStatState {
 
 void NetStat_Init(NetStatState *s);
 
+/* Rebuild the ordered weapon/item lists and the current indices from the masks,
+ * the per-bit ammo/count arrays and the current bit bytes. Shared by the wire
+ * reader and the live snapshot builder (net/stat_live.c); the retail client does
+ * the same pass at the tail of CL_StatInfo (FUN_0041b220, decomp 24462-24497). */
+void NetStat_Rebuild(NetStatState *s);
+
 /* 1 on success, 0 on a short read, -1 on an out-of-range index byte. */
 int  NetStat_Read(SizeBuf *sb, NetStatState *s);
 

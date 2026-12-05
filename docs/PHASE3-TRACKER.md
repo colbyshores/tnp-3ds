@@ -37,6 +37,7 @@
 | Netcode: transport seam + loopback | complete | `net-transport.md`; 18-slot C seam, caller-owned 0x1fa0 ring, 42/0; framing/one-queue are port decisions |
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
+| HUD live NetStatState snapshot (ammo/armor runtime) | complete | `stat-live.md`; FUN_0047b850 mapping, chain walks, clamps, HUD refresh; stat_live 25/0; weaponIndex key fixed |
 | Netcode: message dispatch (STATINFO/ENTITY + table) | complete (pinned subset) | `net-dispatch.md`; 0x27/0x2d applied, type table, leftover/unknown/0x42/0x43 arms, stat rollback; 14+13 checks; other types report UNIMPLEMENTED (payload effects not ported) |
 | HUD health/ammo/armor from live player state | complete | `hud-player-state.md`; +0xec health, +0xb4 armor mask (numeric placeholder = popcount), +0x144 current weapon validated against the +0x140 chain, +0x2c ammo, +0x58 key; stat[]/item icons deferred |
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |

@@ -18,6 +18,7 @@
  * drive them include the real header (world/world.h for World_Tick). */
 struct World;
 struct EntityPool;
+struct NetStatState;
 
 /* 1. Resource / VPK layer — DISK_Load 0x433660, VPK_LookupFile FUN_00470370,
  *    RES_Init (boot position inside VP_Init 0x4812e0, cited as FUN_00470c00 in
@@ -138,5 +139,14 @@ int Engine_SpawnWorldEntities(void);
  * the last result without rescanning. */
 int Engine_FindPlayerSlot(void);
 int Engine_PlayerSlot(void);
+
+/* The live player STATINFO snapshot, built from the player entity by
+ * NetStat_SnapshotFromPlayer (the FUN_0047b850 mapping). Engine_UpdateStatState
+ * refreshes it from the current player entity; call it after the entity/world
+ * update and before the HUD. Engine_StatState returns the borrowed snapshot, or
+ * NULL when it is unpopulated (no live player), so the HUD can fall back to
+ * Hud_FromPlayer. Include net/stat.h to read the fields. */
+void Engine_UpdateStatState(void);
+const struct NetStatState *Engine_StatState(void);
 
 #endif /* TNP_ENGINE_SUBSYSTEMS_H */

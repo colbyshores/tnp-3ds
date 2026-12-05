@@ -25,6 +25,7 @@
 #include "input/input.h"
 #include "hud/hud.h"
 #include "hud/hud_player.h"
+#include "net/stat.h"
 #include "menu/menu.h"
 #include "audio/engine_audio.h"
 #include "console/console.h"
@@ -412,12 +413,25 @@ static void phase_render(void)
                                          &cam, NULL, 0, Engine_EntityPool(), NULL);
     PAL_FpuEndRender();
 
-    /* Live statbar from the player entity (FUN_0047b850 mapping): health
-     * +0xec, armor mask +0xb4, current weapon ammo from the +0x144 weapon
-     * entity (+0x2c, key +0x58). */
+    /* Live statbar from the player entity. The primary source is the live
+     * NetStatState (Engine_UpdateStatState, the FUN_0047b850 mapping): health,
+     * the current weapon's ammo, armor as the +0xb4 mask's piece count and the
+     * current weapon +0x58 key (matching Hud_FromPlayer). When the snapshot is
+     * unpopulated (no live player) fall back to the direct entity read. */
     {
         Hud_State st;
-        Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
+        const NetStatState *ss = Engine_StatState();
+
+        if (ss != NULL) {
+            st.health     = ss->health;
+            st.ammo       = NetStat_CurrentAmmo(ss);
+            st.armor      = NetStat_ArmorPieces(ss);
+            st.armorMask  = ss->stat7;
+            st.weaponIndex = ss->currentWeaponIndex >= 0
+                           ? ss->weaponList[ss->currentWeaponIndex] : -1;
+        } else {
+            Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
+        }
         Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
     }
 
@@ -545,6 +559,10 @@ void Engine_Frame(void)
      * pairs the post-tick player origin with the post-tick listener origin (the
      * pre-tick publish still covers sounds started inside the tick). */
     publish_audio_listener();
+
+    /* Rebuild the player STATINFO snapshot from the post-tick entity so the HUD
+     * (phase_render) reads health/ammo/armor from the live stat state. */
+    Engine_UpdateStatState();
 
     Engine_UpdateSubsystems();
     phase_vid_service();

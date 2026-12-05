@@ -109,6 +109,8 @@
 #include "menu/menu.h"
 #include "engine_frame.h"
 #include "seq/seq.h"
+#include "net/stat.h"
+#include "net/stat_live.h"
 
 #include "pal.h"
 
@@ -921,6 +923,33 @@ static int Engine_SpawnPlayerEntity(void)
 int Engine_PlayerSlot(void)
 {
     return g_player_slot;
+}
+
+/* The live player STATINFO snapshot (FUN_0047b850 mapping). Static storage; the
+ * HUD reads it through Engine_StatState after Engine_UpdateStatState refreshes
+ * it each frame. g_stat_populated records whether the last refresh saw a live
+ * player, so an unpopulated snapshot (no world / dead player) drives the HUD's
+ * Hud_FromPlayer fallback instead of a stale frame. */
+static NetStatState g_stat_state;
+static int          g_stat_populated;
+
+void Engine_UpdateStatState(void)
+{
+    EntityPool *pool = Engine_EntityPool();
+    int         slot = Engine_FindPlayerSlot();
+
+    if (pool != NULL && slot >= 0 && Entity_IsLive(pool, slot)) {
+        NetStat_SnapshotFromPlayer(&g_stat_state, pool, slot);
+        g_stat_populated = 1;
+    } else {
+        NetStat_Init(&g_stat_state);
+        g_stat_populated = 0;
+    }
+}
+
+const NetStatState *Engine_StatState(void)
+{
+    return g_stat_populated ? &g_stat_state : NULL;
 }
 
 int Engine_SpawnWorldEntities(void)

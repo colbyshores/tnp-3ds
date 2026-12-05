@@ -28,7 +28,7 @@ void NetStat_Init(NetStatState *s)
     s->currentItemIndex   = -1;
 }
 
-static void rebuild(NetStatState *s)
+void NetStat_Rebuild(NetStatState *s)
 {
     int i;
     uint32_t bit;
@@ -109,7 +109,7 @@ int NetStat_Read(SizeBuf *sb, NetStatState *s)
 
     if (sb->underread)
         return 0;
-    rebuild(s);
+    NetStat_Rebuild(s);
     *out = tmp;
     return 1;
 }
