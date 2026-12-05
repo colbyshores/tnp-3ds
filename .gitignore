@@ -125,3 +125,4 @@ src/engine/hud/tests/hud_player_test
 src/engine/net/tests/stat_test
 src/engine/net/tests/dispatch_test
 src/engine/net/tests/stat_live_test
+src/engine/camera/tests/camera_test
