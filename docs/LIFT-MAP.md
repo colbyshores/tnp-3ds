@@ -41,6 +41,8 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_004766e0` | sound-start router | default audio consumer: SND_Play mapping via EngineAudio_PlaySoundAt (wire pos for spawn) | `audio/net_effects_audio.c`, `audio/engine_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_00421150` | HUD text/centerprint | channel routing + center/chat rings (5x23 / 50x30); ALT ring is a seam | `hud/hud_effects.c` | `hud-effects.md` PASS |
 | `FUN_00416fa0` | changelevel/map load | retail TRANSITION/NEWLEVEL path; port stores map/args (no runtime entry) | `hud/hud_effects.c` | `hud-effects.md` |
+| `FUN_0041b0f0` | `CL_Score` | per-player score table (team delta not modelled) | `hud/hud_effects.c` | `hud-effects-more.md` |
+| `FUN_0041b6b0` | `CL_ActivePulse` | raw 0x48-byte block + LSB-first bit test; render reset unapplied | `hud/hud_effects.c` | `hud-effects-more.md` |
 | `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
 | `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store + default audio provider (PLAY/STOP; -1 all, negative restart) | `net/dispatch.c`, `audio/net_effects_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_00415330` | `CAM_UpdatePosition` | native camera service call / frame order | `engine_frame.c` follow step | `camera-wiring.md`, `camera-escalation.md` |
@@ -98,7 +100,7 @@ next naming/lifting candidates; keep the row even if the name is still a `FUN_*`
 | `FUN_00478fd0` / `FUN_004791d0` | sound net routers | `pcode/prims.h` | referenced |
 | `FUN_0047e360` | view effect | `render/view` | referenced |
 | `FUN_0047f190` / `FUN_0047f210` | `Sys_Error` / `Sys_Log` | `zone/zone.c` | referenced |
-| `FUN_004878f0` | particle spawn | `net/dispatch.c` | referenced |
+| `FUN_004878f0` | `FX_DispatchEffect` particle spawner | store-only 64-request ring; 49-case/2048-pool spawner unported | `hud/hud_effects.c` | `hud-effects-more.md` PASS |
 | `FUN_0048cfc0` | surface selector | `render/project` | referenced |
 | `FUN_0048d890` | `R_DrawFace` front half | `render/project` | partial |
 | `FUN_0048f460` | view transform | `render/view` | partial |
