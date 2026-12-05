@@ -19,16 +19,23 @@
  * frame (post world tick) and feeds the resulting eye ORIGIN to the renderer and
  * the audio listener. The caller owns the persistent CameraFollowState, seeds it
  * from the calibrated overhead pose, and integrates pos += vel*dt per the caller
- * contract below. The view ANGLES stay the existing calibrated source
- * (Scene_FollowCamera); this module still produces position only.
+ * contract below. The view-angle scaffold is a separate update in the same
+ * caller (see the view-angle section); Scene_FollowCamera remains the source of
+ * yaw/roll and of the default pitch until the caller overrides it.
  *
- * SCOPE — POSITION ONLY. The view-angle / look-down-pitch plumbing is UNRESOLVED
- * (camera-pcode.md §6.1: the entity->client-record angle sync is not traced, so
- * it is unknown whether the render view reads self[42], self[52], or the
- * self[49..51] cone). Per the note's own gate ("Do NOT wire the look-down pitch
- * into the view until §6.1 is resolved", §7) this module implements NO view
- * angles, NO pitch/tilt, NO look-down. The multi-sub-branch tilt/view math
- * (§4.4, verification §2) is OUT OF SCOPE and deliberately absent.
+ * SCOPE — POSITION + VIEW ANGLE. The position subset is §7. The view-angle hop is
+ * now pinned (verification/camera-escalation.md): the camera entity pitch/yaw
+ * (+0xa8/+0xa4) reach the selected CLACTORS record (+0x10/+0x0c) through the
+ * shipping entity delta (SV_WriteEntityDelta mask 0x40 pitch / 0x80 yaw,
+ * CL_ReadEntityDelta), and CL_UpdateConsolePlayerCamera (COPY_ONLY under
+ * cl_ClientSideCamera==0) copies those to the view pitch/yaw. This module
+ * computes an equivalent camera-entity angle from the player entity (look-down
+ * tilt §3, constant-rate entity-angle slew FUN_0046f1b0) and applies the
+ * tilt-90 view pitch directly. The actor/entity-delta/CLACTORS transport is NOT
+ * modelled: the value is equivalent, the shipping pipeline is not. NOT modelled (no invention): the nat[2] mode bit
+ * (slot[-5] bit 28) that selects the tilted-look vs level branch, the local3
+ * hysteresis bits (128/256) that gate the destination/rate writes, and the
+ * branch-dependent slew-rate values — see the view-angle section below.
  *
  * ---------------------------------------------------------------------------
  * EVIDENCE GRADE OF EVERY CONSTANT AND STEP
@@ -200,6 +207,127 @@ typedef struct CameraFollowParams {
 void Camera_Follow(CameraFollowState *cam,
                    const CameraFollowTarget *target,
                    const CameraFollowParams *params);
+
+/* ------------------------------------------------------------------ */
+/* View angle (look-down tilt + entity-angle slew)                     */
+/* ------------------------------------------------------------------ */
+/*
+ * A pinned native equivalent of the shipping view angle (value only; the
+ * actor/entity-delta/CLACTORS transport is not modelled). The shipping path is COPY_ONLY (cl_ClientSideCamera==0): the camera entity's pitch
+ * (+0xa8) and yaw (+0xa4) are carried by the entity delta into the selected
+ * CLACTORS record (+0x10 / +0x0c) and copied to the view by
+ * CL_UpdateConsolePlayerCamera (verification/camera-escalation.md §B). The entity
+ * angles themselves are produced by the pcode service writing the slew
+ * destinations self[52] (+0xd0, look-down tilt) and self[54] (+0xd8, yaw), then
+ * FUN_0046f1b0 slewing the entity angles toward them at a constant rate.
+ *
+ * EVIDENCE GRADE:
+ *   V      = shown by code at a cited pcode offset / decomp line.
+ *   PORT   = port interface decision (the note is silent on the C surface).
+ *
+ * V facts:
+ *   tilt = CameraTilt + {+7 if player pitch>0, -10 if <0, 0}   §3 (0x11691-0x116be)
+ *   CameraTilt default 25, clamp [0,25]                        camera.md §5/§6
+ *   constant-rate entity-angle slew (sign*dt*rate, arrival/cross snap)
+ *                                                            FUN_0046f1b0 (97690-97785)
+ *   entity +0xa8 <- dest +0xd0 rate +0xc4; +0xa4 <- +0xd8 rate +0xcc
+ *                                                            FUN_0046f1b0 / camera-wiring F6
+ *   view pitch = entity pitch - 90 (tilt-90)   camera-escalation.md / camera-angles.md §2
+ *
+ * NOT modelled (disclosed, not invented):
+ *   - The nat[2] mode bit (slot[-5] bit 28) selects the tilted-look branch (writes
+ *     self[52]=tilt) vs the level branch (self[52]=0). Who sets that bit in normal
+ *     play is unpinned; the calibrated -65 default corresponds to the tilted-look
+ *     branch at CameraTilt=25, which is what this port models.
+ *   - The local3 hysteresis bits (128/256) gate WHEN the destinations/rates are
+ *     rewritten. The port re-arms a slew rate only when its destination moves,
+ *     which is equivalent for a constant destination and chases a moving one.
+ *   - The slew-rate VALUES are branch-dependent (the nat[2]!=0 tilted-look branch
+ *     sets self[49]=pi/2, self[51]=3pi/2). Those are the defaults passed by the
+ *     caller; the rate only shapes the transient, not the steady-state view angle.
+ *   - Roll (self[53] dest = 0) is not modelled: the view roll stays 0.
+ */
+
+/* CameraTilt cvar default (degrees). camera.md §5/§6:
+ * CON_AddVariable(&DAT_006bc6a0,"CameraTilt",0x41c80000,0) = 25.0, clamp [0,25].
+ * The pcode service reads it as nat[5] and uses it as the look-down base. */
+#define CAMERA_TILT_DEFAULT_DEG 25.0f
+
+/* Entity-angle slew rates (rad/s) for the nat[2]!=0 tilted-look branch
+ * (camera-pcode.md §2, 0x11b11-0x11b52): self[49]=pi/2 (pitch), self[51]=3pi/2
+ * (yaw). Branch selection is the unpinned mode bit; these are the values for the
+ * branch that yields the calibrated -65 default. Caller inputs (PORT). */
+#define CAMERA_PITCH_SLEW_RATE  1.5707963267948966f  /* pi/2  rad/s */
+#define CAMERA_YAW_SLEW_RATE    4.7123889803846900f  /* 3*pi/2 rad/s */
+
+/* Exact degree/radian factors so the tilt-90 mapping is exact in degrees. The
+ * pcode multiplies by the truncated 0.0174532; the difference is < 0.001 deg. */
+#define CAMERA_DEG2RAD 0.017453292519943295f
+#define CAMERA_RAD2DEG 57.29577951308232f
+
+/*
+ * Look-down tilt in DEGREES: CameraTilt + {+7 if player pitch>0, -10 if <0, 0}.
+ * V: camera-pcode.md §3 (0x11691-0x116be). `playerPitchRad` is the player entity
+ * pitch (member[42], +0xa8); only its sign is read. The sum is NOT re-clamped:
+ * the [0,25] clamp is on the CameraTilt cvar, not on the tilt after the delta.
+ */
+float Camera_LookDownTiltDeg(float playerPitchRad, float cameraTiltDeg);
+
+/*
+ * View pitch in DEGREES from the camera entity pitch in RADIANS (the tilt-90
+ * mapping). Retail's view matrix gives forward_z = -cos(entity_pitch); the port's
+ * view uses forward_z = sin(view_pitch). sin(q) = -cos(p) => q = p_deg - 90
+ * (camera-escalation.md, camera-angles.md §2). Default tilt 25 deg -> entity pitch
+ * 25 deg -> view pitch -65 (the calibrated level case).
+ */
+float Camera_ViewPitchDeg(float entityPitchRad);
+
+/*
+ * One axis of FUN_0046f1b0's constant-rate angle slew. `*current` slews toward
+ * `dest` at `*rate` rad/s (rate is a positive magnitude; direction is toward
+ * dest). Returns 1 and zeroes `*rate` when the axis reaches or crosses `dest`;
+ * returns 0 otherwise. V: FUN_0046f1b0 (decomp 97690-97785): the axis is idle
+ * when |rate| <= 0.001; it snaps to dest when |dest-current| < 0.01; otherwise it
+ * steps sign*dt*rate and snaps when that step crosses dest.
+ */
+int Camera_AngleSlewAxis(float *current, float dest, float *rate, float dt);
+
+/* Camera entity view-angle state: the two entity angles the view reads
+ * (+0xa8 pitch, +0xa4 yaw), their slew destinations (self[52] +0xd0, self[54]
+ * +0xd8), and their slew rates (self[49] +0xc4, self[51] +0xcc). Caller-owned. */
+typedef struct CameraAngleState {
+    float pitchRad;     /* entity +0xa8: view pitch source (tilt-90) */
+    float yawRad;       /* entity +0xa4: view yaw source */
+    float pitchDestRad; /* self[52] +0xd0: look-down tilt destination */
+    float yawDestRad;   /* self[54] +0xd8: yaw destination */
+    float pitchRate;    /* self[49] +0xc4: pitch slew rate (rad/s) */
+    float yawRate;      /* self[51] +0xcc: yaw slew rate (rad/s) */
+} CameraAngleState;
+
+/* Per-frame angle inputs (the pcode service's writes to self[52]/self[54]).
+ *   playerPitchRad  member[42] (+0xa8): sign selects the tilt delta.
+ *   playerYawRad    member[41] (+0xa4): yaw dest = playerYaw - pi/2.
+ *   cameraTiltDeg   CameraTilt base (default CAMERA_TILT_DEFAULT_DEG).
+ *   pitchRate       slew rate to arm on a pitch-destination change (rad/s).
+ *   yawRate         slew rate to arm on a yaw-destination change (rad/s).
+ *   dt              frame time (seconds). */
+typedef struct CameraAngleInput {
+    float playerPitchRad;
+    float playerYawRad;
+    float cameraTiltDeg;
+    float pitchRate;
+    float yawRate;
+    float dt;
+} CameraAngleInput;
+
+/*
+ * Advance the camera entity view angles one frame: set the destinations from the
+ * player (self[52] = tilt, self[54] = playerYaw - pi/2), arm a slew rate only
+ * when a destination moves, then run FUN_0046f1b0's constant-rate slew on pitch
+ * and yaw. NULL `st` or `in` is a no-op. The caller reads the rendered view pitch
+ * as Camera_ViewPitchDeg(st->pitchRad).
+ */
+void Camera_AnglesUpdate(CameraAngleState *st, const CameraAngleInput *in);
 
 #ifdef __cplusplus
 }

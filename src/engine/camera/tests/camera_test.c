@@ -425,6 +425,177 @@ int main(void)
               "momentumMax 300: speed 150 (>= 150) -> fast slew 2400");
     }
 
+    /* ================================================================= */
+    /* 16. Look-down tilt (camera-pcode.md §3, 0x11691-0x116be):          */
+    /*     CameraTilt + {+7 if pitch>0, -10 if <0, 0}. Sign-driven.        */
+    /* ================================================================= */
+    {
+        check_exact(Camera_LookDownTiltDeg(0.0f, 25.0f), 25.0f,
+                    "tilt: player pitch 0 -> CameraTilt (25)");
+        check_exact(Camera_LookDownTiltDeg(0.5f, 25.0f), 32.0f,
+                    "tilt: pitch>0 -> +7");
+        check_exact(Camera_LookDownTiltDeg(-0.5f, 25.0f), 15.0f,
+                    "tilt: pitch<0 -> -10");
+        check_exact(Camera_LookDownTiltDeg(1e-9f, 25.0f), 32.0f,
+                    "tilt: tiny positive pitch -> +7 (sign only)");
+        check_exact(Camera_LookDownTiltDeg(-1e-9f, 25.0f), 15.0f,
+                    "tilt: tiny negative pitch -> -10 (sign only)");
+        check_exact(Camera_LookDownTiltDeg(0.0f, 10.0f), 10.0f,
+                    "tilt: base value honored");
+        check_exact(Camera_LookDownTiltDeg(0.5f, 0.0f), 7.0f,
+                    "tilt: base 0 + look up -> 7 (no clamp on the sum)");
+    }
+
+    /* ================================================================= */
+    /* 17. tilt-90 view-pitch mapping (camera-escalation.md /             */
+    /*     camera-angles.md §2): view_pitch_deg = entity_pitch_deg - 90.  */
+    /* ================================================================= */
+    {
+        check_near(Camera_ViewPitchDeg(25.0f * CAMERA_DEG2RAD), -65.0f,
+                   "view pitch: entity 25 deg -> -65 (calibrated default)");
+        check_near(Camera_ViewPitchDeg(0.0f), -90.0f,
+                   "view pitch: entity 0 -> -90 (straight down)");
+        check_near(Camera_ViewPitchDeg(32.0f * CAMERA_DEG2RAD), -58.0f,
+                   "view pitch: entity 32 deg -> -58");
+        check_near(Camera_ViewPitchDeg(15.0f * CAMERA_DEG2RAD), -75.0f,
+                   "view pitch: entity 15 deg -> -75");
+        check_near(Camera_ViewPitchDeg(90.0f * CAMERA_DEG2RAD), 0.0f,
+                   "view pitch: entity 90 deg -> 0 (horizontal)");
+    }
+
+    /* ================================================================= */
+    /* 18. FUN_0046f1b0 constant-rate angle slew (decomp 97690-97785):    */
+    /*     idle when |rate|<=0.001; arrival snap <0.01; constant-rate step */
+    /*     sign*dt*rate with snap-on-cross (strict, like the Z spring).    */
+    /* ================================================================= */
+    {
+        float cur, rate;
+        int snapped;
+
+        /* (a) undershoot: no snap, rate retained, moves toward dest. */
+        cur = 0.0f; rate = 0.5f;
+        snapped = Camera_AngleSlewAxis(&cur, 1.0f, &rate, 1.0f);
+        check_exact(cur, 0.5f, "slew undershoot: cur += rate*dt");
+        check_exact(rate, 0.5f, "slew undershoot: rate retained");
+        check(!snapped, "slew undershoot: no snap");
+
+        /* (b) cross: step passes dest -> snap to dest, rate zeroed. */
+        cur = 0.8f; rate = 0.5f;
+        snapped = Camera_AngleSlewAxis(&cur, 1.0f, &rate, 1.0f);
+        check_exact(cur, 1.0f, "slew cross: snaps to dest");
+        check_exact(rate, 0.0f, "slew cross: rate zeroed");
+        check(snapped, "slew cross: reports snap");
+
+        /* (c) arrival within 0.01: snaps even though the step undershoots
+         *     (small rate so the step alone would not reach dest). */
+        cur = 0.995f; rate = 0.002f;
+        snapped = Camera_AngleSlewAxis(&cur, 1.0f, &rate, 0.1f);
+        check_exact(cur, 1.0f, "slew arrival (<0.01): snaps to dest");
+        check_exact(rate, 0.0f, "slew arrival: rate zeroed");
+        check(snapped, "slew arrival: reports snap");
+
+        /* (d) idle when |rate| <= 0.001: nothing moves. */
+        cur = 0.0f; rate = 0.0005f;
+        snapped = Camera_AngleSlewAxis(&cur, 1.0f, &rate, 1.0f);
+        check_exact(cur, 0.0f, "slew idle (rate~0): cur unchanged");
+        check_exact(rate, 0.0005f, "slew idle (rate~0): rate unchanged");
+        check(!snapped, "slew idle (rate~0): no snap");
+
+        /* (e) dt == 0: no movement, rate retained. */
+        cur = 0.0f; rate = 0.5f;
+        snapped = Camera_AngleSlewAxis(&cur, 1.0f, &rate, 0.0f);
+        check_exact(cur, 0.0f, "slew dt=0: cur unchanged");
+        check_exact(rate, 0.5f, "slew dt=0: rate retained");
+        check(!snapped, "slew dt=0: no snap");
+
+        /* (f) negative direction: cur > dest moves down toward dest. */
+        cur = 1.0f; rate = 0.5f;
+        snapped = Camera_AngleSlewAxis(&cur, 0.0f, &rate, 1.0f);
+        check_exact(cur, 0.5f, "slew negative dir: cur -= rate*dt");
+        check(!snapped, "slew negative dir: undershoot no snap");
+
+        /* (g) negative direction cross: snap up to dest. */
+        cur = 0.2f; rate = 0.5f;
+        snapped = Camera_AngleSlewAxis(&cur, 0.0f, &rate, 1.0f);
+        check_exact(cur, 0.0f, "slew negative cross: snaps to dest");
+        check_exact(rate, 0.0f, "slew negative cross: rate zeroed");
+        check(snapped, "slew negative cross: reports snap");
+
+        /* (h) exact landing does NOT snap on the step (strict, like Z spring);
+         *     the next frame's arrival check snaps. */
+        cur = 0.0f; rate = 1.0f;
+        snapped = Camera_AngleSlewAxis(&cur, 1.0f, &rate, 1.0f);
+        check_exact(cur, 1.0f, "slew exact landing: cur == dest");
+        check_exact(rate, 1.0f, "slew exact landing: rate retained (strict)");
+        check(!snapped, "slew exact landing: no snap on step");
+        snapped = Camera_AngleSlewAxis(&cur, 1.0f, &rate, 1.0f);
+        check(snapped, "slew exact landing: arrival snaps next frame");
+        check_exact(rate, 0.0f, "slew exact landing: rate zeroed on arrival");
+    }
+
+    /* ================================================================= */
+    /* 19. Camera_AnglesUpdate: entity angles converge to the pcode        */
+    /*     destinations (self[52]=tilt, self[54]=playerYaw-pi/2).          */
+    /* ================================================================= */
+    {
+        CameraAngleState st;
+        CameraAngleInput in;
+        int i;
+        st.pitchRad = st.yawRad = 0.0f;
+        st.pitchDestRad = st.yawDestRad = 0.0f;
+        st.pitchRate = st.yawRate = 0.0f;
+        in.playerPitchRad = 0.0f; in.playerYawRad = 0.0f;
+        in.cameraTiltDeg = CAMERA_TILT_DEFAULT_DEG;
+        in.pitchRate = CAMERA_PITCH_SLEW_RATE;
+        in.yawRate = CAMERA_YAW_SLEW_RATE;
+        in.dt = 0.1f;
+        for (i = 0; i < 30; i++)
+            Camera_AnglesUpdate(&st, &in);
+        check_near(st.pitchRad, 25.0f * CAMERA_DEG2RAD,
+                   "AnglesUpdate: entity pitch converges to tilt (25 deg)");
+        check_near(st.yawRad, -1.5707963267948966f,
+                   "AnglesUpdate: entity yaw converges to playerYaw - pi/2");
+        check_near(Camera_ViewPitchDeg(st.pitchRad), -65.0f,
+                   "AnglesUpdate: converged view pitch is -65");
+    }
+
+    /* ================================================================= */
+    /* 20. Angle scaffold contract (NOT caller-level: engine_frame is not   */
+    /*     linked here); holds -65; a pitch change moves it by +7/-10 only. */
+    /*     +7/-10 delta.                                                   */
+    /* ================================================================= */
+    {
+        CameraAngleState st;
+        CameraAngleInput in;
+        int i;
+        /* seed at the destinations (mirrors the calibrated seed) */
+        st.pitchRad = st.pitchDestRad =
+            Camera_LookDownTiltDeg(0.0f, CAMERA_TILT_DEFAULT_DEG) * CAMERA_DEG2RAD;
+        st.yawRad = st.yawDestRad = -1.5707963267948966f;
+        st.pitchRate = st.yawRate = 0.0f;
+        in.playerPitchRad = 0.0f; in.playerYawRad = 0.0f;
+        in.cameraTiltDeg = CAMERA_TILT_DEFAULT_DEG;
+        in.pitchRate = CAMERA_PITCH_SLEW_RATE;
+        in.yawRate = CAMERA_YAW_SLEW_RATE;
+        in.dt = 0.05f;
+        for (i = 0; i < 10; i++)
+            Camera_AnglesUpdate(&st, &in);
+        check_near(Camera_ViewPitchDeg(st.pitchRad), -65.0f,
+                   "scaffold default: view pitch holds -65");
+
+        in.playerPitchRad = 0.2f;        /* look up: tilt 32 -> view -58 */
+        for (i = 0; i < 50; i++)
+            Camera_AnglesUpdate(&st, &in);
+        check_near(Camera_ViewPitchDeg(st.pitchRad), -58.0f,
+                   "scaffold look-up: view pitch -> -58 (tilt 32)");
+
+        in.playerPitchRad = -0.2f;       /* look down: tilt 15 -> view -75 */
+        for (i = 0; i < 50; i++)
+            Camera_AnglesUpdate(&st, &in);
+        check_near(Camera_ViewPitchDeg(st.pitchRad), -75.0f,
+                   "scaffold look-down: view pitch -> -75 (tilt 15)");
+    }
+
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

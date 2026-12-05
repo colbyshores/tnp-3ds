@@ -18,26 +18,33 @@
  * PAL_Video_Init, so the loop is headless-safe.
  *
  * CAMERA VIEW-ANGLE BRIDGE — what is wired and what is not.
- *   WIRED (PINNED): the shipping follow POSITION. camera_follow_step() drives the
- *   recovered position subset of `CameraUpdatePosition` (camera-pcode.md §7) once
- *   per frame and feeds the resulting eye ORIGIN to the renderer and the audio
- *   listener. The eye ANGLES stay the existing calibrated source (Scene_FollowCamera:
- *   player yaw + fixed tilt), so FOV/projection are unchanged.
- *   BRIDGE TRACED (this task): the pcode look-down pitch is written to self[52]
- *   (+0xd0) and yaw to self[54] (+0xd8); FUN_0046f1b0 (decomp 97690-97784, called
- *   per-entity from the tick loop at decomp 1419) slews the ENTITY pitch self[42]
- *   (+0xa8) toward self[52] at rate self[49] (+0xc4) and the ENTITY yaw self[41]
- *   (+0xa4) toward self[54] at rate self[51] (+0xcc). So self[52] reaches the
- *   ENTITY pitch (+0xa8). The next hop — entity angle -> client-actor record
- *   (CL_UpdateConsolePlayerCamera COPY_ONLY reads camRec+0x10/+0x0c, decomp
- *   19227-19229) — is the unresolved link.
- *   RESIDUAL (NOT wired, no invention): (a) the camera-entity -> client-actor
- *   record (camRec+0x10/+0x0c) angle copy is not pinned in the decomp; (b) the
- *   self[52] = +Tilt value is in the pcode's own convention, and the mapping to a
- *   render view pitch (the calibrated -(90 - CameraTilt) = -65) is an empirical
- *   calibration, not a pcode-pinned view pitch. Per the task gate ("do NOT invent
- *   a look-down formula"), the view keeps Scene_FollowCamera's tilt; the look-down
- *   is not re-derived from self[52].
+ *   WIRED (PINNED): the shipping follow POSITION and the view PITCH.
+ *   camera_follow_step() drives the recovered position subset of
+ *   `CameraUpdatePosition` (camera-pcode.md §7) once per frame and feeds the eye
+ *   ORIGIN to the renderer and the audio listener. camera_angle_step() then drives
+ *   the pinned view-angle hop (camera/camera.h): the look-down tilt (§3), the
+ *   constant-rate entity-angle slew (FUN_0046f1b0), and the tilt-90 view-pitch
+ *   mapping. FOV/projection and the rendered YAW are unchanged.
+ *   HOP TRACED (verification/camera-escalation.md, re-read in snapshot_v2): the
+ *   pcode service writes the look-down tilt to self[52] (+0xd0) and yaw to
+ *   self[54] (+0xd8); FUN_0046f1b0 (body 97676-97785) slews the ENTITY pitch
+ *   +0xa8 toward +0xd0 at rate +0xc4 and the ENTITY yaw +0xa4 toward +0xd8 at rate
+ *   +0xcc (constant rate, sign*dt*rate). Those entity angles reach the selected
+ *   CLACTORS record via the shipping entity delta (SV_WriteEntityDelta 107387-
+ *   107416 mask 0x40 pitch / 0x80 yaw; CL_ReadEntityDelta 24761-24791 -> +0x10 /
+ *   +0x0c), and CL_UpdateConsolePlayerCamera COPY_ONLY (19223-19229, under
+ *   cl_ClientSideCamera==0) copies +0x10/+0x0c to the view pitch/yaw. The port
+ *   computes the equivalent pitch value: view pitch = entity pitch - 90; the entity-delta/CLACTORS transport is not modelled.
+ *   RESIDUAL (NOT wired, no invention): (a) the nat[2] mode bit (slot[-5] bit 28)
+ *   that selects the tilted-look vs level branch, and the local3 hysteresis bits
+ *   (128/256) that gate the destination/rate writes, are unpinned — the port
+ *   models the tilted-look branch at CameraTilt=25, which yields the calibrated
+ *   -65 default; (b) the rendered YAW stays Scene_FollowCamera's player yaw (the
+ *   port's render convention), not the retail entity-yaw value (player yaw - pi/2)
+ *   — the -pi/2 is a pre-existing convention offset (camera-angles.md §2), so the
+ *   entity yaw is maintained for state/trace but not re-derived into the view;
+ *   (c) the port has no live player-pitch source (input writes yaw only), so the
+ *   +7/-10 tilt delta is dormant and the view pitch holds at -65.
  */
 #include "engine_frame.h"
 #include "engine_subsystems.h"
@@ -106,6 +113,18 @@ static CameraFollowState g_cam_follow;   /* persistent spring state        */
 static int   g_cam_follow_ready;         /* spring seeded from a live pose */
 static float g_cam_origin[3];            /* last follow eye origin         */
 static int   g_cam_origin_ready;         /* g_cam_origin is valid          */
+
+/* --- follow-camera VIEW-ANGLE wiring (camera/camera.h) ---------------- */
+/*
+ * Live wiring of the pinned view-angle hop (camera-escalation.md). The camera
+ * entity angle state (pitch +0xa8, yaw +0xa4) is slewed by FUN_0046f1b0's
+ * constant-rate law toward the pcode destinations (tilt, player yaw - pi/2), and
+ * the view pitch is the entity pitch minus 90. The rendered yaw/FOV are untouched.
+ */
+static CameraAngleState g_cam_angle;     /* persistent entity angle state  */
+static int   g_cam_angle_ready;          /* angle state seeded             */
+static float g_cam_view_pitch_deg = -65.0f;  /* last derived view pitch     */
+static float g_cam_tilt_deg = CAMERA_TILT_DEFAULT_DEG; /* last look-down tilt */
 
 /* Fill `rig` from the live player (or the pinned spawn fallback) and report
  * whether a live player backed it. The rig carries the player origin + yaw that
@@ -209,6 +228,74 @@ static void camera_follow_step(void)
     g_cam_origin[1] = g_cam_follow.pos.y;
     g_cam_origin[2] = g_cam_follow.pos.z;
     g_cam_origin_ready = 1;
+}
+
+/*
+ * Advance the camera entity view-angle state once per frame and derive the view
+ * pitch. This is the live wiring of the pinned view-angle hop (camera-escalation.md
+ * §B): the pcode service's destinations (self[52] = look-down tilt, self[54] =
+ * player yaw - pi/2) drive FUN_0046f1b0's constant-rate slew on the entity pitch
+ * (+0xa8) and yaw (+0xa4); the view pitch is the entity pitch minus 90.
+ *
+ * The rendered YAW is NOT re-derived here: the port's renderer consumes view yaw =
+ * player yaw (Scene_FollowCamera), which is the port-convention equivalent of the
+ * retail entity-yaw value (player yaw - pi/2). The -pi/2 is a pre-existing
+ * convention offset (camera-angles.md §2); applying the raw entity yaw would
+ * rotate the render. The entity yaw is still maintained for state/trace.
+ *
+ * The port has no live player-pitch source (input writes yaw only), so the tilt
+ * holds at CameraTilt (25) and the view pitch holds at -65; the +7/-10 delta and
+ * the slew transient activate only if a pitch source is added.
+ */
+/* Phase: retail calls FUN_0046f1b0 in the actor tick BEFORE the camera service
+ * writes the next destinations; this scaffold runs after the position follow and
+ * computes the destination from the current player angle. During a destination
+ * transient it leads retail by one frame (dormant while pitch is 0/constant). */
+static void camera_angle_step(void)
+{
+    EntityPool       *pool = Engine_EntityPool();
+    int               slot = Engine_FindPlayerSlot();
+    float             dt   = (float)Engine_FrameTime();
+    const Entity     *e;
+    float             a[3];
+    CameraAngleInput  in;
+
+    if (!(dt >= 0.0f))
+        dt = 0.0f;                       /* no backward/NaN time */
+    if (dt > 0.1f)
+        dt = 0.1f;                       /* PORT: clamp spikes; retail clamp unpinned */
+
+    if (pool == NULL || slot < 0 || !Entity_IsLive(pool, slot)) {
+        g_cam_angle_ready = 0;
+        return;
+    }
+    e = Entity_ConstAt(pool, slot);
+    Entity_GetAngles(e, a);              /* {yaw +0xa4, pitch +0xa8, roll +0xac} rad */
+
+    in.playerPitchRad = a[1];            /* member[42] +0xa8: sign selects tilt delta */
+    in.playerYawRad   = a[0];            /* member[41] +0xa4 */
+    in.cameraTiltDeg  = CAMERA_TILT_DEFAULT_DEG;
+    in.pitchRate      = CAMERA_PITCH_SLEW_RATE;
+    in.yawRate        = CAMERA_YAW_SLEW_RATE;
+    in.dt             = dt;
+
+    g_cam_tilt_deg = Camera_LookDownTiltDeg(in.playerPitchRad, in.cameraTiltDeg);
+
+    /* Seed the entity angles at their destinations so the default level case is
+     * the calibrated -65 immediately (no startup slew), matching the position
+     * spring's calibrated seed. */
+    if (!g_cam_angle_ready) {
+        g_cam_angle.pitchRad     = g_cam_angle.pitchDestRad = g_cam_tilt_deg * CAMERA_DEG2RAD;
+        g_cam_angle.yawRad       = g_cam_angle.yawDestRad   = in.playerYawRad - 1.5707963267948966f;
+        g_cam_angle.pitchRate    = 0.0f;
+        g_cam_angle.yawRate      = 0.0f;
+        g_cam_angle_ready = 1;
+    }
+
+    Camera_AnglesUpdate(&g_cam_angle, &in);
+
+    /* Pinned hop: entity pitch (+0xa8) -> view pitch via tilt-90. */
+    g_cam_view_pitch_deg = Camera_ViewPitchDeg(g_cam_angle.pitchRad);
 }
 
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
@@ -583,13 +670,18 @@ static void phase_render(void)
     rig.height          = SCENE_FOLLOW_HEIGHT_DEFAULT;
     Scene_FollowCamera(&cam, &rig);
     /* Replace the instantaneous overhead eye with the follow spring origin
-     * (camera-pcode.md §7 position), keeping Scene_FollowCamera's yaw/pitch/roll
-     * (the existing view-angle source) and FOV/projection unchanged. */
+     * (camera-pcode.md §7 position), keeping Scene_FollowCamera's yaw/roll and
+     * FOV/projection unchanged. */
     if (g_cam_origin_ready) {
         cam.origin[0] = g_cam_origin[0];
         cam.origin[1] = g_cam_origin[1];
         cam.origin[2] = g_cam_origin[2];
     }
+    /* Replace the fixed calibrated tilt with the derived view pitch (entity pitch
+     * - 90, camera-escalation.md). In the default level case this equals the
+     * Scene_FollowCamera -65; it moves only where the tilt delta is pinned. */
+    if (g_cam_angle_ready)
+        cam.pitchDeg = g_cam_view_pitch_deg;
 
     Engine_SyncClactors();
     PAL_FpuBeginRender();
@@ -708,6 +800,13 @@ static void report_frame_stats(void)
                 p = fmt_long(line, sizeof(line), p, (long)g_cam_origin[1]); p = fmt_append(line, sizeof(line), p, ",");
                 p = fmt_long(line, sizeof(line), p, (long)g_cam_origin[2]); p = fmt_append(line, sizeof(line), p, ")");
             }
+            /* Derived view angle (camera-escalation.md hop): the look-down tilt and
+             * the view pitch (entity pitch - 90). Default level case: 25 / -65. */
+            if (g_cam_angle_ready) {
+                p = fmt_append(line, sizeof(line), p, " tilt_deg ");
+                p = fmt_long(line, sizeof(line), p, lrintf(g_cam_tilt_deg)); p = fmt_append(line, sizeof(line), p, " view_pitch_deg ");
+                p = fmt_long(line, sizeof(line), p, lrintf(g_cam_view_pitch_deg));
+            }
         } else {
             p = fmt_append(line, sizeof(line), p, " player none");
         }
@@ -751,6 +850,10 @@ void Engine_Frame(void)
      * tick so it reads the player's post-tick origin, then publish the listener
      * and render against the same cached eye origin. */
     camera_follow_step();
+
+    /* Advance the camera entity view-angle state (FUN_0046f1b0 slew) and derive
+     * the view pitch (tilt-90), after the position follow. */
+    camera_angle_step();
 
     /* Re-publish the listener after the world tick so the 10 Hz audio refresh
      * pairs the post-tick player origin with the post-tick listener origin (the

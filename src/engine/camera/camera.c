@@ -101,3 +101,82 @@ void Camera_Follow(CameraFollowState *cam,
         /* XY position is NOT integrated here (note line 149): the engine does it. */
     }
 }
+
+/* --- view angle (look-down tilt + entity-angle slew) ------------------ */
+
+float Camera_LookDownTiltDeg(float playerPitchRad, float cameraTiltDeg)
+{
+    /* V: camera-pcode.md §3 (0x1169c-0x116be). Only the sign of the player entity
+     * pitch (member[42]) selects the delta; the sum is not re-clamped. */
+    if (playerPitchRad > 0.0f)
+        return cameraTiltDeg + 7.0f;
+    if (playerPitchRad < 0.0f)
+        return cameraTiltDeg - 10.0f;
+    return cameraTiltDeg;
+}
+
+float Camera_ViewPitchDeg(float entityPitchRad)
+{
+    /* tilt-90: forward_z = -cos(entity_pitch) == sin(view_pitch) => view_pitch_deg
+     * = entity_pitch_deg - 90 (camera-escalation.md / camera-angles.md §2). */
+    return entityPitchRad * CAMERA_RAD2DEG - 90.0f;
+}
+
+int Camera_AngleSlewAxis(float *current, float dest, float *rate, float dt)
+{
+    float cur, step;
+    int dir, newdir;
+
+    if (current == 0 || rate == 0)
+        return 0;
+    /* Axis idle when the slew rate is ~0 (FUN_0046f1b0: 0.001 < ABS(rate)). */
+    if (!(fabsf(*rate) > 0.001f))
+        return 0;
+
+    cur = *current;
+    /* Arrival snap: within 0.01 of dest, land exactly and stop (rate -> 0). */
+    if (fabsf(dest - cur) < 0.01f) {
+        *current = dest;
+        *rate = 0.0f;
+        return 1;
+    }
+    /* Constant-rate step toward dest: sign * dt * rate (FUN_0046f1b0 97715-97722). */
+    dir = (cur <= dest) ? 1 : -1;
+    step = (float)dir * dt * (*rate) + cur;
+    *current = step;
+    /* Snap if the step crossed dest (FUN_0046f1b0 97723-97735). */
+    newdir = (step <= dest) ? 1 : -1;
+    if (newdir != dir) {
+        *current = dest;
+        *rate = 0.0f;
+        return 1;
+    }
+    return 0;
+}
+
+void Camera_AnglesUpdate(CameraAngleState *st, const CameraAngleInput *in)
+{
+    float pitchDest, yawDest;
+
+    if (st == 0 || in == 0)
+        return;
+
+    /* Destinations from the player (the pcode service's self[52]/self[54]). */
+    pitchDest = Camera_LookDownTiltDeg(in->playerPitchRad, in->cameraTiltDeg)
+                * CAMERA_DEG2RAD;
+    yawDest = in->playerYawRad - 1.5707963267948966f;   /* self[54] = yaw - pi/2 */
+
+    /* Re-arm a slew rate only when its destination moves (retail arms the rate in
+     * the pcode branch and zeroes it on arrival; re-arming on change is equivalent
+     * for a constant destination and chases a moving one). */
+    if (pitchDest != st->pitchDestRad)
+        st->pitchRate = in->pitchRate;
+    if (yawDest != st->yawDestRad)
+        st->yawRate = in->yawRate;
+    st->pitchDestRad = pitchDest;
+    st->yawDestRad = yawDest;
+
+    /* FUN_0046f1b0 constant-rate slew on the two view angles. */
+    Camera_AngleSlewAxis(&st->pitchRad, st->pitchDestRad, &st->pitchRate, in->dt);
+    Camera_AngleSlewAxis(&st->yawRad, st->yawDestRad, &st->yawRate, in->dt);
+}
