@@ -31,25 +31,26 @@ typedef enum {
 typedef struct {
     const char *name;
     const char *cmd;
+    unsigned char type;   /* menu-ui.md §2.4 item type (0 action .. 6 spin) */
 } menu_item;
 
 #define NELEMS(a) ((int)(sizeof(a) / sizeof((a)[0])))
 
 static const menu_item k_main[] = {
-    { "Single Player", "" }, { "Multiplayer", "" }, { "Options", "" },
-    { "Quit", "QUIT" }
+    { "Single Player", "", 0 }, { "Multiplayer", "", 0 }, { "Options", "", 0 },
+    { "Quit", "QUIT", 0 }
 };
 static const menu_item k_skill[] = {
-    { "Recruit", "" }, { "Mercenary", "" }, { "Commando", "" },
-    { "Legionnaire", "" }, { "Back", "" }
+    { "Recruit", "", 0 }, { "Mercenary", "", 0 }, { "Commando", "", 0 },
+    { "Legionnaire", "", 0 }, { "Back", "", 0 }
 };
 static const menu_item k_multi[] = {
-    { "Host Game", "" }, { "Join Game", "" }, { "Back", "" }
+    { "Host Game", "", 0 }, { "Join Game", "", 0 }, { "Back", "", 0 }
 };
 /* Options (menu-ui.md §2.5, 0x505AA0): three submenu items in retail order,
  * plus this lane's Back (retail pops the parent chain on Escape). */
 static const menu_item k_opts[] = {
-    { "Controls", "" }, { "Audio", "" }, { "Video", "" }, { "Back", "" }
+    { "Controls", "", 0 }, { "Audio", "", 0 }, { "Video", "", 0 }, { "Back", "", 0 }
 };
 /*
  * Controls (menu-ui.md §2.5, 0x507A78): 7 retail items. The note abbreviates the
@@ -60,24 +61,24 @@ static const menu_item k_opts[] = {
  * equivalent.
  */
 static const menu_item k_controls[] = {
-    { "Joystick", "JOYSTICK" },
-    { "X Sensitivity", "JoySensitivityX" },
-    { "Y Sensitivity", "JoySensitivityY" },
-    { "Mouse", "MOUSE" },
-    { "X Sensitivity", "MouseSensitivityX" },
-    { "Y Sensitivity", "MouseSensitivityY" },
-    { "Remap Controls", "" },
-    { "Back", "" }
+    { "Joystick", "JOYSTICK", 1 },
+    { "X Sensitivity", "JoySensitivityX", 2 },
+    { "Y Sensitivity", "JoySensitivityY", 2 },
+    { "Mouse", "MOUSE", 1 },
+    { "X Sensitivity", "MouseSensitivityX", 2 },
+    { "Y Sensitivity", "MouseSensitivityY", 2 },
+    { "Remap Controls", "", 0 },
+    { "Back", "", 0 }
 };
 /* Audio (menu-ui.md §2.5, 0x50BA28): 6 retail items, each a pinned cvar name. */
 static const menu_item k_audio[] = {
-    { "MIDI", "MIDI_ACTIVE" },
-    { "MIDI Volume", "MIDI_VOLUME" },
-    { "CD", "CD_ACTIVE" },
-    { "CD Volume", "CD_VOLUME" },
-    { "SFX", "SND_ACTIVE" },
-    { "SFX Volume", "SND_VOLUME" },
-    { "Back", "" }
+    { "MIDI", "MIDI_ACTIVE", 1 },
+    { "MIDI Volume", "MIDI_VOLUME", 2 },
+    { "CD", "CD_ACTIVE", 1 },
+    { "CD Volume", "CD_VOLUME", 2 },
+    { "SFX", "SND_ACTIVE", 1 },
+    { "SFX Volume", "SND_VOLUME", 2 },
+    { "Back", "", 0 }
 };
 /*
  * Video (menu-ui.md §2.5, 0x50DA00): the record has 6 items but the note pins
@@ -90,11 +91,11 @@ static const menu_item k_audio[] = {
  * lane's Escape equivalent.
  */
 static const menu_item k_video[] = {
-    { "GAMMA", "GAMMA" },
-    { "BRIGHTNESS", "BRIGHTNESS" },
-    { "CONTRAST", "CONTRAST" },
-    { "Blit Overlays", "" },
-    { "Back", "" }
+    { "GAMMA", "GAMMA", 2 },
+    { "BRIGHTNESS", "BRIGHTNESS", 2 },
+    { "CONTRAST", "CONTRAST", 2 },
+    { "Blit Overlays", "", 4 },
+    { "Back", "", 0 }
 };
 
 static menu_screen g_screen = MENU_CLOSED;
@@ -102,6 +103,7 @@ static int         g_sel;
 static int         g_skill;
 static MenuAction  g_action;
 static char        g_pending_cmd[64];
+static int         g_pending_type;
 static char        g_taken_cmd[64];
 static TextFont    g_font;
 static int         g_font_ok;
@@ -120,11 +122,12 @@ static const menu_item *items(int *count)
     }
 }
 
-static void set_pending(const char *cmd)
+static void set_pending(const char *cmd, int type)
 {
     g_pending_cmd[0] = '\0';
     if (cmd != NULL)
         strncat(g_pending_cmd, cmd, sizeof(g_pending_cmd) - 1);
+    g_pending_type = type;
 }
 
 void Menu_Init(void)
@@ -137,7 +140,7 @@ void Menu_Init(void)
     g_sel = 0;
     g_skill = 0;
     g_action = MENU_ACT_NONE;
-    set_pending(NULL);
+    set_pending(NULL, 0);
     g_font_ok = Text_FontLoad("fonts\\scifnt.sfd", 0x20, &g_font);
 }
 
@@ -155,7 +158,7 @@ void Menu_Open(void)
     g_screen = MENU_MAIN;
     g_sel = 0;
     g_action = MENU_ACT_NONE;
-    set_pending(NULL);
+    set_pending(NULL, 0);
 }
 
 void Menu_Close(void) { g_screen = MENU_CLOSED; }
@@ -200,7 +203,7 @@ int Menu_Selected(void) { return g_sel; }
 void Menu_Move(int delta)
 {
     int n = Menu_ItemCount();
-    set_pending(NULL);
+    set_pending(NULL, 0);
     if (n <= 0)
         return;
     g_sel = (g_sel + delta) % n;
@@ -214,7 +217,7 @@ void Menu_Activate(void)
 
     /* An activation records a command only for a command item; navigation and
      * no-op items leave the pending command empty. */
-    set_pending(NULL);
+    set_pending(NULL, 0);
     switch (g_screen) {
     case MENU_MAIN:
         if (g_sel == 0) { g_screen = MENU_SKILL; g_sel = 0; }
@@ -222,7 +225,7 @@ void Menu_Activate(void)
         else if (g_sel == 2) { g_screen = MENU_OPTIONS; g_sel = 0; }
         else {
             /* Retail Quit item command string is "QUIT" (menu-ui.md §4.2). */
-            set_pending("QUIT");
+            set_pending("QUIT", 0);
             g_action = MENU_ACT_QUIT;
             g_screen = MENU_CLOSED;
         }
@@ -234,7 +237,7 @@ void Menu_Activate(void)
             /* Retail skill item command string is "RULE_SKILL n"
              * (menu-ui.md:250); the engine stuffs it through the console. */
             snprintf(buf, sizeof(buf), "RULE_SKILL %d", g_skill);
-            set_pending(buf);
+            set_pending(buf, 0);
             g_action = MENU_ACT_START;
             g_screen = MENU_CLOSED;
         } else {
@@ -253,15 +256,15 @@ void Menu_Activate(void)
         break;
     case MENU_CONTROLS:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 0; }   /* Back */
-        else set_pending(k_controls[g_sel].cmd);
+        else set_pending(k_controls[g_sel].cmd, k_controls[g_sel].type);
         break;
     case MENU_AUDIO:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 1; }   /* Back */
-        else set_pending(k_audio[g_sel].cmd);
+        else set_pending(k_audio[g_sel].cmd, k_audio[g_sel].type);
         break;
     case MENU_VIDEO:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 2; }   /* Back */
-        else set_pending(k_video[g_sel].cmd);
+        else set_pending(k_video[g_sel].cmd, k_video[g_sel].type);
         break;
     default:
         break;
@@ -273,17 +276,23 @@ const char *Menu_PendingCommand(void)
     return g_pending_cmd;
 }
 
+int Menu_PendingType(void)
+{
+    return g_pending_type;
+}
+
 const char *Menu_TakePendingCommand(void)
 {
     strncpy(g_taken_cmd, g_pending_cmd, sizeof(g_taken_cmd) - 1);
     g_taken_cmd[sizeof(g_taken_cmd) - 1] = '\0';
     g_pending_cmd[0] = '\0';
+    g_pending_type = 0;
     return g_taken_cmd;
 }
 
 void Menu_Back(void)
 {
-    set_pending(NULL);
+    set_pending(NULL, 0);
     switch (g_screen) {
     case MENU_SKILL:    g_screen = MENU_MAIN;    g_sel = 0; break;
     case MENU_MULTI:    g_screen = MENU_MAIN;    g_sel = 1; break;

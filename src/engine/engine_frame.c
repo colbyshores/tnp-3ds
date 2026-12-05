@@ -149,6 +149,27 @@ static void publish_audio_listener(void)
                             a[0] - 1.5707963267948966f);
 }
 
+/* Route the menu's pending item text by its pinned type (menu-ui.md §2.4).
+ * Type 1 toggles a boolean cvar; type 0 is a console command line; slider/
+ * choice/spin values are unpinned, so their cvar is shown via a console query
+ * instead of inventing a value. */
+static void apply_menu_command(void)
+{
+    const char *cmd = Menu_PendingCommand();
+    int         type = Menu_PendingType();
+
+    if (cmd != NULL && cmd[0] != '\0') {
+        if (type == 1) {
+            ConsoleCvar *v = Console_FindVariable(cmd);
+            if (v != NULL && !Console_CvarIsString(v))
+                (void)Console_SetFloat(v, Console_CvarValue(v) != 0.0f ? 0.0f : 1.0f);
+        } else {
+            Console_StuffCmd(cmd, 0);
+        }
+    }
+    (void)Menu_TakePendingCommand();
+}
+
 static void phase_input(void)
 {
     PAL_Input_Pump();
@@ -222,24 +243,19 @@ static void phase_input(void)
             else if (a == INPUT_MENU_DOWN)     Menu_Move(1);
             else if (a == INPUT_MENU_ACTIVATE) Menu_Activate();
             else if (a == INPUT_MENU_BACK)     Menu_Back();
+            apply_menu_command();
             if (!Menu_IsOpen())
                 break;
         }
         {
             MenuAction ma = Menu_TakeAction();
-            if (ma == MENU_ACT_START || ma == MENU_ACT_QUIT) {
-                const char *cmd = Menu_PendingCommand();
-                if (ma == MENU_ACT_START) {
-                    g_menu_skill = Menu_Skill();
-                    PAL_Log("MENU: single-player start requested");
-                }
-                /* Both transitions carry a retail command string (menu-ui.md
-                 * §4.2): "RULE_SKILL n" / "QUIT". Route it through the console
-                 * so cvars/commands see exactly the retail text. */
-                if (cmd != NULL && cmd[0] != '\0')
-                    Console_StuffCmd(cmd, 0);
-                else if (ma == MENU_ACT_QUIT)
-                    Engine_RequestQuit();
+            if (ma == MENU_ACT_START) {
+                g_menu_skill = Menu_Skill();
+                PAL_Log("MENU: single-player start requested");
+            } else if (ma == MENU_ACT_QUIT) {
+                /* apply_menu_command stuffed the retail "QUIT" command; keep a
+                 * direct fallback in case it is absent. */
+                Engine_RequestQuit();
             }
         }
         return;                       /* the menu owns input while open */

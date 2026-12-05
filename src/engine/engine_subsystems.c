@@ -1170,6 +1170,25 @@ int CON_Init(void)
     (void)Console_AddVariable("p_CmdPlayerAngle", 0.0f, -1000.0f, 1000.0f, 0, NULL, NULL);
     (void)Console_AddVariable("p_CmdFlags",       0.0f, 0.0f, 65535.0f, 0, NULL, NULL);
     (void)Console_AddVariable("p_CmdImpulse",     0.0f, 0.0f, 255.0f, 0, NULL, NULL);
+    /* Menu-owned option cvars (menu-ui.md §2.5); only the names are pinned.
+     * Toggles are 0/1; slider ranges/defaults are unpinned (0..100 shown). */
+    (void)Console_AddVariable("JOYSTICK",   0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MOUSE",      0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MIDI_ACTIVE",0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("CD_ACTIVE",  0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    /* The menu's SFX item command string is "SND_ACTIVE"; the console name
+     * lookup is case-insensitive and resolves to the existing snd_active audio
+     * gate (registration of a second SND_ACTIVE would be rejected). */
+    (void)Console_AddVariable("JoySensitivityX",   0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("JoySensitivityY",   0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MouseSensitivityX", 0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MouseSensitivityY", 0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MIDI_VOLUME", 0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("CD_VOLUME",   0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("SND_VOLUME",  0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("GAMMA",       0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("BRIGHTNESS",  0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("CONTRAST",    0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddStringVariable("teamname", "Muties", 0, NULL, NULL);
     (void)Console_AddVariable("team", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
     (void)Console_AddVariable("teamcolor", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);

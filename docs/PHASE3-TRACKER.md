@@ -27,13 +27,14 @@
 | Audio snd_pow seam + cvar (1.04f pinned) | complete | `5066038`; `verification/audio-sndpow.md` PASS; cvar wiring in the wiring commit |
 | CLACTORS render-object array + 6-channel cap seam | complete (seam; entity/render-flag wiring pending) | `qwen-round2-review.md` PASS; clactors 47/0, audio 81/18/108 |
 | Menu Options + console exec/config loader | complete | `0e398bd`/`df416f6`; `verification/menu-console-2.md` PASS; menu, console 62/0; exec searches VPK/TC and refuses oversize |
+| Menu Controls/Audio/Video submenus + type-aware cvar routing | complete | `menu-cvar-routing.md`; menu 50/0; toggles flip, sliders/choice display-only (value sets unpinned) |
 | Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims*.md` PASS; named queries/moveActor in `136ffa2`; prims 337/0 |
 | Player class spawn (`player_spawn`, health/routine) | complete | `600470b`; `verification/player-class-spawn.md` PASS WITH LOW; rc=0, health=599, routine player_ai; input wins at the motion boundary |
 | Player spawn placement (valid single-player S06; tangential-contact fix) | complete | `verification/spawn-placement.md`; live W at S06 moved 74 units; PD-P1 AABB corner remains a disclosed limit |
 | Live audio listener (follow camera + panYaw=yaw-pi/2) | complete (pin exercised at S06) | `verification/audio-listener-live.md`; pre-tick + pre-refresh publish, no-player reset, console path |
 | Netcode, remaining menu sub-screens | open | NET still a stub; cvar-value routing and Save/Load/Credits remain |
 
-Known open items: PD-P1 cylinder hull (PD-P1 AABB corner support can still block a direction the cylinder would clear); CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu cvar-value routing (values/types unpinned); HUD ammo/armor from pcode; moving listener now follows the actual spawn (the pinned S06 pose is the init default/calibration); netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
+Known open items: PD-P1 cylinder hull (PD-P1 AABB corner support can still block a direction the cylinder would clear); CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu slider/choice value sets (types/names now wired); HUD ammo/armor from pcode; moving listener now follows the actual spawn (the pinned S06 pose is the init default/calibration); netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
 
 ---
 

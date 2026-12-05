@@ -167,6 +167,37 @@ int main(void)
     Menu_Back();
     check(!Menu_IsOpen(), "back from main closes the menu");
 
+    /* item types / overloaded pending text (menu-ui.md §2.4) */
+    Menu_Open();
+    Menu_Move(2); Menu_Activate();            /* Options */
+    Menu_Move(1); Menu_Activate();            /* Audio */
+    Menu_Move(0); Menu_Activate();            /* MIDI toggle */
+    check(strcmp(Menu_PendingCommand(), "MIDI_ACTIVE") == 0 &&
+          Menu_PendingType() == 1, "MIDI is a type-1 toggle with its cvar name");
+    Menu_TakePendingCommand();
+    Menu_Move(1); Menu_Activate();            /* MIDI Volume slider */
+    check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME") == 0 &&
+          Menu_PendingType() == 2, "MIDI Volume is a type-2 slider");
+    Menu_TakePendingCommand();
+    Menu_Back(); Menu_Back();                 /* back to Main (Options selected) */
+    Menu_Activate();                          /* Main -> Options */
+    Menu_Move(2); Menu_Activate();            /* Video */
+    Menu_Move(0); Menu_Activate();            /* GAMMA slider */
+    check(strcmp(Menu_PendingCommand(), "GAMMA") == 0 &&
+          Menu_PendingType() == 2, "GAMMA is a type-2 slider");
+    Menu_TakePendingCommand();
+    Menu_Move(3); Menu_Activate();            /* Blit Overlays choice */
+    check(Menu_PendingType() == 4, "Blit Overlays is a type-4 choice");
+    Menu_Back(); Menu_Back();                 /* Video -> Options -> Main */
+    Menu_Activate();                          /* Main -> Options */
+    Menu_Move(0); Menu_Activate();            /* Controls */
+    Menu_Move(0); Menu_Activate();            /* Joystick toggle */
+    check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 &&
+          Menu_PendingType() == 1, "Joystick is a type-1 toggle");
+    Menu_TakePendingCommand();
+    Menu_Back(); Menu_Back();
+    Menu_Close();
+
     /* drawing */
     memset(fb, 0x7f, sizeof(fb));
     check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "draw writes text");

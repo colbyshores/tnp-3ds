@@ -76,15 +76,21 @@ MenuAction Menu_TakeAction(void);   /* pop the pending action */
  *     (menu-ui.md:250), "QUIT" for Quit (§4.2). The engine stuffs this through
  *     Console_StuffCmd.
  *   - toggle / slider / choice (types 1/2/4, and type 6 on the same overloaded
- *     field): the cvar NAME the retail menu
- *     writes via CON_FindVariable + CON_SetVariableValue (§4.2) — e.g.
- *     "JOYSTICK", "MOUSE", "MIDI_VOLUME", "GAMMA". The engine must route these
- *     through the cvar-write path, NOT Console_StuffCmd; the lane records the
- *     pinned name only and never computes a value (the value sets are unpinned).
+ *     field): the cvar NAME the retail menu writes via CON_FindVariable +
+ *     CON_SetVariableValue (§4.2) — e.g. "JOYSTICK", "MOUSE", "MIDI_VOLUME",
+ *     "GAMMA". The engine flips a boolean toggle through the cvar-write path; a
+ *     slider/choice/spin name is shown as a bare-name console query because its
+ *     value set is unpinned. The lane records the pinned name only and never
+ *     computes a value.
  * This lane never calls the console. Cleared by Menu_Init/Menu_Open and at the
  * start of every Menu_Move/Menu_Activate/Menu_Back, so it always reflects the
  * most recent input event. */
 const char *Menu_PendingCommand(void);
+/* Item type of the pending text (menu-ui.md §2.4): 0 = command line, 1 =
+ * toggle, 2 = slider, 4 = choice, 6 = spin. The engine routes type 1 as a
+ * boolean cvar flip; other cvar types are display-only until their value sets
+ * are pinned. */
+int         Menu_PendingType(void);
 /* Consume the pending command: returns the same text as Menu_PendingCommand()
  * and clears it, so the engine stuffs each recorded command exactly once. The
  * returned pointer stays valid until the next Menu_TakePendingCommand() call.
