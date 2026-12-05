@@ -186,6 +186,42 @@ int main(int argc, char **argv)
     for (int i = 0; i < stubbed; i++) total += g_stub_hits[i];
     printf("    %-26s %u  (%d distinct prims called)\n", "TOTAL", total, shown);
 
+    /* What does the retail player constructor need? Run player_spawn on a fresh
+     * actor with every unregistered prim stubbed and report the same tally. */
+    {
+        int      pslot;
+        uint32_t flags;
+        uint32_t pcsav;
+        int      prc;
+
+        memset(g_stub_hits, 0, sizeof g_stub_hits);
+        pslot = Entity_Spawn(&pool, 960.0f, -824.0f, 48.0f, -1.5707963f, 0.0f, 0.0f);
+        if (pslot >= 0) {
+            Entity *pe = Entity_At(&pool, pslot);
+            flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
+            flags |= 0x04000000u; flags &= ~0x00000004u; flags |= 0x000000a0u;
+            Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u, flags);
+            pcsav = Entity_GetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u);
+            pcsav |= 0x00004000u;
+            Entity_SetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u, pcsav);
+            Entity_SetInt(pe, ENTITY_O_SPAWNER / 4u, -1);
+            prc = World_RunActorType(&world, pslot, "player_spawn");
+            printf("\nplayer_spawn: slot=%d rc=%d\n", pslot, prc);
+            for (int i = 0; i < stubbed; i++) order[i] = i;
+            qsort(order, (size_t)stubbed, sizeof order[0], cmp_desc);
+            printf("unregistered-prim calls during player_spawn:\n");
+            shown = 0;
+            for (int i = 0; i < stubbed; i++) {
+                int st = order[i];
+                if (g_stub_hits[st] == 0) break;
+                printf("    %-26s %u\n", g_stub_names[st], g_stub_hits[st]);
+                shown++;
+            }
+            if (shown == 0)
+                printf("    (none)\n");
+        }
+    }
+
     Object_Free(obj);
     if (rpcBuf != NULL) Resource_Free(rpcBuf);
     Zone_Destroy(zone);

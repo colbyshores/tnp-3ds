@@ -208,7 +208,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 33, "Init registers exactly 33 built-ins");
+    CHECK(PcodePrims_Count() == 44, "Init registers exactly 44 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -267,10 +267,11 @@ static void test_registry_basics(void)
     CHECK(PcodePrims_FindByName("rand") == NULL, "rand is not registered");
     CHECK(PcodePrims_FindByName("setFaceFlags") == NULL, "setFaceFlags is not registered");
     CHECK(PcodePrims_FindByName("angleToActor") == NULL, "entity prim not registered");
-    /* runService / setIntensityColor reach subsystems this lane cannot fake. */
-    CHECK(PcodePrims_FindByName("runService") == NULL, "runService not registered (dispatch)");
-    CHECK(PcodePrims_FindByName("setIntensityColor") == NULL,
-          "setIntensityColor not registered (renderer)");
+    /* Service dispatch + lighting are now self-contained prims. */
+    p = PcodePrims_FindByName("runService");
+    CHECK(p && p->arity == 2 && p->fn != NULL, "runService registered (arity 2)");
+    p = PcodePrims_FindByName("setIntensityColor");
+    CHECK(p && p->arity == 5 && p->fn != NULL, "setIntensityColor registered (arity 5)");
 
     /* Case-sensitive binding (PD-P6): retail lazy binding is byte-wise. */
     CHECK(PcodePrims_FindByName("SysPrint") == NULL, "name lookup is case-sensitive");
@@ -278,7 +279,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 33, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 44, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -1923,6 +1924,195 @@ static void test_sound(void)
     PcodePrims_SetSoundProvider(NULL, NULL);
 }
 
+static int test_handicap_provider(void *user, int playerIndex)
+{
+    (void)user;
+    return playerIndex == 0 ? 25 : 0;
+}
+
+static int test_player_index(void *user, int entityIndex)
+{
+    (void)user;
+    return entityIndex == 0 ? 0 : -1;
+}
+
+static void test_service_and_intensity(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[5];
+    PcodeValue  ret;
+    PcodeVm     vm;
+    unsigned char entity[PC_ENTITY_SIZE_BYTES];
+    uint32_t    packed;
+    uint32_t    flags;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+
+    memset(entity, 0, sizeof entity);
+    memset(&vm, 0, sizeof vm);
+    vm.entityPoolBase = entity;
+    vm.selfPoolCount = 1;
+    vm.selfEntity = entity;
+
+    p = PcodePrims_FindByName("setIntensityColor");
+    CHECK(p != NULL, "setIntensityColor found");
+    if (p == NULL) return;
+    args[0] = vi(0); args[1] = vi(1); args[2] = vi(2); args[3] = vi(3); args[4] = vi(4);
+    CHECK(PcodePrim_Call(p, &vm, args, 5, &ret) == PCODE_PRIM_OK, "setIntensityColor call");
+    memcpy(&packed, entity + 0x150, sizeof packed);
+    memcpy(&flags, entity + 0x11c, sizeof flags);
+    CHECK(packed == 0x02030401u, "intensity packs b1 | b4<<8 | b3<<16 | b2<<24");
+    CHECK((flags & 0x00120000u) == 0x00120000u, "intensity sets +0x11c bits 0x120000");
+
+    memcpy(&packed, entity + 0x150, sizeof packed);
+    args[0] = vi(5);   /* out of range */
+    CHECK(PcodePrim_Call(p, &vm, args, 5, &ret) == PCODE_PRIM_OK, "out-of-range call is a no-op");
+    {
+        uint32_t after;
+        memcpy(&after, entity + 0x150, sizeof after);
+        CHECK(after == packed, "out-of-range entity leaves the field unchanged");
+    }
+
+    /* runService with no bound object is a silent no-op (retail uVar6 < 0 path). */
+    p = PcodePrims_FindByName("runService");
+    CHECK(p != NULL, "runService found");
+    if (p != NULL) {
+        args[0] = vi(0); args[1] = vs("player_spawn");
+        CHECK(PcodePrim_Call(p, &vm, args, 2, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_VOID, "runService with no object is a void no-op");
+    }
+
+    /* Player record prims, with entity 0 mapped to player 0. */
+    PcodePrims_SetPlayerProvider(test_player_index, NULL);
+    p = PcodePrims_FindByName("getPlayerHandicap");
+    CHECK(p != NULL, "getPlayerHandicap registered");
+    if (p != NULL) {
+        args[0] = vi(0);
+        CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_INT && ret.v.i == 0, "handicap is int 0 by default");
+    }
+    p = PcodePrims_FindByName("setAssassinTarget");
+    CHECK(p != NULL, "setAssassinTarget registered");
+    if (p != NULL) {
+        args[0] = vi(0); args[1] = vi(42);
+        CHECK(PcodePrim_Call(p, &vm, args, 2, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_VOID, "setAssassinTarget is void");
+    }
+    p = PcodePrims_FindByName("getAssassinTarget");
+    CHECK(p != NULL, "getAssassinTarget registered");
+    if (p != NULL) {
+        args[0] = vi(0);
+        CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.v.i == 42, "assassin target round-trips");
+        args[0] = vi(1);   /* not mapped to a player */
+        CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.v.i == -1, "non-player target is -1");
+    }
+    /* Handicap provider overrides the record value. */
+    PcodePrims_SetHandicapProvider(test_handicap_provider, NULL);
+    p = PcodePrims_FindByName("getPlayerHandicap");
+    if (p != NULL) {
+        args[0] = vi(0);
+        CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.v.i == 25, "handicap provider value is pushed");
+    }
+    PcodePrims_SetHandicapProvider(NULL, NULL);
+    PcodePrims_SetPlayerProvider(NULL, NULL);
+
+    /* actorAlreadyMoving reads velocity/angular velocity. */
+    memset(entity, 0, sizeof entity);
+    p = PcodePrims_FindByName("actorAlreadyMoving");
+    CHECK(p != NULL, "actorAlreadyMoving registered");
+    if (p != NULL) {
+        args[0] = vi(0);
+        CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.v.i == 0, "still actor is not moving");
+        {
+            float moving = 1.0f;
+            memcpy(entity + 0x74, &moving, sizeof moving);
+        }
+        CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.v.i == 1, "velocity > 0.001 is moving");
+    }
+}
+
+static void test_find_and_particle(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[6];
+    PcodeValue  ret;
+    PcodeVm     vm;
+    unsigned char pool[2 * PC_ENTITY_SIZE_BYTES];
+    uint32_t    live = 0x80000000u, cls = 2, typ = 4;
+    int         rc;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    memset(pool, 0, sizeof pool);
+    memcpy(pool + 0 * PC_ENTITY_SIZE_BYTES + 0x11c, &live, sizeof live);
+    memcpy(pool + 1 * PC_ENTITY_SIZE_BYTES + 0x11c, &live, sizeof live);
+    memcpy(pool + 1 * PC_ENTITY_SIZE_BYTES + 0x54, &cls, sizeof cls);
+    memcpy(pool + 1 * PC_ENTITY_SIZE_BYTES + 0x58, &typ, sizeof typ);
+    {
+        float x = 5.0f;
+        memcpy(pool + 1 * PC_ENTITY_SIZE_BYTES + 0x68, &x, sizeof x);
+    }
+    memset(&vm, 0, sizeof vm);
+    vm.entityPoolBase = pool;
+    vm.selfPoolCount = 2;
+    vm.selfIndex = 0;
+
+    p = PcodePrims_FindByName("findActorsInRange");
+    CHECK(p != NULL && p->multifn != NULL && p->arity == 6, "findActorsInRange multi/6");
+    if (p != NULL) {
+        args[0] = vi(0); args[1] = vi(2); args[2] = vi(4);
+        args[3] = vf(1.0f); args[4] = vf(10.0f); args[5] = vi(0);
+        rc = PcodePrim_MultiCall(p, &vm, args, 6);
+        CHECK(rc == PCODE_PRIM_OK && vm.sp == 2, "find pushes entity + count");
+        CHECK(vm.stack[0].tag == PCV_ENTITY && vm.stack[0].v.i == 1,
+              "find entity index 1");
+        CHECK(vm.stack[1].tag == PCV_INT && vm.stack[1].v.i == 1,
+              "find count 1");
+    }
+    p = PcodePrims_FindByName("findActorsInRangeNoGrid");
+    CHECK(p != NULL && p->multifn != NULL, "findActorsInRangeNoGrid registered");
+
+    p = PcodePrims_FindByName("angleSubactor");
+    CHECK(p != NULL && p->arity == 2 && p->fn != NULL, "angleSubactor registered");
+    if (p != NULL) {
+        float angle = 0.0f;
+        args[0] = vi(0); args[1] = vf(1.25f);
+        CHECK(PcodePrim_Call(p, &vm, args, 2, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_VOID, "angleSubactor is void");
+        memcpy(&angle, pool + 0x19c, sizeof angle);
+        CHECK(angle == 1.25f, "angleSubactor writes entity+0x19c");
+    }
+    p = PcodePrims_FindByName("manyKeyStringsFor");
+    CHECK(p != NULL && p->multifn != NULL && p->arity == 2,
+          "manyKeyStringsFor multi/2");
+    if (p != NULL) {
+        vm.sp = 0;
+        args[0] = vi(0); args[1] = vs("key");
+        CHECK(PcodePrim_MultiCall(p, &vm, args, 2) == PCODE_PRIM_OK &&
+              vm.sp == 1 && vm.stack[0].tag == PCV_INT && vm.stack[0].v.i == 0,
+              "manyKeyStringsFor with no provider pushes count 0");
+        vm.sp = 0;
+        args[1] = vi(3);   /* non-string key -> one float 0 */
+        CHECK(PcodePrim_MultiCall(p, &vm, args, 2) == PCODE_PRIM_OK &&
+              vm.sp == 1 && vm.stack[0].tag == PCV_FLOAT && vm.stack[0].v.f == 0.0f,
+              "non-string key pushes float 0");
+    }
+
+    p = PcodePrims_FindByName("particle");
+    CHECK(p != NULL && p->arity == 4 && p->fn != NULL, "particle registered");
+    if (p != NULL) {
+        args[0] = vi(0); args[1] = vf(1.0f); args[2] = vf(2.0f); args[3] = vf(3.0f);
+        CHECK(PcodePrim_Call(p, &vm, args, 4, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_VOID, "particle is a void no-op");
+    }
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -1947,6 +2137,8 @@ int main(void)
     test_sound();
     test_key_normal_for();
     test_many_key_values_for();
+    test_service_and_intensity();
+    test_find_and_particle();
 
     printf("prims_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

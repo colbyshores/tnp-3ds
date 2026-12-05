@@ -32,9 +32,11 @@
  *   FAULTS — I_SELF and the M/S variable ops FAULT (PCVM_UNIMPLEMENTED) while
  *            vm->entityPoolBase is NULL (no entity bound); with a pool bound they
  *            run, a member index past the 444-byte entity faults PCVM_MEMBER_RANGE,
- *            and an entity index outside the 512-slot pool faults PCVM_ENTITY_RANGE.
- *            The alternate-self calls I_CALLAS / I_CALLDAS fault for the same
- *            reason (PD-V20). Also faults: I_JTAB, I_RAND. Each sets vm->fault
+ *            and an entity index outside the 512-slot pool clamps to entity 0
+ *            (pinned retail behaviour; scripts use -1 sentinels).
+ *            I_CALLAS installs the alternate self for the callee (clamped like
+ *            the member ops); I_CALLDAS is unimplemented in retail too (PD-V20).
+ *            Also faults: I_JTAB, I_RAND. Each sets vm->fault
  *            and stops; none can crash the loop.
  *            Process control (I_SUS/I_DLY) and I_ABORT stop too, with their own
  *            codes: they are *stops*, not clean returns, because the process
@@ -99,14 +101,12 @@
  *          itself — it is NOT used to pop the value stack (that would be a
  *          different, wrong convention).
 
- *   PD-V20 alternate self. I_CALLAS (`e c *`) and I_CALLDAS (`e *[c_4]`) pop an
- *          entity INDEX to use as the callee's self, then call. Wiring that means
- *          rebinding the callee's self index to the popped value across the frame,
- *          which this stage does not do, so both fault PCVM_UNIMPLEMENTED. (The M/S
- *          variable ops themselves now run whenever a pool is bound — see the self/
- *          entity context — so the fault here is the unimplemented alternate-self
- *          call, not an unbound entity.) The frame already carries the self pool
- *          base / index / pointer slots for the stage that wires alternate self.
+ *   PD-V20 alternate self. I_CALLAS (`e c *`) pops an entity INDEX, enters the
+ *          callee frame (which saves the caller's self triple), then rebinds self
+ *          to the popped index for the callee; I_RET restores it. The index is
+ *          clamped to 0 like the member ops when out of range. I_CALLDAS (`e
+ *          *[c_4]`) has no retail case and faults PCVM_UNIMPLEMENTED, as in the
+ *          original interpreter's default arm.
  *
  *   PD-V21 prim-call mechanism (PINNED where it matters, PORT DECISION on the
  *          exact code-value width). A prim is NOT reached by a bytecode address:
@@ -950,6 +950,7 @@ static int vm_call_prim(PcodeVm *vm, int32_t codeValue)
     entry = &prims[index];
     prim  = PcodePrims_FindByName(entry->name);/* retail binds the loaded record by name */
     if (prim == NULL || (prim->fn == NULL && prim->multifn == NULL)) {
+        PcodePrims_ReportUnregistered(entry->name);  /* measurement hook */
         vm->fault = PCVM_PRIM_UNREGISTERED;
         return -1;
     }
@@ -1242,18 +1243,20 @@ static int vm_member_precheck(PcodeVm *vm, unsigned member, unsigned opcode)
 
 /*
  * Resolve poolBase + index*444 + member*4 once the entity index is known. The
- * index is bounds-checked against the 512-slot pool (else PCVM_ENTITY_RANGE); the
- * engine clamps an out-of-range popped index to entity 0, but the port faults
- * instead — a bad index is a bug, not a silent fallback to entity 0. The member
+ * index is clamped to entity 0 when outside the 512-slot pool, matching the
+ * engine's permissive EntityFromIndex use (scripts pass -1 sentinels). The member
  * bound is already covered by vm_member_precheck. Returns the 4-byte member
  * address, or NULL with vm->fault set.
  */
 static uint8_t *vm_entity_member(PcodeVm *vm, int index, unsigned member)
 {
-    if (index < 0 || index >= PC_ENTITY_MAX_SLOTS) {
-        vm->fault = PCVM_ENTITY_RANGE;
-        return NULL;
-    }
+    /* PINNED retail behaviour: the engine clamps an out-of-range popped entity
+     * index to entity 0 (the M/S address is base+idx*444; the original's
+     * EntityFromIndex-style use is permissive). Scripts rely on -1 meaning "no
+     * entity" and then read a member anyway; faulting here stopped the real
+     * player_spawn service on such a read. Reproduce the clamp. */
+    if (index < 0 || index >= PC_ENTITY_MAX_SLOTS)
+        index = 0;
     return (uint8_t *)vm->entityPoolBase
          + (size_t)index * (size_t)PC_ENTITY_SIZE_BYTES
          + (size_t)member * 4u;
@@ -2344,12 +2347,8 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
                 PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
             }
             altIndex = (int32_t)pc_raw32(&selfVal);
-            if (altIndex < 0 || altIndex >= PC_ENTITY_MAX_SLOTS) {
-                /* retail clamps an out-of-range index to entity 0; the port faults
-                 * instead, matching its existing member-op posture (a bad index is
-                 * a bug, not a silent fallback). */
-                PCVM_SET_FAULT(PCVM_ENTITY_RANGE);
-            }
+            if (altIndex < 0 || altIndex >= PC_ENTITY_MAX_SLOTS)
+                altIndex = 0;                 /* retail clamp (member ops match) */
             /* Enter the frame FIRST: vm_enter_frame saves the caller's self into the
              * callee's frame, which is what makes I_RET restore it. Setting the
              * alternate self before the frame push would save the wrong value. */

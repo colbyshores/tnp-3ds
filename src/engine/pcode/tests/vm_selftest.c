@@ -3506,9 +3506,9 @@ static void test_member_cross_entity_index(void)
 }
 
 /*
- * An entity index outside the 512-slot pool faults PCVM_ENTITY_RANGE (the engine
- * clamps an out-of-range popped index to entity 0; the port faults instead). A bad
- * index at bind time unbinds, so I_SELF then faults as unimplemented.
+ * An entity index outside the 512-slot pool CLAMPS to entity 0 (pinned retail
+ * behaviour; scripts pass -1 sentinels and read a member anyway). A bad index at
+ * bind time still unbinds, so I_SELF then faults as unimplemented.
  */
 static void test_member_entity_index_range(void)
 {
@@ -3520,22 +3520,28 @@ static void test_member_entity_index_range(void)
 
     memset(pool, 0, sizeof pool);
 
-    /* popped index 512 (== PC_ENTITY_MAX_SLOTS) is out of range. */
+    /* popped index 512 (== PC_ENTITY_MAX_SLOTS) clamps to entity 0. */
     asm_reset(&a);
     asm_b(&a, I_PSHID); asm_u32(&a, 50u);
     asm_b(&a, I_PSHID); asm_u32(&a, 512u);
     asm_var(&a, I_DPMI, 0);
     asm_ret(&a);
     rc = run_self_at(&vm, &a, pool, 0);
-    expect_fault(&vm, rc, F_ENTITY_RANGE);
+    expect_clean(&vm, rc);
+    {
+        uint32_t stored;
+        memcpy(&stored, pool, sizeof stored);
+        CHECK(stored == 50u, "index 512 clamps to entity 0 for a deposit");
+    }
 
-    /* EXMI with a negative popped index (-1) faults too. */
+    /* EXMI with a negative popped index (-1) clamps to entity 0 (reads 50). */
     asm_reset(&a);
     asm_b(&a, I_PSHID); asm_u32(&a, 0xFFFFFFFFu);
     asm_var(&a, I_EXMI, 0);
     asm_ret(&a);
     rc = run_self_at(&vm, &a, pool, 0);
-    expect_fault(&vm, rc, F_ENTITY_RANGE);
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 50);
 
     /* SetSelf with an out-of-range index unbinds: I_SELF then faults. */
     asm_reset(&a);

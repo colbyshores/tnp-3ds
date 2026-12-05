@@ -18,6 +18,8 @@
 #ifndef TNP_WORLD_SCRIPT_H
 #define TNP_WORLD_SCRIPT_H
 
+#include "pcode/vm.h"
+
 struct World;
 struct Map;
 struct EntityPool;
@@ -32,6 +34,8 @@ void  World_InstallScriptSpawn(struct World *world, struct Map *map,
  * or a negative code; the prim converts a negative result to -1. */
 int   World_ScriptSpawn(void *user, int spawnerIndex, float levelClock);
 float World_ScriptClock(void *user);
+int   World_ScriptRunService(void *user, PcodeVm *vm, int selfIndex,
+                             const char *serviceName);
 
 /* Number of successful script spawns since install (diagnostics). */
 unsigned long World_ScriptSpawnCount(void);

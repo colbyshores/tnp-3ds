@@ -24,7 +24,8 @@
 | Menu core (main/skill, draw, `--menu`, input/nav) | complete | `verification/menu-core.md`; selftest 20/0; live menu -> start works |
 | Console UI overlay (256x64 ring, input line, history, console.sfd) | complete | `verification/console-ui.md`; selftest 21/0; backquote opens, `echo hi` runs live |
 | Script spawn providers + integration fixes | complete | `verification/phase3-integration.md` PASS (INT-03 intentional); spawn selftest 13/0; map-only boot spawns 258+player; menu START stuffs RULE_SKILL |
-| Netcode, player class binding, console UI renderer, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
+| Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims.md` PASS WITH FINDINGS; prims 324/0; next content gaps moveActor/findAllActorsNamed |
+| Netcode, player class binding, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
 
 Known open items: per-emitter 6-channel actor-flag variant; moving listener/`snd_pow` cvar; HUD ammo/armor from pcode; console ring-buffer renderer; menu tree; netcode.
 

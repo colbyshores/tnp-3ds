@@ -20,14 +20,28 @@ static void check(int ok, const char *what)
 /* Link stubs: the provider seam and the clock/actortype dependencies. */
 static PcodePrimSpawnFn g_installed_spawn;
 static PcodePrimClockFn g_installed_clock;
+static PcodePrimServiceFn g_installed_service;
 void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user)
 { (void)user; g_installed_spawn = fn; }
 void PcodePrims_SetLevelClockProvider(PcodePrimClockFn fn, void *user)
 { (void)user; g_installed_clock = fn; }
+void PcodePrims_SetServiceProvider(PcodePrimServiceFn fn, void *user)
+{ (void)user; g_installed_service = fn; }
 int World_BindActorType(World *w, int slot, const char *t)
 { (void)w; (void)slot; (void)t; return -1; }
 const MapKeyValuePair *Map_FindKey(const Map *m, uint32_t a, const char *k)
 { (void)m; (void)a; (void)k; return NULL; }
+
+/* VM/object stubs: the service provider is installed/tested here, and the
+ * nested dispatch itself is exercised by the engine's player_spawn run. */
+const ObjectEntry *Object_FindService(const PcodeObject *o, const char *n)
+{ (void)o; (void)n; return NULL; }
+void PcodeVm_Init(PcodeVm *vm) { (void)vm; }
+void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *o) { (void)vm; (void)o; }
+void PcodeVm_SetSelf(PcodeVm *vm, void *pool, int index)
+{ (void)vm; (void)pool; (void)index; }
+int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t pc)
+{ (void)vm; (void)code; (void)len; (void)pc; return 0; }
 double Engine_TotalTime(void) { return 12.5; }
 
 int main(void)
@@ -41,8 +55,9 @@ int main(void)
     Entity_SetKVIndex(Entity_At(&pool, spawner), 7);
 
     World_InstallScriptSpawn(NULL, NULL, &pool);
-    check(g_installed_spawn != NULL && g_installed_clock != NULL,
-          "install both providers");
+    check(g_installed_spawn != NULL && g_installed_clock != NULL &&
+          g_installed_service != NULL,
+          "install all three script providers");
     check(World_ScriptClock(NULL) == 12.5f, "clock provider returns total time");
 
     created = World_ScriptSpawn(NULL, spawner, 5.5f);
@@ -70,7 +85,8 @@ int main(void)
     check(World_ScriptSpawn(NULL, -1, 0.0f) < 0, "negative spawner returns -1");
 
     World_InstallScriptSpawn(NULL, NULL, NULL);
-    check(g_installed_spawn == NULL && g_installed_clock == NULL,
+    check(g_installed_spawn == NULL && g_installed_clock == NULL &&
+          g_installed_service == NULL,
           "clearing uninstalls the providers");
 
     printf("\n%d checks, %d failures\n", checks, failures);

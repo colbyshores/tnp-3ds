@@ -339,6 +339,15 @@ typedef int (*PcodePrimKvStringIdFn)(void *user, int kvIndex, const char *key,
                                      int *outStringId);
 void PcodePrims_SetKvStringIdProvider(PcodePrimKvStringIdFn fn, void *user);
 
+/*
+ * manyKeyStringsFor: every matching pair's interned string id, in map order.
+ * Returns the number written (0 on a miss). The id is pushed as a FLOAT, matching
+ * the retail body (tag 2), even though it is an id.
+ */
+typedef int (*PcodePrimKvStringFindFn)(void *user, int kvIndex, const char *key,
+                                       int *outIds, int maxOut);
+void PcodePrims_SetKvStringFindProvider(PcodePrimKvStringFindFn fn, void *user);
+
 /* ------------------------------------------------------------------ */
 /* Entity-destroy seam (remove prim)                                   */
 /* ------------------------------------------------------------------ */
@@ -447,6 +456,33 @@ void PcodePrims_SetLevelClockProvider(PcodePrimClockFn fn, void *user);
  */
 typedef int (*PcodePrimSpawnFn)(void *user, int spawnerIndex, float levelClock);
 void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user);
+
+/*
+ * runService self/service seam. The prim resolves arg0 as the self index and
+ * passes arg1's resolved string; the host runs the named service in the bound
+ * object with that self (a nested VM run in world_script.c, preserving the
+ * caller's stack and sharing globals/naturals). Passing NULL clears the
+ * provider, after which runService is a void no-op.
+ */
+typedef int (*PcodePrimServiceFn)(void *user, PcodeVm *vm, int selfIndex,
+                                  const char *serviceName);
+void PcodePrims_SetServiceProvider(PcodePrimServiceFn fn, void *user);
+
+/*
+ * Player-record seam for getPlayerHandicap / setAssassinTarget /
+ * getAssassinTarget. The engine maps an entity index to its player slot
+ * (0..3, -1 when the entity is not a player), exactly like FUN_0044db30/
+ * FUN_0044db70. The prims keep a small per-player record (handicap int,
+ * assassin target int) because the retail PC record block is not in this lane.
+ * NULL provider means no entity is a player (handicap 0, target -1).
+ */
+typedef int (*PcodePrimPlayerIndexFn)(void *user, int entityIndex);
+void PcodePrims_SetPlayerProvider(PcodePrimPlayerIndexFn fn, void *user);
+
+/* Player handicap value for getPlayerHandicap (per player index). NULL -> the
+ * lane's stored record value (0 by default). */
+typedef int (*PcodePrimHandicapFn)(void *user, int playerIndex);
+void PcodePrims_SetHandicapProvider(PcodePrimHandicapFn fn, void *user);
 
 /* ------------------------------------------------------------------ */
 /* Random-value seam (frand prim)                                      */
@@ -569,6 +605,7 @@ void PcodePrims_SetSoundProvider(PcodePrimSoundFn fn, void *user);
  * build ever has) costs nothing. A NULL `name` is never reported.
  */
 void PcodePrims_SetUnregisteredObserver(void (*obs)(const char *name));
+void PcodePrims_ReportUnregistered(const char *name);
 
 #ifdef __cplusplus
 }

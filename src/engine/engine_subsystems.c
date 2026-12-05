@@ -109,7 +109,38 @@
 
 #include "pal.h"
 
+#include <stdio.h>
 #include <string.h>
+
+static int engine_player_index(void *user, int entityIndex);
+
+#define PC_UNREG_SEEN 32
+static char pc_unreg_names[PC_UNREG_SEEN][64];
+static int  pc_unreg_count;
+
+static void pc_unregistered_reset(void)
+{
+    pc_unreg_count = 0;
+}
+
+static void pc_unregistered_observer(const char *name)
+{
+    char line[128];
+    int  i;
+
+    if (name == NULL)
+        return;
+    for (i = 0; i < pc_unreg_count; i++)
+        if (strcmp(pc_unreg_names[i], name) == 0)
+            return;                       /* log each distinct prim once */
+    if (pc_unreg_count < PC_UNREG_SEEN) {
+        snprintf(pc_unreg_names[pc_unreg_count], sizeof(pc_unreg_names[0]),
+                 "%s", name);             /* owned copy, not the blob pointer */
+        pc_unreg_count++;
+    }
+    snprintf(line, sizeof(line), "VM: unregistered prim %s", name);
+    PAL_Log(line);
+}
 
 /* --- boot log lines --------------------------------------------------------
  * Hand-rolled for the same reason engine_frame.c and resource.c hand-roll
@@ -490,6 +521,7 @@ int ENT_Init(void)
     g_world_up = 1;
     /* The pcode `spawn` prim's host providers (Actor_Create + level clock). */
     World_InstallScriptSpawn(&g_world, g_map, &g_entity_pool);
+    PcodePrims_SetPlayerProvider(engine_player_index, NULL);
 
     sub_line(&l);
     sub_put(&l, "ENT: entity pool + world tick driver up, ");
@@ -503,6 +535,7 @@ void ENT_Shutdown(void)
     /* The pool and World are static; nothing to free. Drop the script-provider
      * bindings and the world so a later World_Tick sees no world. */
     World_InstallScriptSpawn(NULL, NULL, NULL);
+    PcodePrims_SetPlayerProvider(NULL, NULL);
     g_world_up = 0;
 }
 
@@ -526,6 +559,12 @@ int PC_Init(void)
     ObjectWarnings warn;
     object_result  or_;
 
+    /* The primitive registry is process-global and must be populated before any
+     * script runs (spawn services, entity ticks, console services). This was a
+     * missing engine-side call: every prim looked unregistered and spawn services
+     * faulted at their first call. */
+    PcodePrims_Init();
+
     if (Resource_MountCount() == 0) {
         PAL_Log("PC: no pack mounted, SCRIPTS.RPC unavailable");
         return ENGINE_OK;
@@ -545,6 +584,8 @@ int PC_Init(void)
     }
     g_scripts_blob = blob;
     g_scripts_rpc  = obj;
+    pc_unregistered_reset();
+    PcodePrims_SetUnregisteredObserver(pc_unregistered_observer);
     if (g_world_up)
         World_SetObject(&g_world, g_scripts_rpc);
 
@@ -557,6 +598,8 @@ int PC_Init(void)
 }
 void PC_Shutdown(void)
 {
+    PcodePrims_SetUnregisteredObserver(NULL);
+    pc_unregistered_reset();
     if (g_scripts_rpc != NULL) {
         if (g_world_up)
             World_SetObject(&g_world, NULL);
@@ -586,6 +629,20 @@ struct EntityPool *Engine_EntityPool(void)
  * slot. The slot is revalidated on demand; a destroyed player is not silently
  * replaced by whatever entity reuses the slot. */
 static int g_player_slot = -1;
+
+/* Player-record seam for the pcode handicap/assassin prims: the port has one
+ * local player at g_player_slot, mapped to player index 0. */
+static int engine_player_index(void *user, int entityIndex)
+{
+    (void)user;
+    return (g_player_slot >= 0 && entityIndex == g_player_slot) ? 0 : -1;
+}
+
+static int engine_handicap(void *user, int playerIndex)
+{
+    (void)user;
+    return playerIndex == 0 ? (int)Console_GetFloat("RULE_HANDICAP", 0.0f) : 0;
+}
 
 int Engine_FindPlayerSlot(void)
 {
@@ -866,6 +923,9 @@ int CON_Init(void)
      * (menu-ui.md:250); the START transition stuffs exactly that. */
     (void)Console_AddVariable("RULE_SKILL", 0.0f, 0.0f, 3.0f,
                               CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("RULE_HANDICAP", 0.0f, 0.0f, 100.0f,
+                              CON_FLAG_CLAMP, NULL, NULL);
+    PcodePrims_SetHandicapProvider(engine_handicap, NULL);
     con_apply_speeds();
     if (cv_snd_active != NULL)
         con_cb_snd_active(cv_snd_active, NULL);
@@ -875,6 +935,7 @@ void CON_Shutdown(void)
 {
     Input_SetGrab(0);
     Input_Shutdown();
+    PcodePrims_SetHandicapProvider(NULL, NULL);
     ConsoleUI_Shutdown();
     Console_Shutdown();
 }

@@ -73,15 +73,18 @@
  *       engine-owned and unpinned, so — like the level clock on spawn — the draw is
  *       read through a host seam (PcodePrims_SetRandProvider) rather than a fabricated
  *       LCG; with no provider the draw is 0 and the prim pushes 0.0f.
- *   The remaining top COMPANY-spawn prims stay unregistered because their decomp
- *   bodies need a subsystem this lane cannot reach:
- *     - runService (0x44eaf0) snapshots the whole VM exec+value stacks and dispatches
- *       another service inline — the script/service-dispatch subsystem, not reachable
- *       from a self-contained prim.
- *     - setIntensityColor (0x45c200) reads an entity index plus four bytes and drives
- *       the renderer/lighting routine — the renderer subsystem.
- *   Both are named in the probe's COMPANY-spawn frequency table (tests/prims_probe.c)
- *   and the realtest's unregistered-name tally (tests/prims_realtest.c).
+ *   The former top COMPANY-spawn gaps are now implemented:
+ *     - runService (0x44eaf0) dispatches through the host service seam
+ *       (PcodePrims_SetServiceProvider -> World_ScriptRunService's nested VM).
+ *     - setIntensityColor (0x45c200) is a pure entity-field write (packed color at
+ *       +0x150, flags +0x11c), so it is self-contained.
+ *     - getPlayerHandicap / setAssassinTarget / getAssassinTarget use the player
+ *       mapping + handicap host seams; actorAlreadyMoving, findActorsInRange /
+ *       NoGrid, angleSubactor and manyKeyStringsFor are self-contained (the last
+ *       with a KV-string-find seam); particle is a void host seam.
+ *   The next content gaps seen in a live COMPANY run are moveActor and
+ *   findAllActorsNamed; they remain unregistered (fault-by-name) rather than
+ *   fabricating movement/naming effects.
  *     - keyNormalFor (0x453400) pushes THREE floats (the entity's `normal` KV, or
  *       0,0,1 when absent) and manyKeyValuesFor (0x4535b0) pushes N floats plus a
  *       count int (every KV matching the key). Both are MULTI-VALUE and are now
@@ -129,11 +132,14 @@
  *   keyValueFor / keyString / keyStringFor / keyNormalFor / manyKeyValuesFor (KV
  *   table), remove (destroy), linkActor / unlinkActor (actor grid), linkSubactor /
  *   offsetSubactor (subactor lists), frand (RNG), setAnim / spawn (SEQ /
- *   Entity_Spawn), and playSound / forceSound / stopSound (audio mixer) — while the
- *   rest (findActorNamed, runService, postMsg, thrust, moveActor, setIntensityColor,
- *   and the angleToActor / distToActor family named in the brief) stay pinned by
- *   name+arity but UNREGISTERED, so the interpreter faults on them exactly as an
- *   unregistered prim rather than fabricating a subsystem effect.
+ *   Entity_Spawn), playSound / forceSound / stopSound (audio mixer), runService
+ *   (service host), setIntensityColor / actorAlreadyMoving / findActorsInRange /
+ *   angleSubactor / manyKeyStringsFor / the player-record prims (self-contained),
+ *   and particle (host seam) — while the rest (findActorNamed,
+ *   findAllActorsNamed, postMsg, thrust, moveActor, and the angleToActor /
+ *   distToActor family named in the brief) stay pinned by name+arity but
+ *   UNREGISTERED, so the interpreter faults on them rather than fabricating a
+ *   subsystem effect.
  *
  * PORT DECISIONS
  *   PD-P1 calling convention (see prims.h): (vm, args[], argc, ret), 0 = ok.
@@ -167,6 +173,7 @@
 #include "prims.h"
 
 #include <math.h>
+#include <string.h>
 
 #include "pal.h"   /* PAL_Log — the default log sink */
 
@@ -412,6 +419,12 @@ static void (*g_unreg_obs)(const char *name);
 void PcodePrims_SetUnregisteredObserver(void (*obs)(const char *name))
 {
     g_unreg_obs = obs;
+}
+
+void PcodePrims_ReportUnregistered(const char *name)
+{
+    if (g_unreg_obs != NULL && name != NULL)
+        g_unreg_obs(name);
 }
 
 /* Case-sensitive name equality (retail lazy binding is byte-wise). */
@@ -1710,6 +1723,341 @@ static int prim_many_key_values_for(PcodeVm *vm, const PcodeValue *args, int arg
 }
 
 /* ------------------------------------------------------------------ */
+/* Service dispatch / intensity color                                  */
+/* ------------------------------------------------------------------ */
+
+/* runService(selfIndex, serviceName) — PC_Prim_runService 0x44eaf0.
+ *
+ * Retail saves the VM's value/exec stacks, sets the self index to arg0, resolves
+ * arg1 in the Services table and re-enters PC_Interpret at codeAddr+1, then
+ * restores the stacks (globals/naturals are shared). Dispatching into the bound
+ * object is the world/VM subsystem, so this prim is a thin seam: the host
+ * provider performs the nested-VM run. With no provider it is a void no-op,
+ * exactly like the port's other host seams (PD-P18 family). Only a resolved
+ * PCV_STRING name is dispatched; an unresolved index is the non-string case. */
+static PcodePrimServiceFn g_service_fn;
+static void              *g_service_user;
+
+void PcodePrims_SetServiceProvider(PcodePrimServiceFn fn, void *user)
+{
+    g_service_fn = fn;
+    g_service_user = user;
+}
+
+static int prim_run_service(PcodeVm *vm, const PcodeValue *args, int argc,
+                            PcodeValue *ret)
+{
+    int selfIndex = -1;
+
+    ret_void(ret);
+    if (argc != 2)
+        return PCODE_PRIM_ERR_ARG;
+    (void)arg_as_index(&args[0], &selfIndex);   /* float->int or int; bad -> -1 */
+    if (vm != NULL && g_service_fn != NULL &&
+        args[1].tag == (uint8_t)PCV_STRING && args[1].v.s != NULL)
+        (void)g_service_fn(g_service_user, vm, selfIndex, args[1].v.s);
+    return PCODE_PRIM_OK;
+}
+
+/* setIntensityColor(entityIndex, b1, b2, b3, b4) — PC_Prim_setIntensityColor
+ * 0x45c200. Packs the four byte arguments into entity+0x150 as
+ * b1 | b4<<8 | b3<<16 | b2<<24 and sets +0x11c bits 0x120000. The body is a pure
+ * entity-field write (the renderer reads the field later); no renderer seam is
+ * needed. Out-of-range entities are ignored (the port's PD-P11 convention). */
+static int prim_set_intensity_color(PcodeVm *vm, const PcodeValue *args, int argc,
+                                    PcodeValue *ret)
+{
+    int      idx, v[4], i;
+    uint8_t *base;
+    uint32_t flags;
+    uint32_t packed;
+
+    ret_void(ret);
+    if (argc != 5)
+        return PCODE_PRIM_ERR_ARG;
+    if (vm == NULL || vm->entityPoolBase == NULL)
+        return PCODE_PRIM_OK;
+    if (arg_as_index(&args[0], &idx) != 0 || idx < 0 || idx >= vm->selfPoolCount)
+        return PCODE_PRIM_OK;
+    for (i = 0; i < 4; i++) {
+        if (arg_as_index(&args[i + 1], &v[i]) != 0)
+            v[i] = 0;
+        v[i] &= 0xff;
+    }
+    packed = (uint32_t)v[0] | ((uint32_t)v[3] << 8) |
+             ((uint32_t)v[2] << 16) | ((uint32_t)v[1] << 24);
+    base = (uint8_t *)vm->entityPoolBase + (size_t)idx * PC_ENTITY_SIZE_BYTES;
+    memcpy(base + 0x150u, &packed, sizeof packed);
+    memcpy(&flags, base + 0x11cu, sizeof flags);
+    flags |= 0x00120000u;
+    memcpy(base + 0x11cu, &flags, sizeof flags);
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
+/* Player record prims (handicap / assassin target)                    */
+/* ------------------------------------------------------------------ */
+
+static PcodePrimPlayerIndexFn g_player_fn;
+static void                  *g_player_user;
+static PcodePrimHandicapFn    g_handicap_fn;
+static void                  *g_handicap_user;
+static PcodePrimKvStringFindFn g_kv_string_find_fn;
+static void                   *g_kv_string_find_user;
+static int32_t                g_handicap[4];
+static int32_t                g_assassin_target[4] = { -1, -1, -1, -1 };
+
+void PcodePrims_SetPlayerProvider(PcodePrimPlayerIndexFn fn, void *user)
+{
+    g_player_fn = fn;
+    g_player_user = user;
+}
+
+void PcodePrims_SetHandicapProvider(PcodePrimHandicapFn fn, void *user)
+{
+    g_handicap_fn = fn;
+    g_handicap_user = user;
+}
+
+void PcodePrims_SetKvStringFindProvider(PcodePrimKvStringFindFn fn, void *user)
+{
+    g_kv_string_find_fn = fn;
+    g_kv_string_find_user = user;
+}
+
+static int prim_player_index(PcodeVm *vm, const PcodeValue *a)
+{
+    int idx = -1;
+    (void)vm;
+    if (arg_as_index(a, &idx) != 0 || idx < 0 || g_player_fn == NULL)
+        return -1;
+    idx = g_player_fn(g_player_user, idx);
+    return (idx >= 0 && idx < 4) ? idx : -1;
+}
+
+/* getPlayerHandicap(entity) — pushes the player's handicap as an int (retail
+ * FUN_00455940 tags the pushed dword 1). Non-players push 0. */
+static int prim_get_player_handicap(PcodeVm *vm, const PcodeValue *args, int argc,
+                                    PcodeValue *ret)
+{
+    int p;
+    ret_void(ret);
+    if (argc != 1)
+        return PCODE_PRIM_ERR_ARG;
+    p = prim_player_index(vm, &args[0]);
+    ret->tag = (uint8_t)PCV_INT;
+    ret->v.i = (p >= 0)
+                   ? (g_handicap_fn != NULL ? g_handicap_fn(g_handicap_user, p)
+                                            : g_handicap[p])
+                   : 0;
+    return PCODE_PRIM_OK;
+}
+
+/* setAssassinTarget(entity, target) — sets the player record's target. */
+static int prim_set_assassin_target(PcodeVm *vm, const PcodeValue *args, int argc,
+                                    PcodeValue *ret)
+{
+    int p, target = -1;
+    ret_void(ret);
+    if (argc != 2)
+        return PCODE_PRIM_ERR_ARG;
+    p = prim_player_index(vm, &args[0]);
+    (void)arg_as_index(&args[1], &target);
+    if (p >= 0)
+        g_assassin_target[p] = target;
+    return PCODE_PRIM_OK;
+}
+
+/* getAssassinTarget(entity) — pushes the stored target, or -1. */
+static int prim_get_assassin_target(PcodeVm *vm, const PcodeValue *args, int argc,
+                                    PcodeValue *ret)
+{
+    int p;
+    ret_void(ret);
+    if (argc != 1)
+        return PCODE_PRIM_ERR_ARG;
+    p = prim_player_index(vm, &args[0]);
+    ret->tag = (uint8_t)PCV_INT;
+    ret->v.i = (p >= 0) ? g_assassin_target[p] : -1;
+    return PCODE_PRIM_OK;
+}
+
+/* actorAlreadyMoving(entity) — PINNED body 0x4691f0: pushes int 1 when any of
+ * velocity (0x74/0x78/0x7c) or angular velocity (0xc4/0xc8/0xcc) exceeds 0.001,
+ * else int 0. Out-of-range entities push 0 (port convention). */
+static int prim_actor_already_moving(PcodeVm *vm, const PcodeValue *args, int argc,
+                                     PcodeValue *ret)
+{
+    static const size_t offs[6] = { 0x74u, 0x78u, 0x7cu, 0xc4u, 0xc8u, 0xccu };
+    int      idx = -1;
+    uint8_t *base;
+    int      moving = 0, i;
+
+    ret_void(ret);
+    if (argc != 1)
+        return PCODE_PRIM_ERR_ARG;
+    if (vm != NULL && vm->entityPoolBase != NULL &&
+        arg_as_index(&args[0], &idx) == 0 && idx >= 0 && idx < vm->selfPoolCount) {
+        base = (uint8_t *)vm->entityPoolBase + (size_t)idx * PC_ENTITY_SIZE_BYTES;
+        for (i = 0; i < 6; i++) {
+            float f;
+            memcpy(&f, base + offs[i], sizeof f);
+            if (f > 0.001f || f < -0.001f) { moving = 1; break; }
+        }
+    }
+    ret->tag = (uint8_t)PCV_INT;
+    ret->v.i = moving;
+    return PCODE_PRIM_OK;
+}
+
+/* findActorsInRange(self, typeMaskA, typeMaskB, minDist, maxDist, maxResults) —
+ * PC_Prim_findActorsInRange 0x44f7b0. Pushes each matching entity as PCV_ENTITY,
+ * then the count as int. Matching: other live entity, both masked type words
+ * (+0x54/+0x58) non-zero, squared distance in [min^2, max^2]. The port scans the
+ * pool linearly, which matches findActorsInRangeNoGrid; findActorsInRange in
+ * retail walks the actor grid, so the SET is the same but the emission ORDER is
+ * pool order here (documented port approximation). maxResults == 0 means
+ * unlimited (retail's iVar8==0 compare never matches). */
+static int prim_find_actors_in_range(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    int      self = -1, maskA = 0, maskB = 0, maxResults = 0, count = 0, i;
+    float    minD = 0.0f, maxD = 0.0f;
+    uint8_t *base;
+    float    so[3], min2, max2;
+
+    if (argc != 6 || vm == NULL || vm->entityPoolBase == NULL)
+        return PCODE_PRIM_ERR_ARG;
+    if (arg_as_index(&args[0], &self) != 0 || self < 0 || self >= vm->selfPoolCount)
+        goto push_count;
+    (void)arg_as_index(&args[1], &maskA);
+    (void)arg_as_index(&args[2], &maskB);
+    (void)arg_as_float(&args[3], &minD);
+    (void)arg_as_float(&args[4], &maxD);
+    (void)arg_as_index(&args[5], &maxResults);
+    base = (uint8_t *)vm->entityPoolBase;
+    memcpy(so, base + (size_t)self * PC_ENTITY_SIZE_BYTES + 0x68u, sizeof so);
+    min2 = minD * minD;
+    max2 = maxD * maxD;
+
+    for (i = 0; i < vm->selfPoolCount; i++) {
+        uint8_t  *e;
+        uint32_t  flags, cls, typ;
+        float     o[3], dx, dy, dz, d2;
+        PcodeValue v;
+
+        if (i == self)
+            continue;
+        e = base + (size_t)i * PC_ENTITY_SIZE_BYTES;
+        memcpy(&flags, e + 0x11cu, sizeof flags);
+        if ((flags & 0x80000000u) == 0u)
+            continue;
+        memcpy(&cls, e + 0x54u, sizeof cls);
+        memcpy(&typ, e + 0x58u, sizeof typ);
+        if ((maskA & (int)cls) == 0 || (maskB & (int)typ) == 0)
+            continue;
+        memcpy(o, e + 0x68u, sizeof o);
+        dx = o[0] - so[0]; dy = o[1] - so[1]; dz = o[2] - so[2];
+        d2 = dx * dx + dy * dy + dz * dz;
+        if (d2 < min2 || d2 > max2)
+            continue;
+        v.tag = (uint8_t)PCV_ENTITY;
+        v.v.i = i;
+        if (PcodeVm_Push(vm, v) != 0)
+            return PCODE_PRIM_ERR_STATE;
+        count++;
+        if (maxResults != 0 && count == maxResults)
+            break;
+    }
+push_count:
+    {
+        PcodeValue v;
+        v.tag = (uint8_t)PCV_INT;
+        v.v.i = count;
+        if (PcodeVm_Push(vm, v) != 0)
+            return PCODE_PRIM_ERR_STATE;
+    }
+    return PCODE_PRIM_OK;
+}
+
+/* particle(...) — visual particle effect (0x4542d0, inside FUN_004542c0). The
+ * renderer/particle subsystem is a later slice; registered as a void no-op so
+ * effect scripts do not fault. */
+static int prim_particle(PcodeVm *vm, const PcodeValue *args, int argc,
+                         PcodeValue *ret)
+{
+    (void)vm; (void)args; (void)argc;
+    ret_void(ret);
+    return PCODE_PRIM_OK;
+}
+
+/* angleSubactor(entity, angle) — PC_Prim_angleSubactor 0x45a1f0 writes the
+ * float angle to entity+0x19c. Out-of-range entities are ignored (PD-P11). */
+static int prim_angle_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
+                               PcodeValue *ret)
+{
+    int      idx = -1;
+    float    angle = 0.0f;
+    uint8_t *base;
+
+    ret_void(ret);
+    if (argc != 2)
+        return PCODE_PRIM_ERR_ARG;
+    if (vm == NULL || vm->entityPoolBase == NULL ||
+        arg_as_index(&args[0], &idx) != 0 || idx < 0 || idx >= vm->selfPoolCount)
+        return PCODE_PRIM_OK;
+    (void)arg_as_float(&args[1], &angle);
+    base = (uint8_t *)vm->entityPoolBase + (size_t)idx * PC_ENTITY_SIZE_BYTES;
+    memcpy(base + 0x19cu, &angle, sizeof angle);
+    return PCODE_PRIM_OK;
+}
+
+/* manyKeyStringsFor(entity, key) — PC_Prim_manyKeyStringsFor 0x4536d0. Pushes
+ * each matching pair's interned string id as a FLOAT (retail tags them 2), then
+ * the count as int. A non-string key (retail's tag != 3 branch) pushes one float
+ * 0. The string-id list comes from a host provider (the map/object bridge); with
+ * no provider the list is empty. */
+static int prim_many_key_strings_for(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    int      idx = -1, kv = -1, count = 0, i;
+    int      ids[PC_STACK_MAX];
+    uint8_t *base;
+
+    if (argc != 2)
+        return PCODE_PRIM_ERR_ARG;
+    if (args[1].tag != (uint8_t)PCV_STRING) {
+        PcodeValue v;
+        v.tag = (uint8_t)PCV_FLOAT;
+        v.v.f = 0.0f;
+        return PcodeVm_Push(vm, v) == 0 ? PCODE_PRIM_OK : PCODE_PRIM_ERR_STATE;
+    }
+    if (vm != NULL && vm->entityPoolBase != NULL &&
+        arg_as_index(&args[0], &idx) == 0 && idx >= 0 && idx < vm->selfPoolCount) {
+        base = (uint8_t *)vm->entityPoolBase + (size_t)idx * PC_ENTITY_SIZE_BYTES;
+        memcpy(&kv, base + 0x134u, sizeof kv);
+        if (kv >= 0 && g_kv_string_find_fn != NULL)
+            count = g_kv_string_find_fn(g_kv_string_find_user, kv, args[1].v.s,
+                                        ids, PC_STACK_MAX - 1);
+        if (count < 0) count = 0;
+        if (count > PC_STACK_MAX - 1) count = PC_STACK_MAX - 1;
+    }
+    for (i = 0; i < count; i++) {
+        PcodeValue v;
+        v.tag = (uint8_t)PCV_FLOAT;
+        v.v.f = (float)ids[i];
+        if (PcodeVm_Push(vm, v) != 0)
+            return PCODE_PRIM_ERR_STATE;
+    }
+    {
+        PcodeValue v;
+        v.tag = (uint8_t)PCV_INT;
+        v.v.i = count;
+        if (PcodeVm_Push(vm, v) != 0)
+            return PCODE_PRIM_ERR_STATE;
+    }
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* Built-in table                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -1749,6 +2097,14 @@ static const struct {
     { "stopSound",           2, prim_stop_sound           },
     { "setAnim",             2, prim_set_anim             },
     { "spawn",               1, prim_spawn                },
+    { "runService",          2, prim_run_service            },
+    { "setIntensityColor",   5, prim_set_intensity_color    },
+    { "getPlayerHandicap",   1, prim_get_player_handicap     },
+    { "setAssassinTarget",   2, prim_set_assassin_target     },
+    { "getAssassinTarget",   1, prim_get_assassin_target     },
+    { "actorAlreadyMoving",  1, prim_actor_already_moving    },
+    { "particle",            4, prim_particle                },
+    { "angleSubactor",       2, prim_angle_subactor           },
 };
 
 /*
@@ -1763,6 +2119,9 @@ static const struct {
 } k_multi_builtins[] = {
     { "keyNormalFor",     1, prim_key_normal_for     },
     { "manyKeyValuesFor", 2, prim_many_key_values_for},
+    { "findActorsInRange", 6, prim_find_actors_in_range},
+    { "findActorsInRangeNoGrid", 6, prim_find_actors_in_range},
+    { "manyKeyStringsFor", 2, prim_many_key_strings_for},
 };
 
 void PcodePrims_Init(void)
