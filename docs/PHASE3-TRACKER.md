@@ -35,7 +35,8 @@
 | Netcode: Huffman codec (NET_Encode/Decode) | complete | `huffman-codec.md`; table dumped bit-exact from 0x513ee0; test 26/0; not yet wired to a transport |
 | Netcode: sizebuf/MSG primitive layer | complete | `sizebuf-msg.md`; 27/0; LE writers/readers, angle/fixed-point, non-fatal overflow/under-read, poison; N1/N2/N4 fixed |
 | Netcode: transport seam + loopback | complete | `net-transport.md`; 18-slot C seam, caller-owned 0x1fa0 ring, 42/0; framing/one-queue are port decisions |
-| Netcode: reliable layer, entity delta, messages | open | netcode.md §5-§7; the next slices |
+| Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
+| Netcode: entity delta, message dispatch | open | netcode.md §6-§7; the next slices |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
 Known open items: PD-P1 cylinder hull (PD-P1 AABB corner support can still block a direction the cylinder would clear); CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu slider/choice value sets (types/names now wired); HUD ammo/armor from pcode; moving listener now follows the actual spawn (the pinned S06 pose is the init default/calibration); netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
