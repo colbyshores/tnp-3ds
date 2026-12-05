@@ -19,21 +19,272 @@ void NetDispatch_Init(NetDispatch *d, EntityPool *pool,
 }
 
 /*
- * Types recognized by retail CL_HandleMsgs whose handlers need an unported
- * subsystem (player-name table, welcome/player records, particles, sound,
- * stat-down, score, HUD text, player-info records, multi-transition, pulse) or
- * payload detail §7 does not pin. They are reported unimplemented and the buffer
- * is left untouched.
+ * The §7.1 reader set is now fully pinned by CL_HandleMsgs @ 0x419f80 and its
+ * per-type sub-readers, so every recognized type except the client-only 0x42
+ * JOINREQ is parsed and stored below. Unknown types are malformed.
  */
-static int known_unimplemented(int type)
+
+/* Sign-extend a byte to the signed-char count semantics the retail readers use
+ * ((int)(char)MSG_RC): a negative count means "no iterations". */
+static int signed_char_count(int b)
 {
-    switch (type) {
-    case 0x01: case 0x22: case 0x26: case 0x28: case 0x29: case 0x2b:
-    case 0x2c: case 0x2e: case 0x31: case 0x32: case 0x36:
-        return 1;
-    default:
-        return 0;
+    return (int)(int8_t)(uint8_t)b;
+}
+
+/*
+ * 0x01 PNAME (CL_PlayerName @ 0x41ad90): RL playerId, RL value, RSTR name.
+ * Retail stores the value to the player record +0xa4 only when it is not -1;
+ * the player-record write is a downstream effect on an unported table and is
+ * not reproduced — we store the parsed triple.
+ */
+static int handle_pname(NetDispatch *d, SizeBuf *sb)
+{
+    d->namePlayerId = Msg_ReadLong(sb);
+    d->nameValue    = Msg_ReadLong(sb);
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    if (!Msg_ReadString(sb, d->playerName, (int)sizeof d->playerName))
+        return NET_DISPATCH_SHORTREAD;
+    d->nameSeen = 1;
+    return NET_DISPATCH_OK;
+}
+
+/*
+ * 0x22 WELCOME (inline): RL header (retail reads and discards it), RL count,
+ * then count x {RL id, RL a, RL b, RL c, RSTR name}. The four longs map to the
+ * player record +0xa4/+0x3c/+0x34/+0xa4 slots in retail; the record write is not
+ * reproduced. A count outside [0, MAX_PLAYERS] is rejected (retail would overrun
+ * the 33-entry table).
+ */
+static int handle_welcome(NetDispatch *d, SizeBuf *sb)
+{
+    int i, count;
+
+    d->welcomeHeader = Msg_ReadLong(sb);          /* discarded by retail */
+    count = (int)Msg_ReadLong(sb);
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    if (count < 0 || count > NET_DISPATCH_MAX_PLAYERS)
+        return NET_DISPATCH_MALFORMED;
+    for (i = 0; i < count; i++) {
+        d->welcomeId[i] = Msg_ReadLong(sb);
+        d->welcomeA[i]  = Msg_ReadLong(sb);
+        d->welcomeB[i]  = Msg_ReadLong(sb);
+        d->welcomeC[i]  = Msg_ReadLong(sb);
+        if (sb->underread)
+            return NET_DISPATCH_SHORTREAD;
+        if (!Msg_ReadString(sb, d->welcomeName[i], (int)sizeof d->welcomeName[i]))
+            return NET_DISPATCH_SHORTREAD;
     }
+    d->welcomeCount = count;
+    d->welcomeSeen  = 1;
+    return NET_DISPATCH_OK;
+}
+
+/*
+ * FUN_00487860 @ 0x487860 — the pinned PARTICLE trailing-block classifier.
+ * Returns 1 (read 3 shorts), 0 (read nothing) or 2 (read 3 floats) for the
+ * particle type byte. The switch is reproduced verbatim so the wire order is
+ * determined, not guessed.
+ */
+static int particle_classify(int b)
+{
+    switch (b & 0xff) {
+    case 0x00: case 0x0f: case 0x11: case 0x31:
+        return 1;
+    case 0x01: case 0x02: case 0x04: case 0x06:
+    case 0x08: case 0x09: case 0x2e:
+        return 0;
+    default:
+        return 2;
+    }
+}
+
+/*
+ * 0x26 PARTICLE (inline): RC type0, RC type1, RS x, RS y, RS z, RF f, then a
+ * trailing block chosen by particle_classify(type0): 1 -> 3 x RS, 2 -> 3 x RF,
+ * 0 -> nothing. The retail handler then calls the particle spawner
+ * (FUN_004878f0), which is not ported; we only store the parsed fields.
+ */
+static int handle_particle(NetDispatch *d, SizeBuf *sb)
+{
+    int t0, t1, cls, i;
+
+    t0 = Msg_ReadByte(sb);
+    t1 = Msg_ReadByte(sb);
+    d->particlePos[0] = (float)Msg_ReadShort(sb);
+    d->particlePos[1] = (float)Msg_ReadShort(sb);
+    d->particlePos[2] = (float)Msg_ReadShort(sb);
+    d->particleF      = Msg_ReadFloat(sb);
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    cls = particle_classify(t0);
+    d->particleExtraKind = cls;
+    if (cls == 1) {
+        for (i = 0; i < 3; i++)
+            d->particleExtra[i] = (float)Msg_ReadShort(sb);
+    } else if (cls == 2) {
+        for (i = 0; i < 3; i++)
+            d->particleExtra[i] = Msg_ReadFloat(sb);
+    }
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    d->particleType0 = t0;
+    d->particleType1 = t1;
+    d->particleSeen  = 1;
+    return NET_DISPATCH_OK;
+}
+
+/* 0x28 STARTSOUND (CL_StartSound @ 0x41aef0): 5 x RS (two ids + a vec3). The
+ * retail sound start (FUN_004766e0) is not ported. */
+static int handle_startsound(NetDispatch *d, SizeBuf *sb)
+{
+    int i;
+    for (i = 0; i < 5; i++) {
+        d->startSound[i] = Msg_ReadShort(sb);
+        if (sb->underread)
+            return NET_DISPATCH_SHORTREAD;
+    }
+    d->startSoundSeen = 1;
+    return NET_DISPATCH_OK;
+}
+
+/* 0x29 STOPSOUND (CL_StopSound @ 0x41afb0): 2 x RS. The retail stop is not ported. */
+static int handle_stopsound(NetDispatch *d, SizeBuf *sb)
+{
+    int i;
+    for (i = 0; i < 2; i++) {
+        d->stopSound[i] = Msg_ReadShort(sb);
+        if (sb->underread)
+            return NET_DISPATCH_SHORTREAD;
+    }
+    d->stopSoundSeen = 1;
+    return NET_DISPATCH_OK;
+}
+
+/* 0x2b STATDOWN (CL_StatDown @ 0x41b1e0): RL, RL. The retail HUD fade is not ported. */
+static int handle_statdown(NetDispatch *d, SizeBuf *sb)
+{
+    int i;
+    for (i = 0; i < 2; i++) {
+        d->statDown[i] = Msg_ReadLong(sb);
+        if (sb->underread)
+            return NET_DISPATCH_SHORTREAD;
+    }
+    d->statDownSeen = 1;
+    return NET_DISPATCH_OK;
+}
+
+/* 0x2c SCORE (CL_Score @ 0x41b0f0): RL playerId, RL score. The retail score
+ * bookkeeping (node lookup + record update) is not ported. */
+static int handle_score(NetDispatch *d, SizeBuf *sb)
+{
+    d->scorePlayerId = Msg_ReadLong(sb);
+    d->scoreValue    = Msg_ReadLong(sb);
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    d->scoreSeen = 1;
+    return NET_DISPATCH_OK;
+}
+
+/* 0x2e TEXT (inline): RF time, RC flags, RL channel, RSTR text. The retail HUD
+ * print (FUN_00421150 / centerprint / chat) is not ported. */
+static int handle_text(NetDispatch *d, SizeBuf *sb)
+{
+    d->textTime    = Msg_ReadFloat(sb);
+    d->textFlags   = Msg_ReadByte(sb);
+    d->textChannel = Msg_ReadLong(sb);
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    if (!Msg_ReadString(sb, d->text, (int)sizeof d->text))
+        return NET_DISPATCH_SHORTREAD;
+    d->textSeen = 1;
+    return NET_DISPATCH_OK;
+}
+
+/*
+ * 0x31 PLAYERINFO (inline): RC count (signed char; <=0 means none), count x
+ * {RL,RL,RL,RL,RSTR}, then RC n2 (signed char), n2 x {RC,RL,RSTR}. The retail
+ * player-record writes are not ported. Counts beyond MAX_PLAYERS are rejected.
+ */
+static int handle_playerinfo(NetDispatch *d, SizeBuf *sb)
+{
+    int i, count, n2;
+
+    count = signed_char_count(Msg_ReadByte(sb));
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    if (count < 0)
+        count = 0;
+    if (count > NET_DISPATCH_MAX_PLAYERS)
+        return NET_DISPATCH_MALFORMED;
+    for (i = 0; i < count; i++) {
+        d->playerInfoId[i] = Msg_ReadLong(sb);
+        d->playerInfoA[i]  = Msg_ReadLong(sb);
+        d->playerInfoB[i]  = Msg_ReadLong(sb);
+        d->playerInfoC[i]  = Msg_ReadLong(sb);
+        if (sb->underread)
+            return NET_DISPATCH_SHORTREAD;
+        if (!Msg_ReadString(sb, d->playerInfoName[i],
+                            (int)sizeof d->playerInfoName[i]))
+            return NET_DISPATCH_SHORTREAD;
+    }
+    n2 = signed_char_count(Msg_ReadByte(sb));
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    if (n2 < 0)
+        n2 = 0;
+    if (n2 > NET_DISPATCH_MAX_PLAYERS)
+        return NET_DISPATCH_MALFORMED;
+    for (i = 0; i < n2; i++) {
+        d->playerInfoTeam[i] = Msg_ReadByte(sb);
+        d->playerInfoVal[i]  = Msg_ReadLong(sb);
+        if (sb->underread)
+            return NET_DISPATCH_SHORTREAD;
+        if (!Msg_ReadString(sb, d->playerInfoStr[i],
+                            (int)sizeof d->playerInfoStr[i]))
+            return NET_DISPATCH_SHORTREAD;
+    }
+    d->playerInfoCount = count;
+    d->playerInfoN2    = n2;
+    d->playerInfoSeen  = 1;
+    return NET_DISPATCH_OK;
+}
+
+/*
+ * 0x32 MULTITRANSITION (inline): RL arg0, RC count (signed char), count x RC.
+ * The retail transition-table fill and CL_EndTransition variants are not ported.
+ */
+static int handle_multitransition(NetDispatch *d, SizeBuf *sb)
+{
+    int i, count;
+
+    d->multiTransitionArg0 = Msg_ReadLong(sb);
+    count = signed_char_count(Msg_ReadByte(sb));
+    if (sb->underread)
+        return NET_DISPATCH_SHORTREAD;
+    if (count < 0)
+        count = 0;
+    if (count > NET_DISPATCH_MAX_PLAYERS)
+        return NET_DISPATCH_MALFORMED;
+    for (i = 0; i < count; i++) {
+        d->multiTransitionList[i] = Msg_ReadByte(sb);
+        if (sb->underread)
+            return NET_DISPATCH_SHORTREAD;
+    }
+    d->multiTransitionCount = count;
+    d->multiTransitionSeen  = 1;
+    return NET_DISPATCH_OK;
+}
+
+/* 0x36 ACTIVEPULSE (CL_ActivePulse @ 0x41b6b0): MSG_RB(0x48) raw block. The
+ * retail baseline-reset effect is not ported. */
+static int handle_activepulse(NetDispatch *d, SizeBuf *sb)
+{
+    if (!Msg_ReadBuf(sb, d->activePulse, NET_DISPATCH_ACTIVEPULSE_BYTES))
+        return NET_DISPATCH_SHORTREAD;
+    d->activePulseSeen = 1;
+    return NET_DISPATCH_OK;
 }
 
 static int handle_stat(NetDispatch *d, SizeBuf *sb)
@@ -99,7 +350,7 @@ static int handle_kick(NetDispatch *d, SizeBuf *sb)
     return NET_DISPATCH_OK;
 }
 
-/* 0x23 PAUSE: no payload -> paused flag (retail CL_Pause is not ported). */
+/* 0x23 PAUSE: MSG_RL pause value -> stored (retail CL_Pause is not ported). */
 static int handle_pause(NetDispatch *d, SizeBuf *sb)
 {
     d->paused = (int)Msg_ReadLong(sb);      /* writer MSG_WL(paused) */
@@ -121,8 +372,8 @@ static int handle_info(NetDispatch *d, SizeBuf *sb)
  * 0x25 LITERAL: a single RSTR (writer 106040-106042). Retail feeds it to
  * Cbuf_InsertText (the console command buffer); executing console commands is a
  * downstream effect on an unported subsystem and is deliberately NOT
- * reproduced. We consume every RSTR and accumulate them into a bounded buffer,
- * counting how many were read.
+ * reproduced. The single RSTR is copied into a bounded buffer; a second string
+ * is leftover and rejected by the dispatcher.
  */
 static int handle_literal(NetDispatch *d, SizeBuf *sb)
 {
@@ -134,7 +385,7 @@ static int handle_literal(NetDispatch *d, SizeBuf *sb)
     return NET_DISPATCH_OK;
 }
 
-/* 0x2a MUSIC: no payload -> music flag (retail audio start is not ported). */
+/* 0x2a MUSIC: MSG_RL song number -> stored (retail audio start is not ported). */
 static int handle_music(NetDispatch *d, SizeBuf *sb)
 {
     d->music = (int)Msg_ReadLong(sb);       /* writer MSG_WL(song) */
@@ -207,27 +458,37 @@ int NetDispatch_ServerToClient(NetDispatch *d, SizeBuf *sb)
 
     tmp = *d;                           /* commit only after the leftover check */
     switch (type) {
+    case 0x01: rc = handle_pname(&tmp, sb); break;
     case 0x02: rc = handle_hname(&tmp, sb); break;
     case 0x21: rc = handle_kick(&tmp, sb); break;
+    case 0x22: rc = handle_welcome(&tmp, sb); break;
     case 0x23: rc = handle_pause(&tmp, sb); break;
     case 0x24: rc = handle_info(&tmp, sb); break;
     case 0x25: rc = handle_literal(&tmp, sb); break;
+    case 0x26: rc = handle_particle(&tmp, sb); break;
     case 0x27: rc = handle_stat(&tmp, sb); break;
+    case 0x28: rc = handle_startsound(&tmp, sb); break;
+    case 0x29: rc = handle_stopsound(&tmp, sb); break;
     case 0x2a: rc = handle_music(&tmp, sb); break;
+    case 0x2b: rc = handle_statdown(&tmp, sb); break;
+    case 0x2c: rc = handle_score(&tmp, sb); break;
     case 0x2d: rc = handle_entity(&tmp, sb); break;
+    case 0x2e: rc = handle_text(&tmp, sb); break;
     case 0x2f: rc = handle_transition(&tmp, sb); break;
     case 0x30: rc = handle_newlevel(&tmp, sb); break;
+    case 0x31: rc = handle_playerinfo(&tmp, sb); break;
+    case 0x32: rc = handle_multitransition(&tmp, sb); break;
     case 0x33: rc = handle_showscores(&tmp, sb); break;
     case 0x34: rc = handle_pddopen(&tmp, sb); break;
     case 0x35: rc = handle_canceltrans(&tmp, sb); break;
+    case 0x36: rc = handle_activepulse(&tmp, sb); break;
     case 0x43:                          /* empty arm (client never receives) */
         return sb->readPos == sb->len ? NET_DISPATCH_OK
                                       : NET_DISPATCH_MALFORMED;
     case 0x42:                          /* client-only JOINREQ */
         return NET_DISPATCH_UNIMPLEMENTED;
     default:
-        return known_unimplemented(type) ? NET_DISPATCH_UNIMPLEMENTED
-                                         : NET_DISPATCH_MALFORMED;
+        return NET_DISPATCH_MALFORMED;   /* unknown type */
     }
     if (rc != NET_DISPATCH_OK)
         return rc;

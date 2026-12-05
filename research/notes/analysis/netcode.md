@@ -472,7 +472,7 @@ Both dispatchers read the type byte with `MSG_RC` after `MSG_StartRead`, and bot
 | `0x23` | `PAUSE` | `MSG_RL` pause value → `CL_Pause` |
 | `0x24` | `INFO` | `RSTR` map, `RL` playerCount |
 | `0x25` | `LITERAL` | one `RSTR` → `Cbuf_InsertText` |
-| `0x26` | `PARTICLE` | `RC`,`RC`,`RS`,`RS`,`RS`,`RF`, then optional {`RS`,`RS`,`RS`,`RF`,`RF`,`RF`} |
+| `0x26` | `PARTICLE` | `RC`,`RC`,`RS`,`RS`,`RS`,`RF`, then a type-classified block: type0 1 → 3×`RS`, 2 → 3×`RF`, 0 → none (0x487860; the old "optional six" wording conflated the branches) |
 | `0x27` | `STATINFO` | → `CL_StatInfo` |
 | `0x28` | `STARTSOUND` | → `CL_StartSound` |
 | `0x29` | `STOPSOUND` | → `CL_StopSound` |

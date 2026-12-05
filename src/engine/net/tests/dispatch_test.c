@@ -350,20 +350,344 @@ int main(void)
           d.newLevelArgs[0] == 0 && d.newLevelArgs[2] == 0,
           "Init zeroes every stored field");
 
-    /* Still-unimplemented set: recognized, buffer untouched, UNIMPLEMENTED. */
-    {
-        static const int unimpl[] = { 0x01, 0x22, 0x26, 0x28, 0x29, 0x2b,
-                                      0x2c, 0x2e, 0x31, 0x32, 0x36 };
-        size_t i;
-        int all_ok = 1;
-        for (i = 0; i < sizeof unimpl / sizeof unimpl[0]; i++) {
-            NetDispatch_Init(&d, &pool, bases);
-            if (dispatch_type_only(&sb, buf, sizeof buf, unimpl[i])
-                    != NET_DISPATCH_UNIMPLEMENTED)
-                all_ok = 0;
-        }
-        check(all_ok, "still-unimplemented set returns UNIMPLEMENTED");
-    }
+    /* ---- newly-pinned §7.1 handlers: payload, truncation, leftover ---- */
+
+    /* 0x01 PNAME: RL id, RL value, RSTR name. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x01);
+    Msg_WriteLong(&sb, 5);
+    Msg_WriteLong(&sb, 7);
+    Msg_WriteString(&sb, "bob");
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.namePlayerId == 5 && d.nameValue == 7 &&
+          strcmp(d.playerName, "bob") == 0 && d.nameSeen == 1,
+          "0x01 PNAME stores id/value/name");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x01);
+    Msg_WriteLong(&sb, 5);
+    Msg_WriteLong(&sb, 7);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.nameSeen == 0, "0x01 PNAME missing name is a short read");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x01);
+    Msg_WriteLong(&sb, 5);
+    Msg_WriteLong(&sb, 7);
+    Msg_WriteString(&sb, "bob");
+    Msg_WriteByte(&sb, 0xAA);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_MALFORMED &&
+          d.nameSeen == 0, "0x01 PNAME leftover is malformed");
+
+    /* 0x22 WELCOME: RL header, RL count, count x {RL,RL,RL,RL,RSTR}. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x22);
+    Msg_WriteLong(&sb, 99);
+    Msg_WriteLong(&sb, 0);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.welcomeHeader == 99 && d.welcomeCount == 0 && d.welcomeSeen == 1,
+          "0x22 WELCOME with zero players");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x22);
+    Msg_WriteLong(&sb, 1);
+    Msg_WriteLong(&sb, 2);
+    Msg_WriteLong(&sb, 10); Msg_WriteLong(&sb, 11); Msg_WriteLong(&sb, 12); Msg_WriteLong(&sb, 13);
+    Msg_WriteString(&sb, "p0");
+    Msg_WriteLong(&sb, 20); Msg_WriteLong(&sb, 21); Msg_WriteLong(&sb, 22); Msg_WriteLong(&sb, 23);
+    Msg_WriteString(&sb, "p1");
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.welcomeCount == 2 && d.welcomeId[0] == 10 && d.welcomeC[0] == 13 &&
+          strcmp(d.welcomeName[0], "p0") == 0 && d.welcomeId[1] == 20 &&
+          strcmp(d.welcomeName[1], "p1") == 0 && d.welcomeSeen == 1,
+          "0x22 WELCOME stores two players");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x22);
+    Msg_WriteLong(&sb, 0);
+    Msg_WriteLong(&sb, 1);
+    Msg_WriteLong(&sb, 1); Msg_WriteLong(&sb, 2); Msg_WriteLong(&sb, 3);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.welcomeSeen == 0, "0x22 WELCOME truncated record is a short read");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x22);
+    Msg_WriteLong(&sb, 0);
+    Msg_WriteLong(&sb, NET_DISPATCH_MAX_PLAYERS + 1);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_MALFORMED,
+          "0x22 WELCOME count beyond bound is malformed");
+
+    /* 0x26 PARTICLE: classifier FUN_00487860 pins the trailing block. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x26);
+    Msg_WriteByte(&sb, 0x00);            /* classify -> 1 (3 shorts) */
+    Msg_WriteByte(&sb, 0x11);
+    Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+    Msg_WriteFloat(&sb, 4.0f);
+    Msg_WriteShort(&sb, 10); Msg_WriteShort(&sb, 20); Msg_WriteShort(&sb, 30);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.particleType0 == 0x00 && d.particleType1 == 0x11 &&
+          d.particlePos[2] == 3.0f && d.particleF == 4.0f &&
+          d.particleExtraKind == 1 && d.particleExtra[1] == 20.0f &&
+          d.particleSeen == 1,
+          "0x26 PARTICLE classify 1 reads 3 shorts");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x26);
+    Msg_WriteByte(&sb, 0x05);            /* classify -> 2 (3 floats) */
+    Msg_WriteByte(&sb, 0);
+    Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+    Msg_WriteFloat(&sb, 4.0f);
+    Msg_WriteFloat(&sb, 5.0f); Msg_WriteFloat(&sb, 6.0f); Msg_WriteFloat(&sb, 7.0f);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.particleExtraKind == 2 && d.particleExtra[2] == 7.0f,
+          "0x26 PARTICLE classify 2 reads 3 floats");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x26);
+    Msg_WriteByte(&sb, 0x01);            /* classify -> 0 (no trailing) */
+    Msg_WriteByte(&sb, 0);
+    Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+    Msg_WriteFloat(&sb, 4.0f);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.particleExtraKind == 0, "0x26 PARTICLE classify 0 reads no trailing");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x26);
+    Msg_WriteByte(&sb, 0x00);            /* classify 1 but trailing shorts missing */
+    Msg_WriteByte(&sb, 0);
+    Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+    Msg_WriteFloat(&sb, 4.0f);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.particleSeen == 0, "0x26 PARTICLE missing trailing block is a short read");
+
+    /* 0x28 STARTSOUND: 5 x RS. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x28);
+    Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+    Msg_WriteShort(&sb, 4); Msg_WriteShort(&sb, 5);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.startSound[4] == 5 && d.startSoundSeen == 1,
+          "0x28 STARTSOUND stores 5 shorts");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x28);
+    Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+    Msg_WriteShort(&sb, 4);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.startSoundSeen == 0, "0x28 STARTSOUND short is a short read");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x28);
+    Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+    Msg_WriteShort(&sb, 4); Msg_WriteShort(&sb, 5); Msg_WriteShort(&sb, 6);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_MALFORMED,
+          "0x28 STARTSOUND leftover is malformed");
+
+    /* 0x29 STOPSOUND: 2 x RS. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x29);
+    Msg_WriteShort(&sb, 7); Msg_WriteShort(&sb, 8);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.stopSound[0] == 7 && d.stopSound[1] == 8 && d.stopSoundSeen == 1,
+          "0x29 STOPSOUND stores 2 shorts");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x29);
+    Msg_WriteShort(&sb, 7);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.stopSoundSeen == 0, "0x29 STOPSOUND short is a short read");
+
+    /* 0x2b STATDOWN: RL, RL. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x2b);
+    Msg_WriteLong(&sb, 11); Msg_WriteLong(&sb, 22);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.statDown[0] == 11 && d.statDown[1] == 22 && d.statDownSeen == 1,
+          "0x2b STATDOWN stores 2 longs");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x2b);
+    Msg_WriteLong(&sb, 11);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.statDownSeen == 0, "0x2b STATDOWN short is a short read");
+
+    /* 0x2c SCORE: RL playerId, RL score. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x2c);
+    Msg_WriteLong(&sb, 3); Msg_WriteLong(&sb, 1500);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.scorePlayerId == 3 && d.scoreValue == 1500 && d.scoreSeen == 1,
+          "0x2c SCORE stores id and score");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x2c);
+    Msg_WriteLong(&sb, 3);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.scoreSeen == 0, "0x2c SCORE short is a short read");
+
+    /* 0x2e TEXT: RF time, RC flags, RL channel, RSTR text. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x2e);
+    Msg_WriteFloat(&sb, 1.5f);
+    Msg_WriteByte(&sb, 2);
+    Msg_WriteLong(&sb, 3);
+    Msg_WriteString(&sb, "hello");
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.textTime == 1.5f && d.textFlags == 2 && d.textChannel == 3 &&
+          strcmp(d.text, "hello") == 0 && d.textSeen == 1,
+          "0x2e TEXT stores time/flags/channel/text");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x2e);
+    Msg_WriteFloat(&sb, 1.5f);
+    Msg_WriteByte(&sb, 2);
+    Msg_WriteLong(&sb, 3);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.textSeen == 0, "0x2e TEXT missing string is a short read");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x2e);
+    Msg_WriteFloat(&sb, 1.5f);
+    Msg_WriteByte(&sb, 2);
+    Msg_WriteLong(&sb, 3);
+    Msg_WriteString(&sb, "hi");
+    Msg_WriteByte(&sb, 0x00);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_MALFORMED,
+          "0x2e TEXT leftover is malformed");
+
+    /* 0x31 PLAYERINFO: RC count, count x {RL,RL,RL,RL,RSTR}, RC n2, n2 x {RC,RL,RSTR}. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x31);
+    Msg_WriteByte(&sb, 0);
+    Msg_WriteByte(&sb, 0);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.playerInfoCount == 0 && d.playerInfoN2 == 0 && d.playerInfoSeen == 1,
+          "0x31 PLAYERINFO with zero entries");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x31);
+    Msg_WriteByte(&sb, 1);
+    Msg_WriteLong(&sb, 1); Msg_WriteLong(&sb, 2); Msg_WriteLong(&sb, 3); Msg_WriteLong(&sb, 4);
+    Msg_WriteString(&sb, "alice");
+    Msg_WriteByte(&sb, 1);
+    Msg_WriteByte(&sb, 2); Msg_WriteLong(&sb, 99); Msg_WriteString(&sb, "tag");
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.playerInfoCount == 1 && d.playerInfoId[0] == 1 &&
+          strcmp(d.playerInfoName[0], "alice") == 0 && d.playerInfoN2 == 1 &&
+          d.playerInfoTeam[0] == 2 && d.playerInfoVal[0] == 99 &&
+          strcmp(d.playerInfoStr[0], "tag") == 0 && d.playerInfoSeen == 1,
+          "0x31 PLAYERINFO stores one player and one team entry");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x31);
+    Msg_WriteByte(&sb, 1);
+    Msg_WriteLong(&sb, 1); Msg_WriteLong(&sb, 2); Msg_WriteLong(&sb, 3);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.playerInfoSeen == 0, "0x31 PLAYERINFO truncated is a short read");
+
+    /* 0x32 MULTITRANSITION: RL arg0, RC count, count x RC. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x32);
+    Msg_WriteLong(&sb, 7);
+    Msg_WriteByte(&sb, 2);
+    Msg_WriteByte(&sb, 10); Msg_WriteByte(&sb, 20);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.multiTransitionArg0 == 7 && d.multiTransitionCount == 2 &&
+          d.multiTransitionList[0] == 10 && d.multiTransitionList[1] == 20 &&
+          d.multiTransitionSeen == 1,
+          "0x32 MULTITRANSITION stores arg and list");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x32);
+    Msg_WriteLong(&sb, 7);
+    Msg_WriteByte(&sb, 2);
+    Msg_WriteByte(&sb, 10);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.multiTransitionSeen == 0, "0x32 MULTITRANSITION truncated is a short read");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x32);
+    Msg_WriteLong(&sb, 7);
+    Msg_WriteByte(&sb, 1);
+    Msg_WriteByte(&sb, 10);
+    Msg_WriteByte(&sb, 0xFF);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_MALFORMED,
+          "0x32 MULTITRANSITION leftover is malformed");
+
+    /* 0x36 ACTIVEPULSE: 0x48 raw bytes. */
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x36);
+    for (p = 0; p < NET_DISPATCH_ACTIVEPULSE_BYTES; p++)
+        Msg_WriteByte(&sb, (uint8_t)(p + 1));
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+          d.activePulse[0] == 1 &&
+          d.activePulse[NET_DISPATCH_ACTIVEPULSE_BYTES - 1] ==
+              (uint8_t)NET_DISPATCH_ACTIVEPULSE_BYTES &&
+          d.activePulseSeen == 1,
+          "0x36 ACTIVEPULSE stores the 0x48-byte block");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x36);
+    for (p = 0; p < NET_DISPATCH_ACTIVEPULSE_BYTES - 1; p++)
+        Msg_WriteByte(&sb, (uint8_t)p);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+          d.activePulseSeen == 0, "0x36 ACTIVEPULSE short is a short read");
+    NetDispatch_Init(&d, &pool, bases);
+    Msg_Init(&sb, buf, sizeof buf);
+    Msg_WriteByte(&sb, 0x36);
+    for (p = 0; p < NET_DISPATCH_ACTIVEPULSE_BYTES + 1; p++)
+        Msg_WriteByte(&sb, (uint8_t)p);
+    Msg_StartRead(&sb);
+    check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_MALFORMED,
+          "0x36 ACTIVEPULSE leftover is malformed");
+
+    /* Every §7.1 type is now handled: a bare unknown type is still malformed. */
+    NetDispatch_Init(&d, &pool, bases);
+    check(dispatch_type_only(&sb, buf, sizeof buf, 0x77) == NET_DISPATCH_MALFORMED,
+          "unknown type 0x77 is malformed");
 
     printf("\ndispatch: %d checks, %d failures\n", checks, failures);
     return failures != 0;
