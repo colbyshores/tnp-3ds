@@ -122,3 +122,5 @@ src/engine/net/tests/reliable_test
 src/engine/net/tests/entity_delta_test
 src/engine/clactors/tests/clactors_entity_test
 src/engine/hud/tests/hud_player_test
+src/engine/net/tests/stat_test
+src/engine/net/tests/dispatch_test
