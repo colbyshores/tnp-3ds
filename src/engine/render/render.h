@@ -75,6 +75,33 @@ long Ren_FrameCount(void);
 /* The Z far/clear value used by Ren_RenderFrame. */
 #define REN_Z_FAR 0xffffu
 
+/*
+ * Presentation gate bridge (Blit Overlays -> PAL present seam).
+ *
+ * The render lane computes the effective Blit Overlays gate (video_sink.h, the
+ * DAT_0051b830 analogue) but does NOT own presentation — PAL does, and the gate
+ * gates the presentation flip/blit, not the in-frame overlay (video_sink.h).
+ * These helpers push that gate to the PAL presentation seam
+ * (PAL_Present_SetBlitGate) so the coordinator can drive it from the present
+ * step without the render lane owning the flip/blit itself. The render gate and
+ * the PAL gate are the same pinned DAT_0051b830 value (0 = blit path, 1 = flip
+ * path), so the value mapping is the identity; these are the traced seam between
+ * the two lanes.
+ *
+ * Ren_Present_PushBlitGate(decision, auto_detect) resolves the menu decision
+ * (1 = ON, 0 = OFF, -1 = AUTO) against the auto-detect value exactly as
+ * Ren_SetBlitOverlays does, stores it in render state, forwards it to the PAL,
+ * and returns the value pushed. Ren_Present_SyncBlitGate() forwards the
+ * already-stored render gate (Ren_BlitOverlaysEnabled()) and returns it.
+ *
+ * Defaults differ by layer and are intentional: the render gate resets to 0
+ * (Ren_VideoSinkReset, port default off until the coordinator pushes it), while
+ * the PAL gate defaults to 1 (retail DAT_0051b830 init, FUN_004a4200 :134282).
+ * A push/sync reconciles them.
+ */
+int Ren_Present_PushBlitGate(int decision, int auto_detect);
+int Ren_Present_SyncBlitGate(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -60,6 +60,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0048d670` / `FUN_0048d6c0` | span depth tests | z-test semantics | `render/span.c` | renderer notes |
 | `FUN_00486670` | view sub-rect centering | centered sub-rect from stride/height + screen scale/nudge; presentation gate not PAL-wired | `render/video_sink.c` | `render-video-sinks.md` PASS WITH FINDINGS |
 | `FUN_00443050` | menu value bar | type-2 bar draw semantics | `menu/menu.c` | `menu-values.md` PASS |
+| `FUN_00403d30` / `FUN_00403d80` / `FUN_00403da0` / `FUN_004a4680` | presentation flip-vs-blit selector | DAT_0051b830: 1=flip/lock-present-unlock, 0=blit; default 1; read presentation-side | `pal/pal.h`, `pal/desktop/pal_video.c` | `pal-present-gate.md` PASS |
 | `FUN_004a4310` / `FUN_004a4680` | blit-overlay consumer rule | force_on/force_off/auto -> presentation gate value (exposed, not PAL-wired) | `render/video_sink.c` | `render-video-sinks.md` |
 | `FUN_0043e510` | x87 scale rounding | round-to-nearest port decision (exact mode not exposed) | `render/video_sink.c` | `render-video-sinks.md` |
 | `FUN_00455a40` | `PC_Interpret` | VM opcode dispatch | `pcode/opcodes.c` | VM audits |

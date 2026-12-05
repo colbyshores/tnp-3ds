@@ -18,6 +18,7 @@
 
 #include "render.h"
 #include "video_sink.h"
+#include "pal.h"
 
 static int failures;
 static int checks;
@@ -480,6 +481,58 @@ static void test_blit_gate(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Presentation gate bridge: render gate -> PAL present seam           */
+/* ------------------------------------------------------------------ */
+
+static void test_present_gate_bridge(void)
+{
+    printf("Presentation gate bridge (Ren_Present_* -> PAL_Present_*):\n");
+
+    /*
+     * Default before any push: the PAL gate is retail init 1 (FUN_004a4200
+     * :134282) and the render gate resets to 0 (port default). Nothing before
+     * this test touches the PAL gate, so it is still at its retail-init default.
+     */
+    CHECK(PAL_Present_GetBlitGate() == 1, "PAL present gate default = retail init 1");
+    Ren_Init();
+    CHECK(Ren_BlitOverlaysEnabled() == 0, "render gate default off after Ren_Init");
+
+    /* ON forces the flip path (gate 1) regardless of auto-detect. */
+    CHECK(Ren_Present_PushBlitGate(1, 0) == 1, "push ON -> gate 1");
+    CHECK(PAL_Present_GetBlitGate() == 1, "push ON -> PAL gate 1");
+    CHECK(Ren_BlitOverlaysEnabled() == 1, "push ON -> render gate 1");
+
+    /* OFF forces the blit path (gate 0) regardless of auto-detect. */
+    CHECK(Ren_Present_PushBlitGate(0, 1) == 0, "push OFF -> gate 0");
+    CHECK(PAL_Present_GetBlitGate() == 0, "push OFF -> PAL gate 0");
+    CHECK(Ren_BlitOverlaysEnabled() == 0, "push OFF -> render gate 0");
+
+    /* AUTO defers to auto-detect: AUTO+auto -> 1, AUTO+!auto -> 0. */
+    CHECK(Ren_Present_PushBlitGate(-1, 1) == 1, "push AUTO+auto -> gate 1");
+    CHECK(PAL_Present_GetBlitGate() == 1, "push AUTO+auto -> PAL gate 1");
+    CHECK(Ren_Present_PushBlitGate(-1, 0) == 0, "push AUTO+!auto -> gate 0");
+    CHECK(PAL_Present_GetBlitGate() == 0, "push AUTO+!auto -> PAL gate 0");
+
+    /* Sync forwards the already-stored render gate to the PAL seam. */
+    Ren_Init();
+    Ren_SetBlitOverlays(1, 0);                 /* render gate 1, PAL untouched */
+    CHECK(Ren_Present_SyncBlitGate() == 1, "sync ON -> returns 1");
+    CHECK(PAL_Present_GetBlitGate() == 1, "sync ON -> PAL gate 1");
+    Ren_SetBlitOverlays(0, 0);
+    CHECK(Ren_Present_SyncBlitGate() == 0, "sync OFF -> returns 0");
+    CHECK(PAL_Present_GetBlitGate() == 0, "sync OFF -> PAL gate 0");
+
+    /* After a push the render gate and the PAL gate are reconciled. */
+    Ren_Init();
+    Ren_Present_PushBlitGate(-1, 1);
+    CHECK(Ren_BlitOverlaysEnabled() == PAL_Present_GetBlitGate(),
+          "render gate == PAL gate after push");
+
+    /* Restore the retail-init default so the seam is left clean. */
+    PAL_Present_SetBlitGate(1);
+}
+
+/* ------------------------------------------------------------------ */
 /* Video sinks: Screen Size sub-rect (pinned centring :116321-116330)  */
 /* ------------------------------------------------------------------ */
 
@@ -661,6 +714,7 @@ int main(void)
     test_frame();             printf("\n");
     test_tex_guards();        printf("\n");
     test_blit_gate();         printf("\n");
+    test_present_gate_bridge(); printf("\n");
     test_screen_subrect();    printf("\n");
     test_screen_ease();       printf("\n");
     test_screen_flags();      printf("\n");

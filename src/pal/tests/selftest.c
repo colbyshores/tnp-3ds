@@ -17,6 +17,18 @@ int main(void){
     printf("fpu begin=0x%04X end=0x%04X %s\n", (unsigned)b, (unsigned)e, (b==0x0C7F&&e==0x037F)?"OK":"FAIL");
     if (b!=0x0C7F||e!=0x037F) return 1; }
 #endif
+  { int ok=1;
+    /* Presentation gate (retail DAT_0051b830 analogue): default = retail init 1,
+     * setter normalizes any nonzero to 1 (retail reads it as `!= 0`). */
+    if (PAL_Present_GetBlitGate()!=1){printf("present gate default FAIL (got %d)\n",PAL_Present_GetBlitGate());ok=0;}
+    PAL_Present_SetBlitGate(0); if (PAL_Present_GetBlitGate()!=0){printf("present gate set 0 FAIL\n");ok=0;}
+    PAL_Present_SetBlitGate(1); if (PAL_Present_GetBlitGate()!=1){printf("present gate set 1 FAIL\n");ok=0;}
+    PAL_Present_SetBlitGate(5); if (PAL_Present_GetBlitGate()!=1){printf("present gate normalize 5 FAIL\n");ok=0;}
+    PAL_Present_SetBlitGate(-3); if (PAL_Present_GetBlitGate()!=1){printf("present gate normalize -3 FAIL\n");ok=0;}
+    PAL_Present_SetBlitGate(0); if (PAL_Present_GetBlitGate()!=0){printf("present gate set 0 again FAIL\n");ok=0;}
+    PAL_Present_SetBlitGate(1); /* restore retail init default */
+    printf("present gate default=1 normalize=0/1 %s\n", ok?"OK":"FAIL");
+    if (!ok) return 1; }
   { const char *p="pal_write_test.bin"; unsigned char buf[8];
     for (int i=0;i<8;i++) buf[i]=(unsigned char)(i*37);
     pal_file f=PAL_FILE_NONE; size_t sz=0;

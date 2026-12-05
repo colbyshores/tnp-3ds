@@ -227,6 +227,46 @@ void PAL_Video_Update(void);
 pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride);
 
 /*
+ * PAL_Present_SetBlitGate / PAL_Present_GetBlitGate — the presentation
+ * flip/blit gate (the retail DAT_0051b830 analogue).
+ *
+ * Retail evidence. The Video-menu "Blit Overlays" sink (force_on DAT_0069920c,
+ * force_off DAT_006991cc) resolves to DAT_0051b830 through the pinned rule
+ *   force_off <= 0.5 ? (force_on > 0.5) : auto_detect(DAT_00692724)
+ * (FUN_004a4310 :134383-134388, FUN_004a4680 :134560). DAT_0051b830 is then
+ * read ONLY on the presentation side: FUN_00403d30 (device lock, :2485) locks
+ * the surface only when it is nonzero; FUN_00403d80 (the flip, :2502) calls the
+ * renderer present vtable slot only when it is nonzero; FUN_00403da0 (:2522/
+ * :2528) branches flip-vs-unlock on it and passes `(DAT_0051b830 != 0)` to the
+ * renderer object DAT_00524620. FUN_004a4680 (:134571) also reads it on the
+ * presentation side. The present thunk thunk_FUN_004a47a0
+ * (VID_SwapBuffers 0x47e640, :109777-109783) copies it to the "next target"
+ * index DAT_0051b834 before the flip. The frame/overlay function FUN_00486670
+ * does NOT read it. So DAT_0051b830 selects a PRESENTATION path — flip the
+ * DirectDraw/D3D overlay surface (1) vs a plain blit (0); the polarity is a
+ * G-confidence inference from the lock/present branches, not a named mode
+ * constant. It is NOT the in-frame
+ * player overlay. Confidence G (renderer.md §4).
+ *
+ * Value semantics (pinned). 1 = flip path (retail locks the surface, flips via
+ * the renderer vtable, unlocks); 0 = plain blit path. Retail reads it as
+ * `!= 0`, so the setter normalizes any nonzero to 1. Retail init sets it to 1
+ * (FUN_004a4200 :134282, and the software fallback of FUN_004a4310 :134371);
+ * only the accelerated branch derives it from the menu/auto state. The PAL
+ * default is therefore 1, matching retail init.
+ *
+ * SDL backend behaviour. SDL's window-surface present (SDL_BlitSurface +
+ * SDL_UpdateWindowSurface in PAL_Video_Update) is ALWAYS a blit — there is no
+ * page-flip to select — so both gate values present identically. The gate is
+ * stored for a flip-capable backend and read by PAL_Video_Update to keep the
+ * seam traced; it is a documented no-op on SDL, NOT an invented visual. The
+ * render lane owns the decision (Ren_BlitOverlaysEnabled); the coordinator
+ * pushes it here from the present step (engine_frame phase_present).
+ */
+void PAL_Present_SetBlitGate(int gate);
+int  PAL_Present_GetBlitGate(void);
+
+/*
  * PAL_FpuBeginRender / PAL_FpuEndRender — the x87 control-word bracket the
  * software rasteriser depends on. Replaces VID_BeginFrame @ 0x47e360 (set
  * 24-bit precision + round-chop) and VID_EndFrame @ 0x47e380 (restore

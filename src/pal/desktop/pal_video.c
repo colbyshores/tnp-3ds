@@ -34,6 +34,26 @@ typedef struct {
 
 static pal_video_state vid;
 
+/*
+ * Presentation flip/blit gate — the retail DAT_0051b830 analogue (see pal.h for
+ * the full evidence map). Retail init is 1 (FUN_004a4200 :134282); the value is
+ * 0 (plain blit) or 1 (flip the overlay surface). On SDL both present
+ * identically (SDL has no page-flip), so this is stored state read by
+ * PAL_Video_Update to keep the seam traced, not an invented visual.
+ */
+static int g_present_blit_gate = 1;
+
+void PAL_Present_SetBlitGate(int gate)
+{
+    /* Retail reads DAT_0051b830 as `!= 0`; normalize to a clean 0/1. */
+    g_present_blit_gate = gate ? 1 : 0;
+}
+
+int PAL_Present_GetBlitGate(void)
+{
+    return g_present_blit_gate;
+}
+
 /* A neutral grayscale ramp so an unset palette still shows something. */
 #ifdef PAL_HAVE_SDL2
 static void default_palette(uint8_t *rgb)
@@ -245,6 +265,13 @@ void PAL_Video_Update(void)
 {
     if (!vid.inited)
         return;
+    /*
+     * Retail DAT_0051b830 selects flip (1) vs blit (0) here (FUN_00403d30/d80/da0 plus
+     * the FUN_004a4680 presentation read). SDL's window-surface present is always a blit, so both gate values
+     * take this identical path; the read keeps the seam traced for a flip-capable
+     * backend (see pal.h). No visual difference is invented on SDL.
+     */
+    (void)PAL_Present_GetBlitGate();
 #ifdef PAL_HAVE_SDL2
     if (!vid.window || !vid.winSurface || !vid.surface)
         return; /* offscreen: nothing to present */

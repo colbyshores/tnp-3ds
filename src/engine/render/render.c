@@ -115,3 +115,25 @@ void Ren_RenderFrame(Ren_Framebuffer *fb, uint16_t *zbuf, int zstride,
 
     PAL_FpuEndRender();
 }
+
+/*
+ * Presentation gate bridge (see render.h). The render lane owns the Blit
+ * Overlays decision (video_sink.h) but not presentation; these forward the
+ * pinned DAT_0051b830 gate value to the PAL present seam. The value mapping is
+ * the identity (both lanes carry the same 0/1); the helpers are the traced seam.
+ */
+int Ren_Present_PushBlitGate(int decision, int auto_detect)
+{
+    int gate;
+    Ren_SetBlitOverlays(decision, auto_detect);   /* resolve + store render gate */
+    gate = Ren_BlitOverlaysEnabled();
+    PAL_Present_SetBlitGate(gate);                /* forward to the PAL present path */
+    return gate;
+}
+
+int Ren_Present_SyncBlitGate(void)
+{
+    int gate = Ren_BlitOverlaysEnabled();
+    PAL_Present_SetBlitGate(gate);
+    return gate;
+}
