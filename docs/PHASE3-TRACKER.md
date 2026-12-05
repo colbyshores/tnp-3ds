@@ -32,7 +32,9 @@
 | Player class spawn (`player_spawn`, health/routine) | complete | `600470b`; `verification/player-class-spawn.md` PASS WITH LOW; rc=0, health=599, routine player_ai; input wins at the motion boundary |
 | Player spawn placement (valid single-player S06; tangential-contact fix) | complete | `verification/spawn-placement.md`; live W at S06 moved 74 units; PD-P1 AABB corner remains a disclosed limit |
 | Live audio listener (follow camera + panYaw=yaw-pi/2) | complete (pin exercised at S06) | `verification/audio-listener-live.md`; pre-tick + pre-refresh publish, no-player reset, console path |
-| Netcode, remaining menu sub-screens | open | NET still a stub; cvar-value routing and Save/Load/Credits remain |
+| Netcode: Huffman codec (NET_Encode/Decode) | complete | `huffman-codec.md`; table dumped bit-exact from 0x513ee0; test 26/0; not yet wired to a transport |
+| Netcode: sizebuf/MSG, transport vtable/loopback, reliable layer, entity delta, messages | open | netcode.md §1-§7; the next slices |
+| Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
 Known open items: PD-P1 cylinder hull (PD-P1 AABB corner support can still block a direction the cylinder would clear); CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu slider/choice value sets (types/names now wired); HUD ammo/armor from pcode; moving listener now follows the actual spawn (the pinned S06 pose is the init default/calibration); netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
 
