@@ -391,6 +391,7 @@ static void phase_input(void)
     if (Menu_IsOpen()) {
         InputMenuAction a;
         while ((a = Input_TakeMenuAction()) != INPUT_MENU_NONE) {
+            int was_video = Menu_OnVideoScreen();
             if (a == INPUT_MENU_UP)            Menu_Move(-1);
             else if (a == INPUT_MENU_DOWN)     Menu_Move(1);
             else if (a == INPUT_MENU_ACTIVATE) Menu_Activate();
@@ -401,6 +402,24 @@ static void phase_input(void)
             else if (a == INPUT_MENU_LEFT)     Menu_Adjust(-1);
             else if (a == INPUT_MENU_RIGHT)    Menu_Adjust(1);
             apply_menu_command();
+
+            /* The Video type-4 items write renderer globals, not cvars
+             * (menu-values.md §3.2). Seed from the current sinks on entry and
+             * push after an arrow adjustment (engine-side wiring; the sink API
+             * itself is pinned in scene.h). */
+            if (!was_video && Menu_OnVideoScreen()) {
+                (void)Menu_SetItemValue(4, (float)Scene_ScreenSizeIndex());
+                (void)Menu_SetItemValue(5, (float)Scene_BlitOverlayIndex());
+            }
+            if (Menu_OnVideoScreen() &&
+                (a == INPUT_MENU_LEFT || a == INPUT_MENU_RIGHT)) {
+                const char *sel = Menu_ItemName(Menu_Selected());
+                if (sel != NULL && strcmp(sel, "Screen Size") == 0)
+                    Scene_SetScreenSize((int)Menu_ItemValue(Menu_Selected()));
+                else if (sel != NULL && strcmp(sel, "Blit Overlays") == 0)
+                    Scene_SetBlitOverlays((int)Menu_ItemValue(Menu_Selected()));
+            }
+
             if (!Menu_IsOpen())
                 break;
         }

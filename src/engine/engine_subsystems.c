@@ -1229,8 +1229,14 @@ int CON_Init(void)
     (void)Console_AddVariable("p_CmdPlayerAngle", 0.0f, -1000.0f, 1000.0f, 0, NULL, NULL);
     (void)Console_AddVariable("p_CmdFlags",       0.0f, 0.0f, 65535.0f, 0, NULL, NULL);
     (void)Console_AddVariable("p_CmdImpulse",     0.0f, 0.0f, 255.0f, 0, NULL, NULL);
-    /* Menu-owned option cvars (menu-ui.md §2.5); only the names are pinned.
-     * Toggles are 0/1; slider ranges/defaults are unpinned (0..100 shown). */
+    /* Menu-owned option cvars (menu-ui.md §2.5). Toggles are 0/1. The three video
+     * sliders are pinned to retail's [0,1] clamp and defaults: GAMMA default 0.8
+     * (DAT_006bc5ec = 0x3f4ccccd, tnp_decompiled.c:113262) clamped [0,1]
+     * (CON_ClampVariable 0,0x3f800000 at :113273); BRIGHTNESS default 0.5
+     * (0x3f000000, :113275) clamped [0,1] (:113276); CONTRAST default 0.5
+     * (:113278) clamped [0,1] (:113279). The sensitivity/volume sliders keep the
+     * port's 0..100 registration: their retail [0,1] bounds are pinned in
+     * menu-values.md §3.1 but are out of scope for this item. */
     (void)Console_AddVariable("JOYSTICK",   0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("MOUSE",      0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("MIDI_ACTIVE",0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
@@ -1245,9 +1251,9 @@ int CON_Init(void)
     (void)Console_AddVariable("MIDI_VOLUME", 0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("CD_VOLUME",   0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("SND_VOLUME",  0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("GAMMA",       0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("BRIGHTNESS",  0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("CONTRAST",    0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("GAMMA",       0.8f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("BRIGHTNESS",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("CONTRAST",    0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddStringVariable("teamname", "Muties", 0, NULL, NULL);
     (void)Console_AddVariable("team", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
     (void)Console_AddVariable("teamcolor", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);

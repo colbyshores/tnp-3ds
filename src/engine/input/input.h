@@ -38,9 +38,7 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt);
  * (research/notes/analysis/menu-values.md §0.2/§2). The binary's key-name table
  * pins 0xAC/0xAE as LEFTARROW/RIGHTARROW (VA 0x4f0798/0x4f0790), so the physical
  * mapping is V-grade; PAL_KEY_LEFT/RIGHT are the direct port analogue of the
- * already-mapped up/down arrows (INPUT_MENU_UP/DOWN). No joystick axis is mapped:
- * the record pins the menu only inside the key-dispatcher chain (menu-ui.md §5),
- * and no menu-on-joystick path is pinned anywhere. */
+ * already-mapped up/down arrows (INPUT_MENU_UP/DOWN). */
 typedef enum {
     INPUT_MENU_NONE = 0,
     INPUT_MENU_UP,
@@ -54,6 +52,24 @@ typedef enum {
 void Input_HandleKey(pal_key key, int down);
 InputMenuAction Input_TakeMenuAction(void);   /* one queued edge per call */
 void Input_ClearMenuActions(void);
+
+/* Gamepad menu navigation — a DISCLOSED PORT EXTENSION, not a pinned path.
+ *
+ * The record pins the menu only inside the key-dispatcher chain (menu-ui.md §5);
+ * no menu-on-joystick path is pinned anywhere. PAL exposes an axis API
+ * (PAL_Input_Gamepad, six axes, no hat), so the port maps the LEFT STICK to the
+ * menu directions: axes[0] (lx) -> LEFT/RIGHT, axes[1] (ly) -> UP/DOWN (SDL
+ * reports +Y as down). A deflection must clear a deadzone to count, the dominant
+ * axis wins so a slightly-off push does not fire two edges, and an edge fires
+ * only on the transition INTO a direction — never while held and never on
+ * release (no auto-repeat). The edges go into the same menu action queue the keys
+ * use, so the engine's existing menu branch consumes them unchanged.
+ *
+ * Input_GamepadSample is the seam: production feeds it the axes PAL_Input_Gamepad
+ * returns (from the menu-drain path in Input_TakeMenuAction, the only input entry
+ * point the engine calls while the menu is open); tests feed it synthetic axes
+ * with no physical pad, exactly as they call Input_HandleKey directly. */
+void Input_GamepadSample(const float axes[6]);
 
 /* Console text input. The engine enables console mode while the overlay is
  * open; only the backquote toggle is queued while it is closed. Characters are

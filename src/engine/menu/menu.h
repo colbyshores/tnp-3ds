@@ -122,6 +122,7 @@ const char *Menu_Title(void);
 int         Menu_ItemCount(void);
 const char *Menu_ItemName(int index);
 int         Menu_Selected(void);
+int         Menu_OnVideoScreen(void);   /* 1 while the Video submenu is shown */
 int         Menu_Skill(void);       /* 0..3 after a Single Player start */
 const TextFont *Menu_Font(void);    /* loaded scifnt.sfd, or NULL */
 

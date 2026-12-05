@@ -67,12 +67,13 @@ HDRS := $(ENGINE)/scene/scene.h $(ENGINE)/entity/entity.h $(ENGINE)/map/map.h \
 
 BIN := scene_entity_realtest
 ANIMBIN := scene_anim_realtest
+SINKBIN := scene_sink_selftest
 
 MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
 MAPNAME ?= MAPS\COMPANY.VBM
 
-.PHONY: all realtest asan animtest animtest-asan clean
+.PHONY: all realtest asan animtest animtest-asan sinktest clean
 
 all: $(BIN) $(ANIMBIN)
 
@@ -103,5 +104,17 @@ animtest-asan: scene_anim_realtest.c $(HDRS)
 	    $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $(ANIMBIN)-asan
 	./$(ANIMBIN)-asan "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 
+# The renderer-sink harness exercises only the Video-menu type-4 sinks (scene.h),
+# which store pinned globals and touch no assets. It links the same engine object
+# set (minus the asset-bound realtest main) so it builds with the lane, but it
+# needs NO packs at run time.
+SINK_SRCS := scene_sink_selftest.c $(filter-out scene_entity_realtest.c,$(SRCS))
+
+sinktest: $(SINKBIN)
+	./$(SINKBIN)
+
+$(SINKBIN): $(SINK_SRCS) $(HDRS)
+	$(CC) $(CPPFLAGS) $(SINK_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
 clean:
-	rm -f $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan
+	rm -f $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)

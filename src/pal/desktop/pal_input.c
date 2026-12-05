@@ -172,6 +172,13 @@ void PAL_Input_Pump(void)
 int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
 {
 #ifdef PAL_HAVE_SDL2
+    /* Cache the open handle per slot: polling every frame must not re-open the
+     * device (that leaks an SDL_GameController reference each call). */
+    static SDL_GameController *g_gc[4];
+    static SDL_JoystickID      g_gc_id[4] = { -1, -1, -1, -1 };
+
+    if (index < 0 || index >= 4)
+        return 0;
     if (!(SDL_WasInit(SDL_INIT_GAMECONTROLLER) & SDL_INIT_GAMECONTROLLER)) {
         if (SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER) != 0)
             return 0;
@@ -182,9 +189,20 @@ int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
         if (!SDL_IsGameController(i))
             continue;
         if (seen != index) { seen++; continue; }
-        SDL_GameController *gc = SDL_GameControllerOpen(i);
-        if (!gc)
-            return 0;
+        SDL_JoystickID id = SDL_JoystickGetDeviceInstanceID(i);
+        if (g_gc[index] != NULL &&
+            (!SDL_GameControllerGetAttached(g_gc[index]) || g_gc_id[index] != id)) {
+            SDL_GameControllerClose(g_gc[index]);
+            g_gc[index] = NULL;
+            g_gc_id[index] = -1;
+        }
+        if (g_gc[index] == NULL) {
+            g_gc[index] = SDL_GameControllerOpen(i);
+            if (!g_gc[index])
+                return 0;
+            g_gc_id[index] = id;
+        }
+        SDL_GameController *gc = g_gc[index];
         if (axes) {
             axes[0] = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTX)  / 32767.0f;
             axes[1] = SDL_GameControllerGetAxis(gc, SDL_CONTROLLER_AXIS_LEFTY)  / 32767.0f;

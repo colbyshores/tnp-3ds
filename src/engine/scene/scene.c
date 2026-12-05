@@ -1789,3 +1789,71 @@ int Scene_RenderMapToIndex8Entities(const Map *map, int w, int h, uint8_t *fb,
     return scene_render(map, w, h, fb, facesDrawn, cam, actors, actorCount,
                         pool, outStats);
 }
+
+/* ------------------------------------------------------------------ */
+/* Renderer option sinks (see scene.h). Minimal store of the pinned    */
+/* renderer globals the Video-menu type-4 callbacks write; the consumers */
+/* are not ported, so nothing here acts on them.                        */
+/* ------------------------------------------------------------------ */
+
+static float g_blit_force_on  = 0.0f;   /* DAT_0069920c */
+static float g_blit_force_off = 1.0f;   /* DAT_006991cc (retail AUTO default) */
+static float g_screen_scale   = 1.0f;   /* DAT_006bc5d4 (init 1.0 at :114908) */
+static float g_screen_nudge   = 0.0f;   /* DAT_006b8068 */
+static int   g_screen_flags   = -1;     /* last 0x41d8c0 request */
+static int   g_screen_index   = 6;      /* last Screen Size index (1.0 at init) */
+
+void Scene_SetBlitOverlays(int index)
+{
+    switch (index) {
+    case 0: g_blit_force_on = 0.0f; g_blit_force_off = 1.0f; break; /* AUTO */
+    case 1: g_blit_force_on = 1.0f; g_blit_force_off = 0.0f; break; /* ON   */
+    case 2: g_blit_force_on = 0.0f; g_blit_force_off = 0.0f; break; /* OFF  */
+    default: break;
+    }
+}
+
+void Scene_GetBlitOverlays(float *force_on, float *force_off)
+{
+    if (force_on != NULL)  *force_on  = g_blit_force_on;
+    if (force_off != NULL) *force_off = g_blit_force_off;
+}
+
+int Scene_BlitOverlayIndex(void)
+{
+    if (g_blit_force_off != 0.0f)
+        return 0;
+    return (g_blit_force_on != 0.0f) ? 1 : 2;
+}
+
+int Scene_BlitOverlayDecision(void)
+{
+    if (g_blit_force_off <= 0.5f)
+        return (g_blit_force_on > 0.5f) ? 1 : 0;
+    return -1;   /* AUTO: defer to auto-detect (:134383/:134560) */
+}
+
+void Scene_SetScreenSize(int index)
+{
+    static const float k_scale[7] = { 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f, 1.0f };
+    float s;
+
+    if (index < 0 || index > 6)
+        return;
+    g_screen_index = index;
+    s = k_scale[index];
+    if (index == 5)
+        g_screen_flags = 1;             /* 0x41d8c0(1) */
+    else if (index == 6)
+        g_screen_flags = 0;             /* 0x41d8c0(0) */
+    if (s < g_screen_scale)
+        g_screen_nudge = -0.8f;         /* 0xbf4ccccd */
+    else if (s > g_screen_scale)
+        g_screen_nudge = 0.8f;          /* 0x3f4ccccd */
+    g_screen_scale = s;
+}
+
+int Scene_ScreenSizeIndex(void)    { return g_screen_index; }
+float Scene_ScreenScale(void)      { return g_screen_scale; }
+float Scene_ScreenScaleNudge(void) { return g_screen_nudge; }
+int   Scene_ScreenSizeFlags(void)  { return g_screen_flags; }

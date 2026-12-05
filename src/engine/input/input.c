@@ -19,6 +19,10 @@
 #define INPUT_MOUSE_DEG_PER_PX 0.25f
 #define INPUT_MAX_DT          0.1f
 #define INPUT_DEG2RAD         0.017453292519943295f
+/* Left-stick deadzone for menu navigation (disclosed port default, not pinned —
+ * no menu-on-joystick path exists in the record). A deflection must exceed this
+ * magnitude to register; see Input_GamepadSample. */
+#define INPUT_PAD_MENU_DEADZONE 0.5f
 
 static int          g_inited;
 static unsigned char g_key[PAL_KEY_MAX];
@@ -29,6 +33,7 @@ static float        g_forward_speed = INPUT_WALK_SPEED;
 static float        g_side_speed    = INPUT_WALK_SPEED;
 static unsigned char g_menu_queue[8];
 static int           g_menu_rd, g_menu_wr, g_menu_count;
+static int           g_pad_dir;   /* last stick direction fired (InputMenuAction), 0 = none */
 typedef struct { unsigned char kind; char ch; } input_con_event;
 static input_con_event g_con_queue[64];
 static int             g_con_rd, g_con_wr, g_con_count;
@@ -76,9 +81,53 @@ static void input_push_menu(unsigned char action)
     g_menu_count++;
 }
 
+void Input_GamepadSample(const float axes[6])
+{
+    float lx, ly, ax, ay;
+    int   dir = INPUT_MENU_NONE;
+
+    if (axes == NULL)
+        return;
+    lx = axes[0];
+    ly = axes[1];
+    ax = fabsf(lx);
+    ay = fabsf(ly);
+    /* Dominant axis beyond the deadzone is the menu direction. SDL reports +Y as
+     * down, so ly > 0 is DOWN. Taking the larger deflection means a slightly-off
+     * diagonal fires one edge, not two. */
+    if (ax >= ay) {
+        if (lx >  INPUT_PAD_MENU_DEADZONE) dir = INPUT_MENU_RIGHT;
+        else if (lx < -INPUT_PAD_MENU_DEADZONE) dir = INPUT_MENU_LEFT;
+    } else {
+        if (ly >  INPUT_PAD_MENU_DEADZONE) dir = INPUT_MENU_DOWN;
+        else if (ly < -INPUT_PAD_MENU_DEADZONE) dir = INPUT_MENU_UP;
+    }
+    /* Edge only: fire on the transition INTO a direction, never while held and
+     * never on release (no auto-repeat). */
+    if (dir != g_pad_dir) {
+        if (dir != INPUT_MENU_NONE)
+            input_push_menu((unsigned char)dir);
+        g_pad_dir = dir;
+    }
+}
+
+static void input_poll_gamepad(void)
+{
+    float          axes[6];
+    unsigned int   buttons = 0;
+    if (PAL_Input_Gamepad(0, axes, &buttons))
+        Input_GamepadSample(axes);
+}
+
 InputMenuAction Input_TakeMenuAction(void)
 {
     unsigned char a;
+    /* The engine drains this queue every frame while the menu is open and calls
+     * no other input entry point on that path, so the gamepad is folded in here.
+     * Edge detection makes a re-poll within one frame idempotent (a held stick
+     * adds no second edge), so polling on the empty-queue check is safe. */
+    if (g_menu_count <= 0)
+        input_poll_gamepad();
     if (g_menu_count <= 0)
         return INPUT_MENU_NONE;
     a = g_menu_queue[g_menu_rd];
@@ -90,6 +139,7 @@ InputMenuAction Input_TakeMenuAction(void)
 void Input_ClearMenuActions(void)
 {
     g_menu_rd = g_menu_wr = g_menu_count = 0;
+    g_pad_dir = 0;   /* a stick held across a menu close may fire one edge on reopen */
 }
 
 void Input_ResetMouse(void)
@@ -226,6 +276,7 @@ void Input_Init(void)
         g_key[i] = 0;
     g_mouse_dx = 0;
     g_mouse_dy = 0;
+    g_pad_dir = 0;
     Input_ClearMenuActions();
     Input_SetConsoleMode(0);
     if (PAL_Input_Init() != PAL_OK) {

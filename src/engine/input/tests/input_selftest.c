@@ -64,6 +64,13 @@ static InputMenuAction press(pal_key key, char *cmd, int cmdsz)
     return a;
 }
 
+/* Feed one gamepad sample and take the menu edge it produced (if any). */
+static InputMenuAction pad(const float axes[6])
+{
+    Input_GamepadSample(axes);
+    return Input_TakeMenuAction();
+}
+
 static void vel(EntityPool *pool, int slot, float out[3])
 {
     Entity_GetVelocity(Entity_At(pool, slot), out);
@@ -334,6 +341,58 @@ int main(void)
 
         Menu_Back();
         Menu_Shutdown();
+    }
+
+    /* --- gamepad menu navigation (disclosed port extension) ------------------
+     * PAL exposes an axis API (PAL_Input_Gamepad, six axes, no hat), so the left
+     * stick maps to the menu directions with a deadzone and edge (no auto-repeat).
+     * No menu-on-joystick path is pinned in the record; this is a port extension.
+     * Tests feed Input_GamepadSample directly with synthetic axes (no pad). */
+    {
+        static const float c[6]    = { 0.0f,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        static const float up[6]   = { 0.0f, -0.9f, 0.0f, 0.0f, 0.0f, 0.0f};
+        static const float dn[6]   = { 0.0f,  0.9f, 0.0f, 0.0f, 0.0f, 0.0f};
+        static const float lf[6]   = {-0.9f,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        static const float rt[6]   = { 0.9f,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+        static const float dz[6]   = { 0.0f, -0.4f, 0.0f, 0.0f, 0.0f, 0.0f}; /* inside deadzone */
+        static const float diagx[6]= { 0.9f, -0.2f, 0.0f, 0.0f, 0.0f, 0.0f}; /* |x|>|y| -> RIGHT */
+        static const float diagy[6]= { 0.2f, -0.9f, 0.0f, 0.0f, 0.0f, 0.0f}; /* |y|>|x| -> UP */
+        static const float eqx[6]  = { 0.5f,  0.0f, 0.0f, 0.0f, 0.0f, 0.0f}; /* exactly deadzone */
+        static const float eqy[6]  = { 0.0f,  0.5f, 0.0f, 0.0f, 0.0f, 0.0f};
+
+        Input_ClearMenuActions();
+        check(pad(c) == INPUT_MENU_NONE, "centered stick queues no edge");
+        check(pad(up) == INPUT_MENU_UP, "stick up queues UP");
+        check(pad(up) == INPUT_MENU_NONE, "a held stick does not auto-repeat");
+        check(pad(c) == INPUT_MENU_NONE, "release queues no edge");
+        check(pad(up) == INPUT_MENU_UP, "re-push after release queues UP again");
+
+        Input_ClearMenuActions();
+        check(pad(dn) == INPUT_MENU_DOWN, "stick down queues DOWN");
+        Input_ClearMenuActions();
+        check(pad(lf) == INPUT_MENU_LEFT, "stick left queues LEFT");
+        Input_ClearMenuActions();
+        check(pad(rt) == INPUT_MENU_RIGHT, "stick right queues RIGHT");
+
+        Input_ClearMenuActions();
+        check(pad(dz) == INPUT_MENU_NONE, "a deflection inside the deadzone queues nothing");
+        Input_ClearMenuActions();
+        check(pad(diagx) == INPUT_MENU_RIGHT, "a diagonal resolves to the dominant X axis");
+        Input_ClearMenuActions();
+        check(pad(diagy) == INPUT_MENU_UP, "a diagonal resolves to the dominant Y axis");
+        Input_ClearMenuActions();
+        check(pad(eqx) == INPUT_MENU_NONE, "exactly 0.5 X is inside the strict deadzone");
+        Input_ClearMenuActions();
+        check(pad(eqy) == INPUT_MENU_NONE, "exactly 0.5 Y is inside the strict deadzone");
+
+        /* Keyboard edge queued before a gamepad edge drains FIFO in one frame. */
+        Input_ClearMenuActions();
+        Input_HandleKey(PAL_KEY_DOWN, 1);
+        Input_GamepadSample(rt);
+        check(Input_TakeMenuAction() == INPUT_MENU_DOWN, "keyboard edge drains first");
+        check(Input_TakeMenuAction() == INPUT_MENU_RIGHT, "gamepad edge follows in FIFO order");
+        Input_HandleKey(PAL_KEY_DOWN, 0);
+        Input_ClearMenuActions();
     }
 
     Input_Shutdown();

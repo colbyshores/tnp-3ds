@@ -268,6 +268,7 @@ const char *Menu_ItemName(int index)
 }
 
 int Menu_Selected(void) { return g_sel; }
+int Menu_OnVideoScreen(void) { return g_screen == MENU_VIDEO; }
 
 int Menu_ItemType(int index)
 {

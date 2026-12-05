@@ -381,6 +381,50 @@ int Scene_RenderMapToIndex8Entities(const Map *map, int w, int h, uint8_t *fb,
                                     const struct EntityPool *pool,
                                     Scene_EntityStats *outStats);
 
+/* ------------------------------------------------------------------ */
+/* Renderer option sinks (Video-menu type-4 callbacks)                 */
+/* ------------------------------------------------------------------ */
+/*
+ * The Video menu's two type-4 choices write renderer globals, NOT cvars
+ * (menu-values.md §3.2). Retail's item callbacks are the only writers:
+ *   Blit Overlays  0x4449a0 -> pair (force_on @0x69920c, force_off @0x6991cc)
+ *   Screen Size    0x444f20 -> scale DAT_006bc5d4 (+ nudge DAT_006b8068, and
+ *                  the statbar sprite bit-0x80 toggle 0x41d8c0(1)/(0) on indices 5/6)
+ * The port has NO consumer for these yet: the blit_overlays decision
+ * (tnp_decompiled.c:134383/:134560), the animated screen scale DAT_006b81e4
+ * (:116309) and the statbar sprite bit 0x80 toggled by 0x41d8c0 are not ported. So this is a
+ * MINIMAL SINK: it stores exactly the pinned globals the callbacks write and
+ * exposes them for a future consumer and for tests. No render effect is invented
+ * here — the 0x41d8c0 request is recorded, not acted on. Wiring the menu to
+ * these (re-seed on Video open, push on adjust) is the engine lane's, not here.
+ */
+
+/* Blit Overlays index -> (force_on, force_off) pair, exactly 0x4449a0:
+ *   0 AUTO -> (0.0, 1.0)   1 ON -> (1.0, 0.0)   2 OFF -> (0.0, 0.0).
+ * An out-of-range index is a no-op. */
+void  Scene_SetBlitOverlays(int index);
+/* Read back the stored pair (either argument may be NULL). */
+void  Scene_GetBlitOverlays(float *force_on, float *force_off);
+/* Re-seed the menu index from the pair, exactly as the Video open callback
+ * 0x444820 does: (force_off != 0) ? 0 : ((force_on != 0) ? 1 : 2). */
+int   Scene_BlitOverlayIndex(void);
+/* The consumer rule at :134383/:134560: if force_off <= 0.5 the choice forces
+ * blit overlays to (force_on > 0.5); otherwise AUTO defers to auto-detect.
+ * Returns 1 (force on), 0 (force off) or -1 (AUTO / defer to auto-detect). */
+int   Scene_BlitOverlayDecision(void);
+
+/* Screen Size index -> scale, exactly 0x444f20: {0.5,0.6,0.7,0.8,0.9,1.0,1.0}.
+ * Indices 5 and 6 also request the statbar sprite bit-0x80 toggle 0x41d8c0(1)/(0); the
+ * request is recorded, not acted on (consumer not ported). The scale sink
+ * DAT_006bc5d4 is updated and the nudge DAT_006b8068 set to +0.8 when the scale
+ * rises, -0.8 when it falls, unchanged when equal — exactly the callback. An
+ * out-of-range index is a no-op. */
+void  Scene_SetScreenSize(int index);
+float Scene_ScreenScale(void);        /* DAT_006bc5d4 (retail init 1.0, :114908) */
+float Scene_ScreenScaleNudge(void);   /* DAT_006b8068 */
+int   Scene_ScreenSizeFlags(void);    /* last 0x41d8c0 request: 1 set, 0 clear, -1 none */
+int   Scene_ScreenSizeIndex(void);    /* last index written (6 until first set) */
+
 #ifdef __cplusplus
 }
 #endif
