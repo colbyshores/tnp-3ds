@@ -36,6 +36,7 @@
 | Netcode: Huffman codec (NET_Encode/Decode) | complete | `huffman-codec.md`; table dumped bit-exact from 0x513ee0; test 26/0; not yet wired to a transport |
 | Netcode: sizebuf/MSG primitive layer | complete | `sizebuf-msg.md`; 27/0; LE writers/readers, angle/fixed-point, non-fatal overflow/under-read, poison; N1/N2/N4 fixed |
 | Netcode: transport seam + loopback | complete | `net-transport.md`; 18-slot C seam, caller-owned 0x1fa0 ring, 42/0; framing/one-queue are port decisions |
+| Netcode: STATINFO server writer + event ring | complete | `net-stat-write.md`; FUN_0047b850 masks, full loopback convergence, one-count-per-message, removal 9 bytes; effects are events (not applied) |
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
 | Camera pcode position follow (standalone) | complete | `camera-pcode.md`/`camera-position.md`; XY=target XY (no behind offset), heights/floor/slew/springs, velocity-only + snap writes; 46/0; view-angle bridge unresolved (not wired) |

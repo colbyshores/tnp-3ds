@@ -6,16 +6,16 @@
  *   0x1  short health (clamped 0..999)
  *   0x2  four shorts (clamped 0..2000)
  *   0x4  long flags
- *   0x20 long stat6
- *   0x40 long stat7 (armor mask; the statbar's armor icons)
  *   0x80..0x4000 eight longs (stat8..stat15)
  *   0x8000 short stat16
- *   0x1000000 long weapon mask
- *   0x2000000 byte index + short ammo
- *   0x4000000 byte current weapon bit
  *   0x8000000 long item mask
- *   0x10000000 byte index + short item count
  *   0x20000000 byte current item bit
+ *   0x10000000 byte index + short item count
+ *   0x1000000 long weapon mask
+ *   0x4000000 byte current weapon bit
+ *   0x2000000 byte index + short ammo
+ *   0x20 long stat6
+ *   0x40 long stat7 (armor mask; the statbar's armor icons)
  * The handler then rebuilds the weapon/item lists from the masks. Invalid
  * index bytes are rejected (the retail code would write out of bounds; the port
  * refuses to reproduce that).

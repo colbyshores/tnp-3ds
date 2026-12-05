@@ -128,3 +128,4 @@ src/engine/net/tests/stat_live_test
 src/engine/camera/tests/camera_test
 src/engine/**/*.d
 src/engine/net/tests/net_live_test
+src/engine/net/tests/stat_write_test

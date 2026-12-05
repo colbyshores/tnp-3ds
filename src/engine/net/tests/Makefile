@@ -4,7 +4,7 @@ WARN    := -Wall -Wextra -Wno-unused-parameter
 ENGINE  := ../..
 CPPFLAGS := $(CSTD) $(WARN) -I$(ENGINE)
 LDLIBS   := -lm
-BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test stat_live_test dispatch_test net_live_test
+BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test stat_live_test stat_write_test dispatch_test net_live_test
 .PHONY: all test clean
 all: $(BINS)
 huffman_test: huffman_test.c ../huffman.c ../huffman.h
@@ -21,6 +21,8 @@ stat_test: stat_test.c ../stat.c ../stat.h ../sizebuf.c
 	$(CC) $(CPPFLAGS) stat_test.c ../stat.c ../sizebuf.c $(LDLIBS) -o $@
 stat_live_test: stat_live_test.c ../stat_live.c ../stat_live.h ../stat.c ../stat.h ../sizebuf.c ../../entity/entity.c
 	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map stat_live_test.c ../stat_live.c ../stat.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
+stat_write_test: stat_write_test.c ../stat_write.c ../stat_write.h ../stat_live.c ../stat.c ../dispatch.c ../entity_delta.c ../net_live.c ../transport.c ../sizebuf.c ../../entity/entity.c
+	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map stat_write_test.c ../stat_write.c ../stat_live.c ../stat.c ../dispatch.c ../entity_delta.c ../net_live.c ../transport.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
 dispatch_test: dispatch_test.c ../dispatch.c ../dispatch.h ../stat.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c
 	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map dispatch_test.c ../dispatch.c ../stat.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
 net_live_test: net_live_test.c ../net_live.c ../net_live.h ../dispatch.c ../dispatch.h ../stat.c ../entity_delta.c ../sizebuf.c ../transport.c ../../entity/entity.c
@@ -39,6 +41,8 @@ test: $(BINS)
 	@./stat_test
 	@echo
 	@./stat_live_test
+	@echo
+	@./stat_write_test
 	@echo
 	@./dispatch_test
 	@echo

@@ -60,6 +60,65 @@
 #define NET_DISPATCH_MAX_PLAYERS      33
 #define NET_DISPATCH_ACTIVEPULSE_BYTES 0x48
 
+/*
+ * §7 EFFECTS AS EVENTS. The retail handlers apply their payloads to subsystems
+ * that are not ported (sound start/stop, particle spawn, transition/map load,
+ * HUD text, score bookkeeping, player records, the activepulse baseline reset).
+ * This dispatcher does NOT call audio/render/menu and does not fake those
+ * effects: each parsed message that has a retail downstream effect also pushes
+ * a bounded event onto a ring inside NetDispatch, which the caller drains with
+ * NetDispatch_TakeEvent when the real subsystems exist. The parse-and-store
+ * fields below remain the authoritative copy of the payload; the event ring is
+ * the delivery mechanism. Effects are EVENTS, not applied state — a caller that
+ * never drains the ring changes nothing observable except ring occupancy.
+ *
+ * Event type values are the §7.1 message type bytes, so an event names its own
+ * wire message. Field usage per type (unused fields are zero):
+ *   0x28 SOUND_START  i[0..4] = the five RS shorts in wire order. Retail
+ *                     CL_StartSound @ 0x41aef0 calls the sound start as
+ *                     (i[1], i[0], {i[2],i[3],i[4]}).
+ *   0x29 SOUND_STOP   i[0..1] = the two RS shorts (retail stop(i[1], i[0])).
+ *   0x26 PARTICLE    i[0]=type0, i[1]=type1, f[0..2]=pos, f[3]=f,
+ *                     count=extra kind (0 none / 1 shorts / 2 floats),
+ *                     kind 1: i[2..4] = the extra shorts,
+ *                     kind 2: f[4..6] = the extra floats.
+ *   0x2f TRANSITION  text = map name (retail CL_EndTransition(1)).
+ *   0x30 NEWLEVEL    i[0..2] = the three longs, text = map (retail map load).
+ *   0x2e TEXT        f[0]=time, i[0]=flags, i[1]=channel, text = text.
+ *   0x2c SCORE       i[0]=playerId, i[1]=score.
+ *   0x22 WELCOME     i[0]=header long, count = player count (the full list
+ *                     stays in the welcome* fields below).
+ *   0x31 PLAYERINFO  i[0]=player count, i[1]=second-list count (full lists
+ *                     stay in the playerInfo* fields below).
+ *   0x36 ACTIVEPULSE raw = the 0x48-byte block (retail baseline reset).
+ *
+ * The ring is fixed-capacity and allocation-free. When it is full the OLDEST
+ * event is dropped (disclosed policy: a slow consumer loses effects, never the
+ * parse-and-store state). Events commit with the message: a short read or a
+ * leftover-byte rejection pushes nothing.
+ */
+#define NET_DISPATCH_EVENT_RING 32
+
+#define NET_EVENT_SOUND_START 0x28
+#define NET_EVENT_SOUND_STOP  0x29
+#define NET_EVENT_PARTICLE    0x26
+#define NET_EVENT_TRANSITION  0x2f
+#define NET_EVENT_NEWLEVEL    0x30
+#define NET_EVENT_TEXT        0x2e
+#define NET_EVENT_SCORE       0x2c
+#define NET_EVENT_WELCOME     0x22
+#define NET_EVENT_PLAYERINFO  0x31
+#define NET_EVENT_ACTIVEPULSE 0x36
+
+typedef struct NetEvent {
+    int      type;                              /* NET_EVENT_* value */
+    int32_t  i[5];
+    float    f[7];
+    int      count;
+    char     text[NET_DISPATCH_TEXT_MAX];
+    uint8_t  raw[NET_DISPATCH_ACTIVEPULSE_BYTES];
+} NetEvent;
+
 typedef struct NetDispatch {
     EntityPool        *pool;
     NetEntityBaseline *baselines;   /* 512 entries, caller-owned */
@@ -168,11 +227,29 @@ typedef struct NetDispatch {
     /* 0x36 ACTIVEPULSE (CL_ActivePulse @ 0x41b6b0): MSG_RB(0x48) raw block. */
     uint8_t  activePulse[NET_DISPATCH_ACTIVEPULSE_BYTES];
     int      activePulseSeen;
+
+    /* §7 effects ring (see the NET_EVENT_* block above). Fixed capacity, no
+     * allocation; committed only when the message commits. */
+    NetEvent events[NET_DISPATCH_EVENT_RING];
+    int      evHead;                        /* index of the oldest event */
+    int      evCount;                       /* events waiting to be taken */
 } NetDispatch;
 
 void NetDispatch_Init(NetDispatch *d, EntityPool *pool,
                       NetEntityBaseline *baselines);
 
 int NetDispatch_ServerToClient(NetDispatch *d, SizeBuf *sb);
+
+/*
+ * Pop the oldest pending effect event. Returns 1 and fills *out, or 0 when the
+ * ring is empty (out is untouched). Events are pushed by the handlers listed in
+ * the NET_EVENT_* block; every other parsed type (PAUSE, MUSIC, KICK, LITERAL,
+ * STATDOWN, SHOWSCORES, PDDOPEN, CANCELTRANS, MULTITRANSITION, PNAME, HNAME,
+ * INFO, STATINFO, ENTITY) stays parse-and-store only.
+ */
+int NetDispatch_TakeEvent(NetDispatch *d, NetEvent *out);
+
+/* Number of events currently pending (0 on a null dispatch). */
+int NetDispatch_EventCount(const NetDispatch *d);
 
 #endif /* TNP_DISPATCH_H */

@@ -689,6 +689,215 @@ int main(void)
     check(dispatch_type_only(&sb, buf, sizeof buf, 0x77) == NET_DISPATCH_MALFORMED,
           "unknown type 0x77 is malformed");
 
+    /* ---- §7 effects as events (NetDispatch_TakeEvent) ---- */
+    {
+        NetEvent ev;
+
+        /* Init starts with an empty ring; Take on empty returns 0. */
+        NetDispatch_Init(&d, &pool, bases);
+        check(NetDispatch_EventCount(&d) == 0 &&
+              NetDispatch_TakeEvent(&d, &ev) == 0,
+              "event ring starts empty");
+
+        /* 0x28 STARTSOUND -> SOUND_START with the five wire shorts. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+        Msg_WriteShort(&sb, 4); Msg_WriteShort(&sb, 5);
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_SOUND_START &&
+              ev.i[0] == 1 && ev.i[1] == 2 && ev.i[2] == 3 &&
+              ev.i[3] == 4 && ev.i[4] == 5,
+              "0x28 pushes SOUND_START with type/index/position");
+
+        /* 0x29 STOPSOUND -> SOUND_STOP with the two wire shorts. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x29);
+        Msg_WriteShort(&sb, 7); Msg_WriteShort(&sb, 8);
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_SOUND_STOP && ev.i[0] == 7 && ev.i[1] == 8,
+              "0x29 pushes SOUND_STOP");
+
+        /* 0x26 PARTICLE kind 1: shorts in i[2..4]. */
+        NetDispatch_Init(&d, &pool, bases);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x26);
+        Msg_WriteByte(&sb, 0x00); Msg_WriteByte(&sb, 0x11);
+        Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+        Msg_WriteFloat(&sb, 4.0f);
+        Msg_WriteShort(&sb, 10); Msg_WriteShort(&sb, 20); Msg_WriteShort(&sb, 30);
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_PARTICLE && ev.i[0] == 0x00 && ev.i[1] == 0x11 &&
+              ev.f[0] == 1.0f && ev.f[2] == 3.0f && ev.f[3] == 4.0f &&
+              ev.count == 1 && ev.i[2] == 10 && ev.i[4] == 30,
+              "0x26 pushes PARTICLE (kind 1 shorts)");
+
+        /* 0x26 PARTICLE kind 2: floats in f[4..6]. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x26);
+        Msg_WriteByte(&sb, 0x05); Msg_WriteByte(&sb, 0);
+        Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+        Msg_WriteFloat(&sb, 4.0f);
+        Msg_WriteFloat(&sb, 5.0f); Msg_WriteFloat(&sb, 6.0f); Msg_WriteFloat(&sb, 7.0f);
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.count == 2 && ev.f[4] == 5.0f && ev.f[6] == 7.0f,
+              "0x26 pushes PARTICLE (kind 2 floats)");
+
+        /* 0x2f TRANSITION -> map name. */
+        NetDispatch_Init(&d, &pool, bases);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x2f);
+        Msg_WriteString(&sb, "base2");
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_TRANSITION && strcmp(ev.text, "base2") == 0,
+              "0x2f pushes TRANSITION with the map");
+
+        /* 0x30 NEWLEVEL -> three longs + map. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x30);
+        Msg_WriteLong(&sb, 7); Msg_WriteLong(&sb, -1); Msg_WriteLong(&sb, 1024);
+        Msg_WriteString(&sb, "warehouse");
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_NEWLEVEL &&
+              ev.i[0] == 7 && ev.i[1] == -1 && ev.i[2] == 1024 &&
+              strcmp(ev.text, "warehouse") == 0,
+              "0x30 pushes NEWLEVEL with args and map");
+
+        /* 0x2e TEXT -> time/flags/channel/text. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x2e);
+        Msg_WriteFloat(&sb, 1.5f);
+        Msg_WriteByte(&sb, 2);
+        Msg_WriteLong(&sb, 3);
+        Msg_WriteString(&sb, "hello");
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_TEXT && ev.f[0] == 1.5f &&
+              ev.i[0] == 2 && ev.i[1] == 3 && strcmp(ev.text, "hello") == 0,
+              "0x2e pushes TEXT");
+
+        /* 0x2c SCORE -> id + score. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x2c);
+        Msg_WriteLong(&sb, 3); Msg_WriteLong(&sb, 1500);
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_SCORE && ev.i[0] == 3 && ev.i[1] == 1500,
+              "0x2c pushes SCORE");
+
+        /* 0x22 WELCOME -> header + count (list stays in the stored fields). */
+        NetDispatch_Init(&d, &pool, bases);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x22);
+        Msg_WriteLong(&sb, 1);
+        Msg_WriteLong(&sb, 2);
+        Msg_WriteLong(&sb, 10); Msg_WriteLong(&sb, 11); Msg_WriteLong(&sb, 12); Msg_WriteLong(&sb, 13);
+        Msg_WriteString(&sb, "p0");
+        Msg_WriteLong(&sb, 20); Msg_WriteLong(&sb, 21); Msg_WriteLong(&sb, 22); Msg_WriteLong(&sb, 23);
+        Msg_WriteString(&sb, "p1");
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_WELCOME && ev.i[0] == 1 && ev.count == 2 &&
+              d.welcomeCount == 2,
+              "0x22 pushes WELCOME (header + count)");
+
+        /* 0x31 PLAYERINFO -> both counts. */
+        NetDispatch_Init(&d, &pool, bases);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x31);
+        Msg_WriteByte(&sb, 1);
+        Msg_WriteLong(&sb, 1); Msg_WriteLong(&sb, 2); Msg_WriteLong(&sb, 3); Msg_WriteLong(&sb, 4);
+        Msg_WriteString(&sb, "alice");
+        Msg_WriteByte(&sb, 1);
+        Msg_WriteByte(&sb, 2); Msg_WriteLong(&sb, 99); Msg_WriteString(&sb, "tag");
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_PLAYERINFO && ev.i[0] == 1 && ev.i[1] == 1,
+              "0x31 pushes PLAYERINFO (both list counts)");
+
+        /* 0x36 ACTIVEPULSE -> the raw 0x48 block. */
+        NetDispatch_Init(&d, &pool, bases);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x36);
+        for (p = 0; p < NET_DISPATCH_ACTIVEPULSE_BYTES; p++)
+            Msg_WriteByte(&sb, (uint8_t)(p + 1));
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 &&
+              ev.type == NET_EVENT_ACTIVEPULSE &&
+              ev.raw[0] == 1 &&
+              ev.raw[NET_DISPATCH_ACTIVEPULSE_BYTES - 1] ==
+                  (uint8_t)NET_DISPATCH_ACTIVEPULSE_BYTES,
+              "0x36 pushes ACTIVEPULSE raw block");
+
+        /* FIFO order across messages. */
+        NetDispatch_Init(&d, &pool, bases);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+        Msg_WriteShort(&sb, 4); Msg_WriteShort(&sb, 5);
+        Msg_StartRead(&sb);
+        (void)NetDispatch_ServerToClient(&d, &sb);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x29);
+        Msg_WriteShort(&sb, 7); Msg_WriteShort(&sb, 8);
+        Msg_StartRead(&sb);
+        (void)NetDispatch_ServerToClient(&d, &sb);
+        check(NetDispatch_EventCount(&d) == 2 &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 && ev.type == NET_EVENT_SOUND_START &&
+              NetDispatch_TakeEvent(&d, &ev) == 1 && ev.type == NET_EVENT_SOUND_STOP &&
+              NetDispatch_TakeEvent(&d, &ev) == 0,
+              "events pop oldest-first and the ring empties");
+
+        /* A rejected message pushes nothing (commit-on-success). */
+        NetDispatch_Init(&d, &pool, bases);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, 1); Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, 3);
+        Msg_WriteShort(&sb, 4); Msg_WriteShort(&sb, 5); Msg_WriteShort(&sb, 6); /* leftover */
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_MALFORMED &&
+              NetDispatch_EventCount(&d) == 0,
+              "malformed STARTSOUND pushes no event");
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x29);
+        Msg_WriteShort(&sb, 7);                       /* truncated */
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_SHORTREAD &&
+              NetDispatch_EventCount(&d) == 0,
+              "short STOPSOUND pushes no event");
+
+        /* Ring overflow drops the OLDEST event. */
+        NetDispatch_Init(&d, &pool, bases);
+        for (p = 0; p < NET_DISPATCH_EVENT_RING + 5; p++) {
+            Msg_Init(&sb, buf, sizeof buf);
+            Msg_WriteByte(&sb, 0x2c);
+            Msg_WriteLong(&sb, p); Msg_WriteLong(&sb, 100 + p);
+            Msg_StartRead(&sb);
+            (void)NetDispatch_ServerToClient(&d, &sb);
+        }
+        check(NetDispatch_EventCount(&d) == NET_DISPATCH_EVENT_RING,
+              "ring saturates at capacity");
+        check(NetDispatch_TakeEvent(&d, &ev) == 1 && ev.i[0] == 5 && ev.i[1] == 105,
+              "overflow dropped the oldest events (first kept is #5)");
+    }
+
     printf("\ndispatch: %d checks, %d failures\n", checks, failures);
     return failures != 0;
 }

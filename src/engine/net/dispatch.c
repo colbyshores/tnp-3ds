@@ -22,7 +22,46 @@ void NetDispatch_Init(NetDispatch *d, EntityPool *pool,
  * The §7.1 reader set is now fully pinned by CL_HandleMsgs @ 0x419f80 and its
  * per-type sub-readers, so every recognized type except the client-only 0x42
  * JOINREQ is parsed and stored below. Unknown types are malformed.
+ *
+ * Handlers that have a retail downstream effect also push a NetEvent (see the
+ * NET_EVENT_* block in dispatch.h). They push into the caller's working copy,
+ * so a message that fails the short-read or leftover check commits no event.
  */
+
+static void event_init(NetEvent *ev, int type)
+{
+    memset(ev, 0, sizeof *ev);
+    ev->type = type;
+}
+
+/* Append to the effects ring; a full ring drops the OLDEST event (disclosed). */
+static void push_event(NetDispatch *d, const NetEvent *ev)
+{
+    int slot;
+    if (d->evCount < NET_DISPATCH_EVENT_RING) {
+        slot = (d->evHead + d->evCount) % NET_DISPATCH_EVENT_RING;
+        d->evCount++;
+    } else {
+        slot = d->evHead;
+        d->evHead = (d->evHead + 1) % NET_DISPATCH_EVENT_RING;
+    }
+    d->events[slot] = *ev;
+}
+
+int NetDispatch_TakeEvent(NetDispatch *d, NetEvent *out)
+{
+    if (d == NULL || out == NULL || d->evCount <= 0)
+        return 0;
+    *out = d->events[d->evHead];
+    d->evHead = (d->evHead + 1) % NET_DISPATCH_EVENT_RING;
+    d->evCount--;
+    return 1;
+}
+
+int NetDispatch_EventCount(const NetDispatch *d)
+{
+    return (d == NULL) ? 0 : d->evCount;
+}
 
 /* Sign-extend a byte to the signed-char count semantics the retail readers use
  * ((int)(char)MSG_RC): a negative count means "no iterations". */
@@ -78,6 +117,13 @@ static int handle_welcome(NetDispatch *d, SizeBuf *sb)
     }
     d->welcomeCount = count;
     d->welcomeSeen  = 1;
+    {
+        NetEvent ev;
+        event_init(&ev, NET_EVENT_WELCOME);
+        ev.i[0] = d->welcomeHeader;
+        ev.count = count;
+        push_event(d, &ev);
+    }
     return NET_DISPATCH_OK;
 }
 
@@ -132,6 +178,25 @@ static int handle_particle(NetDispatch *d, SizeBuf *sb)
     d->particleType0 = t0;
     d->particleType1 = t1;
     d->particleSeen  = 1;
+    {
+        NetEvent ev;
+        event_init(&ev, NET_EVENT_PARTICLE);
+        ev.i[0] = t0;
+        ev.i[1] = t1;
+        ev.f[0] = d->particlePos[0];
+        ev.f[1] = d->particlePos[1];
+        ev.f[2] = d->particlePos[2];
+        ev.f[3] = d->particleF;
+        ev.count = cls;
+        if (cls == 1) {
+            for (i = 0; i < 3; i++)
+                ev.i[2 + i] = (int32_t)d->particleExtra[i];
+        } else if (cls == 2) {
+            for (i = 0; i < 3; i++)
+                ev.f[4 + i] = d->particleExtra[i];
+        }
+        push_event(d, &ev);
+    }
     return NET_DISPATCH_OK;
 }
 
@@ -146,6 +211,13 @@ static int handle_startsound(NetDispatch *d, SizeBuf *sb)
             return NET_DISPATCH_SHORTREAD;
     }
     d->startSoundSeen = 1;
+    {
+        NetEvent ev;
+        event_init(&ev, NET_EVENT_SOUND_START);
+        for (i = 0; i < 5; i++)
+            ev.i[i] = d->startSound[i];
+        push_event(d, &ev);
+    }
     return NET_DISPATCH_OK;
 }
 
@@ -159,6 +231,13 @@ static int handle_stopsound(NetDispatch *d, SizeBuf *sb)
             return NET_DISPATCH_SHORTREAD;
     }
     d->stopSoundSeen = 1;
+    {
+        NetEvent ev;
+        event_init(&ev, NET_EVENT_SOUND_STOP);
+        for (i = 0; i < 2; i++)
+            ev.i[i] = d->stopSound[i];
+        push_event(d, &ev);
+    }
     return NET_DISPATCH_OK;
 }
 
@@ -184,6 +263,13 @@ static int handle_score(NetDispatch *d, SizeBuf *sb)
     if (sb->underread)
         return NET_DISPATCH_SHORTREAD;
     d->scoreSeen = 1;
+    {
+        NetEvent ev;
+        event_init(&ev, NET_EVENT_SCORE);
+        ev.i[0] = d->scorePlayerId;
+        ev.i[1] = d->scoreValue;
+        push_event(d, &ev);
+    }
     return NET_DISPATCH_OK;
 }
 
@@ -199,6 +285,15 @@ static int handle_text(NetDispatch *d, SizeBuf *sb)
     if (!Msg_ReadString(sb, d->text, (int)sizeof d->text))
         return NET_DISPATCH_SHORTREAD;
     d->textSeen = 1;
+    {
+        NetEvent ev;
+        event_init(&ev, NET_EVENT_TEXT);
+        ev.f[0] = d->textTime;
+        ev.i[0] = d->textFlags;
+        ev.i[1] = d->textChannel;
+        memcpy(ev.text, d->text, sizeof ev.text);
+        push_event(d, &ev);
+    }
     return NET_DISPATCH_OK;
 }
 
@@ -248,6 +343,13 @@ static int handle_playerinfo(NetDispatch *d, SizeBuf *sb)
     d->playerInfoCount = count;
     d->playerInfoN2    = n2;
     d->playerInfoSeen  = 1;
+    {
+        NetEvent ev;
+        event_init(&ev, NET_EVENT_PLAYERINFO);
+        ev.i[0] = count;
+        ev.i[1] = n2;
+        push_event(d, &ev);
+    }
     return NET_DISPATCH_OK;
 }
 
@@ -281,9 +383,13 @@ static int handle_multitransition(NetDispatch *d, SizeBuf *sb)
  * retail baseline-reset effect is not ported. */
 static int handle_activepulse(NetDispatch *d, SizeBuf *sb)
 {
+    NetEvent ev;
     if (!Msg_ReadBuf(sb, d->activePulse, NET_DISPATCH_ACTIVEPULSE_BYTES))
         return NET_DISPATCH_SHORTREAD;
     d->activePulseSeen = 1;
+    event_init(&ev, NET_EVENT_ACTIVEPULSE);
+    memcpy(ev.raw, d->activePulse, sizeof ev.raw);
+    push_event(d, &ev);
     return NET_DISPATCH_OK;
 }
 
@@ -395,8 +501,12 @@ static int handle_music(NetDispatch *d, SizeBuf *sb)
 /* 0x2f TRANSITION: RSTR map -> store (retail CL_EndTransition(1)/map load not ported). */
 static int handle_transition(NetDispatch *d, SizeBuf *sb)
 {
+    NetEvent ev;
     if (!Msg_ReadString(sb, d->transitionMap, (int)sizeof d->transitionMap))
         return NET_DISPATCH_SHORTREAD;
+    event_init(&ev, NET_EVENT_TRANSITION);
+    memcpy(ev.text, d->transitionMap, sizeof ev.text);
+    push_event(d, &ev);
     return NET_DISPATCH_OK;
 }
 
@@ -404,6 +514,7 @@ static int handle_transition(NetDispatch *d, SizeBuf *sb)
 static int handle_newlevel(NetDispatch *d, SizeBuf *sb)
 {
     int i;
+    NetEvent ev;
 
     for (i = 0; i < 3; i++) {
         d->newLevelArgs[i] = Msg_ReadLong(sb);
@@ -412,6 +523,11 @@ static int handle_newlevel(NetDispatch *d, SizeBuf *sb)
     }
     if (!Msg_ReadString(sb, d->newLevelMap, (int)sizeof d->newLevelMap))
         return NET_DISPATCH_SHORTREAD;
+    event_init(&ev, NET_EVENT_NEWLEVEL);
+    for (i = 0; i < 3; i++)
+        ev.i[i] = d->newLevelArgs[i];
+    memcpy(ev.text, d->newLevelMap, sizeof ev.text);
+    push_event(d, &ev);
     return NET_DISPATCH_OK;
 }
 
