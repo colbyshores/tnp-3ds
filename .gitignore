@@ -26,7 +26,6 @@ research/web/
 *.mdf
 *.iso
 *.z
-
 # --- Analysis state ---
 *.gpr
 *.rep/
@@ -35,23 +34,19 @@ research/web/
 ghidra_*/
 *.i64
 *.bin
-
 # --- Python / tooling ---
 .venv/
 venv/
 __pycache__/
 *.pyc
 .pytest_cache/
-
 # --- OS / editor ---
 .DS_Store
 Thumbs.db
 *.log
 *.tmp
-
 # Third-party repack launcher (contains a personal email address)
 Take No Prisioners.bat
-
 # --- build artifacts ---
 *.o
 *.a
@@ -69,7 +64,6 @@ src/engine/render/view/tests/view_selftest
 src/engine/render/project/tests/project_selftest
 src/engine/render/world/tests/world_selftest
 src/engine/scene/tests/*_selftest
-
 # game screenshots of the original (copyrighted) -- kept local, not redistributed
 research/reference/frames/
 research/reference/*.png
@@ -88,7 +82,6 @@ src/engine/pcode/tests/vm_selftest
 src/engine/pcode/tests/vm_selftest-asan
 src/engine/pcode/tests/values_selftest
 src/engine/pcode/tests/*-asan
-src/engine/pcode/tests/vm_selftest
 src/engine/pcode/tests/prims_selftest
 src/engine/pcode/tests/prims_selftest-asan
 src/engine/entity/tests/entity_selftest
@@ -111,9 +104,7 @@ src/engine/world/tests/world_script_selftest
 src/engine/console/tests/console_ui_selftest
 *-asan
 src/engine/clactors/tests/clactors_test
-src/engine/map/tests/map_selftest
 src/engine/pcode/tests/pcode_selftest
-src/engine/pcode/tests/values_selftest
 src/engine/render/sprite/tests/sfd_pixels
 src/engine/net/tests/huffman_test
 src/engine/net/tests/sizebuf_test
@@ -132,4 +123,3 @@ src/engine/net/tests/net_live_test
 src/engine/net/tests/stat_write_test
 src/engine/net/tests/net_effects_test
 src/engine/hud/tests/hud_effects_test
-src/engine/camera/tests/camera_transport_test

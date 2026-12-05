@@ -144,3 +144,75 @@ ALT seam, the store-only TRANSITION/NEWLEVEL decision, and the audio+HUD provide
 combination are correct for the current port. Every requested suite, the engine build,
 the boundary check, and both headless runs pass. No behaviour defect was found; the
 findings are documentation, lifecycle-forward, and coverage items.
+
+---
+
+## Re-audit — HEAD 3fb15e0 (2026-12-05)
+
+- **Scope:** confirm the F1–F4 fixes only, re-check provider combination / drain
+  cardinality, and rerun the requested suites. Read-only except this note.
+- **Verifier model:** `litellm/deepseek-v4.1-flash`, variant **high** (same model;
+  re-audit against the committed fixes, not a fresh drafter).
+- **Verdict: PASS.** All four findings are resolved. No slot clobber and no
+  double drain were found.
+
+### F1 — resolved
+
+`audio/net_effects_audio.h:39-42` no longer requires installation after
+`EngineAudio_Init`; it now states that installing the combined provider before
+`EngineAudio_Init` is safe, because no drain runs before init completes and the
+audio slots are readiness-guarded when there is no mixer. This matches
+`AUD_Init` (`engine_subsystems.c:1079-1083`), which combines and installs before
+`EngineAudio_Init`. Behavioural safety was already established in the original
+audit: init clears the voice maps to `-1`, `g_pool` is NULL on a failed/no mixer,
+stop helpers then match nothing, play drops at the NULL pool, and `Audio_*` entries
+are guarded by `aud.ready`.
+
+### F2 — resolved
+
+`AUD_Shutdown` now calls `Hud_Effects_Reset()` (`engine_subsystems.c:1094`) after
+clearing the NetEffects provider and before `EngineAudio_Shutdown`. The subsystem
+table's reverse shutdown (`engine_subsystems.c:1374,1397-1401`) guarantees the call
+on normal teardown, so rings, alt state, and the transition/newlevel store no longer
+persist past the process.
+
+### F3 — resolved
+
+`hud_effects.h:51-55` now discloses the chat read-side seam: the read cursor /
+18-entry display window is unmodelled, and the stored 50-slot order is not
+necessarily the retail read order (same class as ALT). This matches the audit
+finding and the storage-only implementation.
+
+### F4 — resolved
+
+`Hud_Effects_CombineProvider` (`hud_effects.c:157-167`) copies `base` (or zeros when
+NULL) and replaces only `text` / `transition` / `newlevel`; `AUD_Init` uses it
+(`engine_subsystems.c:1079`). `hud_effects_test.c:241-253` asserts a non-NULL base's
+sound slots survive with the HUD slots installed, plus the NULL-base case. The suite
+is now **29/0** (was 27/0).
+
+### No clobber / no double drain
+
+- Combination: the helper's `*out = base` copy preserves every base slot; only the
+  three HUD-owned slots are overwritten. The test checks both sound pointers, the
+  three HUD pointers, and a NULL non-sound slot.
+- Drain: `NetEffects_Drain` has exactly one non-test call site
+  (`engine_subsystems.c:977`), inside the `Engine_UpdateStatState` call made once per
+  frame (`engine_frame.c:911`). `Hud_Effects_Reset` now has exactly one non-test call
+  site (`engine_subsystems.c:1094`).
+
+### Commands (re-run at HEAD 3fb15e0)
+
+| Check | Command | Result |
+|---|---|---|
+| HUD | `make -C src/engine/hud/tests check` | `hud_selftest` PASSED; `hud_player 13/0`; `hud_effects 29/0 — PASS` |
+| Net | `make -C src/engine/net/tests test` | 11 binaries green; `net_effects 43/0`, `net_live 20/0` |
+| Audio | `make -C src/engine/audio/tests test VPK=.../TC/TNP.VPK` | `81/0`, `18/0`, `156/0` |
+| Compile | `make -C src/engine -B engine_subsystems.o hud/hud_effects.o audio/net_effects_audio.o` | exit 0, **no warnings** (`-Wall -Wextra`) |
+| Engine | `make -C src/engine -j4` | relinked `tnp_engine` |
+| Boundary | `make -C src/engine boundary` | `PAL boundary OK` |
+| Headless | `./src/engine/tnp_engine --frames 3` | exit 0; 3 frames; mixer-up log |
+| Headless + map | `--vpk TNP.VPK --vpk MAPS.VPK --map 'MAPS\COMPANY.VBM' --frames 3` | exit 0; 3 frames; `drawn=5266 textured=5266` |
+
+Only this note was written. The pre-existing modification to
+`research/notes/verification/camera-transport.md` was left untouched.

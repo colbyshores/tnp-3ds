@@ -197,3 +197,74 @@ production-glue observability gap acknowledged (F1/F2). **Revert is not supporte
 evidence.** Revisit the verdict if the retail routing proves the camera index differs and the
 loopback is not acceptable for single-player, or if a consumer of the player record's own
 angles appears.
+
+---
+
+## Re-audit — committed `HEAD` `3fb15e0` (2026-12-05)
+
+**Verifier model:** `litellm/deepseek-v4.1-flash` (variant: high)
+**Scope:** read-only re-audit of commit `3fb15e070b45e6524acdf344d7b879c0b6b598d7`
+("camera: transport the view angle through CLACTORS; wire the presentation gate").
+Source/diff audit, the requested suites, boundary, a 3-frame headless trace, a production-gate
+probe, and one out-of-tree write-removal mutation. **No Ghidra.** Only this note was written.
+**Verdict:** **PASS WITH FINDINGS** — no functional regression; the claimed fixes are real
+(the applied trace is no longer blind, and the engine-frame top-level disclosure now says
+`WIRED (VALUE + LOOPBACK TRANSPORT)`), but the doc/test-hygiene residuals below remain.
+
+### Direct confirmations
+
+1. **CLACTORS angle offsets/stride still correct.** `+0x0c` yaw, `+0x10` pitch, `0xb0`
+   stride, 512 slots; compile-time size asserts intact. `Clactors_SyncAll()` still does not
+   touch the angle fields.
+2. **The transport is still real and load-bearing.** Baseline 3-frame headless:
+   `faces 5266`, origin `(960,-824,432)`, yaw `-90`, `view_pitch_deg -65`. Out-of-tree
+   mutation deleting only the `Clactors_SetAnglePitch/Yaw` calls: `faces 5812/5809`,
+   `view_pitch_deg -90`. The renderer consumes the record, not a direct write.
+3. **The applied trace is no longer trace-blind.** `phase_render()` reads the record pitch
+   back (`engine_frame.c:720`), maps with `Camera_ViewPitchDeg`, stores
+   `g_cam_view_pitch_applied` (`:721-724`), and `report_frame_stats()` prints that value
+   (`:849`). Under the same write-removal mutation the trace moves `-65 -> -90` while the
+   source `g_cam_view_pitch_deg` stays `-65`. This is the direct evidence F2 previously
+   lacked.
+4. **Requested checks pass at HEAD.**
+   - camera `105 checks, 0 failures`
+   - camera transport `40 checks, 0 failures`
+   - clactors `66 checks, 0 failures`; clactors_entity `22 checks, 0 failures`
+   - render `103 checks, 0 failures`
+   - engine build: up to date, RC 0
+   - `make -C src/engine boundary` → `PAL boundary OK`, RC 0
+   - `make -C src/pal check` → `present gate default=1 normalize=0/1 OK`, `PAL link OK`
+   - 3-frame headless, dummy SDL video/audio → RC 0
+5. **PAL sync call is safe on SDL, but orients the gate to `0`.** Probe of the production
+   sequence: after `Ren_Init()` render `0`, PAL `1`; after `Ren_Present_SyncBlitGate()`
+   render `0`, PAL `0`. `PAL_Video_Update` reads the gate and then presents through the
+   same SDL blit path regardless, so both values are visually inert on SDL. However, the
+   production engine never calls `Ren_Present_PushBlitGate()`, so the stored gate after the
+   first present is `0` (blit), not the retail-init `1` (flip). That is harmless today but
+   would be the wrong default for a future flip-capable backend until a push/menu mapping
+   is wired.
+6. **No position/angle/FOV/listener regression.** Origin `432`, yaw `-90`, pitch `-65`,
+   faces `5266` are identical to the prior audit baseline. `camera_follow_step`, the FOV
+   assignment, and `publish_audio_listener` are unchanged in this commit.
+
+### Findings after the fixes
+
+| ID | Severity | Status | Finding |
+|---|---|---|---|
+| F1 | Low (doc) | **Partially fixed** | `engine_frame.c` top-level now correctly says `WIRED (VALUE + LOOPBACK TRANSPORT)` and discloses the overwritten player angle fields. But `src/engine/camera/camera.h:29-42` still says "The view-angle hop is pinned" and "The ONLY step still synthesized is the camera entity ANGLE SOURCE", which the detailed loopback section (`:274-281`) contradicts. |
+| F2 | Low (coverage) | **Partially fixed** | The trace now reports the applied value and is a usable discriminator, but nothing automates the assertion (no test parses the trace), and `camera_transport_test.c` still re-implements the glue in `mirror_to_clactors`/`copy_only_view_pitch`/`step_actor`. The Makefile comment claiming "not a re-implementation" is therefore overstated. |
+| F3 | Low (build hygiene) | **Unfixed** | `camera_transport_test.c:33`'s `static void check(...)` is still unused; the build still emits `-Wunused-function`. |
+| F4 | Low | Unchanged | The transport overwrites the player record's `+0x0c/+0x10`; no current consumer. Disclosed in the engine-frame header. |
+| F5 | Open | Unchanged | Retail camera-entity-index → console-player-index routing unresolved; loopback is a disclosed approximation. |
+| F6 | Low (doc) | **New** | `research/notes/verification/pal-present-gate.md:104-106` still says `engine_frame`/`phase_present` "only calls `PAL_Video_Update`" and "leaves the runtime gate at PAL `1`". That is now false: `phase_present` calls `Ren_Present_SyncBlitGate`, so the stored gate is `0`. Update the residual. |
+| F7 | Trivial | **New** | `.gitignore` lists `src/engine/camera/tests/camera_transport_test` twice (duplicate line). |
+
+### Verdict
+
+**PASS WITH FINDINGS.** The commit delivers the claimed behaviour: the record write is
+load-bearing, the trace now observes the applied pitch (mutation `-65 -> -90`), the headline
+wording in `engine_frame.c` is corrected, and the requested suites/boundary/headless runs
+pass. Remaining work is documentation consistency (`camera.h` "pinned/ONLY", stale
+`pal-present-gate.md` residual), test hygiene (unused `check()`, test still mirrors glue),
+and the gate-orientation residual (production sync stores `0`; no push). None is a functional
+regression or a reason to revert.

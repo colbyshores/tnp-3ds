@@ -16,8 +16,11 @@ typedef struct {
 
 static ren_state_t ren;
 
+static int g_present_pushed = 0;
+
 void Ren_Init(void)
 {
+    g_present_pushed = 0;
     ren.frame_count  = 0;
     ren.world_fn     = 0;
     ren.world_user   = 0;
@@ -127,13 +130,19 @@ int Ren_Present_PushBlitGate(int decision, int auto_detect)
     int gate;
     Ren_SetBlitOverlays(decision, auto_detect);   /* resolve + store render gate */
     gate = Ren_BlitOverlaysEnabled();
+    g_present_pushed = 1;
     PAL_Present_SetBlitGate(gate);                /* forward to the PAL present path */
     return gate;
 }
 
+/* Before any menu decision, leave PAL at its retail-init 1: render's reset
+ * placeholder 0 is not a decision and must not overwrite it. */
 int Ren_Present_SyncBlitGate(void)
 {
-    int gate = Ren_BlitOverlaysEnabled();
+    int gate;
+    if (!g_present_pushed)
+        return -1;
+    gate = Ren_BlitOverlaysEnabled();
     PAL_Present_SetBlitGate(gate);
     return gate;
 }

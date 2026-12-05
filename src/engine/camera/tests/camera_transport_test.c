@@ -30,14 +30,6 @@
 static int checks;
 static int failures;
 
-static void check(int ok, const char *what)
-{
-    checks++;
-    if (ok) { printf("  ok    %s\n", what); return; }
-    failures++;
-    printf("  FAIL  %s\n", what);
-}
-
 static void check_near(float got, float want, const char *what)
 {
     checks++;

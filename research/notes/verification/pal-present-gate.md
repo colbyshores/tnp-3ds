@@ -108,3 +108,91 @@ PAL `OK`; render `103 checks, 0 failures`; boundary `PAL boundary OK`; engine bu
 **Bottom line:** the implementation faithfully encodes a presentation flip/blit selector with
 correct defaults, normalization, identity mapping, and a documented SDL no-op; all requested
 tests pass. Only the exhaustive read-site list is inaccurate (missing `FUN_004a4680`).
+
+## Re-audit — 2026-12-05 (HEAD `3fb15e0`)
+
+- **Verifier model:** `litellm/deepseek-v4.1-flash` (variant: `high`), independent read-only pass.
+- **Scope:** the two committed follow-ups (`795642e`, `3fb15e0`) at HEAD `3fb15e0`, focused on
+  the prior findings F1/F2 and the new `phase_present` sync. No Ghidra; no other file written.
+- **Verdict: PASS WITH FINDINGS.** F1 and F2 are resolved. The new boot-time sync is a real,
+  latent regression against the pinned retail init value: it overwrites PAL `1` with render `0`
+  on frame 1 (inert on SDL, but wrong for a flip-capable backend). **Recommendation: defer the
+  sync until a genuine render-lane `Blit Overlays` decision exists, keeping PAL at retail `1`.**
+
+### Prior findings — both resolved
+
+- **F1 (read-site list):** resolved. `pal.h:241` now names `FUN_004a4680 (:134571)` alongside
+  `FUN_00403d30/d80/da0` and the `FUN_004a47a0` thunk. The list matches the decomp occurrence
+  set; `FUN_00486670` still does not read the global.
+- **F2 (polarity overclaim):** resolved. `pal.h:246-249` now states the 1=flip / 0=blit polarity
+  is a "G-confidence inference from the lock/present branches, not a named mode constant." This
+  matches the evidence and no longer reads as a hard proof.
+
+### New finding — boot sync publishes the port placeholder over retail init
+
+Evidence chain (source is unambiguous, and confirmed at runtime):
+
+- `Ren_Init` calls `Ren_VideoSinkReset` (`render.c:19`), which sets `g_blit_enabled = 0`
+  (`video_sink.c:45-50`). This is a port placeholder, not a pinned retail value.
+- `engine_subsystems.c:428` calls `Ren_Init` before the first frame, so the render gate is `0`
+  at every boot.
+- `phase_present` calls `Ren_Present_SyncBlitGate()` unconditionally before `PAL_Video_Update`
+  (`engine_frame.c:865-868`). `Sync` reads the render gate and calls
+  `PAL_Present_SetBlitGate(0)` (`render.c:134-138`).
+- `PAL_Present_SetBlitGate` stores the value, overwriting the retail-init `1`
+  (`pal_video.c:41-50`). Retail init `1` is pinned at `FUN_004a4200 :134282` (and the software
+  fallback `FUN_004a4310 :134371`).
+- Runtime confirmation (debug build lacks symbols, so the SysV arg register was read):
+  `gdb -batch -ex 'break PAL_Present_SetBlitGate' -ex 'run --frames 3' -ex 'printf "%d\n",$edi'`
+  on `./src/engine/tnp_engine` (dummy video/audio) printed `0` for calls 1, 2, and 3.
+
+Why this matters: `PAL_Video_Update` discards the value (SDL is always a blit) so there is no
+current visual difference, and the frame runs/tests still pass. But the sync changes the stored
+gate from the one value retail actually pins (`1`) to an unpinned render-side placeholder (`0`)
+before any decision, on every frame. A future flip-capable backend that consumes the gate would
+boot in blit mode instead of retail's flip mode. Deferral costs nothing today and preserves the
+only pinned fact.
+
+### Decision: yes, defer the boot sync
+
+Recommendation (minimal, consistent with the prior audit's "defaults are intentional at rest"
+reading): **remove the unconditional `Ren_Present_SyncBlitGate()` from `phase_present` until a
+real decision is pushed.** When the menu path is finally wired, `Ren_Present_PushBlitGate` already
+forwards to PAL atomically, so the per-frame sync is redundant. If the team instead prefers to
+keep per-frame reconciliation now, the alternative is to set `Ren_VideoSinkReset`'s
+`g_blit_enabled` default to `1` to match retail init and update
+`render_selftest.c`'s "render default 0" assertion; that makes the first sync write `1` instead
+of `0`. The deferral is smaller and does not require redefining the render lane's placeholder.
+
+Note: the menu adjustment path (`engine_frame.c:538-539`) updates only `Scene_SetBlitOverlays`;
+it never calls `Ren_Present_PushBlitGate`, which is why the render gate stays `0` forever and the
+sync can only ever publish `0`.
+
+### Residuals (unchanged or confirmed)
+
+- `auto_detect` (`DAT_00692724`) is still unported; `Scene_BlitOverlayDecision()` returns `-1`
+  for AUTO and nothing resolves it. This is why a faithful boot value cannot be computed yet and
+  why deferral is the conservative choice.
+- No production `Ren_Present_PushBlitGate` caller; the bridge is one-way `Sync` only.
+- `(void)PAL_Present_GetBlitGate()` in `PAL_Video_Update` remains optimizer-elidable and inert;
+  unchanged and consistent with the documented SDL no-op.
+- `git status` shows unrelated pre-existing edits to
+  `research/notes/verification/camera-transport.md` and `.../hud-effects.md`; this audit did not
+  touch them.
+
+### Re-audit checks run
+
+| Check | Command | Result |
+|---|---|---|
+| PAL | `make -C src/pal check` | `present gate default=1 normalize=0/1 OK`; `PAL link OK` |
+| Render | `make -C src/engine/render/tests check` | `=== 103 checks, 0 failures ===` |
+| Boundary | `make -C src/engine boundary` | `PAL boundary OK` |
+| Engine build | `make -C src/engine -j2` | up to date |
+| Headless run | `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./src/engine/tnp_engine --frames 3` | frames 1-3, exit 0 |
+| Runtime gate | gdb breakpoint on `PAL_Present_SetBlitGate`, `$edi` | `0` on calls 1-3 |
+| Diff hygiene | `git diff --check` | clean |
+
+**Bottom line:** both original findings are fixed and the implementation is otherwise sound.
+The single residual is the new unconditional boot sync overwriting retail-init PAL `1` with the
+render placeholder `0`; defer it (or align the render default to `1`) before wiring a flip
+backend. Inert on SDL today, so not a release blocker.

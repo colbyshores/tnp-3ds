@@ -496,6 +496,8 @@ static void test_present_gate_bridge(void)
     CHECK(PAL_Present_GetBlitGate() == 1, "PAL present gate default = retail init 1");
     Ren_Init();
     CHECK(Ren_BlitOverlaysEnabled() == 0, "render gate default off after Ren_Init");
+    CHECK(Ren_Present_SyncBlitGate() == -1 && PAL_Present_GetBlitGate() == 1,
+          "sync before any decision is a no-op (PAL stays retail 1)");
 
     /* ON forces the flip path (gate 1) regardless of auto-detect. */
     CHECK(Ren_Present_PushBlitGate(1, 0) == 1, "push ON -> gate 1");
@@ -513,12 +515,12 @@ static void test_present_gate_bridge(void)
     CHECK(Ren_Present_PushBlitGate(-1, 0) == 0, "push AUTO+!auto -> gate 0");
     CHECK(PAL_Present_GetBlitGate() == 0, "push AUTO+!auto -> PAL gate 0");
 
-    /* Sync forwards the already-stored render gate to the PAL seam. */
+    /* Sync forwards a real decision, not the reset placeholder. */
     Ren_Init();
-    Ren_SetBlitOverlays(1, 0);                 /* render gate 1, PAL untouched */
+    Ren_Present_PushBlitGate(1, 0);
     CHECK(Ren_Present_SyncBlitGate() == 1, "sync ON -> returns 1");
     CHECK(PAL_Present_GetBlitGate() == 1, "sync ON -> PAL gate 1");
-    Ren_SetBlitOverlays(0, 0);
+    Ren_Present_PushBlitGate(0, 0);
     CHECK(Ren_Present_SyncBlitGate() == 0, "sync OFF -> returns 0");
     CHECK(PAL_Present_GetBlitGate() == 0, "sync OFF -> PAL gate 0");
 

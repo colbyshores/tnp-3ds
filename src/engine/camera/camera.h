@@ -27,7 +27,8 @@
  * the pitch from the transported record.
  *
  * SCOPE — POSITION + VIEW ANGLE. The position subset is §7. The view-angle hop is
- * pinned (verification/camera-escalation.md): the camera entity pitch/yaw
+ * pinned as retail evidence (verification/camera-escalation.md); the port
+ * models a single-player loopback collapse of it: the camera entity pitch/yaw
  * (+0xa8/+0xa4) reach the selected CLACTORS record (+0x10/+0x0c) through the
  * shipping entity delta (SV_WriteEntityDelta mask 0x40 pitch / 0x80 yaw,
  * CL_ReadEntityDelta), and CL_UpdateConsolePlayerCamera (COPY_ONLY under
@@ -35,12 +36,14 @@
  * that transport: it tracks a camera actor (the CameraAngleState below holds the
  * camera entity's +0xa8/+0xa4 angles), mirrors them into the console player's
  * CLACTORS record (+0x10/+0x0c), and the view reads the copied record back via the
- * COPY_ONLY tilt-90 mapping. The ONLY step still synthesized is the camera entity
+ * COPY_ONLY tilt-90 mapping. The synthesized steps are the camera entity angle
+ * source and the camera-actor→console-player index route; everything else is the
  * ANGLE SOURCE: the pcode service `CameraUpdatePosition` is not executable in the
  * port, so the camera actor's entity angles are produced by the validated
  * synthesized source (look-down tilt §3 + the constant-rate entity-angle slew
  * FUN_0046f1b0) rather than by running the service. The transport itself (entity
- * -> CLACTORS -> COPY_ONLY view) is modelled, not bypassed. NOT modelled (no
+ * -> CLACTORS -> COPY_ONLY view) is modelled as the loopback collapse, not the
+ * retail index route. NOT modelled (no
  * invention): the nat[2] mode bit (slot[-5] bit 28) that selects the tilted-look
  * vs level branch, the local3 hysteresis bits (128/256) that gate the
  * destination/rate writes, and the branch-dependent slew-rate values — see the
