@@ -111,3 +111,7 @@ src/engine/world/tests/world_script_selftest
 src/engine/console/tests/console_ui_selftest
 *-asan
 src/engine/clactors/tests/clactors_test
+src/engine/map/tests/map_selftest
+src/engine/pcode/tests/pcode_selftest
+src/engine/pcode/tests/values_selftest
+src/engine/render/sprite/tests/sfd_pixels
