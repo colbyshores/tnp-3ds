@@ -176,3 +176,13 @@ never `angles[1]`; `tilt_deg 25` proves the live pitch is 0.
    `iVar1+0x1c & 4`, and that COPY_ONLY is the shipping path.
 5. Correct `camera.md` §5's "near-horizontal" angle claim (p=0 is straight down; p=25 is 65°
    below horizontal) or stop leaning on it as proof the rigs differ.
+
+## Errata (minimax escalation, 2026-12-05)
+
+The previously "untraced" hop is now pinned in `verification/camera-escalation.md`:
+the camera actor's entity pitch/yaw (`+0xa8`/`+0xa4`) are carried by the shipping
+entity delta (`SV_WriteEntityDelta` mask 0x40/0x80, `CL_ReadEntityDelta`) into the
+selected CLACTORS record (`+0x10`/`+0x0c`), and `CL_UpdateConsolePlayerCamera`
+(COPY_ONLY) copies those to the view. The angle residual is therefore not "writer
+missing"; it is the unported local camera-actor/entity-delta pipeline and the
+pcode branch/mode semantics. The revert of the angle attempt remains correct.

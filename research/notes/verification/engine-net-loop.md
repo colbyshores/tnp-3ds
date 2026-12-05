@@ -103,3 +103,63 @@ entity snapshot (health 599 at spawn). The remaining issues are the pre-send
 baseline commit (unreachable in this seam), the disclosed one-entry-per-message
 delta rule, the presence-vs-death predicate, and the unreset entity baselines on
 re-init.
+
+## Re-audit — send baseline / init fixes (2026-12-05)
+
+- **Verifier:** `litellm/deepseek-v4.1-flash` (`variant: high`) — same model as the first pass.
+- **Change under review:** commit `7893cf0`; `git diff -- src/engine/engine_subsystems.c` was empty
+  (the fix is committed, not outstanding working-tree state).
+- **Method:** source + disassembly of the built ELF, corrected gdb forced-failure probe, normal
+  3-frame flow, no-player run, baseline dirtied before `ENT_Init`, net tests/build/boundary.
+- **Only artifact written:** this section.
+
+### Verdict
+
+**PASS — F1 and F4 are resolved.** A send failure no longer advances `g_net_prev`, the retry
+emits the identical delta, the re-init clears `g_net_baselines`, and the measured stat flow and
+no-player fallback still hold. F2 (one entry per message) and F3 (presence-vs-death) are unchanged
+and remain disclosures, not regressions.
+
+### Claims checked
+
+| Claim | Result | Evidence |
+|---|---|---|
+| Failed send does not advance `prev` | **PASS** | `Engine_UpdateStatState` now builds into scratch `next`, sends, and commits only on `NetLive_Send(...) > 0` (`engine_subsystems.c:967-970`). Disassembly confirms the commit copy is guarded: `call NetLive_Send; test %eax,%eax; jle` past the 868-byte copy. Forced-failure gdb run (call skipped at its exact entry, so nothing queued): frame 1 attempted the unchanged 15-byte body with `prev=0`, then `pop=1 hud=0 disp=0 prev=0`. |
+| Retry emits the same delta | **PASS** | Next frame's send attempt was again length 15 with the same body bytes (`27 03 00 00 00 57 02 c8 00 64 00 00 00`) and `prev=0` at entry; after the successful send `prev=599 hud=599 disp=599`. Frame 3 made no send and stayed at 599. |
+| `g_net_baselines` clean on re-init | **PASS** | Dirtied the first four bytes to `de ad be ef` at `ENT_Init` entry; after the memset at `engine_subsystems.c:567`, bytes 0-15 were all zero. |
+| Measured stat flow still holds | **PASS** | Normal 3-frame run: `pumps=3 dispatches=1 sends=1`; send buffer `01 01 00 00 00 0f 00 27 03 00` (class 1, seq 1, len 15, STATINFO, mask `0x3`); `seqOut=1 lastClass=1 lastSeq=1 dispatched=1`; 868-byte HUD state byte-identical to a fresh `NetStat_SnapshotFromPlayer`; health 599. |
+| No-player fallback | **PASS** | No-map 3-frame run: `g_stat_populated=0`, `g_stat_state.health=0`. |
+| Regression suite | **PASS** | Net tests 10 suites / 372 checks / 0 failures; `BUILD_OK`; `PAL boundary OK` with empty undefined-symbol list; headless no-map and `MAPS/COMPANY.VBM` runs exit 0. |
+
+### Finding updates
+
+**F1 — resolved.** The scratch-`next` plus success-only commit removes the pre-send mutation. The
+forced-failure probe validates the caller's commit guard and identical retry body; it does not
+independently re-exercise `NetLive_Send`'s internal argument/overflow/transport failure branches,
+but those all return `<= 0` before the guarded commit.
+
+**F4 — resolved, with an ordering note.** `ENT_Init` calls `NetLoopback_Init`/`NetLive_Init` and
+then `memset(g_net_baselines, 0, ...)` inside the success block (`engine_subsystems.c:564-567`).
+The clear therefore happens *after* `NetLive_Init`, not before it. This is safe in the current
+wiring: `NetDispatch_Init` only stores the baseline pointer and does not read or pump, so no code
+observes the array before the memset. If initialization fails, `g_net_up` stays 0 and the net path
+is not entered. A future init that reads baselines earlier would need the memset moved ahead of
+`NetLive_Init`.
+
+**F2 / F3 — unchanged.** The one-lowest-entry-per-array emission rule and the
+`Entity_IsLive` presence predicate are the same as the first audit.
+
+### Re-audit commands
+
+```
+(cd src/engine/net/tests && make -s test)           10 suites, 372 checks, 0 failures
+(cd src/engine && make -s)                          BUILD_OK
+(cd src/engine && make -s boundary)                 PAL boundary OK; undefined symbols empty
+(cd src/engine && ./tnp_engine --frames 3)          exit 0; 0 players
+(cd src/engine && ./tnp_engine --vpk ../../TC/TNP.VPK --vpk ../../TC/MAPS.VPK \
+    --map MAPS/COMPANY.VBM --frames 3)              exit 0; health 599
+gdb: normal flow counts / state-vs-snapshot / forced failed send / baseline re-init
+```
+
+The forced-failure gdb run skipped `NetLive_Send` at its exact entry by restoring the caller
+return address, so no message was queued; all other gdb runs were read-only inspections.

@@ -561,10 +561,10 @@ int ENT_Init(void)
 
     EntityPool_Init(&g_entity_pool);
     Clactors_Init(&g_clactors);
+    memset(g_net_baselines, 0, sizeof g_net_baselines);
     if (NetLoopback_Init(&g_net_loop) != NULL &&
         NetLive_Init(&g_net_live, &g_net_loop.transport, &g_entity_pool,
                      g_net_baselines)) {
-        memset(g_net_baselines, 0, sizeof g_net_baselines);
         NetStat_Init(&g_net_prev);
         g_net_up = 1;
     }

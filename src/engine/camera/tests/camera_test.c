@@ -385,6 +385,26 @@ int main(void)
               "engine integration: camera Z holds the preset height");
     }
 
+    /* Phase-order contract: the service sets velocity; the caller integrates it
+     * next frame. A same-frame service->integrate caller would be 60 units ahead
+     * here, so the order is observable (engine_frame uses the first order). */
+    {
+        CameraFollowTarget t = mk_target(1000.0f, 0.0f, 0.0f, 0.0f, 16.0f, 100.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f,
+                                         CAMERA_MOMENTUM_MAX_DEFAULT, 0.05f);
+        CameraFollowState a = mk_state(0.0f, 0.0f, 384.0f);
+        CameraFollowState b = mk_state(0.0f, 0.0f, 384.0f);
+
+        a.pos.x += a.vel.x * p.dt;       /* engine order: integrate previous vel */
+        Camera_Follow(&a, &t, &p);       /* service sets the new velocity */
+        Camera_Follow(&b, &t, &p);       /* reversed order: service first ... */
+        b.pos.x += b.vel.x * p.dt;       /* ... then integrate the new velocity */
+        check(a.pos.x == 0.0f && a.vel.x == CAMERA_SLEW_SLOW,
+              "engine order leaves the new velocity for the next frame");
+        check(b.pos.x == 60.0f, "service-then-integrate would lead by v*dt");
+        check(a.pos.x != b.pos.x, "phase order is observable");
+    }
+
     /* ================================================================= */
     /* 15. momentumMax = 300.0 (pinned default, decomp 99) slew threshold. */
     /*     Threshold is speed < momentumMax/2 = 150. Pins the value the     */

@@ -150,7 +150,9 @@ static void camera_follow_step(void)
     EntityPool         *pool = Engine_EntityPool();
     int                 slot = Engine_FindPlayerSlot();
     float               dt   = (float)Engine_FrameTime();
-    if (!(dt > 0.0f) || dt > 0.1f)
+    if (!(dt >= 0.0f))
+        dt = 0.0f;                       /* no backward/NaN time */
+    if (dt > 0.1f)
         dt = 0.1f;                       /* PORT: clamp spikes; retail clamp unpinned */
     const Entity       *e;
     CameraFollowTarget  t;
