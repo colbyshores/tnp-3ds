@@ -469,14 +469,14 @@ Both dispatchers read the type byte with `MSG_RC` after `MSG_StartRead`, and bot
 | `0x02` | `HNAME` | `MSG_RSTR` host name |
 | `0x21` | `KICK` | `MSG_RSTR` reason → `CL_EndTransition(0)`, print, `queuecommand queuedemoloop` / `queuestart` |
 | `0x22` | `WELCOME` | `MSG_RL` ×1, `MSG_RL` count, then count × {`RL`,`RL`,`RL`,`RL`,`RSTR`} |
-| `0x23` | `PAUSE` | → `CL_Pause` |
+| `0x23` | `PAUSE` | `MSG_RL` pause value → `CL_Pause` |
 | `0x24` | `INFO` | `RSTR` map, `RL` playerCount |
-| `0x25` | `LITERAL` | repeated `RSTR` → `Cbuf_InsertText` |
+| `0x25` | `LITERAL` | one `RSTR` → `Cbuf_InsertText` |
 | `0x26` | `PARTICLE` | `RC`,`RC`,`RS`,`RS`,`RS`,`RF`, then optional {`RS`,`RS`,`RS`,`RF`,`RF`,`RF`} |
 | `0x27` | `STATINFO` | → `CL_StatInfo` |
 | `0x28` | `STARTSOUND` | → `CL_StartSound` |
 | `0x29` | `STOPSOUND` | → `CL_StopSound` |
-| `0x2a` | `MUSIC` | (no payload) |
+| `0x2a` | `MUSIC` | `MSG_RL` song number |
 | `0x2b` | `STATDOWN` | → `CL_StatDown` |
 | `0x2c` | `SCORE` | → `CL_Score` |
 | `0x2d` | **`ENTITY`** | §6.1 |
@@ -491,6 +491,13 @@ Both dispatchers read the type byte with `MSG_RC` after `MSG_StartRead`, and bot
 | `0x36` | `ACTIVEPULSE` | → `CL_ActivePulse` |
 | `0x42` | `JOINREQ` | client-side arm just clears the buffer — the client never legitimately receives this |
 | default | — | `Sys_Error("CL: %d bytes left in buffer with message type of %d\n")` |
+
+> **Correction 2026-12-05 (dispatch audit):** PAUSE carries a `MSG_RL` pause value
+> (writers `FUN_00477830`, decomp 105179-105184 / 106520-106525; reader 23155),
+> MUSIC carries a `MSG_RL` song number (`FUN_0047c390`/`FUN_0047c400`, decomp
+> 108193-108196 / 108210-108213; reader 23162), and LITERAL is a single `RSTR`
+> (writer 106040-106042; reader 23157), not repeated strings. The port handlers
+> were corrected to match.
 
 **`0x43` IS a real, distinct empty case** — corrected by `verification/netcode-audit.md`. The CL byte-table
 entry routes to `0x41a06d` (after `MSG_Clear`); the actual `default:` arm is `0x41a060`, and `0x42` is a
