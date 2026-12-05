@@ -96,6 +96,7 @@
 #include "pcode/object.h"
 #include "pcode/prims.h"
 #include "audio/engine_audio.h"
+#include "audio/audio.h"
 #include "world/world.h"
 #include "world/world_script.h"
 #include "physics/physics.h"
@@ -863,6 +864,12 @@ static void con_cb_snd_active(ConsoleCvar *v, void *user)
     EngineAudio_SetActive(Console_CvarValue(v) != 0.0f);
 }
 
+static void con_cb_snd_pow(ConsoleCvar *v, void *user)
+{
+    (void)user;
+    EngineAudio_SetSoundPower(Console_CvarValue(v));
+}
+
 static void con_apply_speeds(void)
 {
     Input_SetMoveSpeeds(cv_forwardspeed != NULL ? Console_CvarValue(cv_forwardspeed) : 200.0f,
@@ -879,6 +886,81 @@ static void con_cb_side(ConsoleCvar *v, void *user)
 {
     (void)v; (void)user;
     con_apply_speeds();
+}
+
+/* exec file reader: the console lane owns the loader, the engine owns I/O.
+ * Search order follows the retail config path: mounted resources first, then the
+ * current directory, then the game directory TC/ (TNP.CFG ships on disk there).
+ * A file larger than the bounded loader buffer is rejected rather than silently
+ * truncated. */
+static int exec_read_disk_exact(const char *path, char *out, size_t cap)
+{
+    pal_file f = PAL_FILE_NONE;
+    size_t   size = 0, n;
+
+    if (PAL_FS_Open(path, &f, &size) != PAL_OK || f == PAL_FILE_NONE)
+        return -1;
+    if (size > cap - 1) {
+        PAL_FS_Close(f);
+        return -1;                        /* would truncate: refuse */
+    }
+    n = PAL_FS_Read(f, out, cap - 1);
+    PAL_FS_Close(f);
+    if (n > cap - 1)
+        n = cap - 1;
+    out[n] = '\0';
+    return (int)n;
+}
+
+/* The retail game shipped on a case-insensitive filesystem; the port's disk
+ * fallback emulates that for config files by also trying an upper-cased path
+ * (retail config names are upper-case: TC/TNP.CFG). */
+static int exec_read_disk(const char *path, char *out, size_t cap)
+{
+    char upper[CON_STRING_MAX + 8];
+    size_t i;
+    int    n;
+
+    n = exec_read_disk_exact(path, out, cap);
+    if (n >= 0)
+        return n;
+    for (i = 0; path[i] != '\0' && i + 1 < sizeof(upper); i++) {
+        char c = path[i];
+        upper[i] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+    }
+    upper[i] = '\0';
+    return exec_read_disk_exact(upper, out, cap);
+}
+
+static int engine_exec_reader(const char *path, char *out, size_t cap, void *user)
+{
+    void         *buf = NULL;
+    size_t        size = 0;
+    resource_result rr;
+    int           n;
+    char          gamepath[CON_STRING_MAX + 8];
+
+    (void)user;
+    if (path == NULL || out == NULL || cap < 2)
+        return -1;
+
+    rr = Resource_LoadFile(path, &buf, &size);
+    if (rr == RESOURCE_OK && buf != NULL) {
+        if (size > cap - 1) {
+            Resource_Free(buf);
+            return -1;                    /* refuse silent truncation */
+        }
+        memcpy(out, buf, size);
+        out[size] = '\0';
+        Resource_Free(buf);
+        return (int)size;
+    }
+
+    n = exec_read_disk(path, out, cap);
+    if (n >= 0)
+        return n;
+    snprintf(gamepath, sizeof(gamepath), "TC/%s", path);
+    return exec_read_disk(gamepath, out, cap);
 }
 
 static void con_cmd_quit(int argc, char **argv)
@@ -911,9 +993,14 @@ int CON_Init(void)
     (void)Console_AddCommand("help", Console_Help, 0);
     (void)Console_AddCommand("quit", con_cmd_quit, 0);
     (void)Console_AddCommand("menu", con_cmd_menu, 0);
+    (void)Console_AddCommand("exec", Console_Exec, 0);
+    Console_SetExecReader(engine_exec_reader, NULL);
 
     cv_snd_active = Console_AddVariable("snd_active", 1.0f, 0.0f, 1.0f,
                                         CON_FLAG_CLAMP, con_cb_snd_active, NULL);
+    (void)Console_AddVariable("snd_pow", AUDIO_SND_POW_DEFAULT,
+                              ENGINE_AUDIO_SND_POW_MIN, ENGINE_AUDIO_SND_POW_MAX,
+                              CON_FLAG_CLAMP, con_cb_snd_pow, NULL);
     cv_forwardspeed = Console_AddVariable("cl_forwardspeed", 200.0f, 0.0f,
                                           2000.0f, CON_FLAG_CLAMP,
                                           con_cb_forward, NULL);
@@ -936,6 +1023,7 @@ void CON_Shutdown(void)
     Input_SetGrab(0);
     Input_Shutdown();
     PcodePrims_SetHandicapProvider(NULL, NULL);
+    Console_SetExecReader(NULL, NULL);
     ConsoleUI_Shutdown();
     Console_Shutdown();
 }

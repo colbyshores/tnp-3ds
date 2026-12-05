@@ -147,17 +147,19 @@ static void phase_input(void)
         }
         {
             MenuAction ma = Menu_TakeAction();
-            if (ma == MENU_ACT_QUIT) {
-                Engine_RequestQuit();
-            } else if (ma == MENU_ACT_START) {
-                char cmd[32];
-                g_menu_skill = Menu_Skill();
-                /* The retail skill item's command string is "RULE_SKILL n"
-                 * (menu-ui.md:250); route it through the console so the cvar
-                 * and any script readers see the selection. */
-                snprintf(cmd, sizeof(cmd), "RULE_SKILL %d", g_menu_skill);
-                Console_StuffCmd(cmd, 0);
-                PAL_Log("MENU: single-player start requested; RULE_SKILL set");
+            if (ma == MENU_ACT_START || ma == MENU_ACT_QUIT) {
+                const char *cmd = Menu_PendingCommand();
+                if (ma == MENU_ACT_START) {
+                    g_menu_skill = Menu_Skill();
+                    PAL_Log("MENU: single-player start requested");
+                }
+                /* Both transitions carry a retail command string (menu-ui.md
+                 * §4.2): "RULE_SKILL n" / "QUIT". Route it through the console
+                 * so cvars/commands see exactly the retail text. */
+                if (cmd != NULL && cmd[0] != '\0')
+                    Console_StuffCmd(cmd, 0);
+                else if (ma == MENU_ACT_QUIT)
+                    Engine_RequestQuit();
             }
         }
         return;                       /* the menu owns input while open */

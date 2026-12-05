@@ -24,10 +24,13 @@
 | Menu core (main/skill, draw, `--menu`, input/nav) | complete | `verification/menu-core.md`; selftest 20/0; live menu -> start works |
 | Console UI overlay (256x64 ring, input line, history, console.sfd) | complete | `verification/console-ui.md`; selftest 21/0; backquote opens, `echo hi` runs live |
 | Script spawn providers + integration fixes | complete | `verification/phase3-integration.md` PASS (INT-03 intentional); spawn selftest 13/0; map-only boot spawns 258+player; menu START stuffs RULE_SKILL |
+| Audio snd_pow seam + cvar (1.04f pinned) | complete | `5066038`; `verification/audio-sndpow.md` PASS; cvar wiring in the wiring commit |
+| 6-channel audio cap | blocked: needs the CLACTORS render-object array | flag at DAT_005253cc stride 0xb0 +0x28 bit 0x04000000 (audio-sndpow.md) |
+| Menu Options + console exec/config loader | in verification | `verification/menu-console-2.md`; menu 29/0, console 62/0; exec now searches VPK/TC case-insensitively and refuses oversize |
 | Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims.md` PASS WITH FINDINGS; prims 324/0; next content gaps moveActor/findAllActorsNamed |
 | Netcode, player class binding, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
 
-Known open items: per-emitter 6-channel actor-flag variant; moving listener/`snd_pow` cvar; HUD ammo/armor from pcode; console ring-buffer renderer; menu tree; netcode.
+Known open items: 6-channel cap (needs the CLACTORS render-object array); moving listener (no camera actor yet); scripted player class/health (player_spawn reaches a type fault); HUD ammo/armor from pcode; menu Controls/Audio/Video submenus; netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD), so header edits need a forced rebuild.
 
 ---
 
