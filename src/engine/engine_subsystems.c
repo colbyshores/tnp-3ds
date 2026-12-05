@@ -762,25 +762,35 @@ static float player_parse_deg(const char *s)
  * The player entity. Startspot actors do not become entities in
  * Entity_World_Spawn (entity.c records them for the engine's start-spot table);
  * the retail player is created by the level's spawn path. The port has no
- * P_ConsolePlayer/spawn-script path yet, so create the local player at
- * COMPANY's single-player STARTSPOT06 (falling back to the first startspot) and
- * designate it for input + the follow camera. This is a port convention, not a
+ * P_ConsolePlayer/spawn-script path yet, so create the local player at a valid
+ * single-player startspot: `fromlevel=start` and not `netgame=nosingle`
+ * (COMPANY: STARTSPOT06), preferring STARTSPOT06, then the first valid spot,
+ * then the first startspot as a last resort. This is a port convention, not a
  * claim about the retail spawn service.
  */
+typedef struct {
+    const char *name;
+    float       x, y, z, yaw;
+} player_spot;
+
+static int player_kv_eq(const char *value, const char *want)
+{
+    return value != NULL && strcmp(value, want) == 0;
+}
+
 static int Engine_SpawnPlayerEntity(void)
 {
-    uint32_t i;
-    int      chosen = -1;
-    float    chosen_x = 0.0f, chosen_y = 0.0f, chosen_z = 0.0f, chosen_yaw = 0.0f;
-    int      slot;
+    player_spot spots[16];
+    int         nspots = 0, valid = 0, pref = -1;
+    uint32_t    i;
+    int         slot;
 
     if (!g_world_up || g_map == NULL)
         return -1;
 
-    for (i = 0; i < g_map->worldActorCount; i++) {
+    for (i = 0; i < g_map->worldActorCount && nspots < 16; i++) {
         const MapWorldActor  *wa = &g_map->worldActors[i];
-        const MapKeyValuePair *at, *nm, *roll;
-        float yaw;
+        const MapKeyValuePair *at, *nm, *roll, *from, *net;
 
         if (wa->polyIndex >= 0)
             continue;
@@ -788,29 +798,32 @@ static int Engine_SpawnPlayerEntity(void)
         if (at == NULL || at->value[0] == '\0' || strcmp(at->value, "startspot") != 0)
             continue;
         roll = Map_FindKey(g_map, i, "roll");
-        yaw  = player_parse_deg(roll != NULL ? roll->value : NULL);
-
-        nm = Map_FindKey(g_map, i, "name");
-        if (nm != NULL && strcmp(nm->value, "STARTSPOT06") == 0) {
-            chosen = (int)i;
-            chosen_x = wa->origin[0]; chosen_y = wa->origin[1];
-            chosen_z = wa->origin[2]; chosen_yaw = yaw;
-            break;                       /* single-player COMPANY start */
+        nm   = Map_FindKey(g_map, i, "name");
+        from = Map_FindKey(g_map, i, "fromlevel");
+        net  = Map_FindKey(g_map, i, "netgame");
+        spots[nspots].name = (nm != NULL) ? nm->value : "";
+        spots[nspots].x    = wa->origin[0];
+        spots[nspots].y    = wa->origin[1];
+        spots[nspots].z    = wa->origin[2];
+        spots[nspots].yaw  = player_parse_deg(roll != NULL ? roll->value : NULL);
+        if (player_kv_eq(from != NULL ? from->value : NULL, "start") &&
+            !player_kv_eq(net != NULL ? net->value : NULL, "nosingle")) {
+            if (player_kv_eq(spots[nspots].name, "STARTSPOT06"))
+                pref = nspots;
+            if (valid == 0)
+                valid = nspots + 1;       /* first valid fallback */
         }
-        if (chosen < 0) {
-            chosen = (int)i;
-            chosen_x = wa->origin[0]; chosen_y = wa->origin[1];
-            chosen_z = wa->origin[2]; chosen_yaw = yaw;
-        }
+        nspots++;
     }
-
-    if (chosen < 0) {
+    if (nspots == 0) {
         PAL_Log("PLAYER: no startspot in this map; movement disabled");
         return -1;
     }
+    if (pref < 0)
+        pref = (valid > 0) ? valid - 1 : 0;   /* S06, first valid, else first */
 
-    slot = Entity_Spawn(&g_entity_pool, chosen_x, chosen_y, chosen_z,
-                        chosen_yaw * 0.017453292519943295f, 0.0f, 0.0f);
+    slot = Entity_Spawn(&g_entity_pool, spots[pref].x, spots[pref].y, spots[pref].z,
+                        spots[pref].yaw * 0.017453292519943295f, 0.0f, 0.0f);
     if (slot < 0) {
         PAL_Log("PLAYER: could not spawn the player entity");
         return -1;
@@ -824,14 +837,9 @@ static int Engine_SpawnPlayerEntity(void)
         int      rc;
 
         if (pe != NULL) {
-            /* Retail marks the actor player before the constructor, then
-             * re-applies &~4|0xa0 and +0x120|=0x4000 AFTER player_spawn (the
-             * script clears some of these bits). */
             flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
             flags |= 0x04000000u;
             Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u, flags);
-            /* spawner = -1 - playerIndex (P_SpawnPlayer); the port has one local
-             * player, index 0, so this is -1. */
             Entity_SetInt(pe, ENTITY_O_SPAWNER / 4u, -1);
         }
         rc = World_RunActorType(&g_world, slot, "player_spawn");
@@ -854,6 +862,10 @@ static int Engine_SpawnPlayerEntity(void)
                 sub_put_long(&l, (long)Entity_Health(pe));
                 sub_put(&l, " routine=");
                 sub_put_long(&l, (long)Entity_GetInt(pe, 0x60u / 4u));
+                sub_put(&l, " r=");
+                sub_put_long(&l, (long)Entity_GetFloat(pe, 0xdcu / 4u));
+                sub_put(&l, " h=");
+                sub_put_long(&l, (long)Entity_GetFloat(pe, 0xe0u / 4u));
             }
             sub_emit(&l);
         }
@@ -861,14 +873,16 @@ static int Engine_SpawnPlayerEntity(void)
     {
         sub_line_t l;
         sub_line(&l);
-        sub_put(&l, "PLAYER: spawned at startspot slot ");
+        sub_put(&l, "PLAYER: spawned at ");
+        sub_put(&l, spots[pref].name);
+        sub_put(&l, " slot ");
         sub_put_ulong(&l, (unsigned long)slot);
         sub_put(&l, " at ");
-        sub_put_long(&l, (long)chosen_x);
+        sub_put_long(&l, (long)spots[pref].x);
         sub_put(&l, ",");
-        sub_put_long(&l, (long)chosen_y);
+        sub_put_long(&l, (long)spots[pref].y);
         sub_put(&l, ",");
-        sub_put_long(&l, (long)chosen_z);
+        sub_put_long(&l, (long)spots[pref].z);
         sub_emit(&l);
     }
     return slot;

@@ -602,11 +602,14 @@ static float phys_swept_entry(const float c[3], const float e[3], const float d[
     float g0 = n[0] * c[0] + n[1] * c[1] + n[2] * c[2] - dplane - r;
     float denom = n[0] * d[0] + n[1] * d[1] + n[2] * d[2];
 
-    if (g0 <= 0.0f) {
-        return 0.0f;
+    if (g0 < 0.0f) {
+        return 0.0f;               /* already overlapping */
     }
     if (denom >= 0.0f) {
-        return -1.0f;
+        return -1.0f;              /* touching/parallel/away: not entering */
+    }
+    if (g0 == 0.0f) {
+        return 0.0f;               /* on the plane and moving into it */
     }
     return g0 / (-denom);
 }

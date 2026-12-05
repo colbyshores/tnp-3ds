@@ -42,10 +42,9 @@
  * NOT YET MODELLED / DISCLOSED
  *   - The listener tracks the follow camera each frame (engine_frame's
  *     publish_audio_listener: eye = player origin + pinned height, panYaw =
- *     playerYaw - pi/2). The pinned spawn pose is the init default and the
- *     formula calibration; the port's actual spawn may be relocated (S06 is
- *     wedged for the 25/64 hull), in which case the listener follows that pose.
- *     With no live player the listener resets to the static pinned pose.
+ *     playerYaw - pi/2). The port spawns at the pinned single-player startspot
+ *     (COMPANY STARTSPOT06), so the pinned eye/pan are exercised; with no live
+ *     player the listener resets to that static pose.
  *   - The per-emitter cap is the loop-flag form: walking channels in ascending
  *     index order, every matching channel past the threshold is stopped, then the
  *     new one is allocated. The threshold is 2 (3 survivors) by default and 5

@@ -203,3 +203,15 @@ accurate for the observed relocated spawn. No new functional defect was found in
 double publish, no-live reset, console path, or menu gate. Residual items are INFO
 (R1, R2) plus the documented one-tick refresh quantisation, and the live-motion,
 death, and console paths remain untested at runtime.
+
+
+## Coordinator correction (2026-12-05, after spawn verification)
+
+ALV-1's premise ("STARTSPOT06 is wedged for the 25/64 hull") was a coplanar
+top-edge artifact in the sweep, not real geometry. `phys_swept_entry` now treats
+a touching/parallel contact at `g0 == 0` as non-entering, and the spawn keeps the
+valid single-player startspot STARTSPOT06 (`fromlevel=start`, not
+`netgame=nosingle`); the relocation rule is gone. Live W at S06 now moves the
+player (960,-824,48) -> (960,-898,48), so the listener is exercised at the pinned
+eye (960,-824,432.457) and pan -pi. The ALV-1 finding is superseded; see
+`spawn-placement.md` and the physics tangency fix.
