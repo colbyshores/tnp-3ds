@@ -180,3 +180,15 @@ void Camera_AnglesUpdate(CameraAngleState *st, const CameraAngleInput *in)
     Camera_AngleSlewAxis(&st->pitchRad, st->pitchDestRad, &st->pitchRate, in->dt);
     Camera_AngleSlewAxis(&st->yawRad, st->yawDestRad, &st->yawRate, in->dt);
 }
+
+void Camera_ActorSeed(CameraAngleState *st, float tiltDeg, float playerYawRad)
+{
+    if (st == 0)
+        return;
+    /* Place the camera entity angles at their destinations (no startup slew):
+     * pitch = tilt (self[52] dest), yaw = playerYaw - pi/2 (self[54] dest). */
+    st->pitchRad     = st->pitchDestRad = tiltDeg * CAMERA_DEG2RAD;
+    st->yawRad       = st->yawDestRad   = playerYawRad - 1.5707963267948966f;
+    st->pitchRate    = 0.0f;
+    st->yawRate      = 0.0f;
+}

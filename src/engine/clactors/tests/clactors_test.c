@@ -122,6 +122,44 @@ int main(void)
     check(Clactors_GetFlags(&arr, 99) == 0 && Clactors_GetFlags(&arr, 101) == 0,
           "neighbour slots are independent (stride correct)");
 
+    /* --- camera-record angles (+0x10 pitch, +0x0c yaw) ---------------- */
+    Clactors_Init(&arr);
+    check(CLACTORS_O_PITCH == 0x10u, "pitch field is at +0x10");
+    check(CLACTORS_O_YAW == 0x0cu, "yaw field is at +0x0c");
+    check(Clactors_GetAnglePitch(&arr, 0) == 0.0f, "pitch zero after init");
+    check(Clactors_GetAngleYaw(&arr, 0) == 0.0f, "yaw zero after init");
+    /* exact round-trip of the IEEE-754 bits (no lossy conversion) */
+    check(Clactors_SetAnglePitch(&arr, 3, 0.436332313f) == CLACTORS_OK, "SetAnglePitch ok");
+    check(Clactors_GetAnglePitch(&arr, 3) == 0.436332313f, "pitch round-trips exactly (25 deg)");
+    check(Clactors_SetAngleYaw(&arr, 3, -1.5707963267948966f) == CLACTORS_OK, "SetAngleYaw ok");
+    check(Clactors_GetAngleYaw(&arr, 3) == -1.5707963267948966f, "yaw round-trips exactly (-pi/2)");
+    /* negative and zero angles round-trip */
+    Clactors_SetAnglePitch(&arr, 4, -0.261799388f);
+    check(Clactors_GetAnglePitch(&arr, 4) == -0.261799388f, "negative pitch round-trips");
+    Clactors_SetAngleYaw(&arr, 4, 0.0f);
+    check(Clactors_GetAngleYaw(&arr, 4) == 0.0f, "zero yaw round-trips");
+    /* pitch and yaw live at distinct offsets (no aliasing) */
+    Clactors_Init(&arr);
+    Clactors_SetAnglePitch(&arr, 7, 1.0f);
+    Clactors_SetAngleYaw(&arr, 7, 2.0f);
+    check(Clactors_GetAnglePitch(&arr, 7) == 1.0f, "pitch not aliased by yaw");
+    check(Clactors_GetAngleYaw(&arr, 7) == 2.0f, "yaw not aliased by pitch");
+    /* angles do not alias the flags (+0x28) or model handle (+0x24) */
+    Clactors_SetFlags(&arr, 7, 0xDEADBEEF);
+    Clactors_SetModelHandle(&arr, 7, 0x1234);
+    check(Clactors_GetAnglePitch(&arr, 7) == 1.0f, "pitch survives a flags write");
+    check(Clactors_GetFlags(&arr, 7) == 0xDEADBEEF, "flags survive an angle write");
+    /* bad slot: Set rejects, Get reads 0 */
+    check(Clactors_SetAnglePitch(&arr, -1, 1.0f) == CLACTORS_ERR_ARG, "SetAnglePitch rejects slot -1");
+    check(Clactors_SetAngleYaw(&arr, 512, 1.0f) == CLACTORS_ERR_ARG, "SetAngleYaw rejects slot 512");
+    check(Clactors_GetAnglePitch(&arr, 999) == 0.0f, "GetAnglePitch on bad slot reads 0");
+    check(Clactors_GetAngleYaw(&arr, 999) == 0.0f, "GetAngleYaw on bad slot reads 0");
+    /* neighbour independence for the angle fields */
+    Clactors_Init(&arr);
+    Clactors_SetAnglePitch(&arr, 50, 0.5f);
+    check(Clactors_GetAnglePitch(&arr, 49) == 0.0f && Clactors_GetAnglePitch(&arr, 51) == 0.0f,
+          "angle writes do not touch neighbour slots");
+
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

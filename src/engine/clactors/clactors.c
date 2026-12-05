@@ -27,6 +27,22 @@ static void cl_wr32(uint8_t *p, uint32_t v)
     p[3] = (uint8_t)((v >> 24) & 0xffu);
 }
 
+/* Float <-> IEEE-754 bits via memcpy (no strict-aliasing / no host-endian
+ * dependency: the bytes still go through the little-endian cl_rd32/cl_wr32). */
+static uint32_t cl_float_bits(float f)
+{
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof bits);
+    return bits;
+}
+
+static float cl_bits_float(uint32_t bits)
+{
+    float f;
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
 static int cl_slot_ok(const ClactorsArray *a, int slot)
 {
     return a != NULL && slot >= 0 && slot < CLACTORS_MAX_SLOTS;
@@ -158,4 +174,34 @@ int Clactors_HasFlag(const ClactorsArray *a, int slot, uint32_t mask)
     if (!cl_slot_ok(a, slot))
         return 0;
     return (cl_rd32(a->slots[slot].bytes + CLACTORS_O_RENDER_FLAGS) & mask) == mask;
+}
+
+int Clactors_SetAnglePitch(ClactorsArray *a, int slot, float pitchRad)
+{
+    if (!cl_slot_ok(a, slot))
+        return CLACTORS_ERR_ARG;
+    cl_wr32(a->slots[slot].bytes + CLACTORS_O_PITCH, cl_float_bits(pitchRad));
+    return CLACTORS_OK;
+}
+
+float Clactors_GetAnglePitch(const ClactorsArray *a, int slot)
+{
+    if (!cl_slot_ok(a, slot))
+        return 0.0f;
+    return cl_bits_float(cl_rd32(a->slots[slot].bytes + CLACTORS_O_PITCH));
+}
+
+int Clactors_SetAngleYaw(ClactorsArray *a, int slot, float yawRad)
+{
+    if (!cl_slot_ok(a, slot))
+        return CLACTORS_ERR_ARG;
+    cl_wr32(a->slots[slot].bytes + CLACTORS_O_YAW, cl_float_bits(yawRad));
+    return CLACTORS_OK;
+}
+
+float Clactors_GetAngleYaw(const ClactorsArray *a, int slot)
+{
+    if (!cl_slot_ok(a, slot))
+        return 0.0f;
+    return cl_bits_float(cl_rd32(a->slots[slot].bytes + CLACTORS_O_YAW));
 }

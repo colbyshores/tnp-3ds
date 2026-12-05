@@ -19,23 +19,32 @@
  * frame (post world tick) and feeds the resulting eye ORIGIN to the renderer and
  * the audio listener. The caller owns the persistent CameraFollowState, seeds it
  * from the calibrated overhead pose, and integrates pos += vel*dt per the caller
- * contract below. The view-angle scaffold is a separate update in the same
- * caller (see the view-angle section); Scene_FollowCamera remains the source of
- * yaw/roll and of the default pitch until the caller overrides it.
+ * contract below. The view-angle path is a separate update in the same caller: it
+ * runs the camera actor's entity-angle update, mirrors the camera entity angles
+ * into the console player's CLACTORS record, and the renderer reads that record
+ * back (COPY_ONLY) for the view pitch (see the view-angle section). Scene_FollowCamera
+ * remains the source of yaw/roll and of the default pitch until the caller overrides
+ * the pitch from the transported record.
  *
  * SCOPE — POSITION + VIEW ANGLE. The position subset is §7. The view-angle hop is
- * now pinned (verification/camera-escalation.md): the camera entity pitch/yaw
+ * pinned (verification/camera-escalation.md): the camera entity pitch/yaw
  * (+0xa8/+0xa4) reach the selected CLACTORS record (+0x10/+0x0c) through the
  * shipping entity delta (SV_WriteEntityDelta mask 0x40 pitch / 0x80 yaw,
  * CL_ReadEntityDelta), and CL_UpdateConsolePlayerCamera (COPY_ONLY under
- * cl_ClientSideCamera==0) copies those to the view pitch/yaw. This module
- * computes an equivalent camera-entity angle from the player entity (look-down
- * tilt §3, constant-rate entity-angle slew FUN_0046f1b0) and applies the
- * tilt-90 view pitch directly. The actor/entity-delta/CLACTORS transport is NOT
- * modelled: the value is equivalent, the shipping pipeline is not. NOT modelled (no invention): the nat[2] mode bit
- * (slot[-5] bit 28) that selects the tilted-look vs level branch, the local3
- * hysteresis bits (128/256) that gate the destination/rate writes, and the
- * branch-dependent slew-rate values — see the view-angle section below.
+ * cl_ClientSideCamera==0) copies those to the view pitch/yaw. The caller now runs
+ * that transport: it tracks a camera actor (the CameraAngleState below holds the
+ * camera entity's +0xa8/+0xa4 angles), mirrors them into the console player's
+ * CLACTORS record (+0x10/+0x0c), and the view reads the copied record back via the
+ * COPY_ONLY tilt-90 mapping. The ONLY step still synthesized is the camera entity
+ * ANGLE SOURCE: the pcode service `CameraUpdatePosition` is not executable in the
+ * port, so the camera actor's entity angles are produced by the validated
+ * synthesized source (look-down tilt §3 + the constant-rate entity-angle slew
+ * FUN_0046f1b0) rather than by running the service. The transport itself (entity
+ * -> CLACTORS -> COPY_ONLY view) is modelled, not bypassed. NOT modelled (no
+ * invention): the nat[2] mode bit (slot[-5] bit 28) that selects the tilted-look
+ * vs level branch, the local3 hysteresis bits (128/256) that gate the
+ * destination/rate writes, and the branch-dependent slew-rate values — see the
+ * view-angle section below.
  *
  * ---------------------------------------------------------------------------
  * EVIDENCE GRADE OF EVERY CONSTANT AND STEP
@@ -209,17 +218,28 @@ void Camera_Follow(CameraFollowState *cam,
                    const CameraFollowParams *params);
 
 /* ------------------------------------------------------------------ */
-/* View angle (look-down tilt + entity-angle slew)                     */
+/* Camera actor view angle (entity angles + transport + synthesized src) */
 /* ------------------------------------------------------------------ */
 /*
- * A pinned native equivalent of the shipping view angle (value only; the
- * actor/entity-delta/CLACTORS transport is not modelled). The shipping path is COPY_ONLY (cl_ClientSideCamera==0): the camera entity's pitch
- * (+0xa8) and yaw (+0xa4) are carried by the entity delta into the selected
- * CLACTORS record (+0x10 / +0x0c) and copied to the view by
- * CL_UpdateConsolePlayerCamera (verification/camera-escalation.md §B). The entity
- * angles themselves are produced by the pcode service writing the slew
- * destinations self[52] (+0xd0, look-down tilt) and self[54] (+0xd8, yaw), then
- * FUN_0046f1b0 slewing the entity angles toward them at a constant rate.
+ * The shipping view angle reaches the render through a transport, not a direct
+ * write. The shipping path is COPY_ONLY (cl_ClientSideCamera==0): the camera
+ * entity's pitch (+0xa8) and yaw (+0xa4) are carried by the entity delta into the
+ * selected CLACTORS record (+0x10 / +0x0c) and copied to the view by
+ * CL_UpdateConsolePlayerCamera (verification/camera-escalation.md §B; decomp
+ * SV_WriteEntityDelta snapshot_v2 107387-107416, CL_ReadEntityDelta 24761-24791,
+ * COPY_ONLY 19223-19229). The caller models that transport: it tracks a camera
+ * actor (CameraAngleState below = the camera entity's +0xa8/+0xa4 angles), mirrors
+ * them into the console player's CLACTORS record, and the view reads the record
+ * back (COPY_ONLY, tilt-90).
+ *
+ * WHAT IS STILL SYNTHESIZED (the one disclosed gap): the camera entity ANGLE
+ * SOURCE. In retail the pcode service `CameraUpdatePosition` writes the slew
+ * destinations self[52] (+0xd0, look-down tilt) and self[54] (+0xd8, yaw) and
+ * FUN_0046f1b0 slews the entity angles toward them. That service is not executable
+ * in the port, so Camera_AnglesUpdate below reproduces the same destinations and
+ * the same constant-rate slew to fill the camera actor's entity angles. The
+ * transport downstream of those angles is real; only their production is
+ * synthesized.
  *
  * EVIDENCE GRADE:
  *   V      = shown by code at a cited pcode offset / decomp line.
@@ -229,9 +249,13 @@ void Camera_Follow(CameraFollowState *cam,
  *   tilt = CameraTilt + {+7 if player pitch>0, -10 if <0, 0}   §3 (0x11691-0x116be)
  *   CameraTilt default 25, clamp [0,25]                        camera.md §5/§6
  *   constant-rate entity-angle slew (sign*dt*rate, arrival/cross snap)
- *                                                            FUN_0046f1b0 (97690-97785)
+ *                                       FUN_0046f1b0 (snapshot_v2 97676-97785)
  *   entity +0xa8 <- dest +0xd0 rate +0xc4; +0xa4 <- +0xd8 rate +0xcc
- *                                                            FUN_0046f1b0 / camera-wiring F6
+ *                                       FUN_0046f1b0 / camera-wiring F6
+ *   entity +0xa8/+0xa4 -> CLACTORS +0x10/+0x0c (delta mask 0x40/0x80)
+ *                                       camera-escalation.md §B (107387-107416 /
+ *                                       24761-24791)
+ *   CLACTORS +0x10/+0x0c -> view pitch/yaw (COPY_ONLY)         snapshot_v2 19228-19229
  *   view pitch = entity pitch - 90 (tilt-90)   camera-escalation.md / camera-angles.md §2
  *
  * NOT modelled (disclosed, not invented):
@@ -246,6 +270,14 @@ void Camera_Follow(CameraFollowState *cam,
  *     sets self[49]=pi/2, self[51]=3pi/2). Those are the defaults passed by the
  *     caller; the rate only shapes the transient, not the steady-state view angle.
  *   - Roll (self[53] dest = 0) is not modelled: the view roll stays 0.
+ *   - UNRESOLVED routing hop: COPY_ONLY reads the console-player-indexed record
+ *     (snapshot_v2 19156), and the entity delta carries a camera entity's angles
+ *     into the record selected by that entity's index. Whether the camera actor's
+ *     entity index IS the console player's index is NOT established by the decomp
+ *     (CAM_Init makes the camera a separate entity). The port has no separate
+ *     camera-actor entity index, so the caller mirrors the camera actor's angles
+ *     directly into the console player's record — a single-player loopback
+ *     approximation of that hop, NOT a pinned retail route. Disclosed.
  */
 
 /* CameraTilt cvar default (degrees). camera.md §5/§6:
@@ -328,6 +360,17 @@ typedef struct CameraAngleInput {
  * as Camera_ViewPitchDeg(st->pitchRad).
  */
 void Camera_AnglesUpdate(CameraAngleState *st, const CameraAngleInput *in);
+
+/*
+ * Seed a freshly created camera actor's entity angles at their destinations, so
+ * the default level case is the calibrated -65 immediately (no startup slew),
+ * matching the position spring's calibrated seed. `tiltDeg` is the look-down tilt
+ * (Camera_LookDownTiltDeg of the player pitch), `playerYawRad` the player yaw; the
+ * yaw destination is playerYaw - pi/2 (self[54]). Rates start at 0 (no slew until a
+ * destination moves). NULL `st` is a no-op. This is the camera-actor lifecycle
+ * entry point the caller runs when a live player first appears.
+ */
+void Camera_ActorSeed(CameraAngleState *st, float tiltDeg, float playerYawRad);
 
 #ifdef __cplusplus
 }

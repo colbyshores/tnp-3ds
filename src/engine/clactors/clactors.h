@@ -29,6 +29,10 @@
  *   - +0x28 bit 31 = present                      renderer.md §11 line 602
  *   - +0x28 bit 26 (0x04000000) = audio 6-channel cap flag
  *                                                 decomp SND_Play 107992
+ *   - +0x0c yaw / +0x10 pitch (float, radians) = the camera-record view angles
+ *         the entity delta carries (mask 0x80 / 0x40) and COPY_ONLY copies to the
+ *         view. camera.md §3; CL_ReadEntityDelta snapshot_v2 24761-24779;
+ *         CL_UpdateConsolePlayerCamera COPY_ONLY snapshot_v2 19228-19229.
  *
  * NOT PINNED / DISCLOSED (this is the honest gap, per the task's stop rule):
  *   - +0x20 "entity index". The task directs a slot<-entity back-pointer at +0x20,
@@ -86,10 +90,29 @@ extern "C" {
 /* Pinned field offsets (byte offsets from the record base)            */
 /* ------------------------------------------------------------------ */
 
+/* +0x0c — camera-record YAW (float, radians). PINNED: camera.md §3 lists the
+ * camera client-actor record as `+0x00 x, +0x04 y, +0x08 z, +0x0c yaw, +0x10
+ * pitch, +0x14 roll`, and CL_ReadEntityDelta (FUN_0041b8d0, snapshot_v2
+ * 24770-24779) writes the entity-delta yaw (source entity +0xa4, mask 0x80) into
+ * `pfVar9[3]` = record +0x0c. CL_UpdateConsolePlayerCamera COPY_ONLY
+ * (FUN_00414ff0, snapshot_v2 19229) copies record +0x0c to the view yaw. */
+#define CLACTORS_O_YAW   0x0cu
+/* +0x10 — camera-record PITCH (float, radians). PINNED: camera.md §3; the entity
+ * delta writer (SV_WriteEntityDelta FUN_0047abb0, snapshot_v2 107387-107399)
+ * writes entity +0xa8 pitch under mask 0x40 and CL_ReadEntityDelta (snapshot_v2
+ * 24761-24768) reads mask 0x40 into `pfVar9[4]` = record +0x10. COPY_ONLY
+ * (snapshot_v2 19228) copies record +0x10 to the view pitch. */
+#define CLACTORS_O_PITCH 0x10u
+/* +0x14 — camera-record ROLL (float, radians). PINNED by camera.md §3 and read
+ * by COPY_ONLY (snapshot_v2 19227, pfVar9[5]), but NOT carried by the pinned
+ * entity-delta masks (only 0x40 pitch / 0x80 yaw are), so no accessor is
+ * provided: the port does not invent a roll producer. */
+#define CLACTORS_O_ROLL  0x14u
+
 /* +0x20 — PORT-SIDE slot<-entity back-pointer. NOT retail-pinned (see the header
  * disclosure). Written by Clactors_Link, read by Clactors_GetEntity. */
 #define CLACTORS_O_ENTITY_INDEX 0x20u
-/* +0x24 — model handle = the frame-table index drawn this frame (PINNED). */
+/* +0x24 — model handle = the frame index drawn this frame (PINNED). */
 #define CLACTORS_O_MODEL_HANDLE 0x24u
 /* +0x28 — render flags (PINNED). */
 #define CLACTORS_O_RENDER_FLAGS 0x28u
@@ -196,6 +219,25 @@ int      Clactors_OrFlags (ClactorsArray *a, int slot, uint32_t mask);
 int      Clactors_AndFlags(ClactorsArray *a, int slot, uint32_t mask);
 /* 1 when every bit in `mask` is set on the slot, else 0 (0 for a bad slot). */
 int      Clactors_HasFlag (const ClactorsArray *a, int slot, uint32_t mask);
+
+/* ------------------------------------------------------------------ */
+/* Camera-record angles (+0x10 pitch, +0x0c yaw, PINNED)               */
+/* ------------------------------------------------------------------ */
+/*
+ * The camera client-actor record carries the camera entity's view angles as
+ * floats in RADIANS: pitch at +0x10, yaw at +0x0c (camera.md §3). These are the
+ * fields the shipping entity delta fills (SV_WriteEntityDelta mask 0x40 pitch /
+ * 0x80 yaw -> CL_ReadEntityDelta -> record +0x10 / +0x0c) and that
+ * CL_UpdateConsolePlayerCamera COPY_ONLY copies to the render view. The accessors
+ * store the IEEE-754 bits little-endian, matching the retail record bytes.
+ *
+ * Set returns CLACTORS_OK or CLACTORS_ERR_ARG (NULL array / slot outside 0..511);
+ * Get returns 0.0f for a bad slot.
+ */
+int   Clactors_SetAnglePitch(ClactorsArray *a, int slot, float pitchRad);
+float Clactors_GetAnglePitch(const ClactorsArray *a, int slot);
+int   Clactors_SetAngleYaw  (ClactorsArray *a, int slot, float yawRad);
+float Clactors_GetAngleYaw  (const ClactorsArray *a, int slot);
 
 #ifdef __cplusplus
 }

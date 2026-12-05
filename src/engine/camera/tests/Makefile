@@ -20,21 +20,30 @@ WARN    := -Wall -Wextra -Wno-unused-parameter
 
 CAMDIR  := ..
 ENGINE  := ../..
+CLACTORS := ../../clactors
 
 CPPFLAGS := $(CSTD) $(WARN) -I$(CAMDIR) -I$(ENGINE)
 LDLIBS   := -lm
 
-TEST := camera_test
+TEST := camera_test camera_transport_test
 
 .PHONY: all test check clean
 
 all: $(TEST)
 
-$(TEST): camera_test.c $(CAMDIR)/camera.c $(CAMDIR)/camera.h
+camera_test: camera_test.c $(CAMDIR)/camera.c $(CAMDIR)/camera.h
 	$(CC) $(CPPFLAGS) camera_test.c $(CAMDIR)/camera.c $(LDLIBS) -o $@
 
+# camera_transport_test links camera.c AND clactors.c so it exercises the real
+# entity->CLACTORS->COPY_ONLY transport (the engine glue's functions), not a
+# re-implementation.
+camera_transport_test: camera_transport_test.c $(CAMDIR)/camera.c $(CLACTORS)/clactors.c $(CLACTORS)/clactors.h
+	$(CC) $(CPPFLAGS) camera_transport_test.c $(CAMDIR)/camera.c $(CLACTORS)/clactors.c $(LDLIBS) -o $@
+
 test: $(TEST)
-	@./$(TEST)
+	@./camera_test
+	@echo
+	@./camera_transport_test
 
 check: test
 

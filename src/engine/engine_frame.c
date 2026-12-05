@@ -18,23 +18,36 @@
  * PAL_Video_Init, so the loop is headless-safe.
  *
  * CAMERA VIEW-ANGLE BRIDGE — what is wired and what is not.
- *   WIRED (PINNED): the shipping follow POSITION and the view PITCH.
+ *   WIRED (VALUE + LOOPBACK TRANSPORT): the follow POSITION, the camera actor,
+ *   the CLACTORS record readback and the view PITCH. The transport is a
+ *   single-player loopback collapse, not the pinned retail actor index route.
  *   camera_follow_step() drives the recovered position subset of
  *   `CameraUpdatePosition` (camera-pcode.md §7) once per frame and feeds the eye
- *   ORIGIN to the renderer and the audio listener. camera_angle_step() then drives
- *   the pinned view-angle hop (camera/camera.h): the look-down tilt (§3), the
- *   constant-rate entity-angle slew (FUN_0046f1b0), and the tilt-90 view-pitch
- *   mapping. FOV/projection and the rendered YAW are unchanged.
- *   HOP TRACED (verification/camera-escalation.md, re-read in snapshot_v2): the
- *   pcode service writes the look-down tilt to self[52] (+0xd0) and yaw to
- *   self[54] (+0xd8); FUN_0046f1b0 (body 97676-97785) slews the ENTITY pitch
- *   +0xa8 toward +0xd0 at rate +0xc4 and the ENTITY yaw +0xa4 toward +0xd8 at rate
- *   +0xcc (constant rate, sign*dt*rate). Those entity angles reach the selected
- *   CLACTORS record via the shipping entity delta (SV_WriteEntityDelta 107387-
- *   107416 mask 0x40 pitch / 0x80 yaw; CL_ReadEntityDelta 24761-24791 -> +0x10 /
- *   +0x0c), and CL_UpdateConsolePlayerCamera COPY_ONLY (19223-19229, under
- *   cl_ClientSideCamera==0) copies +0x10/+0x0c to the view pitch/yaw. The port
- *   computes the equivalent pitch value: view pitch = entity pitch - 90; the entity-delta/CLACTORS transport is not modelled.
+ *   ORIGIN to the renderer and the audio listener. camera_actor_step() then runs
+ *   the camera actor: it produces the camera entity angles (look-down tilt §3 +
+ *   the constant-rate entity-angle slew FUN_0046f1b0), mirrors them into the
+ *   console player's CLACTORS record (+0x10 pitch / +0x0c yaw), and the renderer
+ *   reads that record back (COPY_ONLY, tilt-90) for the view pitch. FOV/projection
+ *   and the rendered YAW are unchanged.
+ *   TRANSPORT TRACED (verification/camera-escalation.md §B, re-read in snapshot_v2):
+ *   the camera entity pitch +0xa8 / yaw +0xa4 reach the selected CLACTORS record
+ *   through the shipping entity delta (SV_WriteEntityDelta 107387-107416 mask 0x40
+ *   pitch / 0x80 yaw; CL_ReadEntityDelta 24761-24791 -> +0x10 / +0x0c), and
+ *   CL_UpdateConsolePlayerCamera COPY_ONLY (19223-19229, under cl_ClientSideCamera
+ *   == 0) copies +0x10/+0x0c to the view pitch/yaw. The port models this transport:
+ *   camera_actor_step mirrors the camera entity angles into the console player's
+ *   CLACTORS record (the single-player loopback collapse of the delta hop, since
+ *   the port has no separate camera-actor entity index) and phase_render reads the
+ *   record back via the COPY_ONLY tilt-90 mapping. This uses the console-player
+ *   record because the port has no separate camera-actor entity index; it
+ *   overwrites that record's +0x10/+0x0c fields (no current consumer reads the
+ *   player record angles).
+ *   SYNTHESIZED (the one disclosed gap): the camera entity ANGLE SOURCE. The pcode
+ *   service `CameraUpdatePosition` (which writes the slew destinations self[52]
+ *   +0xd0 / self[54] +0xd8) is not executable in the port, so the camera actor's
+ *   entity angles are produced by the validated synthesized source (tilt §3 + the
+ *   FUN_0046f1b0 constant-rate slew), not by running the service. The transport
+ *   downstream of those angles is real.
  *   RESIDUAL (NOT wired, no invention): (a) the nat[2] mode bit (slot[-5] bit 28)
  *   that selects the tilted-look vs level branch, and the local3 hysteresis bits
  *   (128/256) that gate the destination/rate writes, are unpinned — the port
@@ -42,7 +55,7 @@
  *   -65 default; (b) the rendered YAW stays Scene_FollowCamera's player yaw (the
  *   port's render convention), not the retail entity-yaw value (player yaw - pi/2)
  *   — the -pi/2 is a pre-existing convention offset (camera-angles.md §2), so the
- *   entity yaw is maintained for state/trace but not re-derived into the view;
+ *   entity yaw is transported into the record but not re-derived into the view;
  *   (c) the port has no live player-pitch source (input writes yaw only), so the
  *   +7/-10 tilt delta is dormant and the view pitch holds at -65.
  */
@@ -61,6 +74,8 @@
 #include "console/ui.h"
 #include "trace/trace.h"
 #include "camera/camera.h"
+#include "clactors/clactors.h"
+#include "render/render.h"
 
 #include "pal.h"
 
@@ -116,14 +131,17 @@ static int   g_cam_origin_ready;         /* g_cam_origin is valid          */
 
 /* --- follow-camera VIEW-ANGLE wiring (camera/camera.h) ---------------- */
 /*
- * Live wiring of the pinned view-angle hop (camera-escalation.md). The camera
- * entity angle state (pitch +0xa8, yaw +0xa4) is slewed by FUN_0046f1b0's
- * constant-rate law toward the pcode destinations (tilt, player yaw - pi/2), and
- * the view pitch is the entity pitch minus 90. The rendered yaw/FOV are untouched.
+ * Live wiring of the pinned view-angle transport (camera-escalation.md §B). The
+ * camera actor's entity angles (pitch +0xa8, yaw +0xa4) are produced by the
+ * synthesized source (FUN_0046f1b0's constant-rate slew toward the pcode
+ * destinations tilt / player yaw - pi/2), mirrored into the console player's
+ * CLACTORS record (+0x10 / +0x0c), and read back by the renderer via COPY_ONLY
+ * (view pitch = record pitch - 90). The rendered yaw/FOV are untouched.
  */
-static CameraAngleState g_cam_angle;     /* persistent entity angle state  */
-static int   g_cam_angle_ready;          /* angle state seeded             */
-static float g_cam_view_pitch_deg = -65.0f;  /* last derived view pitch     */
+static CameraAngleState g_cam_angle;     /* camera actor entity angle state */
+static int   g_cam_angle_ready;          /* camera actor live + record seeded */
+static float g_cam_view_pitch_deg = -65.0f;  /* camera-actor source pitch     */
+static float g_cam_view_pitch_applied = -65.0f; /* pitch actually applied to view */
 static float g_cam_tilt_deg = CAMERA_TILT_DEFAULT_DEG; /* last look-down tilt */
 
 /* Fill `rig` from the live player (or the pinned spawn fallback) and report
@@ -231,27 +249,31 @@ static void camera_follow_step(void)
 }
 
 /*
- * Advance the camera entity view-angle state once per frame and derive the view
- * pitch. This is the live wiring of the pinned view-angle hop (camera-escalation.md
- * §B): the pcode service's destinations (self[52] = look-down tilt, self[54] =
- * player yaw - pi/2) drive FUN_0046f1b0's constant-rate slew on the entity pitch
- * (+0xa8) and yaw (+0xa4); the view pitch is the entity pitch minus 90.
+ * Run the camera actor once per frame: produce its entity angles (the synthesized
+ * source — FUN_0046f1b0's constant-rate slew toward the pcode destinations
+ * self[52] = look-down tilt, self[54] = player yaw - pi/2), then mirror them into
+ * the console player's CLACTORS record (+0x10 pitch / +0x0c yaw). That mirror is
+ * the entity->CLACTORS hop (SV_WriteEntityDelta mask 0x40/0x80 -> CL_ReadEntityDelta
+ * -> record +0x10/+0x0c, camera-escalation.md §B), collapsed to a direct write in
+ * single-player loopback because the port has no separate camera-actor entity
+ * index. The renderer reads the record back via COPY_ONLY (phase_render).
  *
  * The rendered YAW is NOT re-derived here: the port's renderer consumes view yaw =
  * player yaw (Scene_FollowCamera), which is the port-convention equivalent of the
  * retail entity-yaw value (player yaw - pi/2). The -pi/2 is a pre-existing
  * convention offset (camera-angles.md §2); applying the raw entity yaw would
- * rotate the render. The entity yaw is still maintained for state/trace.
+ * rotate the render. The entity yaw is still transported into the record for
+ * state/trace.
  *
  * The port has no live player-pitch source (input writes yaw only), so the tilt
  * holds at CameraTilt (25) and the view pitch holds at -65; the +7/-10 delta and
  * the slew transient activate only if a pitch source is added.
  */
 /* Phase: retail calls FUN_0046f1b0 in the actor tick BEFORE the camera service
- * writes the next destinations; this scaffold runs after the position follow and
- * computes the destination from the current player angle. During a destination
- * transient it leads retail by one frame (dormant while pitch is 0/constant). */
-static void camera_angle_step(void)
+ * writes the next destinations; this runs after the position follow and computes
+ * the destination from the current player angle. During a destination transient it
+ * leads retail by one frame (dormant while pitch is 0/constant). */
+static void camera_actor_step(void)
 {
     EntityPool       *pool = Engine_EntityPool();
     int               slot = Engine_FindPlayerSlot();
@@ -259,6 +281,7 @@ static void camera_angle_step(void)
     const Entity     *e;
     float             a[3];
     CameraAngleInput  in;
+    ClactorsArray    *cl;
 
     if (!(dt >= 0.0f))
         dt = 0.0f;                       /* no backward/NaN time */
@@ -281,20 +304,28 @@ static void camera_angle_step(void)
 
     g_cam_tilt_deg = Camera_LookDownTiltDeg(in.playerPitchRad, in.cameraTiltDeg);
 
-    /* Seed the entity angles at their destinations so the default level case is
-     * the calibrated -65 immediately (no startup slew), matching the position
-     * spring's calibrated seed. */
+    /* Seed the camera actor at its destinations so the default level case is the
+     * calibrated -65 immediately (no startup slew), matching the position spring's
+     * calibrated seed. */
     if (!g_cam_angle_ready) {
-        g_cam_angle.pitchRad     = g_cam_angle.pitchDestRad = g_cam_tilt_deg * CAMERA_DEG2RAD;
-        g_cam_angle.yawRad       = g_cam_angle.yawDestRad   = in.playerYawRad - 1.5707963267948966f;
-        g_cam_angle.pitchRate    = 0.0f;
-        g_cam_angle.yawRate      = 0.0f;
+        Camera_ActorSeed(&g_cam_angle, g_cam_tilt_deg, in.playerYawRad);
         g_cam_angle_ready = 1;
     }
 
+    /* Synthesized source: produce the camera actor's entity angles. */
     Camera_AnglesUpdate(&g_cam_angle, &in);
 
-    /* Pinned hop: entity pitch (+0xa8) -> view pitch via tilt-90. */
+    /* Entity -> CLACTORS hop: mirror the camera entity angles into the console
+     * player's record (+0x10 pitch / +0x0c yaw). The renderer reads them back via
+     * COPY_ONLY. */
+    cl = Engine_Clactors();
+    if (cl != NULL) {
+        Clactors_SetAnglePitch(cl, slot, g_cam_angle.pitchRad);
+        Clactors_SetAngleYaw(cl, slot, g_cam_angle.yawRad);
+    }
+
+    /* The view pitch the transport delivers (entity pitch - 90). phase_render reads
+     * the record back; this mirrors it for the trace and the no-CLACTORS fallback. */
     g_cam_view_pitch_deg = Camera_ViewPitchDeg(g_cam_angle.pitchRad);
 }
 
@@ -677,11 +708,21 @@ static void phase_render(void)
         cam.origin[1] = g_cam_origin[1];
         cam.origin[2] = g_cam_origin[2];
     }
-    /* Replace the fixed calibrated tilt with the derived view pitch (entity pitch
-     * - 90, camera-escalation.md). In the default level case this equals the
-     * Scene_FollowCamera -65; it moves only where the tilt delta is pinned. */
-    if (g_cam_angle_ready)
-        cam.pitchDeg = g_cam_view_pitch_deg;
+    /* COPY_ONLY view copy (CL_UpdateConsolePlayerCamera, snapshot_v2 19223-19229):
+     * read the camera-record pitch (+0x10) that camera_actor_step mirrored into the
+     * console player's CLACTORS record and apply the tilt-90 mapping. In the
+     * default level case this equals the Scene_FollowCamera -65; it moves only where
+     * the tilt delta is pinned. If the CLACTORS array is unavailable, fall back to
+     * the value camera_actor_step computed (the same pitch, degraded path). */
+    if (g_cam_angle_ready) {
+        ClactorsArray *cl = Engine_Clactors();
+        if (cl != NULL && pslot >= 0)
+            g_cam_view_pitch_applied = Camera_ViewPitchDeg(
+                Clactors_GetAnglePitch(cl, pslot));
+        else
+            g_cam_view_pitch_applied = g_cam_view_pitch_deg;
+        cam.pitchDeg = g_cam_view_pitch_applied;
+    }
 
     Engine_SyncClactors();
     PAL_FpuBeginRender();
@@ -805,7 +846,7 @@ static void report_frame_stats(void)
             if (g_cam_angle_ready) {
                 p = fmt_append(line, sizeof(line), p, " tilt_deg ");
                 p = fmt_long(line, sizeof(line), p, lrintf(g_cam_tilt_deg)); p = fmt_append(line, sizeof(line), p, " view_pitch_deg ");
-                p = fmt_long(line, sizeof(line), p, lrintf(g_cam_view_pitch_deg));
+                p = fmt_long(line, sizeof(line), p, lrintf(g_cam_view_pitch_applied));
             }
         } else {
             p = fmt_append(line, sizeof(line), p, " player none");
@@ -821,7 +862,11 @@ static void phase_before_blit(void) { }
 /* Present / page flip: thunk_FUN_004a47a0 = VID_SwapBuffers 0x47e640
  * (renderer.csv). PAL seam is PAL_Video_Update (pal.h §2); no-op until
  * PAL_Video_Init, so headless runs are safe. */
-static void phase_present(void) { PAL_Video_Update(); }
+static void phase_present(void)
+{
+    Ren_Present_SyncBlitGate();   /* resolve the Video gate and hand it to PAL */
+    PAL_Video_Update();
+}
 
 /* "AfterBlit": console/overlay draw tail — OVL_DrawList 0x44d030,
  * CON_Draw 0x42f320 (renderer.md §2, menu.csv). */
@@ -851,9 +896,10 @@ void Engine_Frame(void)
      * and render against the same cached eye origin. */
     camera_follow_step();
 
-    /* Advance the camera entity view-angle state (FUN_0046f1b0 slew) and derive
-     * the view pitch (tilt-90), after the position follow. */
-    camera_angle_step();
+    /* Run the camera actor (synthesized entity angles) and mirror them into the
+     * console player's CLACTORS record (the entity->CLACTORS hop), after the
+     * position follow. phase_render reads the record back via COPY_ONLY. */
+    camera_actor_step();
 
     /* Re-publish the listener after the world tick so the 10 Hz audio refresh
      * pairs the post-tick player origin with the post-tick listener origin (the

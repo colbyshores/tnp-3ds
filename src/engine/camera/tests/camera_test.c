@@ -596,6 +596,42 @@ int main(void)
                    "scaffold look-down: view pitch -> -75 (tilt 15)");
     }
 
+    /* ================================================================= */
+    /* 21. Camera_ActorSeed: the camera actor starts at its destinations   */
+    /*     (pitch = tilt, yaw = playerYaw - pi/2), rates 0, so the default */
+    /*     level case is -65 with no startup slew.                         */
+    /* ================================================================= */
+    {
+        CameraAngleState st;
+        Camera_ActorSeed(&st, CAMERA_TILT_DEFAULT_DEG, 0.0f);
+        check_near(st.pitchRad, 25.0f * CAMERA_DEG2RAD,
+                   "ActorSeed: pitch seeded to tilt (25 deg)");
+        check_near(st.yawRad, -1.5707963267948966f,
+                   "ActorSeed: yaw seeded to playerYaw - pi/2");
+        check(st.pitchRate == 0.0f && st.yawRate == 0.0f,
+              "ActorSeed: rates start at 0 (no startup slew)");
+        check_near(Camera_ViewPitchDeg(st.pitchRad), -65.0f,
+                   "ActorSeed: default view pitch is -65 immediately");
+        /* A seeded actor with a constant destination does not move. */
+        {
+            CameraAngleInput in;
+            int i;
+            in.playerPitchRad = 0.0f; in.playerYawRad = 0.0f;
+            in.cameraTiltDeg = CAMERA_TILT_DEFAULT_DEG;
+            in.pitchRate = CAMERA_PITCH_SLEW_RATE;
+            in.yawRate = CAMERA_YAW_SLEW_RATE;
+            in.dt = 0.05f;
+            for (i = 0; i < 20; i++)
+                Camera_AnglesUpdate(&st, &in);
+            check_near(st.pitchRad, 25.0f * CAMERA_DEG2RAD,
+                       "ActorSeed: held destination does not drift");
+            check_near(Camera_ViewPitchDeg(st.pitchRad), -65.0f,
+                       "ActorSeed: view pitch holds -65 across frames");
+        }
+        Camera_ActorSeed(NULL, 25.0f, 0.0f);   /* NULL is a no-op */
+        check(1, "ActorSeed(NULL) is a no-op");
+    }
+
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

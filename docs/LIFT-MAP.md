@@ -44,8 +44,8 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
 | `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store + default audio provider (PLAY/STOP; -1 all, negative restart) | `net/dispatch.c`, `audio/net_effects_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_00415330` | `CAM_UpdatePosition` | native camera service call / frame order | `engine_frame.c` follow step | `camera-wiring.md`, `camera-escalation.md` |
-| `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | shipping COPY_ONLY view pitch/yaw copy; transport not modelled | scaffold bypasses it | `camera-angles.md`, `camera-escalation.md` |
-| `FUN_0046f1b0` | entity angle slew | constant-rate entity orientation; scaffold applies an equivalent pitch value | `camera/camera.c` `Camera_AngleSlewAxis` | `camera-angle-v2.md` PASS WITH FINDINGS |
+| `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | COPY_ONLY view pitch/yaw; port mirrors camera angles into the console-player CLACTORS record and reads it back (loopback collapse) | `engine_frame.c` `phase_render` | `camera-transport.md` KEEP WITH DISCLOSURE |
+| `FUN_0046f1b0` | entity angle slew | constant-rate camera-actor angle slew; source still synthesized | `camera/camera.c` `Camera_AngleSlewAxis` | `camera-angle-v2.md`, `camera-transport.md` |
 | `FUN_00480a10` | `VP_Frame` | actor tick → camera → view → render order | `engine_frame.c` frame loop | `camera-escalation.md` |
 | `FUN_00402b80` | `Actor_TickEntities` | actor/physics tick ordering | `engine_frame.c`, `world` | `camera-escalation.md` |
 | `FUN_00465080` | `PH_FaceTraceSetup` | ellipsoid support `sqrt((nx r)²+(ny r)²+(nz h/2)²)` | `physics/physics.c` `phys_support` | `pd-p1-cylinder.md` PASS |
