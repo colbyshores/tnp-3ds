@@ -1229,28 +1229,31 @@ int CON_Init(void)
     (void)Console_AddVariable("p_CmdPlayerAngle", 0.0f, -1000.0f, 1000.0f, 0, NULL, NULL);
     (void)Console_AddVariable("p_CmdFlags",       0.0f, 0.0f, 65535.0f, 0, NULL, NULL);
     (void)Console_AddVariable("p_CmdImpulse",     0.0f, 0.0f, 255.0f, 0, NULL, NULL);
-    /* Menu-owned option cvars (menu-ui.md §2.5). Toggles are 0/1. The three video
-     * sliders are pinned to retail's [0,1] clamp and defaults: GAMMA default 0.8
-     * (DAT_006bc5ec = 0x3f4ccccd, tnp_decompiled.c:113262) clamped [0,1]
-     * (CON_ClampVariable 0,0x3f800000 at :113273); BRIGHTNESS default 0.5
-     * (0x3f000000, :113275) clamped [0,1] (:113276); CONTRAST default 0.5
-     * (:113278) clamped [0,1] (:113279). The sensitivity/volume sliders keep the
-     * port's 0..100 registration: their retail [0,1] bounds are pinned in
-     * menu-values.md §3.1 but are out of scope for this item. */
+    /* Menu-owned option cvars (menu-ui.md §2.5). Toggles are 0/1. All ten sliders
+     * are pinned to retail's [0,1] clamp and defaults (raw float bytes read from
+     * tnp_decompiled.c). Video: GAMMA default 0.8 (DAT_006bc5ec = 0x3f4ccccd,
+     * :113262) clamped [0,1] (CON_ClampVariable 0,0x3f800000 at :113273);
+     * BRIGHTNESS default 0.5 (0x3f000000, :113275) clamped [0,1] (:113276);
+     * CONTRAST default 0.5 (:113278) clamped [0,1] (:113279). Controls:
+     * MouseSensitivityX/Y and JoySensitivityX/Y all default 0.5 (0x3f000000,
+     * :49857-49860) clamped [0,1] (0x3f800000, :49862-49865). Audio: midi_volume
+     * default 1.0 (0x3f800000, :140692) clamped [0,1] (:140693); cd_volume
+     * default 0.2 (0x3e4ccccd, :132935) clamped [0,1] (:132936); snd_volume
+     * default 0.5 (0x3f000000, :135671) clamped [0,1] (:135672). */
     (void)Console_AddVariable("JOYSTICK",   0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("MOUSE",      0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("MIDI_ACTIVE",0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("CD_ACTIVE",  0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("CD_ACTIVE",  1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL); /* retail cd_active default 0x3f800000 (decomp 132941) */
     /* The menu's SFX item command string is "SND_ACTIVE"; the console name
      * lookup is case-insensitive and resolves to the existing snd_active audio
      * gate (registration of a second SND_ACTIVE would be rejected). */
-    (void)Console_AddVariable("JoySensitivityX",   0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("JoySensitivityY",   0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MouseSensitivityX", 0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MouseSensitivityY", 0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MIDI_VOLUME", 0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("CD_VOLUME",   0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("SND_VOLUME",  0.0f, 0.0f, 100.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("JoySensitivityX",   0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("JoySensitivityY",   0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MouseSensitivityX", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MouseSensitivityY", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("MIDI_VOLUME", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("CD_VOLUME",   0.2f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("SND_VOLUME",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("GAMMA",       0.8f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("BRIGHTNESS",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("CONTRAST",    0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);

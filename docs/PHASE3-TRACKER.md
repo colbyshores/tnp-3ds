@@ -46,7 +46,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera view-angle bridge (entity self[52]→entity pitch is traced; the entity→camRec copy and the self[52]→view-pitch convention are unpinned) and applying it to the view; NetLive is a loopback seam but is not wired into the engine loop (DirectPlay absent; class-1 ack/dedupe unpinned); §7 handlers are parse/store only (sound/particle/transition/menu effects not applied); joystick menu mapping is a disclosed port default; Blit/Screen-Size sink consumers are unported; sensitivity/volume cvar ranges beyond GAMMA/BRIGHTNESS/CONTRAST were not part of this pass.
+Known open items: camera view-angle bridge (entity self[52]→entity pitch is traced; the entity→camRec copy and the self[52]→view-pitch convention are unpinned) and applying it to the view; NetLive is a loopback seam but is not wired into the engine loop (DirectPlay absent; class-1 ack/dedupe unpinned); §7 handlers are parse/store only (sound/particle/transition/menu effects not applied); joystick menu mapping is a disclosed port default; Blit/Screen-Size sink consumers are unported; sensitivity/volume slider ranges and CD_ACTIVE now match retail (cvar-ranges.md).
 
 ---
 
