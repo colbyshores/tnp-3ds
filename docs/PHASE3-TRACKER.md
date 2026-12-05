@@ -38,6 +38,7 @@
 | Netcode: transport seam + loopback | complete | `net-transport.md`; 18-slot C seam, caller-owned 0x1fa0 ring, 42/0; framing/one-queue are port decisions |
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
+| Camera pcode position follow (standalone) | complete | `camera-pcode.md`/`camera-position.md`; XY=target XY (no behind offset), heights/floor/slew/springs, velocity-only + snap writes; 46/0; view-angle bridge unresolved (not wired) |
 | Physics PD-P1 ellipsoid support | complete | `pd-p1-cylinder.md`; phys_support = sqrt((nx r)^2+(ny r)^2+(nz h/2)^2) per PH_FaceTraceSetup; broadphase AABB is a disclosed conservative superset; physics 69/69 |
 | HUD live NetStatState snapshot (ammo/armor runtime) | complete | `stat-live.md`; FUN_0047b850 mapping, chain walks, clamps, HUD refresh; stat_live 25/0; weaponIndex key fixed |
 | Netcode: message dispatch (pinned parse/store set) | complete (pinned subset) | `net-dispatch.md`; 0x27/0x2d applied; 0x02/0x21/0x23/0x24/0x25/0x2a/0x2f/0x30/0x33/0x34/0x35 parse/store; leftover/unknown/short-read arms, transactional state; dispatch 36/0; other types UNIMPLEMENTED, effects not ported |
@@ -45,7 +46,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: CLACTORS camera record pose (CL_UpdateConsolePlayerCamera/pcode follow math unavailable); menu slider/choice value sets (types/names wired, values unpinned); camera record pose producer (CL_UpdateConsolePlayerCamera/pcode follow math unavailable); STATINFO/ENTITY dispatch is not wired to a live transport (DirectPlay unavailable; loopback is a port seam); the remaining §7 message payload effects (WELCOME/PLAYERINFO/transition/menus) are unported; the engine Makefile lacks header dependency tracking (-MMD).
+Known open items: CLACTORS camera record pose (CL_UpdateConsolePlayerCamera/pcode follow math unavailable); menu slider/choice value sets (types/names wired, values unpinned); camera view-angle bridge (self[52] vs entity[42]; CL_UpdateConsolePlayerCamera sync untraced); STATINFO/ENTITY dispatch is not wired to a live transport (DirectPlay unavailable; loopback is a port seam); the remaining §7 message payload effects (WELCOME/PLAYERINFO/transition/menus) are unported; the engine Makefile lacks header dependency tracking (-MMD).
 
 ---
 

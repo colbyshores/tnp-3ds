@@ -1,0 +1,352 @@
+/*
+ * camera_test.c — numeric unit tests for the follow-camera POSITION state machine
+ * (src/engine/camera). Asset-less, engine-less: every case feeds a hand-built
+ * target/params through Camera_Follow and asserts the result against values
+ * derived from the constants in research/notes/analysis/camera-pcode.md §3/§4/§7.
+ *
+ * Coverage: each height preset, floor clamp, Z-spring convergence, slew limits and
+ * slew selection, snap-on-reach, dt==0, XY==target exactly (no behind-offset), the
+ * XY snap threshold, the Z sentinel cap, the faithful XY-position-not-integrated
+ * asymmetry, and NULL safety.
+ *
+ * Tolerance: exact == where the recovered step is an assignment or an exactly
+ * representable float sum (snaps, dt==0, integer-valued presets); a small float
+ * epsilon (1e-3) only where atan2/cos/sin are involved. No invented slack.
+ */
+#include "camera.h"
+
+#include <math.h>
+#include <stdio.h>
+
+#define EPS 1e-3f
+
+static int checks;
+static int failures;
+
+static void check(int ok, const char *what)
+{
+    checks++;
+    if (ok) { printf("  ok    %s\n", what); return; }
+    failures++;
+    printf("  FAIL  %s\n", what);
+}
+
+static void check_exact(float got, float want, const char *what)
+{
+    checks++;
+    if (got == want) { printf("  ok    %s (= %g)\n", what, (double)got); return; }
+    failures++;
+    printf("  FAIL  %s: got %g want %g\n", what, (double)got, (double)want);
+}
+
+static void check_near(float got, float want, const char *what)
+{
+    checks++;
+    if (fabsf(got - want) <= EPS) { printf("  ok    %s (~= %g)\n", what, (double)want); return; }
+    failures++;
+    printf("  FAIL  %s: got %g want %g (eps %g)\n", what, (double)got, (double)want, (double)EPS);
+}
+
+static CameraFollowTarget mk_target(float x, float y, float z,
+                                    float height, float radius, float speed)
+{
+    CameraFollowTarget t;
+    t.pos.x = x; t.pos.y = y; t.pos.z = z;
+    t.height = height;
+    t.radius = radius;
+    t.speed  = speed;
+    t.vel.x = 0.0f; t.vel.y = 0.0f; t.vel.z = 0.0f;
+    return t;
+}
+
+static CameraFollowState mk_state(float x, float y, float z)
+{
+    CameraFollowState s;
+    s.pos.x = x; s.pos.y = y; s.pos.z = z;
+    s.vel.x = 0.0f; s.vel.y = 0.0f; s.vel.z = 0.0f;
+    return s;
+}
+
+static CameraFollowParams mk_params(float h, float adj, float mom, float dt)
+{
+    CameraFollowParams p;
+    p.heightPreset = h;
+    p.heightAdjust = adj;
+    p.momentumMax  = mom;
+    p.dt           = dt;
+    return p;
+}
+
+/* Caller-side integrator: the service sets velocity; the engine integrates the
+ * position except on a snap, where the service writes it and zeroes velocity. */
+static void step(CameraFollowState *c, const CameraFollowTarget *t,
+                 const CameraFollowParams *p)
+{
+    Camera_Follow(c, t, p);
+    c->pos.z += c->vel.z * p->dt;
+}
+
+int main(void)
+{
+    /* ================================================================= */
+    /* 1. Height presets: desired Z = target.z + H, snapped (above floor) */
+    /* ================================================================= */
+    {
+        /* target.z=1000, height=0 -> floor = 1000+0+128 = 1128. */
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 1000.0f, 0.0f, 0.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 1000.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        p.heightPreset = CAMERA_HEIGHT_384; step(&c, &t, &p);
+        check_exact(c.pos.z, 1384.0f, "preset 384 -> desired.z = 1000+384");
+        check_exact(c.vel.z, 0.0f, "preset 384 snapped -> vz zeroed");
+
+        c = mk_state(0.0f, 0.0f, 0.0f);
+        p.heightPreset = CAMERA_HEIGHT_256; step(&c, &t, &p);
+        check_exact(c.pos.z, 1256.0f, "preset 256 -> desired.z = 1000+256");
+
+        c = mk_state(0.0f, 0.0f, 0.0f);
+        p.heightPreset = CAMERA_HEIGHT_128; step(&c, &t, &p);
+        check_exact(c.pos.z, 1128.0f, "preset 128 -> desired.z = 1000+128 (== floor)");
+    }
+
+    /* ================================================================= */
+    /* 2. Floor clamp: player.z + player.height + 128                     */
+    /* ================================================================= */
+    {
+        /* H=128 gives desired.z=128 but floor = 0+64+128 = 192 raises it. */
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 0.0f, 64.0f, 0.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_128, 0.0f, 1000.0f, 1000.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c, &t, &p);
+        check_exact(c.pos.z, 192.0f, "floor clamp raises desired.z to z+height+128");
+
+        /* H=384 already above floor (128) -> unchanged. */
+        CameraFollowTarget t2 = mk_target(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        CameraFollowParams p2 = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 1000.0f);
+        CameraFollowState c2 = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c2, &t2, &p2);
+        check_exact(c2.pos.z, 384.0f, "preset above floor is not clamped");
+    }
+
+    /* ================================================================= */
+    /* 3. Z-spring convergence: monotonic approach, never overshoots       */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.01f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        float prev = -1.0f;
+        int i, monotonic = 1, never_over = 1, vz_pos = 1;
+        for (i = 0; i < 400; i++) {
+            step(&c, &t, &p);
+            if (c.pos.z < prev) monotonic = 0;
+            if (c.pos.z > 384.0f) never_over = 0;
+            if (c.vel.z <= 0.0f) vz_pos = 0;
+            prev = c.pos.z;
+        }
+        check(monotonic, "Z spring rises monotonically");
+        check(never_over, "Z spring never overshoots desired.z (dt small)");
+        check(vz_pos, "Z spring keeps vz > 0 while below target");
+        check(c.pos.z > 380.0f && c.pos.z <= 384.0f, "Z spring converges toward 384");
+    }
+
+    /* ================================================================= */
+    /* 4. Slew limits and slew selection                                  */
+    /* ================================================================= */
+    {
+        /* Big gap so the raw spring velocity exceeds both slews; dt=0 to read vz. */
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 100000.0f, 0.0f, 0.0f, 100.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        t.speed = 100.0f;  /* < 500 -> slow slew 1200 */
+        step(&c, &t, &p);
+        check_exact(c.vel.z, CAMERA_SLEW_SLOW, "slow slew clamps vz to 1200");
+
+        c = mk_state(0.0f, 0.0f, 0.0f);
+        t.speed = 900.0f;  /* >= 500 -> fast slew 2400 */
+        step(&c, &t, &p);
+        check_exact(c.vel.z, CAMERA_SLEW_FAST, "fast slew clamps vz to 2400");
+
+        /* Selection boundary: speed just under / at momentumMax/2. */
+        c = mk_state(0.0f, 0.0f, 0.0f);
+        t.speed = 499.0f; step(&c, &t, &p);
+        check_exact(c.vel.z, CAMERA_SLEW_SLOW, "speed < mom/2 selects slow slew");
+        c = mk_state(0.0f, 0.0f, 0.0f);
+        t.speed = 500.0f; step(&c, &t, &p);
+        check_exact(c.vel.z, CAMERA_SLEW_FAST, "speed >= mom/2 selects fast slew");
+    }
+
+    /* ================================================================= */
+    /* 5. Snap-on-reach (Z): overshoot snaps and zeroes vz; undershoot not */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.5f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        /* vz = clamp(384*5, -1200,1200) = 1200; newz = 0 + 1200*0.5 = 600 > 384. */
+        step(&c, &t, &p);
+        check_exact(c.pos.z, 384.0f, "overshoot snaps cam.z to desired.z");
+        check_exact(c.vel.z, 0.0f, "overshoot snap zeroes vz");
+
+        /* dt small -> undershoot: no snap, vz retained. */
+        p.dt = 0.05f; /* newz = 1200*0.05 = 60 < 384 */
+        c = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c, &t, &p);
+        check_exact(c.pos.z, 60.0f, "undershoot integrates (no snap)");
+        check_exact(c.vel.z, CAMERA_SLEW_SLOW, "undershoot keeps vz at slew");
+        /* Audit L2: the snap uses strict >/<; the exact-equality case is asserted
+         * in the dedicated boundary block below. */
+    }
+
+    /* ================================================================= */
+    /* 6. dt == 0: position unchanged, velocity still recomputed           */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(100.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 50.0f);
+        step(&c, &t, &p);
+        check_exact(c.pos.z, 50.0f, "dt=0 leaves Z position unchanged");
+        check_exact(c.vel.z, CAMERA_SLEW_SLOW, "dt=0 still sets vz");
+        check_exact(c.pos.x, 0.0f, "dt=0 leaves XY position unchanged (non-snap)");
+        check_exact(c.pos.y, 0.0f, "dt=0 leaves Y position unchanged (non-snap)");
+        check_near(c.vel.x, 750.0f, "dt=0 sets vx toward target (7.5*dx)");
+        check_near(c.vel.y, 0.0f, "dt=0 sets vy toward target (7.5*dy)");
+    }
+
+    /* ================================================================= */
+    /* 7. XY == target exactly (no behind-offset)                          */
+    /* ================================================================= */
+    {
+        /* (a) snap-on-close writes target XY verbatim. */
+        CameraFollowTarget t = mk_target(100.0f, 50.0f, 0.0f, 0.0f, 60.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        /* d = hypot(100,50) = 111.8 < 2*60 = 120 -> snap. */
+        step(&c, &t, &p);
+        check_exact(c.pos.x, 100.0f, "XY snap: cam.x == target.x (no offset)");
+        check_exact(c.pos.y, 50.0f, "XY snap: cam.y == target.y (no offset)");
+
+        /* (b) non-snap velocity points exactly at target along +x (vy == 0). */
+        CameraFollowTarget t2 = mk_target(100.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f);
+        CameraFollowState c2 = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c2, &t2, &p);
+        check_near(c2.vel.x, 750.0f, "non-snap vx = 7.5*dx (toward target)");
+        check_near(c2.vel.y, 0.0f, "non-snap vy = 0 (no lateral/behind component)");
+
+        /* (c) diagonal: velocity is exactly 7.5 * (dx,dy), i.e. aimed at target. */
+        CameraFollowTarget t3 = mk_target(100.0f, 100.0f, 0.0f, 0.0f, 10.0f, 0.0f);
+        CameraFollowState c3 = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c3, &t3, &p);
+        check_near(c3.vel.x, 750.0f, "diagonal vx = 7.5*dx");
+        check_near(c3.vel.y, 750.0f, "diagonal vy = 7.5*dy (45 deg, no offset)");
+    }
+
+    /* ================================================================= */
+    /* 8. Z sentinel ceiling (999999)                                     */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 999900.0f, 0.0f, 0.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 1000.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        /* desired.z = 999900+384 = 1000284 -> capped to 999999. */
+        step(&c, &t, &p);
+        check_exact(c.pos.z, CAMERA_Z_SENTINEL, "desired.z capped at 999999 sentinel");
+    }
+
+    /* ================================================================= */
+    /* 9. XY snap threshold (strict d < 2*radius)                         */
+    /* ================================================================= */
+    {
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.0f);
+        /* d == 2*radius exactly -> NOT a snap (strict <): velocity set, pos kept. */
+        CameraFollowTarget t = mk_target(20.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c, &t, &p);
+        check_exact(c.pos.x, 0.0f, "d == 2*radius does not snap (strict <)");
+        check_near(c.vel.x, 150.0f, "d == 2*radius sets vx = 7.5*dx");
+
+        /* d just under 2*radius -> snap. */
+        CameraFollowTarget t2 = mk_target(20.0f, 0.0f, 0.0f, 0.0f, 10.1f, 0.0f);
+        CameraFollowState c2 = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c2, &t2, &p);
+        check_exact(c2.pos.x, 20.0f, "d < 2*radius snaps cam.x to target.x");
+    }
+
+    /* ================================================================= */
+    /* 10. XY speed also clamped to the shared slew                       */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(10000.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.0f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        /* d = 10000, speed = min(75000, 1200) = 1200, ang = 0 -> vx = 1200. */
+        step(&c, &t, &p);
+        check_near(c.vel.x, CAMERA_SLEW_SLOW, "XY speed clamped to slew");
+    }
+
+    /* ================================================================= */
+    /* 11. Faithful asymmetry: XY position not integrated by the service  */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(100.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.5f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 0.0f);
+        step(&c, &t, &p);
+        check_exact(c.pos.x, 0.0f, "XY position not integrated (non-snap)");
+        check_exact(c.pos.z, 384.0f, "Z position IS integrated (snap)");
+        check_near(c.vel.x, 750.0f, "XY velocity IS set");
+    }
+
+    /* Exact-equality snap boundary: cam.z=200, desired=384, dt=0.2 ->
+     * vz=920, newz=384.0f. Strict > leaves pos/velocity; inclusive would snap. */
+    {
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.2f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 200.0f);
+        Camera_Follow(&c, &t, &p);
+        check_exact(c.pos.z, 200.0f, "strict snap: newz == desired does not snap");
+        check_exact(c.vel.z, 920.0f, "strict snap: vz retained at equality");
+    }
+
+    /* ================================================================= */
+    /* 12. Service semantics: Z is velocity-only except on snap           */
+    /* ================================================================= */
+    {
+        /* desired = 1000+384 = 1384; cam.z=1000, dt=0.01: vz=1200 (slew),
+         * newz=1012 (no snap). Follow alone must NOT move the position. */
+        CameraFollowTarget t = mk_target(0.0f, 0.0f, 1000.0f, 0.0f, 0.0f, 0.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.01f);
+        CameraFollowState c = mk_state(0.0f, 0.0f, 1000.0f);
+        Camera_Follow(&c, &t, &p);
+        check_exact(c.pos.z, 1000.0f, "service does not integrate Z on a non-snap frame");
+        check_exact(c.vel.z, CAMERA_SLEW_SLOW, "service sets vz for the engine to integrate");
+        c.pos.z += c.vel.z * p.dt;
+        check_exact(c.pos.z, 1012.0f, "caller integration advances Z by vz*dt");
+
+        /* XY snap copies the target velocity ungated (audit L1). */
+        CameraFollowTarget ts = mk_target(10.0f, 0.0f, 0.0f, 0.0f, 10.0f, 0.0f);
+        CameraFollowState cs = mk_state(0.0f, 0.0f, 0.0f);
+        ts.vel.x = 7.0f; ts.vel.y = -3.0f;
+        Camera_Follow(&cs, &ts, &p);
+        check_exact(cs.vel.x, 7.0f, "XY snap copies target vx (ungated)");
+        check_exact(cs.vel.y, -3.0f, "XY snap copies target vy (ungated)");
+    }
+
+    /* ================================================================= */
+    /* 13. NULL safety                                                    */
+    /* ================================================================= */
+    {
+        CameraFollowTarget t = mk_target(1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f);
+        CameraFollowParams p = mk_params(CAMERA_HEIGHT_384, 0.0f, 1000.0f, 0.1f);
+        CameraFollowState c = mk_state(7.0f, 8.0f, 9.0f);
+        Camera_Follow(NULL, &t, &p);
+        Camera_Follow(&c, NULL, &p);
+        Camera_Follow(&c, &t, NULL);
+        check(c.pos.x == 7.0f && c.pos.y == 8.0f && c.pos.z == 9.0f,
+              "NULL args are a no-op (state untouched)");
+    }
+
+    printf("\n%d checks, %d failures\n", checks, failures);
+    return failures ? 1 : 0;
+}
