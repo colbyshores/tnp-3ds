@@ -3,12 +3,17 @@ CSTD    := -std=c11
 WARN    := -Wall -Wextra -Wno-unused-parameter
 ENGINE  := ../..
 CPPFLAGS := $(CSTD) $(WARN) -I$(ENGINE)
-BIN := huffman_test
+LDLIBS   := -lm
+BINS := huffman_test sizebuf_test
 .PHONY: all test clean
-all: $(BIN)
-$(BIN): huffman_test.c ../huffman.c ../huffman.h
-	$(CC) $(CPPFLAGS) huffman_test.c ../huffman.c -o $@
-test: $(BIN)
-	@./$(BIN)
+all: $(BINS)
+huffman_test: huffman_test.c ../huffman.c ../huffman.h
+	$(CC) $(CPPFLAGS) huffman_test.c ../huffman.c $(LDLIBS) -o $@
+sizebuf_test: sizebuf_test.c ../sizebuf.c ../sizebuf.h
+	$(CC) $(CPPFLAGS) sizebuf_test.c ../sizebuf.c $(LDLIBS) -o $@
+test: $(BINS)
+	@./huffman_test
+	@echo
+	@./sizebuf_test
 clean:
-	rm -f $(BIN)
+	rm -f $(BINS)

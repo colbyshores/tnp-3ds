@@ -116,3 +116,4 @@ src/engine/pcode/tests/pcode_selftest
 src/engine/pcode/tests/values_selftest
 src/engine/render/sprite/tests/sfd_pixels
 src/engine/net/tests/huffman_test
+src/engine/net/tests/sizebuf_test
