@@ -4,7 +4,7 @@ WARN    := -Wall -Wextra -Wno-unused-parameter
 ENGINE  := ../..
 CPPFLAGS := $(CSTD) $(WARN) -I$(ENGINE)
 LDLIBS   := -lm
-BINS := huffman_test sizebuf_test transport_test reliable_test
+BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test
 .PHONY: all test clean
 all: $(BINS)
 huffman_test: huffman_test.c ../huffman.c ../huffman.h
@@ -15,6 +15,8 @@ transport_test: transport_test.c ../transport.c ../transport.h
 	$(CC) $(CPPFLAGS) transport_test.c ../transport.c $(LDLIBS) -o $@
 reliable_test: reliable_test.c ../reliable.c ../reliable.h ../sizebuf.c ../transport.c
 	$(CC) $(CPPFLAGS) reliable_test.c ../reliable.c ../sizebuf.c ../transport.c $(LDLIBS) -o $@
+entity_delta_test: entity_delta_test.c ../entity_delta.c ../entity_delta.h ../sizebuf.c ../../entity/entity.c
+	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map entity_delta_test.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
 test: $(BINS)
 	@./huffman_test
 	@echo
@@ -23,5 +25,7 @@ test: $(BINS)
 	@./transport_test
 	@echo
 	@./reliable_test
+	@echo
+	@./entity_delta_test
 clean:
 	rm -f $(BINS)
