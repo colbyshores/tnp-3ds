@@ -37,6 +37,7 @@
 | Netcode: sizebuf/MSG primitive layer | complete | `sizebuf-msg.md`; 27/0; LE writers/readers, angle/fixed-point, non-fatal overflow/under-read, poison; N1/N2/N4 fixed |
 | Netcode: transport seam + loopback | complete | `net-transport.md`; 18-slot C seam, caller-owned 0x1fa0 ring, 42/0; framing/one-queue are port decisions |
 | Netcode: STATINFO server writer + event ring | complete | `net-stat-write.md`; FUN_0047b850 masks, full loopback convergence, one-count-per-message, removal 9 bytes; effects are events (not applied) |
+| Engine net stat loop (local loopback) | complete | `engine-net-loop.md`; STATINFO delta -> NetLive class-1 -> dispatch -> HUD stat, one pump/frame; no DirectPlay peer; effects remain events |
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
 | Camera pcode position follow (standalone) | complete | `camera-pcode.md`/`camera-position.md`; XY=target XY (no behind offset), heights/floor/slew/springs, velocity-only + snap writes; 46/0; view-angle bridge unresolved (not wired) |
@@ -48,7 +49,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera view-angle bridge (shipping path is COPY_ONLY; the entity→client-record pitch/yaw writer is untraced; the native tilt/slew path is a gated debug rig — see camera-angles.md); NetLive is a loopback seam but is not wired into the engine loop (DirectPlay absent; class-1 ack/dedupe unpinned); §7 handlers are parse/store + event ring only (sound/particle/transition/menu effects not applied); joystick menu mapping is a disclosed port default; Blit/Screen-Size sink consumers are unported; the DECOMPILER-RUNBOOK.md is untracked.
+Known open items: camera view-angle bridge (shipping path is COPY_ONLY; the entity→client-record pitch/yaw writer is untraced; the native tilt/slew path is a gated debug rig — see camera-angles.md); the engine net path is a local loopback seam with no DirectPlay peer and no class-1 ack/dedupe (unpinned); §7 handlers parse/store + an event ring, but sound/particle/transition/menu effects are not applied; the Blit/Screen-Size sinks are stored and menu-wired, but their render consumers (letterbox/overlay/scale) are not ported; joystick menu mapping is a disclosed port default; DECOMPILER-RUNBOOK.md is untracked.
 
 ---
 

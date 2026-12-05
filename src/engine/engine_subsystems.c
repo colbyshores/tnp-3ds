@@ -110,6 +110,8 @@
 #include "engine_frame.h"
 #include "seq/seq.h"
 #include "net/stat.h"
+#include "net/net_live.h"
+#include "net/stat_write.h"
 #include "net/stat_live.h"
 
 #include "pal.h"
@@ -533,6 +535,17 @@ static ClactorsArray g_clactors;
 static World       g_world;
 static int         g_world_up = 0;
 
+/* Local loopback net path (PORT SEAM: single-player has no DirectPlay peer).
+ * The server-side stat delta is written with the pinned FUN_0047b850 layout,
+ * framed by NetLive (class 1, reliable), pumped back through the loopback
+ * transport, and dispatched into the client NetStatState the HUD reads. */
+static NetLoopback       g_net_loop;
+static NetLive           g_net_live;
+static NetEntityBaseline g_net_baselines[ENTITY_MAX_SLOTS];
+static NetStatState      g_net_prev;
+static int               g_net_up = 0;
+static uint8_t           g_net_send_buf[NET_LIVE_MAX_MESSAGE];
+
 static int engine_destroy_entity(void *user, int entityIndex)
 {
     EntityPool *pool = (EntityPool *)user;
@@ -548,6 +561,13 @@ int ENT_Init(void)
 
     EntityPool_Init(&g_entity_pool);
     Clactors_Init(&g_clactors);
+    if (NetLoopback_Init(&g_net_loop) != NULL &&
+        NetLive_Init(&g_net_live, &g_net_loop.transport, &g_entity_pool,
+                     g_net_baselines)) {
+        memset(g_net_baselines, 0, sizeof g_net_baselines);
+        NetStat_Init(&g_net_prev);
+        g_net_up = 1;
+    }
     EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
                                  Clactors_EntityDestroyObserver, &g_clactors);
     EngineAudio_SetRenderFlagsProvider(Clactors_RenderFlagsProvider, &g_clactors);
@@ -574,6 +594,7 @@ void ENT_Shutdown(void)
     PcodePrims_SetDestroyProvider(NULL, NULL);
     EngineAudio_SetRenderFlagsProvider(NULL, NULL);
     EntityPool_SetEventCallbacks(&g_entity_pool, NULL, NULL, NULL);
+    g_net_up = 0;
     g_world_up = 0;
 }
 
@@ -939,8 +960,21 @@ void Engine_UpdateStatState(void)
     int         slot = Engine_FindPlayerSlot();
 
     if (pool != NULL && slot >= 0 && Entity_IsLive(pool, slot)) {
-        NetStat_SnapshotFromPlayer(&g_stat_state, pool, slot);
-        g_stat_populated = 1;
+        if (g_net_up) {
+            SizeBuf     sb;
+            NetStatState next;
+            Msg_Init(&sb, g_net_send_buf, (int)sizeof g_net_send_buf);
+            next = g_net_prev;
+            if (NetStat_WriteDelta(&sb, &next, pool, slot) > 0 &&
+                NetLive_Send(&g_net_live, &sb, 1) > 0)
+                g_net_prev = next;      /* commit only after a successful send */
+            (void)NetLive_Pump(&g_net_live, 0);
+            g_stat_state = g_net_live.dispatch.stat;
+            g_stat_populated = 1;
+        } else {
+            NetStat_SnapshotFromPlayer(&g_stat_state, pool, slot);
+            g_stat_populated = 1;
+        }
     } else {
         NetStat_Init(&g_stat_state);
         g_stat_populated = 0;
