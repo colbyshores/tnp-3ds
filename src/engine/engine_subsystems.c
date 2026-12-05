@@ -101,6 +101,7 @@
 #include "world/world.h"
 #include "world/world_script.h"
 #include "physics/physics.h"
+#include "clactors/clactors_entity.h"
 #include "input/input.h"
 #include "scene/scene.h"
 #include "console/console.h"
@@ -526,14 +527,29 @@ void SEQ_Shutdown(void)
  * per entity — the documented port convention — not a fabricated message queue.
  */
 static EntityPool  g_entity_pool;
+static ClactorsArray g_clactors;
 static World       g_world;
 static int         g_world_up = 0;
+
+static int engine_destroy_entity(void *user, int entityIndex)
+{
+    EntityPool *pool = (EntityPool *)user;
+    if (pool == NULL || !Entity_IsLive(pool, entityIndex))
+        return 0;
+    Entity_Destroy(pool, entityIndex);
+    return 1;
+}
 
 int ENT_Init(void)
 {
     sub_line_t l;
 
     EntityPool_Init(&g_entity_pool);
+    Clactors_Init(&g_clactors);
+    EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
+                                 Clactors_EntityDestroyObserver, &g_clactors);
+    EngineAudio_SetRenderFlagsProvider(Clactors_RenderFlagsProvider, &g_clactors);
+    PcodePrims_SetDestroyProvider(engine_destroy_entity, &g_entity_pool);
     World_Init(&g_world, &g_entity_pool, NULL);
     g_world_up = 1;
     /* The pcode `spawn` prim's host providers (Actor_Create + level clock). */
@@ -553,6 +569,9 @@ void ENT_Shutdown(void)
      * bindings and the world so a later World_Tick sees no world. */
     World_InstallScriptSpawn(NULL, NULL, NULL);
     PcodePrims_SetPlayerProvider(NULL, NULL);
+    PcodePrims_SetDestroyProvider(NULL, NULL);
+    EngineAudio_SetRenderFlagsProvider(NULL, NULL);
+    EntityPool_SetEventCallbacks(&g_entity_pool, NULL, NULL, NULL);
     g_world_up = 0;
 }
 
@@ -680,6 +699,16 @@ void PC_Shutdown(void)
 struct World *Engine_World(void)
 {
     return g_world_up ? &g_world : NULL;
+}
+
+ClactorsArray *Engine_Clactors(void)
+{
+    return &g_clactors;
+}
+
+void Engine_SyncClactors(void)
+{
+    Clactors_SyncAll(&g_clactors, &g_entity_pool);
 }
 
 struct EntityPool *Engine_EntityPool(void)

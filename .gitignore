@@ -120,3 +120,4 @@ src/engine/net/tests/sizebuf_test
 src/engine/net/tests/transport_test
 src/engine/net/tests/reliable_test
 src/engine/net/tests/entity_delta_test
+src/engine/clactors/tests/clactors_entity_test

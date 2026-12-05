@@ -18,17 +18,21 @@ ENGINE   := ../..
 
 CPPFLAGS := $(CSTD) $(WARN) -I$(CLACTORS) -I$(ENGINE)
 
-TEST := clactors_test
+TEST := clactors_test clactors_entity_test
 
 .PHONY: all test clean
 
 all: $(TEST)
 
-$(TEST): clactors_test.c $(CLACTORS)/clactors.c $(CLACTORS)/clactors.h
+clactors_test: clactors_test.c $(CLACTORS)/clactors.c $(CLACTORS)/clactors.h
 	$(CC) $(CPPFLAGS) clactors_test.c $(CLACTORS)/clactors.c -o $@
+clactors_entity_test: clactors_entity_test.c $(CLACTORS)/clactors_entity.c $(CLACTORS)/clactors.c $(ENGINE)/entity/entity.c
+	$(CC) $(CPPFLAGS) -I$(ENGINE)/zone -I$(ENGINE)/map clactors_entity_test.c $(CLACTORS)/clactors_entity.c $(CLACTORS)/clactors.c $(ENGINE)/entity/entity.c -o $@
 
 test: $(TEST)
-	@./$(TEST)
+	@./clactors_test
+	@echo
+	@./clactors_entity_test
 
 clean:
-	rm -f $(TEST)
+	rm -f clactors_test clactors_entity_test

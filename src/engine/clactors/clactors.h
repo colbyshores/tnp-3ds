@@ -38,15 +38,17 @@
  *     (`param_1 * 0xb0 + 0x28`, decomp 107992) and never reads +0x20. So +0x20 here
  *     is a PORT-SIDE back-pointer the coordinator uses to associate a render slot
  *     with the entity that owns it — it is not a claim about the retail record.
- *   - The CLACTORS slot <-> entity-slot mapping is NOT pinned. In retail the value
- *     SND_Play uses to index this array (param_1, the actor index) is the same
- *     value stored as the channel emitter; whether that equals the entity-pool
- *     index the audio provider holds is not established by any cited range. This
- *     module therefore offers NO reverse entity->slot lookup: doing so would invent
- *     that mapping. The audio lane reaches the flag through a host callback
- *     (EngineAudio_SetRenderFlagsProvider) so the coordinator — who owns the wiring
- *     and the index convention — decides how an emitter index becomes a render
- *     record, not this lane.
+ *   - The CLACTORS slot <-> entity-slot mapping is PINNED by netcode.md §6.2
+ *     (the client's per-entity record is DAT_005253cc + entityIndex*0xb0) and
+ *     camera.md §3 (camRec = consolePlayer*0xb0 + DAT_005253cc). The binding uses
+ *     that identity: render slot N mirrors entity slot N. The audio provider still
+ *     reaches the flag through EngineAudio_SetRenderFlagsProvider so the host owns
+ *     the emitter-index convention.
+ *   - Who sets +0x28 bit 26 (the 6-channel cap) is NOT pinned. audio-audit.md
+ *     records the bit's effect; audio-sndpow.md denies that entity+0x11c carries
+ *     the same bit, and no code links the two structures. The binding produces
+ *     only pinned fields (present, model handle for sprite actors); cap 3 stands
+ *     until that hop is pinned. It does not fabricate a producer.
  *
  * LIFETIME / OWNERSHIP. Like the entity pool (entity.h PD-E5), the array is a plain
  * object the caller places in static storage, the zone, or the heap; this lane links

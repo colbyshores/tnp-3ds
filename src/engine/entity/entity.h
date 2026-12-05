@@ -432,13 +432,25 @@ int Entity_ApplySpawnKey(Entity *e, const char *key, const char *value);
  * 512 entity slots plus the allocation cursor. ~222 KB: allocate it statically,
  * in the zone, or on the heap — never on a stack (PD-E5).
  */
+/* Optional host observers, called after a slot enters/leaves the live set.
+ * PORT SEAM: retail has no such callback; it exists so the render-object
+ * (CLACTORS) lane can mirror spawn/destroy without entity.c depending on it. */
+typedef void (*EntityPoolSpawnFn)(void *user, const Entity *entity, int slot);
+typedef void (*EntityPoolDestroyFn)(void *user, int slot);
+
 typedef struct EntityPool {
     Entity   slots[ENTITY_MAX_SLOTS];
     uint32_t cursor;      /* next slot the round-robin scan examines (slot index) */
     uint32_t liveCount;   /* slots currently carrying ENTITY_FLAG_IN_USE          */
     uint32_t highWater;   /* port diagnostic: most slots ever live at once         */
     uint32_t exhausted;   /* port diagnostic: times a spawn found no free slot     */
+    EntityPoolSpawnFn   spawnObserver;   /* optional, may be NULL */
+    EntityPoolDestroyFn destroyObserver; /* optional, may be NULL */
+    void               *observerUser;
 } EntityPool;
+
+void EntityPool_SetEventCallbacks(EntityPool *pool, EntityPoolSpawnFn spawn,
+                                  EntityPoolDestroyFn destroy, void *user);
 
 /* Reset every slot to the pinned initial state (all slots free) and the cursor
  * to 0. NULL is a no-op. */

@@ -405,6 +405,7 @@ static void phase_render(void)
     rig.height          = SCENE_FOLLOW_HEIGHT_DEFAULT;
     Scene_FollowCamera(&cam, &rig);
 
+    Engine_SyncClactors();
     PAL_FpuBeginRender();
     (void)Scene_RenderMapToIndex8Entities(map, LIVE_W, LIVE_H, live_fb, &drawn,
                                          &cam, NULL, 0, Engine_EntityPool(), NULL);

@@ -643,10 +643,23 @@ void EntityPool_Init(EntityPool *pool)
          * the in-use bit because it runs on a slot being taken. */
         Entity_AndFlags(&pool->slots[i], ~ENTITY_FLAG_IN_USE);
     }
-    pool->cursor    = 0;
-    pool->liveCount = 0;
-    pool->highWater = 0;
-    pool->exhausted = 0;
+    pool->cursor          = 0;
+    pool->liveCount       = 0;
+    pool->highWater       = 0;
+    pool->exhausted       = 0;
+    pool->spawnObserver   = NULL;
+    pool->destroyObserver = NULL;
+    pool->observerUser    = NULL;
+}
+
+void EntityPool_SetEventCallbacks(EntityPool *pool, EntityPoolSpawnFn spawn,
+                                  EntityPoolDestroyFn destroy, void *user)
+{
+    if (pool == NULL)
+        return;
+    pool->spawnObserver   = spawn;
+    pool->destroyObserver = destroy;
+    pool->observerUser    = user;
 }
 
 uint32_t EntityPool_LiveCount(const EntityPool *pool)
@@ -678,6 +691,8 @@ int Entity_Spawn(EntityPool *pool,
              * spot and reuses it (FUN_00401460 LAB_004014fa path), so the slot
              * leaves the live set here and re-enters it below. */
             pool->liveCount--;
+            if (pool->destroyObserver != NULL)
+                pool->destroyObserver(pool->observerUser, (int)slot);
         } else {
             continue;
         }
@@ -691,6 +706,8 @@ int Entity_Spawn(EntityPool *pool,
         if (pool->liveCount > pool->highWater) {
             pool->highWater = pool->liveCount;
         }
+        if (pool->spawnObserver != NULL)
+            pool->spawnObserver(pool->observerUser, e, (int)slot);
         return (int)slot;
     }
 
@@ -717,6 +734,8 @@ void Entity_Destroy(EntityPool *pool, int slot)
     if (pool->liveCount > 0) {
         pool->liveCount--;
     }
+    if (pool->destroyObserver != NULL)
+        pool->destroyObserver(pool->observerUser, slot);
 }
 
 Entity *Entity_At(EntityPool *pool, int slot)

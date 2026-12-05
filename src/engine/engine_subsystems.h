@@ -116,6 +116,12 @@ struct World *Engine_World(void);
 /* The engine's EntityPool, or NULL when the world is not up. Borrowed. */
 struct EntityPool *Engine_EntityPool(void);
 
+/* The retro render-object array (CLACTORS) and its per-frame mirror refresh.
+ * The array is static storage owned by the subsystem set; do not free it. */
+struct ClactorsArray;
+struct ClactorsArray *Engine_Clactors(void);
+void Engine_SyncClactors(void);
+
 /* The map loaded by MAP_Init (--map), or NULL when none is loaded. Borrowed;
  * valid until MAP_Shutdown. Used by the live render phase. */
 struct Map *Engine_Map(void);
