@@ -112,6 +112,8 @@
 #include "net/stat.h"
 #include "net/net_live.h"
 #include "net/stat_write.h"
+#include "net/net_effects.h"
+#include "audio/net_effects_audio.h"
 #include "net/stat_live.h"
 
 #include "pal.h"
@@ -543,6 +545,7 @@ static NetLoopback       g_net_loop;
 static NetLive           g_net_live;
 static NetEntityBaseline g_net_baselines[ENTITY_MAX_SLOTS];
 static NetStatState      g_net_prev;
+static NetEffects        g_net_effects;
 static int               g_net_up = 0;
 static uint8_t           g_net_send_buf[NET_LIVE_MAX_MESSAGE];
 
@@ -969,6 +972,7 @@ void Engine_UpdateStatState(void)
                 NetLive_Send(&g_net_live, &sb, 1) > 0)
                 g_net_prev = next;      /* commit only after a successful send */
             (void)NetLive_Pump(&g_net_live, 0);
+            (void)NetEffects_Drain(&g_net_effects, &g_net_live.dispatch);
             g_stat_state = g_net_live.dispatch.stat;
             g_stat_populated = 1;
         } else {
@@ -1065,12 +1069,14 @@ int AUD_Init(void)
         return ENGINE_OK;
     EngineAudio_SetEntityPool(Engine_EntityPool());
     PcodePrims_SetSoundProvider(EngineAudio_SoundProvider, NULL);
+    NetEffects_Init(&g_net_effects, &EngineAudio_NetEffectsProvider, NULL);
     PAL_Log("AUD: mixer up (11025 Hz, 31 voices), entity sound provider wired");
     return ENGINE_OK;
 }
 void AUD_Shutdown(void)
 {
     PcodePrims_SetSoundProvider(NULL, NULL);
+    NetEffects_Init(&g_net_effects, NULL, NULL);
     EngineAudio_Shutdown();
 }
 

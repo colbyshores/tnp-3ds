@@ -34,13 +34,14 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0043e500` | inventory key → index | msb/bit-index mapping for item/weapon arrays | `net/stat_live.c` snapshot | `stat-live.md` PASS |
 | `FUN_0047abb0` | `SV_WriteEntityDelta` | entity mask/wire order, angle16/I8/Frac8/F16 | `net/entity_delta.c` | `net-entity-delta.md` PASS |
 | `FUN_0041b8d0` | `CL_ReadEntityDelta` | flag bytes → record +0x28; camera entity pitch/yaw → CLACTORS +0x10/+0x0c | `net/entity_delta.c`; `clactors_entity.c` | `net-entity-delta.md`; `camera-escalation.md` |
+| `FUN_00476a50` | `SND_StopInstanceByChannel` | stop by emitter/sound; -1 stops all channels | `audio/engine_audio.c` | `audio-net-effects.md` |
 | `FUN_004493d0` | network tick | retransmit, 33×33 seq, 25-retry drop/purge | `net/reliable.c` `Net_Tick` | `net-reliable.md` PASS |
 | `FUN_00419f80` | `CL_HandleMsgs` | type dispatch + leftover arm | `net/dispatch.c` | `net-dispatch.md`, `net-dispatch-handlers.md` |
 | `FUN_00487860` | particle classifier | type-classified trailing block (3×RS / 3×RF / none) | `net/dispatch.c` | `net-live.md` PASS |
-| `FUN_004766e0` | sound-start router | event fields only; audio routing not ported | `net/dispatch.c` | `net-live.md` |
+| `FUN_004766e0` | sound-start router | default audio consumer: SND_Play mapping via EngineAudio_PlaySoundAt (wire pos for spawn) | `audio/net_effects_audio.c`, `audio/engine_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_00421150` | HUD text/centerprint | event text only; HUD text path not ported | `net/dispatch.c` | `net-live.md` |
 | `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
-| `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store sound events; no audio call | `net/dispatch.c` | `net-live.md` |
+| `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store + default audio provider (PLAY/STOP; -1 all, negative restart) | `net/dispatch.c`, `audio/net_effects_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_00415330` | `CAM_UpdatePosition` | native camera service call / frame order | `engine_frame.c` follow step | `camera-wiring.md`, `camera-escalation.md` |
 | `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | shipping COPY_ONLY view pitch/yaw copy; transport not modelled | scaffold bypasses it | `camera-angles.md`, `camera-escalation.md` |
 | `FUN_0046f1b0` | entity angle slew | constant-rate entity orientation; scaffold applies an equivalent pitch value | `camera/camera.c` `Camera_AngleSlewAxis` | `camera-angle-v2.md` PASS WITH FINDINGS |

@@ -294,8 +294,16 @@ static void stop_all_for(int entity)
     }
 }
 
-int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
-                              int mode)
+/*
+ * The shared body of both public entries. `pos` selects where the SPAWN
+ * distance/pan come from: a non-NULL `pos` is a caller-supplied world origin,
+ * NULL reads the emitter's origin out of the entity pool (the pcode behaviour).
+ * Nothing else differs between the two callers — the stop forms, the snd_active
+ * gate, the force negation, the negative-id stop-then-restart, the emitter
+ * liveness gate, the SEQ lookup, the (emitter, sound) dedup and the per-emitter
+ * cap are shared, so the two entries cannot drift apart.
+ */
+static int sound_event(int entityIndex, int soundIndex, int mode, const float *pos)
 {
     const Entity *e;
     float origin[3];
@@ -305,8 +313,6 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
     int priority, instances, loop;
     int handle, voice, v;
     int restart = 0;
-
-    (void)user;
 
     /* stopSound (msg 0x29) uses SND_StopInstanceByChannel: sound -1 means every
      * channel of the emitter, any other id compares literally (a dead entity
@@ -344,7 +350,17 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
     e = Entity_ConstAt(g_pool, entityIndex);
     if (e == NULL)
         return 0;
-    Entity_GetOrigin(e, origin);
+    if (pos != NULL) {
+        /* The caller owns the position (the §7 SOUND_START wire carries its own
+         * world origin, i[2..4], and retail passes it to SND_Play as param_3).
+         * The emitter is still the entity index, so only the origin source
+         * changes; the liveness gate above is deliberately NOT bypassed. */
+        origin[0] = pos[0];
+        origin[1] = pos[1];
+        origin[2] = pos[2];
+    } else {
+        Entity_GetOrigin(e, origin);
+    }
 
     if (g_snd_count == 0) {
         load_sound_table();
@@ -435,4 +451,17 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
         return voice;
     }
     return 0;
+}
+
+int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
+                              int mode)
+{
+    (void)user;
+    return sound_event(entityIndex, soundIndex, mode, NULL);
+}
+
+int EngineAudio_PlaySoundAt(int emitter, int soundIndex, int mode,
+                            const float worldPos[3])
+{
+    return sound_event(emitter, soundIndex, mode, worldPos);
 }

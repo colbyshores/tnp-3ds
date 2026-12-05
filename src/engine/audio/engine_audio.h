@@ -7,6 +7,14 @@
  *     -> this provider (entity -> origin, sound index -> SEQ SoundRecord)
  *        -> Audio_* mixer (PAL DirectSound seam)
  *
+ *   §7 SOUND_START 0x28 / SOUND_STOP 0x29 (net)
+ *     -> EngineAudio_PlaySoundAt (wire position, same SEQ record)
+ *        -> the same mixer
+ *
+ * The net lane reaches the provider through the default consumer installed in
+ * audio/net_effects_audio.c; the two entries share one implementation, so the
+ * pcode and net paths cannot drift in stop/negative/force semantics.
+ *
  * EFFECT DECISIONS (SND_Play 0x4766e0, decomp 107935-108090):
  *   - The emitter is the entity index the prim resolved; its origin is read
  *     from the entity pool (+0x68).
@@ -146,5 +154,41 @@ void EngineAudio_RefreshPositions(void);
  * sound started/restarted, else 0. `mode` is PCODE_PRIM_SOUND_PLAY/FORCE/STOP. */
 int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
                               int mode);
+
+/*
+ * Position-aware entry: the SAME SoundRecord lookup, channel ownership, dedup,
+ * per-emitter cap and stop semantics as EngineAudio_SoundProvider, but the
+ * spawn distance and pan are computed from the caller's `worldPos` instead of
+ * the emitter's entity-pool origin. `worldPos == NULL` is exactly the entity
+ * origin case, i.e. EngineAudio_SoundProvider's behaviour. `mode` and the
+ * return value are the same as the provider's.
+ *
+ * WHY: the §7 SOUND_START 0x28 wire carries its own world position. The retail
+ * reader CL_StartSound @ 0x41aef0 calls SND_Play(i[1], i[0], {i[2],i[3],i[4]}),
+ * so the wire origin — not whatever the emitter's origin happens to be by the
+ * time the queued event is applied — is what retail attenuated and panned from
+ * (netcode.md §7.1, audio-subsystem.md §3 step 6). The soundIndex -> SEQ
+ * SoundRecord mapping (name/priority/instances/loop) is NOT duplicated here:
+ * this entry is the public way to reach it from outside the pcode lane, so no
+ * caller has to invent a soundIndex -> Audio handle mapping.
+ *
+ * WHAT DOES NOT CHANGE WITH A SUPPLIED POSITION
+ *   - The emitter is still the entity index (netcode.md §6.2: the CLACTORS
+ *     render array and the entity array are both indexed by the same
+ *     entityIndex), so the liveness gate, the (emitter, sound) dedup and the
+ *     per-emitter cap key on `emitter` exactly as they do for the pcode path.
+ *     A sound whose emitter is not live is dropped rather than played
+ *     unpositioned — the port models retail's "CLACTORS record is live" gate
+ *     with Entity_IsLive and does not fork that gate on the origin source.
+ *   - STOP ignores `worldPos` entirely: SND_StopInstanceByChannel (msg 0x29)
+ *     keys on the stored (emitter, sound) ids and never looks at a position.
+ *   - The 10 Hz refresh keeps using the ENTITY origin. Retail SND_Update
+ *     re-reads the emitter position from the CLACTORS record
+ *     (audio-subsystem.md §6), so a wire position only seeds the first
+ *     attenuation/pan and is superseded on the next refresh. That is retail
+ *     behaviour, not an oversight.
+ */
+int EngineAudio_PlaySoundAt(int emitter, int soundIndex, int mode,
+                            const float worldPos[3]);
 
 #endif /* TNP_ENGINE_AUDIO_H */

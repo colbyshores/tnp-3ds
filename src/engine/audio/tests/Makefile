@@ -60,12 +60,22 @@ test: $(FAKE) $(VPKT) $(REALT)
 	@if [ -n "$(VPK)" ]; then ./$(REALT) "$(VPK)"; else echo "engine_audio_realtest: SKIP (set VPK=)"; fi
 
 # End-to-end provider driver: engine_audio.c + a real entity pool + real
-# resource/SEQ/mixer, against a user-supplied pack.
+# resource/SEQ/mixer, against a user-supplied pack. The net sources back the
+# §7 effect ring so the test can drain real 0x28 / 0x29 messages through the
+# default audio provider (audio/net_effects_audio.c).
 $(REALT): engine_audio_realtest.c $(AUDIO)/engine_audio.c $(AUDIO)/audio.c \
-          $(ENGINE)/entity/entity.c $(ENGINE)/seq/seq.c $(RESOURCE)/resource.c \
-          $(ASSET)/libasset.a $(PAL)/libpal.a
-	$(CC) $(CPPFLAGS) engine_audio_realtest.c $(AUDIO)/engine_audio.c \
-		$(AUDIO)/audio.c $(ENGINE)/entity/entity.c $(ENGINE)/seq/seq.c \
+          $(AUDIO)/net_effects_audio.c $(AUDIO)/net_effects_audio.h \
+          $(ENGINE)/entity/entity.c $(ENGINE)/seq/seq.c \
+          $(ENGINE)/net/net_effects.c $(ENGINE)/net/dispatch.c \
+          $(ENGINE)/net/stat.c $(ENGINE)/net/entity_delta.c \
+          $(ENGINE)/net/sizebuf.c \
+          $(RESOURCE)/resource.c $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) -I$(ENGINE)/entity engine_audio_realtest.c \
+		$(AUDIO)/engine_audio.c $(AUDIO)/audio.c $(AUDIO)/net_effects_audio.c \
+		$(ENGINE)/entity/entity.c $(ENGINE)/seq/seq.c \
+		$(ENGINE)/net/net_effects.c $(ENGINE)/net/dispatch.c \
+		$(ENGINE)/net/stat.c $(ENGINE)/net/entity_delta.c \
+		$(ENGINE)/net/sizebuf.c \
 		$(RESOURCE)/resource.c $(ASSET)/libasset.a $(PAL)/libpal.a \
 		$(LDLIBS) -o $@
 

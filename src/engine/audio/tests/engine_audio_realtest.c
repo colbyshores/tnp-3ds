@@ -12,13 +12,23 @@
  *   - negative id / forceSound = stop-then-restart;
  *   - stopSound, stop-all (-1), and stop for a destroyed emitter;
  *   - out-of-range / negative / NULL-pool events are dropped.
+ * Then the two net-facing pieces:
+ *   - EngineAudio_PlaySoundAt: the spawn distance/pan come from the caller's
+ *     world position (the §7 wire origin), the SEQ params and stop semantics are
+ *     unchanged, and the 10 Hz refresh supersedes the wire position with the
+ *     entity origin (retail SND_Update re-reads the emitter record);
+ *   - EngineAudio_NetEffectsProvider: real 0x28 / 0x29 messages pushed through
+ *     NetDispatch and drained by NetEffects_Drain, checked by their effect on the
+ *     mixer (start, dedup, negative index, stop, stop-all, dead emitter).
  */
 #include "audio/engine_audio.h"
 #include "audio/audio.h"
+#include "audio/net_effects_audio.h"
 #include "entity/entity.h"
 #include "seq/seq.h"
 #include "resource.h"
 #include "pcode/prims.h"
+#include "net/net_effects.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -389,6 +399,235 @@ int main(int argc, char **argv)
               "dead emitter's voice freezes at its last volume/pan");
         check(EngineAudio_SoundProvider(NULL, slot, -1, PCODE_PRIM_SOUND_STOP) == 0 &&
                   Audio_ActiveVoices() == 0, "explicit stop clears the frozen voice");
+    }
+
+    /* --- EngineAudio_PlaySoundAt: wire position, not entity origin ---- */
+    {
+        float wire[3];
+        int eslot = Entity_Spawn(&pool, 10.0f, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        int pv;
+
+        check(eslot >= 0, "spawned an emitter for the wire-position test");
+        wire[0] = 60.0f; wire[1] = 80.0f; wire[2] = 0.0f;
+
+        pv = EngineAudio_PlaySoundAt(eslot, 0, PCODE_PRIM_SOUND_PLAY, wire);
+        check(pv >= 1, "PlaySoundAt starts a mixer voice");
+        check(Audio_VoiceSound(pv) == Audio_FindSound(path),
+              "PlaySoundAt resolves the SEQ index to the same clip");
+        check(Audio_VoiceCentibels(pv) == -170,
+              "PlaySoundAt attenuates from the wire position (Manhattan 140 -> -170)");
+        check(Audio_VoiceCentibels(pv) != -22,
+              "PlaySoundAt did not use the entity origin (d=20 would be -22)");
+        check(Audio_VoicePan(pv) == 600,
+              "PlaySoundAt pans from the wire position (60,80) yaw 0 -> 600");
+        check(Audio_VoicePan(pv) != 0,
+              "pan is not the entity-origin value (inside 48 units -> centred)");
+
+        /* dedup keys on (emitter, sound) whatever the position said */
+        check(EngineAudio_PlaySoundAt(eslot, 0, PCODE_PRIM_SOUND_PLAY, wire) == 0,
+              "PlaySoundAt dedups the same (emitter, sound)");
+        check(EngineAudio_PlaySoundAt(eslot, 0, PCODE_PRIM_SOUND_PLAY, NULL) == 0,
+              "dedup also covers the NULL-position (entity-origin) call");
+        check(Audio_ActiveVoices() == 1, "dedup left one voice");
+
+        /* retail SND_Update re-reads the emitter record, so the wire position
+         * only seeds the first attenuation and the refresh supersedes it. */
+        EngineAudio_RefreshPositions();
+        check(Audio_VoiceCentibels(pv) == -22,
+              "the 10 Hz refresh supersedes the wire position with the entity origin");
+        check(Audio_VoicePan(pv) == 0,
+              "the refresh recentres pan from the entity origin");
+
+        /* STOP ignores the position and frees the voice */
+        check(EngineAudio_PlaySoundAt(eslot, 0, PCODE_PRIM_SOUND_STOP, wire) == 0,
+              "PlaySoundAt STOP returns no voice");
+        check(Audio_ActiveVoices() == 0, "PlaySoundAt STOP freed the voice");
+
+        /* negative id and FORCE keep the pcode semantics: stop-then-restart */
+        pv = EngineAudio_PlaySoundAt(eslot, 1, PCODE_PRIM_SOUND_PLAY, wire);
+        check(pv >= 1, "PlaySoundAt starts sound 1");
+        pv = EngineAudio_PlaySoundAt(eslot, -1, PCODE_PRIM_SOUND_PLAY, wire);
+        check(pv >= 1, "a negative id restarts the sound");
+        check(Audio_VoiceSound(pv) == Audio_FindSound("sounds\\spit1.wav"),
+              "the restarted voice plays the absolute id (spit1)");
+        check(Audio_ActiveVoices() == 1,
+              "a negative id is stop-then-restart (net one voice)");
+        pv = EngineAudio_PlaySoundAt(eslot, 1, PCODE_PRIM_SOUND_FORCE, wire);
+        check(pv >= 1 && Audio_ActiveVoices() == 1,
+              "FORCE negates its argument and restarts (net one voice)");
+        check(EngineAudio_PlaySoundAt(eslot, 0, PCODE_PRIM_SOUND_FORCE, wire) >= 1,
+              "FORCE(0) is an ordinary play (negation of 0 is 0)");
+        check(Audio_ActiveVoices() == 2, "FORCE(0) added a second voice");
+
+        /* stop forms: -1 is every channel of the emitter, others compare literally */
+        check(EngineAudio_PlaySoundAt(eslot, -2, PCODE_PRIM_SOUND_STOP, wire) == 0,
+              "STOP(-2) returns no voice");
+        check(Audio_ActiveVoices() == 2, "STOP(-2) compares literally and stopped nothing");
+        check(EngineAudio_PlaySoundAt(eslot, -1, PCODE_PRIM_SOUND_STOP, wire) == 0 &&
+                  Audio_ActiveVoices() == 0,
+              "STOP(-1) stopped every channel of the emitter");
+
+        /* rejected ids are rejected before any table index */
+        check(EngineAudio_PlaySoundAt(eslot, INT_MIN, PCODE_PRIM_SOUND_PLAY, wire) == 0,
+              "PlaySoundAt drops INT_MIN without indexing");
+        check(EngineAudio_PlaySoundAt(eslot, INT_MIN, PCODE_PRIM_SOUND_FORCE, wire) == 0,
+              "PlaySoundAt drops INT_MIN FORCE without indexing");
+        check(EngineAudio_PlaySoundAt(eslot, 9999, PCODE_PRIM_SOUND_PLAY, wire) == 0,
+              "PlaySoundAt drops an out-of-range sound index");
+
+        /* dead emitter: dropped on play, still stoppable (as in the pcode path) */
+        pv = EngineAudio_PlaySoundAt(eslot, 0, PCODE_PRIM_SOUND_PLAY, wire);
+        check(pv >= 1, "play before destroying the wire-position emitter");
+        Entity_Destroy(&pool, eslot);
+        check(EngineAudio_PlaySoundAt(eslot, 2, PCODE_PRIM_SOUND_PLAY, wire) == 0,
+              "a dead emitter's wire-position play is dropped");
+        check(Audio_ActiveVoices() == 1, "the dropped event left the live voice alone");
+        check(EngineAudio_PlaySoundAt(eslot, 0, PCODE_PRIM_SOUND_STOP, wire) == 0 &&
+                  Audio_ActiveVoices() == 0,
+              "STOP still stops a dead emitter's channel");
+    }
+
+    /* --- default NetEffects audio provider: 0x28 / 0x29 through a drain --- */
+    {
+        NetEffects fx;
+        NetDispatch d;
+        SizeBuf sb;
+        uint8_t buf[64];
+        int nslot;
+        int i, vp, cb;
+
+        nslot = Entity_Spawn(&pool, 10.0f, 10.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+        check(nslot >= 0, "spawned an emitter for the NetEffects drain test");
+        NetDispatch_Init(&d, NULL, NULL);
+        NetEffects_Init(&fx, &EngineAudio_NetEffectsProvider, NULL);
+
+        /* the provider must not touch anything on an empty ring */
+        check(NetEffects_Drain(&fx, &d) == 0 && Audio_ActiveVoices() == 0,
+              "the audio provider drains an empty ring");
+
+        /* 0x28 STARTSOUND: i[0]=sound i[1]=emitter i[2..4]=position */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, 0);
+        Msg_WriteShort(&sb, nslot);
+        Msg_WriteShort(&sb, 60); Msg_WriteShort(&sb, 80); Msg_WriteShort(&sb, 0);
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK,
+              "0x28 STARTSOUND dispatched");
+        check(NetEffects_Drain(&fx, &d) == 1, "the drain routed one sound event");
+        vp = 0; cb = 0;
+        for (i = 1; i <= AUDIO_MAX_VOICES; i++) {
+            if (Audio_IsVoiceActive(i)) { vp = i; cb = Audio_VoiceCentibels(i); }
+        }
+        check(vp >= 1 && Audio_VoiceSound(vp) == Audio_FindSound(path),
+              "the provider started the clip for the wire sound index");
+        check(cb == -170,
+              "the drained 0x28 used the wire position (-170, not the -22 entity origin)");
+
+        /* a repeat of the same event is the retail dedup, not a second voice */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, 0);
+        Msg_WriteShort(&sb, nslot);
+        Msg_WriteShort(&sb, 60); Msg_WriteShort(&sb, 80); Msg_WriteShort(&sb, 0);
+        Msg_StartRead(&sb);
+        NetDispatch_ServerToClient(&d, &sb);
+        check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 1,
+              "a repeated 0x28 is deduped by the provider");
+
+        /* a NEGATIVE wire index is SND_Play's stop-then-restart of THAT sound:
+         * it stops sound 1 (nothing playing yet) and starts it, and it must not
+         * be read as force (which would negate again) or as a stop-all. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, -1);
+        Msg_WriteShort(&sb, nslot);
+        Msg_WriteShort(&sb, 60); Msg_WriteShort(&sb, 80); Msg_WriteShort(&sb, 0);
+        Msg_StartRead(&sb);
+        NetDispatch_ServerToClient(&d, &sb);
+        check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 2,
+              "a negative wire sound index starts that sound and leaves the other alone");
+        {
+            int swim = 0, spit = 0;
+            for (i = 1; i <= AUDIO_MAX_VOICES; i++) {
+                if (!Audio_IsVoiceActive(i))
+                    continue;
+                if (Audio_VoiceSound(i) == Audio_FindSound(path))
+                    swim = 1;
+                if (Audio_VoiceSound(i) == Audio_FindSound("sounds\\spit1.wav"))
+                    spit = 1;
+            }
+            check(swim && spit,
+                  "the negative index restarted sound 1 (spit1) beside sound 0 (swim2)");
+        }
+
+        /* 0x29 STOPSOUND: i[0]=sound i[1]=emitter stops one (emitter, sound) */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x29);
+        Msg_WriteShort(&sb, 0);
+        Msg_WriteShort(&sb, nslot);
+        Msg_StartRead(&sb);
+        check(NetDispatch_ServerToClient(&d, &sb) == NET_DISPATCH_OK,
+              "0x29 STOPSOUND dispatched");
+        check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 1,
+              "the drained 0x29 stopped that emitter's channel for sound 0");
+        {
+            int spit = 0;
+            for (i = 1; i <= AUDIO_MAX_VOICES; i++)
+                if (Audio_IsVoiceActive(i) &&
+                    Audio_VoiceSound(i) == Audio_FindSound("sounds\\spit1.wav"))
+                    spit = 1;
+            check(spit, "the drained 0x29 left the emitter's other channel playing");
+        }
+
+        /* 0x29 with sound -1 stops every channel of the emitter */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x29);
+        Msg_WriteShort(&sb, -1);
+        Msg_WriteShort(&sb, nslot);
+        Msg_StartRead(&sb);
+        NetDispatch_ServerToClient(&d, &sb);
+        check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 0,
+              "the drained 0x29 with sound -1 stopped every channel of the emitter");
+
+        /* non-sound events are consumed but not handled by this provider */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x2e);
+        Msg_WriteFloat(&sb, 1.0f);
+        Msg_WriteByte(&sb, 0);
+        Msg_WriteLong(&sb, 0);
+        Msg_WriteString(&sb, "not sound");
+        Msg_StartRead(&sb);
+        NetDispatch_ServerToClient(&d, &sb);
+        check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 0,
+              "the audio provider consumes a TEXT event without starting anything");
+        check(NetDispatch_EventCount(&d) == 0, "the provider's drain emptied the ring");
+
+        /* a dead emitter's 0x28 is dropped, its 0x29 still stops */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, 0); Msg_WriteShort(&sb, nslot);
+        Msg_WriteShort(&sb, 60); Msg_WriteShort(&sb, 80); Msg_WriteShort(&sb, 0);
+        Msg_StartRead(&sb);
+        NetDispatch_ServerToClient(&d, &sb);
+        NetEffects_Drain(&fx, &d);
+        Entity_Destroy(&pool, nslot);
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x28);
+        Msg_WriteShort(&sb, 2); Msg_WriteShort(&sb, nslot);
+        Msg_WriteShort(&sb, 60); Msg_WriteShort(&sb, 80); Msg_WriteShort(&sb, 0);
+        Msg_StartRead(&sb);
+        NetDispatch_ServerToClient(&d, &sb);
+        check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 1,
+              "a drained 0x28 for a dead emitter is dropped");
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteByte(&sb, 0x29);
+        Msg_WriteShort(&sb, 0);
+        Msg_WriteShort(&sb, nslot);
+        Msg_StartRead(&sb);
+        NetDispatch_ServerToClient(&d, &sb);
+        check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 0,
+              "a drained 0x29 still stops a dead emitter's channel");
     }
 
     /* --- invalid inputs --------------------------------------------- */
