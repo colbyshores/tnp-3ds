@@ -148,9 +148,10 @@ typedef struct {
     size_t   returnPc;        /* pc to resume in the caller (just past the CALL) */
     int      savedLocalCount; /* caller's localCount, restored on I_RET          */
     int      localsBase;      /* caller's locals[] window base, restored on I_RET */
-    void    *selfEntity;      /* resolved self pointer at CALL (NULL this stage)  */
-    void    *selfPoolBase;    /* entity pool base at CALL (NULL this stage)        */
-    int      selfIndex;       /* self index at CALL (0 this stage)                 */
+    void    *selfEntity;      /* resolved self pointer at CALL                    */
+    void    *selfPoolBase;    /* entity pool base at CALL                         */
+    int      selfIndex;       /* self index at CALL                               */
+    int      selfPoolCount;   /* valid pool length at CALL (shim restore)         */
 } PcodeFrame;
 
 /* ---- vm.c — execution state + loop ------------------------------------ */

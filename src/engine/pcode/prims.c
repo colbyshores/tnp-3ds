@@ -2057,6 +2057,117 @@ static int prim_many_key_strings_for(PcodeVm *vm, const PcodeValue *args, int ar
     return PCODE_PRIM_OK;
 }
 
+/* findActorNamed(nameId) — 0x44f0c0: scan the pool for a live entity other than
+ * self whose +0x1c name id equals arg0; push its index as PCV_ENTITY, or -1. */
+/* Retail reads an int argument as its raw dword unless it is typed float. */
+static int arg_raw_int(const PcodeValue *a)
+{
+    return (a->tag == (uint8_t)PCV_FLOAT) ? (int)a->v.f : a->v.i;
+}
+
+static int prim_find_actor_named(PcodeVm *vm, const PcodeValue *args, int argc,
+                                 PcodeValue *ret)
+{
+    int      name, i, found = -1;
+    uint8_t *base;
+
+    ret_void(ret);
+    if (argc != 1)
+        return PCODE_PRIM_ERR_ARG;
+    name = arg_raw_int(&args[0]);
+    if (vm != NULL && vm->entityPoolBase != NULL) {
+        base = (uint8_t *)vm->entityPoolBase;
+        for (i = 0; i < vm->selfPoolCount; i++) {
+            uint8_t *e = base + (size_t)i * PC_ENTITY_SIZE_BYTES;
+            uint32_t flags;
+            int      ename;
+            memcpy(&flags, e + 0x11cu, sizeof flags);
+            if ((flags & 0x80000000u) == 0u || i == vm->selfIndex)
+                continue;
+            memcpy(&ename, e + 0x1cu, sizeof ename);
+            if (ename == name) { found = i; break; }
+        }
+    }
+    ret->tag = (uint8_t)PCV_ENTITY;
+    ret->v.i = found;
+    return PCODE_PRIM_OK;
+}
+
+/* findAllActorsNamed(nameId) — 0x44f160: push every matching entity index (tag 5)
+ * then the count, which retail also tags 5 (quirk; reproduced). */
+static int prim_find_all_actors_named(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    int      name, i, count = 0;
+    uint8_t *base;
+
+    if (argc != 1)
+        return PCODE_PRIM_ERR_ARG;
+    name = arg_raw_int(&args[0]);
+    if (vm != NULL && vm->entityPoolBase != NULL) {
+        base = (uint8_t *)vm->entityPoolBase;
+        for (i = 0; i < vm->selfPoolCount; i++) {
+            uint8_t *e = base + (size_t)i * PC_ENTITY_SIZE_BYTES;
+            uint32_t flags;
+            int      ename;
+            PcodeValue v;
+            memcpy(&flags, e + 0x11cu, sizeof flags);
+            if ((flags & 0x80000000u) == 0u || i == vm->selfIndex)
+                continue;
+            memcpy(&ename, e + 0x1cu, sizeof ename);
+            if (ename != name)
+                continue;
+            v.tag = (uint8_t)PCV_ENTITY;
+            v.v.i = i;
+            if (PcodeVm_Push(vm, v) != 0)
+                return PCODE_PRIM_ERR_STATE;
+            count++;
+        }
+    }
+    {
+        PcodeValue v;
+        v.tag = (uint8_t)PCV_ENTITY;      /* retail tags the count 5 too */
+        v.v.i = count;
+        if (PcodeVm_Push(vm, v) != 0)
+            return PCODE_PRIM_ERR_STATE;
+    }
+    return PCODE_PRIM_OK;
+}
+
+/* moveActor(entity, x, y, z) — 0x46a890/FUN_00401560: write the origin
+ * (+0x68/6c/70), set +0x11c bit 0x08000000, clear +0x120 bit 0x20000. Retail also
+ * unlinks/relinks the ENTITY actor grid and moves the player's separate camera
+ * entity; both belong to the not-yet-modelled render-object/actor-grid lanes and
+ * are documented port gaps here (the follow camera reads the player origin, so the
+ * visual camera still tracks). */
+static int prim_move_actor(PcodeVm *vm, const PcodeValue *args, int argc,
+                           PcodeValue *ret)
+{
+    int      idx = -1;
+    float    o[3] = { 0.0f, 0.0f, 0.0f };
+    uint8_t *base;
+    uint32_t flags;
+    uint32_t pcsav;
+    int      i;
+
+    ret_void(ret);
+    if (argc != 4)
+        return PCODE_PRIM_ERR_ARG;
+    if (vm == NULL || vm->entityPoolBase == NULL ||
+        arg_as_index(&args[0], &idx) != 0 || idx < 0 || idx >= vm->selfPoolCount)
+        return PCODE_PRIM_OK;
+    for (i = 0; i < 3; i++)
+        (void)arg_as_float(&args[i + 1], &o[i]);
+    base = (uint8_t *)vm->entityPoolBase + (size_t)idx * PC_ENTITY_SIZE_BYTES;
+    memcpy(base + 0x68u, o, sizeof o);
+    memcpy(&flags, base + 0x11cu, sizeof flags);
+    flags |= 0x08000000u;
+    memcpy(base + 0x11cu, &flags, sizeof flags);
+    memcpy(&pcsav, base + 0x120u, sizeof pcsav);
+    pcsav &= 0xfffdffffu;
+    memcpy(base + 0x120u, &pcsav, sizeof pcsav);
+    return PCODE_PRIM_OK;
+}
+
 /* ------------------------------------------------------------------ */
 /* Built-in table                                                      */
 /* ------------------------------------------------------------------ */
@@ -2105,6 +2216,8 @@ static const struct {
     { "actorAlreadyMoving",  1, prim_actor_already_moving    },
     { "particle",            4, prim_particle                },
     { "angleSubactor",       2, prim_angle_subactor           },
+    { "findActorNamed",      1, prim_find_actor_named         },
+    { "moveActor",           4, prim_move_actor               },
 };
 
 /*
@@ -2122,6 +2235,7 @@ static const struct {
     { "findActorsInRange", 6, prim_find_actors_in_range},
     { "findActorsInRangeNoGrid", 6, prim_find_actors_in_range},
     { "manyKeyStringsFor", 2, prim_many_key_strings_for},
+    { "findAllActorsNamed", 1, prim_find_all_actors_named},
 };
 
 void PcodePrims_Init(void)

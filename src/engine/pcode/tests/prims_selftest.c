@@ -208,7 +208,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 44, "Init registers exactly 44 built-ins");
+    CHECK(PcodePrims_Count() == 47, "Init registers exactly 47 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -279,7 +279,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 44, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 47, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -2102,6 +2102,64 @@ static void test_find_and_particle(void)
         CHECK(PcodePrim_MultiCall(p, &vm, args, 2) == PCODE_PRIM_OK &&
               vm.sp == 1 && vm.stack[0].tag == PCV_FLOAT && vm.stack[0].v.f == 0.0f,
               "non-string key pushes float 0");
+    }
+
+    /* named queries + moveActor */
+    {
+        int name = 7;
+        float mv[3] = { 1.0f, 2.0f, 3.0f };
+        memcpy(pool + 1 * PC_ENTITY_SIZE_BYTES + 0x1c, &name, sizeof name);
+        p = PcodePrims_FindByName("findActorNamed");
+        CHECK(p != NULL && p->arity == 1 && p->fn != NULL, "findActorNamed registered");
+        if (p != NULL) {
+            args[0] = vi(7);
+            CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+                  ret.tag == PCV_ENTITY && ret.v.i == 1, "findActorNamed finds entity 1");
+            args[0] = vi(8);
+            CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+                  ret.tag == PCV_ENTITY && ret.v.i == -1, "findActorNamed miss -> -1");
+            vm.selfIndex = 1;
+            args[0] = vi(7);
+            CHECK(PcodePrim_Call(p, &vm, args, 1, &ret) == PCODE_PRIM_OK &&
+                  ret.v.i == -1, "findActorNamed excludes self");
+            vm.selfIndex = 0;
+        }
+        p = PcodePrims_FindByName("findAllActorsNamed");
+        CHECK(p != NULL && p->multifn != NULL, "findAllActorsNamed registered");
+        if (p != NULL) {
+            vm.sp = 0;
+            args[0] = vi(7);
+            CHECK(PcodePrim_MultiCall(p, &vm, args, 1) == PCODE_PRIM_OK &&
+                  vm.sp == 2 && vm.stack[0].tag == PCV_ENTITY && vm.stack[0].v.i == 1 &&
+                  vm.stack[1].tag == PCV_ENTITY && vm.stack[1].v.i == 1,
+                  "findAllActorsNamed pushes entity + count (both tag 5)");
+            vm.sp = 0;
+            args[0] = vi(8);
+            CHECK(PcodePrim_MultiCall(p, &vm, args, 1) == PCODE_PRIM_OK &&
+                  vm.sp == 1 && vm.stack[0].v.i == 0, "findAll zero matches");
+        }
+        p = PcodePrims_FindByName("moveActor");
+        CHECK(p != NULL && p->arity == 4 && p->fn != NULL, "moveActor registered");
+        if (p != NULL) {
+            uint32_t flags, pcsav;
+            float    got[3];
+            memcpy(pool + 1 * PC_ENTITY_SIZE_BYTES + 0x120, &(uint32_t){ 0x20000u }, 4);
+            args[0] = vi(1); args[1] = vf(mv[0]); args[2] = vf(mv[1]); args[3] = vf(mv[2]);
+            CHECK(PcodePrim_Call(p, &vm, args, 4, &ret) == PCODE_PRIM_OK &&
+                  ret.tag == PCV_VOID, "moveActor is void");
+            memcpy(got, pool + 1 * PC_ENTITY_SIZE_BYTES + 0x68, sizeof got);
+            memcpy(&flags, pool + 1 * PC_ENTITY_SIZE_BYTES + 0x11c, sizeof flags);
+            memcpy(&pcsav, pool + 1 * PC_ENTITY_SIZE_BYTES + 0x120, sizeof pcsav);
+            CHECK(got[0] == 1.0f && got[1] == 2.0f && got[2] == 3.0f,
+                  "moveActor writes the origin");
+            args[0] = vi(1); args[1] = vi(4); args[2] = vi(5); args[3] = vi(6);
+            CHECK(PcodePrim_Call(p, &vm, args, 4, &ret) == PCODE_PRIM_OK, "int coords");
+            memcpy(got, pool + 1 * PC_ENTITY_SIZE_BYTES + 0x68, sizeof got);
+            CHECK(got[0] == 4.0f && got[1] == 5.0f && got[2] == 6.0f,
+                  "moveActor converts int coordinates");
+            CHECK((flags & 0x08000000u) != 0u && (pcsav & 0x00020000u) == 0u,
+                  "moveActor sets +0x11c bit 27 and clears +0x120 bit 17");
+        }
     }
 
     p = PcodePrims_FindByName("particle");

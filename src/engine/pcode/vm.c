@@ -859,6 +859,7 @@ static int vm_enter_frame(PcodeVm *vm, const uint8_t *code, size_t len,
     vm->frames[idx].selfEntity      = vm->selfEntity;
     vm->frames[idx].selfPoolBase    = vm->entityPoolBase;
     vm->frames[idx].selfIndex       = vm->selfIndex;
+    vm->frames[idx].selfPoolCount   = vm->selfPoolCount;
 
     /* PD-V18: move the arguments from the expression stack into the callee's
      * locals, deepest value first, then drop them from the value stack. The engine
@@ -895,6 +896,7 @@ static size_t vm_leave_frame(PcodeVm *vm)
     vm->selfEntity     = f->selfEntity;
     vm->entityPoolBase = f->selfPoolBase;
     vm->selfIndex      = f->selfIndex;
+    vm->selfPoolCount  = f->selfPoolCount;
     vm->frameDepth = idx;                      /* caller is now the top frame */
     return returnPc;
 }
@@ -2347,7 +2349,8 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
                 PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
             }
             altIndex = (int32_t)pc_raw32(&selfVal);
-            if (altIndex < 0 || altIndex >= PC_ENTITY_MAX_SLOTS)
+            if (altIndex < 0 || altIndex >= PC_ENTITY_MAX_SLOTS ||
+                (vm->selfPoolCount > 0 && altIndex >= vm->selfPoolCount))
                 altIndex = 0;                 /* retail clamp (member ops match) */
             /* Enter the frame FIRST: vm_enter_frame saves the caller's self into the
              * callee's frame, which is what makes I_RET restore it. Setting the
@@ -2356,7 +2359,14 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
                                &newPc) != 0) {
                 goto finished;
             }
-            PcodeVm_SetSelf(vm, vm->entityPoolBase, altIndex);
+            {
+                int poolCount = vm->selfPoolCount;
+                PcodeVm_SetSelf(vm, vm->entityPoolBase, altIndex);
+                /* SetSelf resets the count to 512; preserve the caller's pool
+                 * length (the one-slot shim would otherwise expose 512 slots). */
+                if (poolCount > 0)
+                    vm->selfPoolCount = poolCount;
+            }
             pc = newPc;
             continue;
         }
