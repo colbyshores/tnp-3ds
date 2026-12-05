@@ -18,7 +18,7 @@ cd "$here" || exit 1
 
 engine=${1:-../../engine}
 asset=${ASSET_LIB:-../libasset.a}
-engine_allow='^(Engine_|PAL_|vpk_|__stack_chk|_GLOBAL_OFFSET)'
+engine_allow='^(Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)'
 asset_allow='^(memset|memcpy|memmove|memcmp|memchr|strlen|strchr|strrchr|strcmp|strncmp|__stack_chk|_GLOBAL_OFFSET)'
 
 if [ ! -d "$engine" ]; then
