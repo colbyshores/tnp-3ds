@@ -4,6 +4,7 @@
  * No libc; the clears are explicit loops (engine boundary rule).
  */
 #include "render.h"
+#include "video_sink.h"
 
 typedef struct {
     long frame_count;          /* DAT_006bc5d0 analogue                    */
@@ -22,6 +23,7 @@ void Ren_Init(void)
     ren.world_user   = 0;
     ren.overlay_fn   = 0;
     ren.overlay_user = 0;
+    Ren_VideoSinkReset();
 }
 
 void Ren_SetWorldPass(Ren_PassFn fn, void *user)   { ren.world_fn = fn;   ren.world_user = user; }
@@ -44,10 +46,14 @@ static void clear_z(uint16_t *zbuf, int zstride, int width, int height)
 void Ren_RenderFrame(Ren_Framebuffer *fb, uint16_t *zbuf, int zstride,
                      uint8_t clearIndex)
 {
-    Ren_DrawState ds;
+    Ren_DrawState    ds;
+    Ren_Rect         sub;
+    Ren_Framebuffer  target;
 
     if (!fb || !fb->pixels)
         return;
+    if (zbuf != NULL && zstride < fb->stride)
+        zbuf = NULL;                 /* unsafe pitch: treat as no Z buffer */
 
     ren.frame_count++;
 
@@ -59,9 +65,22 @@ void Ren_RenderFrame(Ren_Framebuffer *fb, uint16_t *zbuf, int zstride,
      */
 
     /* --- outside the bracket: 64-bit / nearest (renderer.md §0.4) --- */
+    /*
+     * Screen Size view setup (FUN_00486670 :116321-116330) runs outside the
+     * x87 chop bracket, like the retail R_SetupView row-table build. The
+     * horizontal centre uses the surface STRIDE (DAT_006bc608), not the
+     * drawable width; PAL sets width == stride, so this is faithful there.
+     */
+    Ren_ScreenSubRect(fb->stride, fb->height, Ren_ScreenScale(), &sub);
     Ren_Clear(fb, clearIndex);
-    if (zbuf)
-        clear_z(zbuf, zstride, fb->width, fb->height);
+    if (zbuf) {
+        /* The Z buffer is a full-surface stride×height buffer, addressed in
+         * sub-rect-local coordinates: offset the base to the sub-rect origin
+         * and keep the caller's stride. A caller must provide at least
+         * stride×height entries; at scale 1 the offset is zero. */
+        clear_z(zbuf + (size_t)sub.y * (size_t)zstride + (size_t)sub.x,
+                zstride, sub.w, sub.h);
+    }
     /*
      * HOOK — view setup, render-rectangle row table, span/Z list init,
      * visible-set build (R_SetupView 0x484640, R_InitSpanLists 0x4990a0,
@@ -71,8 +90,11 @@ void Ren_RenderFrame(Ren_Framebuffer *fb, uint16_t *zbuf, int zstride,
     /* --- x87 bracket: BSP -> entities -> sprites -> translucent -> overlay --- */
     PAL_FpuBeginRender();
 
-    Ren_DrawStateInit(&ds, fb);
-    ds.zbuf    = zbuf;
+    Ren_FramebufferSubRect(fb, &sub, &target);
+
+    Ren_DrawStateInit(&ds, &target);
+    ds.zbuf    = zbuf ? zbuf + (size_t)sub.y * (size_t)zstride + (size_t)sub.x
+                      : NULL;
     ds.zstride = zstride;
     ds.z       = REN_Z_FAR;
     /*

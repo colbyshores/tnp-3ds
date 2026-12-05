@@ -8,7 +8,7 @@ below as §n), `docs/PHASE2-FINDINGS.md` §4, `src/pal/pal.h`.
 Build/test:
 
 ```
-make -C tests check     # 32 exact-byte checks, headless, no assets
+make -C tests check     # 84 exact-byte checks, headless, no assets
 make -C ../..           # the engine Makefile wildcard picks up render/*.c
 ```
 
@@ -19,6 +19,8 @@ make -C ../..           # the engine Makefile wildcard picks up render/*.c
 | `fb.h/.c` | `Ren_Framebuffer` (INDEX8 buffer + stride + width/height), `Ren_FramebufferBind` (caller-owned buffer → headless tests), `Ren_FramebufferFromPal` (`PAL_Video_GetFramebuffer`; `PAL_NOTREADY` when video is down), `Ren_Clear` |
 | `span.h/.c` | the deliverable span core: `Ren_Texture` (baked surface + precomputed 16.16 clamp maxima), `Ren_DrawState` (fb + inclusive clip rect + optional 16-bit Z stage), `Ren_DrawSolidSpan`, `Ren_DrawTexturedSpan`, `Ren_FixedFromWorld` (span-start float→16.16 chop conversion), `Ren_MipClampMax`, `Ren_TextureInit` |
 | `render.h/.c` | frame structure `Ren_RenderFrame(fb, zbuf, zstride, clearIndex)`, `Ren_Init`, `Ren_SetWorldPass`, `Ren_SetOverlayPass`, `Ren_FrameCount`, `REN_Z_FAR` |
+| `video_sink.h/.c` | render-side consumers for the pinned Video sinks: `Ren_BlitOverlayGate`/`Ren_SetBlitOverlays`/`Ren_BlitOverlaysEnabled` (blit gate), `Ren_ScreenSubRect`/`Ren_FramebufferSubRect`/`Ren_SetScreenScale`/`Ren_ScreenScale`/`Ren_ScreenScaleEase`/`Ren_SetScreenSizeFlags`/`Ren_ScreenSizeFlags` (screen size) |
+
 
 Not wired into the subsystem table or `engine_frame.c` (task constraint): the
 coordinator calls `Ren_RenderFrame` from the render phase when ready.
@@ -98,6 +100,42 @@ placement on x86 by reading the control word inside the passes: `0x0C00`
 10. The original's **16-pixel unroll** (§8 step 3) is an optimisation, not
    semantics, and is not reproduced.
 
+## Video sink consumers (`video_sink.h/.c`)
+
+The scene lane owns the two Video-menu type-4 **sinks** (`Scene_SetBlitOverlays`,
+`Scene_SetScreenSize` + getters, `scene.h`); they store the pinned retail globals.
+This module is the **consumer** that turns those globals into the render effect.
+Because `scene.c` calls `Ren_*` (scene → render), render must NOT call `Scene_*`;
+every consumer takes the sink **values** as arguments and the coordinator pushes
+them in (engine_frame wiring is the coordinator's).
+
+**Blit Overlays** — consumer rule at `tnp_decompiled.c:134383` / `:134560`:
+`if (force_off <= 0.5) flag = (force_on > 0.5); else flag = auto_detect`. The
+flag `DAT_0051b830` is read only in `FUN_00403d30/d80/da0` (:2485/:2502/:2522),
+which drive the DirectDraw/D3D device `DAT_00524620` (surface lock/unlock) — the
+**presentation flip/blit** path (renderer.md §4 :218-225), NOT the in-frame
+`Vp_main.c` player overlay (`FUN_00486670` does not read it). So `Ren_BlitOverlayGate`
+exposes the effective gate for the coordinator to wire to PAL presentation; the
+player overlay pass is **not** suppressed by it (the selftest proves the overlay
+runs with the gate on and off). `Ren_SetBlitOverlays(decision, auto_detect)`
+stores it (`decision` = `Scene_BlitOverlayDecision()`: 1/0/-1).
+
+**Screen Size** — the frame centres the render sub-rect in the surface at
+`FUN_00486670:116321-116330` (renderer.md §4 :203-213, G): `horiz=(stride-rw)/2`,
+`vert=(surface_h-rh)/2`. `Ren_ScreenSubRect` reproduces that centring; scale is
+clamped to the pinned `[0.5,1.0]` bounds (`:115519`/`:115538`). `Ren_RenderFrame`
+clears the full surface (letterbox border) then draws the passes into the centred
+sub-rect (`Ren_FramebufferSubRect`); at the default scale 1.0 this is byte-identical
+to the pre-consumer frame. `Ren_ScreenScaleEase` reproduces the animated-scale
+easing at `:116309-116318`. The `0x41d8c0` statbar request is recorded
+(`Ren_SetScreenSizeFlags`), not acted on (no statbar consumer here).
+
+**Gaps (documented, not invented):** the exact scale→render_w/h rounding runs
+through the x87 stack (`FUN_0043e510`, a float→int ROUND) outside the chop bracket
+and the exact mode is not exposed by the decompile — the port rounds to nearest (half-up), a port
+decision. No resampling: the sub-rect is a 1:1 pixel window. The presentation
+gate's actual effect lives in PAL, not this lane.
+
 ## Deliberate hooks (clearly marked in source)
 
 - **Translucency** (`transtbl.lmp` blend, `FUN_0048d6c0`): needs the transtbl
@@ -121,7 +159,7 @@ and `Tex_`.
 
 ## Test output (all exact-byte cases)
 
-`make -C tests check` → **34 checks, 0 failures**:
+`make -C tests check` → **86 checks, 0 failures**:
 
 | case | asserted bytes |
 |---|---|
@@ -139,3 +177,8 @@ and `Tex_`.
 | headless `Ren_FramebufferFromPal` | `PAL_NOTREADY`, fb unbound |
 | frame: clear 7F + world x1..4=11 + overlay x3..5=22 | `7F 11 11 22 22 22 7F 7F / 7F×8` (overlay-last wins on overlap); Z cleared to `FFFF`; counter=1 |
 | x87 bracket (x86) | CW&0x0F00 = `0x0C00` inside world and overlay passes, `0x0300` after frame |
+| blit gate | ON→1 / OFF→0 (ignore auto-detect), AUTO→auto-detect; stored state follows; overlay pass runs with gate on and off |
+| screen sub-rect (8×4) | scale 0.5→`{2,1,4,2}`, 1.0→full; centring `x=(W-w)/2,y=(H-h)/2` holds for indices 0..6; monotonic; out-of-range clamps to `[0.5,1.0]` |
+| screen ease | nudge 0 unchanged; rising/falling overshoot snaps to target + clears nudge; partial step eases + retains nudge |
+| 0x41d8c0 flags | reset→-1; records 1 (idx5) / 0 (idx6) |
+| letterbox frame (scale 0.5) | world fills centred sub-rect `{2,1,4,2}`, border stays clear; scale 1.0 fills whole frame |

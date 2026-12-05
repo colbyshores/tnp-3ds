@@ -59,6 +59,8 @@ void Ren_SetOverlayPass(Ren_PassFn fn, void *user);
 /*
  * One frame. `fb` is the target (caller-owned, headless-friendly). `zbuf` /
  * `zstride` optionally attach the 16-bit Z buffer (NULL = no Z buffer; the
+ * buffer must cover zstride x fb->height and zstride >= fb->stride; a smaller
+ * zstride is rejected as "no Z" rather than risking an out-of-bounds write).
  * opaque world path does not need one, renderer.md §10). The framebuffer is
  * cleared to `clearIndex` and the Z buffer to the far value 0xFFFF (port
  * decision — the note pins that both are cleared per frame, not the Z clear

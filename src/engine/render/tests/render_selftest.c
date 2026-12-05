@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "render.h"
+#include "video_sink.h"
 
 static int failures;
 static int checks;
@@ -26,6 +27,13 @@ static int checks;
         checks++; \
         if (!(cond)) { failures++; printf("FAIL: %s\n", (name)); } \
     } while (0)
+
+static int nearly(float a, float b)
+{
+    float d = a - b;
+    if (d < 0.0f) d = -d;
+    return d < 1e-4f;
+}
 
 static void dump(const char *label, const uint8_t *p, int n)
 {
@@ -411,6 +419,231 @@ static void test_tex_guards(void)
           "uClampMax<=0 defaults to full extent (A B B B)");
 }
 
+/* ------------------------------------------------------------------ */
+/* Video sinks: Blit Overlays gate (pinned rule :134383 / :134560)     */
+/* ------------------------------------------------------------------ */
+
+static int gate_overlay_ran;
+
+static void gate_overlay_pass(Ren_DrawState *ds, void *user)
+{
+    (void)ds; (void)user;
+    gate_overlay_ran = 1;
+}
+
+static void test_blit_gate(void)
+{
+    uint8_t fb[8 * 2];
+    Ren_Framebuffer f;
+
+    printf("Blit Overlays gate (decision 1=ON 0=OFF -1=AUTO; auto-detect arg):\n");
+    /* ON forces on regardless of auto-detect; OFF forces off regardless. */
+    CHECK(Ren_BlitOverlayGate(1, 0) == 1, "ON forces on even when auto-detect off");
+    CHECK(Ren_BlitOverlayGate(1, 1) == 1, "ON forces on when auto-detect on");
+    CHECK(Ren_BlitOverlayGate(0, 1) == 0, "OFF forces off even when auto-detect on");
+    CHECK(Ren_BlitOverlayGate(0, 0) == 0, "OFF forces off when auto-detect off");
+    /* AUTO defers to the auto-detect value (DAT_00692724). */
+    CHECK(Ren_BlitOverlayGate(-1, 1) == 1, "AUTO defers to auto-detect on");
+    CHECK(Ren_BlitOverlayGate(-1, 0) == 0, "AUTO defers to auto-detect off");
+    /* An out-of-range decision is treated as AUTO (safe default). */
+    CHECK(Ren_BlitOverlayGate(5, 1) == 1, "out-of-range decision behaves as AUTO");
+
+    /* Stored state (DAT_0051b830 analogue). */
+    Ren_Init();
+    CHECK(Ren_BlitOverlaysEnabled() == 0, "gate resets off on Ren_Init");
+    Ren_SetBlitOverlays(1, 0);
+    CHECK(Ren_BlitOverlaysEnabled() == 1, "SetBlitOverlays ON -> enabled");
+    Ren_SetBlitOverlays(0, 1);
+    CHECK(Ren_BlitOverlaysEnabled() == 0, "SetBlitOverlays OFF -> disabled");
+    Ren_SetBlitOverlays(-1, 1);
+    CHECK(Ren_BlitOverlaysEnabled() == 1, "SetBlitOverlays AUTO+auto -> enabled");
+    Ren_SetBlitOverlays(-1, 0);
+    CHECK(Ren_BlitOverlaysEnabled() == 0, "SetBlitOverlays AUTO+!auto -> disabled");
+
+    /*
+     * Overlay-pass behavior: the gate does NOT suppress the player overlay pass
+     * (evidence: DAT_0051b830 gates the presentation flip/blit, not the in-frame
+     * Vp_main.c overlay). The overlay runs whether the gate is on or off.
+     */
+    memset(fb, 0, sizeof(fb));
+    Ren_FramebufferBind(&f, fb, 8, 8, 2);
+    Ren_Init();
+    Ren_SetOverlayPass(gate_overlay_pass, 0);
+    Ren_SetBlitOverlays(0, 0);                 /* gate OFF */
+    gate_overlay_ran = 0;
+    Ren_RenderFrame(&f, 0, 0, 0x00);
+    CHECK(gate_overlay_ran == 1, "overlay pass runs with blit gate OFF");
+    Ren_SetBlitOverlays(1, 0);                 /* gate ON */
+    gate_overlay_ran = 0;
+    Ren_RenderFrame(&f, 0, 0, 0x00);
+    CHECK(gate_overlay_ran == 1, "overlay pass runs with blit gate ON");
+}
+
+/* ------------------------------------------------------------------ */
+/* Video sinks: Screen Size sub-rect (pinned centring :116321-116330)  */
+/* ------------------------------------------------------------------ */
+
+static void test_screen_subrect(void)
+{
+    /* Pinned scale table from callback 0x444f20 (:59100), indices 0..6. */
+    static const float k_scale[7] = { 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.0f, 1.0f };
+    const int W = 8, H = 4;
+    Ren_Rect r;
+    int i, prev_w = 0, prev_h = 0;
+
+    printf("Screen Size sub-rect on 8x4, scale table {0.5..1.0}:\n");
+    for (i = 0; i < 7; i++) {
+        Ren_ScreenSubRect(W, H, k_scale[i], &r);
+        printf("  idx %d scale %.1f -> {x=%d y=%d w=%d h=%d}\n",
+               i, (double)k_scale[i], r.x, r.y, r.w, r.h);
+        /* Centring relation holds for every index (the pinned /2 centring). */
+        CHECK(r.x == (W - r.w) / 2 && r.y == (H - r.h) / 2,
+              "sub-rect is centred (x=(W-w)/2, y=(H-h)/2)");
+        CHECK(r.w >= 1 && r.w <= W && r.h >= 1 && r.h <= H,
+              "sub-rect within surface bounds");
+        /* Monotonic non-decreasing across the (non-decreasing) scale table. */
+        CHECK(r.w >= prev_w && r.h >= prev_h, "sub-rect grows with scale");
+        prev_w = r.w; prev_h = r.h;
+    }
+
+    /* Exact endpoints (unambiguous rounding). */
+    Ren_ScreenSubRect(W, H, 0.5f, &r);
+    CHECK(r.x == 2 && r.y == 1 && r.w == 4 && r.h == 2, "scale 0.5 -> centred {2,1,4,2}");
+    Ren_ScreenSubRect(W, H, 1.0f, &r);
+    CHECK(r.x == 0 && r.y == 0 && r.w == 8 && r.h == 4, "scale 1.0 -> full frame");
+
+    /* Out-of-range scale clamps to the pinned [0.5,1.0] bounds. */
+    Ren_ScreenSubRect(W, H, 0.3f, &r);
+    CHECK(r.w == 4 && r.h == 2, "scale below 0.5 clamps to 0.5");
+    Ren_ScreenSubRect(W, H, 1.5f, &r);
+    CHECK(r.w == 8 && r.h == 4, "scale above 1.0 clamps to 1.0");
+
+    /* NULL out is a no-op (must not crash). */
+    Ren_ScreenSubRect(W, H, 0.7f, 0);
+    CHECK(1, "NULL sub-rect out is a safe no-op");
+}
+
+static void test_screen_ease(void)
+{
+    float n;
+
+    printf("Screen Size animated-scale easing (:116309-116318):\n");
+    /* nudge == 0: original skips the step; animated and nudge unchanged. */
+    CHECK(nearly(Ren_ScreenScaleEase(1.0f, 0.5f, 0.0f, 0.016f, &n), 1.0f) && nearly(n, 0.0f),
+          "nudge 0 leaves animated unchanged");
+
+    /* Rising (+0.8) overshoot snaps to target and clears nudge. */
+    CHECK(nearly(Ren_ScreenScaleEase(0.5f, 1.0f, 0.8f, 1.0f, &n), 1.0f) && nearly(n, 0.0f),
+          "rising overshoot snaps to target, clears nudge");
+    /* Rising partial step keeps easing. */
+    CHECK(nearly(Ren_ScreenScaleEase(0.5f, 1.0f, 0.8f, 0.3f, &n), 0.74f) && nearly(n, 0.8f),
+          "rising partial step eases, nudge retained");
+
+    /* Falling (-0.8) undershoot snaps to target and clears nudge. */
+    CHECK(nearly(Ren_ScreenScaleEase(1.0f, 0.5f, -0.8f, 1.0f, &n), 0.5f) && nearly(n, 0.0f),
+          "falling undershoot snaps to target, clears nudge");
+    /* Falling partial step keeps easing. */
+    CHECK(nearly(Ren_ScreenScaleEase(1.0f, 0.5f, -0.8f, 0.3f, &n), 0.76f) && nearly(n, -0.8f),
+          "falling partial step eases, nudge retained");
+}
+
+static void test_screen_flags(void)
+{
+    printf("0x41d8c0 statbar request recording (Scene_ScreenSizeFlags mirror):\n");
+    Ren_Init();
+    CHECK(Ren_ScreenSizeFlags() == -1, "no request before any set (reset)");
+    Ren_SetScreenSizeFlags(1);
+    CHECK(Ren_ScreenSizeFlags() == 1, "records index-5 request (1)");
+    Ren_SetScreenSizeFlags(0);
+    CHECK(Ren_ScreenSizeFlags() == 0, "records index-6 request (0)");
+}
+
+/* ------------------------------------------------------------------ */
+/* Screen Size consumer wired into the frame (centred letterbox)       */
+/* ------------------------------------------------------------------ */
+
+static void fill_pass(Ren_DrawState *ds, void *user)
+{
+    int y;
+    (void)user;
+    for (y = ds->clipY0; y <= ds->clipY1; y++)
+        Ren_DrawSolidSpan(ds, ds->clipX0, ds->clipX1, y, 0xAA);
+}
+
+static void test_letterbox_frame(void)
+{
+    uint8_t fb[8 * 4];
+    const uint8_t want[8 * 4] = {
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0x00, 0x00,
+        0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0x00, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    Ren_Framebuffer f;
+
+    memset(fb, 0, sizeof(fb));
+    Ren_FramebufferBind(&f, fb, 8, 8, 4);
+    Ren_Init();
+    Ren_SetWorldPass(fill_pass, 0);
+    Ren_SetScreenScale(0.5f);                  /* centred half-size sub-rect */
+    Ren_RenderFrame(&f, 0, 0, 0x00);
+
+    printf("frame at scale 0.5: world fills centred sub-rect, border stays clear:\n");
+    dump("got", fb, (int)sizeof(fb));
+    dump("want", want, (int)sizeof(want));
+    CHECK(eq(fb, want, sizeof(fb)), "letterbox frame: centred sub-rect, clear border");
+
+    /* Full-surface Z contract: only the sub-rect is cleared, at its offset. */
+    {
+        uint16_t zb[8 * 4];
+        int x, y, ok = 1;
+        memset(zb, 0, sizeof(zb));
+        Ren_Init();
+        Ren_SetWorldPass(fill_pass, 0);
+        Ren_SetScreenScale(0.5f);
+        Ren_RenderFrame(&f, zb, 8, 0x00);
+        for (y = 0; y < 4; y++)
+            for (x = 0; x < 8; x++) {
+                int interior = (y >= 1 && y <= 2 && x >= 2 && x <= 5);
+                uint16_t want_z = interior ? REN_Z_FAR : 0;
+                if (zb[y * 8 + x] != want_z) ok = 0;
+            }
+        CHECK(ok, "letterbox Z: sub-rect cleared at offset, border untouched");
+    }
+
+    /* Stride != width: horizontal centring uses the pitch (DAT_006bc608). */
+    {
+        uint8_t fb2[8 * 4];
+        const uint8_t want2[8 * 4] = {
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0x00, 0x00,
+            0x00, 0x00, 0xAA, 0xAA, 0xAA, 0xAA, 0x00, 0x00,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+        };
+        Ren_Framebuffer g;
+        memset(fb2, 0, sizeof(fb2));
+        Ren_FramebufferBind(&g, fb2, 8, 6, 4);   /* stride 8, drawable width 6 */
+        Ren_Init();
+        Ren_SetWorldPass(fill_pass, 0);
+        Ren_SetScreenScale(0.5f);
+        Ren_RenderFrame(&g, 0, 0, 0x00);
+        CHECK(eq(fb2, want2, sizeof(fb2)),
+              "stride!=width: centring uses stride, drawable sub-rect stays in width");
+    }
+
+    /* scale 1.0 restores the full-frame frame (existing behaviour). */
+    Ren_Init();
+    Ren_SetWorldPass(fill_pass, 0);
+    memset(fb, 0, sizeof(fb));
+    Ren_RenderFrame(&f, 0, 0, 0x00);
+    {
+        int i, all_aa = 1;
+        for (i = 0; i < (int)sizeof(fb); i++)
+            if (fb[i] != 0xAA) all_aa = 0;
+        CHECK(all_aa, "scale 1.0 (reset) fills the whole frame");
+    }
+}
+
 int main(void)
 {
     printf("=== render_selftest: span core + frame structure ===\n\n");
@@ -427,6 +660,11 @@ int main(void)
     test_headless_pal();      printf("\n");
     test_frame();             printf("\n");
     test_tex_guards();        printf("\n");
+    test_blit_gate();         printf("\n");
+    test_screen_subrect();    printf("\n");
+    test_screen_ease();       printf("\n");
+    test_screen_flags();      printf("\n");
+    test_letterbox_frame();   printf("\n");
 
     printf("=== %d checks, %d failures ===\n", checks, failures);
     return failures ? 1 : 0;

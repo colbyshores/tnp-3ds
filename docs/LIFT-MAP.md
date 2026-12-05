@@ -56,8 +56,10 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0048f250` | `R_TransformPoly` | projection transform | `render/project/project.c` | renderer recovery |
 | `FUN_0048e520` | clipped rasterizer | partial: polygon clipping | `render/project/project.c` | renderer notes |
 | `FUN_0048d670` / `FUN_0048d6c0` | span depth tests | z-test semantics | `render/span.c` | renderer notes |
-| `FUN_00486670` | view sub-rect centering | letterbox/sub-rect math only | `render/fb.h` (deferred) | renderer notes |
+| `FUN_00486670` | view sub-rect centering | centered sub-rect from stride/height + screen scale/nudge; presentation gate not PAL-wired | `render/video_sink.c` | `render-video-sinks.md` PASS WITH FINDINGS |
 | `FUN_00443050` | menu value bar | type-2 bar draw semantics | `menu/menu.c` | `menu-values.md` PASS |
+| `FUN_004a4310` / `FUN_004a4680` | blit-overlay consumer rule | force_on/force_off/auto -> presentation gate value (exposed, not PAL-wired) | `render/video_sink.c` | `render-video-sinks.md` |
+| `FUN_0043e510` | x87 scale rounding | round-to-nearest port decision (exact mode not exposed) | `render/video_sink.c` | `render-video-sinks.md` |
 | `FUN_00455a40` | `PC_Interpret` | VM opcode dispatch | `pcode/opcodes.c` | VM audits |
 | `FUN_004546c0` | `PC_LoadObject` | RCC object load/info tables | `pcode/object.c` | script-provider audits |
 | `FUN_00459d70` | script lookup | routine/name index resolution | `pcode/object.c`, `engine_subsystems.c` | script-spawn audit |

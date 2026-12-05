@@ -45,12 +45,15 @@ span.o: $(RENDDIR)/span.c $(RENDDIR)/span.h $(RENDDIR)/fb.h
 render.o: $(RENDDIR)/render.c $(RENDDIR)/render.h $(RENDDIR)/span.h $(RENDDIR)/fb.h
 	$(CC) $(CPPFLAGS) -c $(RENDDIR)/render.c -o render.o
 
-$(SELF): render_selftest.c render.o span.o fb.o $(PAL)/libpal.a
-	$(CC) $(CPPFLAGS) render_selftest.c render.o span.o fb.o \
+video_sink.o: $(RENDDIR)/video_sink.c $(RENDDIR)/video_sink.h $(RENDDIR)/fb.h
+	$(CC) $(CPPFLAGS) -c $(RENDDIR)/video_sink.c -o video_sink.o
+
+$(SELF): render_selftest.c render.o span.o fb.o video_sink.o $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) render_selftest.c render.o span.o fb.o video_sink.o \
 		$(PAL)/libpal.a $(LDLIBS) -o $@
 
 check: $(SELF)
 	./$(SELF)
 
 clean:
-	rm -f $(SELF) render.o span.o fb.o
+	rm -f $(SELF) render.o span.o fb.o video_sink.o
