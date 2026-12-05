@@ -28,12 +28,12 @@
 | CLACTORS render-object array + 6-channel cap seam | complete (seam; entity/render-flag wiring pending) | `qwen-round2-review.md` PASS; clactors 47/0, audio 81/18/108 |
 | Menu Options + console exec/config loader | in verification | `verification/menu-console-2.md`; menu 29/0, console 62/0; exec now searches VPK/TC case-insensitively and refuses oversize |
 | Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims.md` PASS; named queries/moveActor in `136ffa2`; prims 337/0; no unregistered prims in COMPANY |
-| Player class spawn (`player_spawn`, health/routine) | in verification | `verification/player-class-spawn.md`; rc=0, health=599, routine set; script control supersedes the direct input seam |
+| Player class spawn (`player_spawn`, health/routine) | complete | `verification/player-class-spawn.md` PASS WITH LOW; rc=0, health=599, routine player_ai; input wins at the motion boundary; spawn geometry still cramped |
 | CLACTORS render-object array + 6-channel audio cap | in progress (builder) | unblocks the cap flag and camera entity |
 | Menu Controls/Audio/Video submenus | complete | `qwen-round2-review.md` PASS; menu 45/0; cvar-name routing wiring pending |
 | Netcode, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
 
-Known open items: CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu cvar-value routing (values unpinned); moving listener (no camera actor yet); scripted player input boundary (implemented, spawn geometry still cramped); HUD ammo/armor from pcode; netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
+Known open items: CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu cvar-value routing (values unpinned); moving listener (no camera actor yet); player spawn placement/collision (input boundary implemented); HUD ammo/armor from pcode; netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
 
 ---
 

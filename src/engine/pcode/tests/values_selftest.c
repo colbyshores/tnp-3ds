@@ -402,6 +402,21 @@ static void test_compare_float(void)
     CHECK(cmp(I_TLT, vf(NAN), vf(1.0f)) == 0, "TLT NaN is false");
 }
 
+static void test_compare_entity(void)
+{
+    PcodeValue e3, e5;
+    e3.tag = PCV_ENTITY; e3.v.i = 3;
+    e5.tag = PCV_ENTITY; e5.v.i = 5;
+
+    /* Entity references compare as their slot index (mixed with int sentinels). */
+    CHECK(cmp(I_TEQ, e5, vi(5)) == 1, "TEQ entity5 == int5");
+    CHECK(cmp(I_TEQ, e5, vi(6)) == 0, "TEQ entity5 != int6");
+    CHECK(cmp(I_TNE, e5, vi(-1)) == 1, "TNE entity5 != int -1");
+    CHECK(cmp(I_TEQ, e5, e5) == 1, "TEQ entity5 == entity5");
+    CHECK(cmp(I_TLT, e3, vi(5)) == 1, "TLT entity3 < int5");
+    CHECK(cmp(I_TGT, e5, vi(3)) == 1, "TGT entity5 > int3");
+}
+
 static void test_compare_string(void)
 {
     /* PORT PD5: strcmp-based content comparison (retail compared raw indices) */
@@ -509,6 +524,7 @@ int main(void)
     test_shifts();
     test_logical();
     test_compare_int();
+    test_compare_entity();
     test_compare_float();
     test_compare_string();
     test_convert();

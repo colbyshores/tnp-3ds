@@ -95,6 +95,7 @@
 #include "entity/entity.h"
 #include "pcode/object.h"
 #include "pcode/prims.h"
+#include "pcode/opcodes.h"
 #include "audio/engine_audio.h"
 #include "audio/audio.h"
 #include "world/world.h"
@@ -111,6 +112,7 @@
 #include "pal.h"
 
 #include <stdio.h>
+#include <math.h>
 #include <string.h>
 
 static int engine_player_index(void *user, int entityIndex);
@@ -122,6 +124,20 @@ static int  pc_unreg_count;
 static void pc_unregistered_reset(void)
 {
     pc_unreg_count = 0;
+}
+
+static void pc_fault_observer(unsigned opcode, int fault, int fromTag, int toTag)
+{
+    static int logged;
+    char line[128];
+    const char *name = Pcode_OpcodeName(opcode);
+
+    if (fault != 6 || logged >= 8)         /* 6 = PCVM_TYPE */
+        return;
+    logged++;
+    snprintf(line, sizeof(line), "VM: type fault %s fromTag=%d toTag=%d",
+             name != NULL ? name : "?", fromTag, toTag);
+    PAL_Log(line);
 }
 
 static void pc_unregistered_observer(const char *name)
@@ -631,6 +647,7 @@ int PC_Init(void)
     g_scripts_rpc  = obj;
     pc_unregistered_reset();
     PcodePrims_SetUnregisteredObserver(pc_unregistered_observer);
+    PcodeVm_FaultProbe = pc_fault_observer;
     if (g_world_up)
         World_SetObject(&g_world, g_scripts_rpc);
 
@@ -644,6 +661,7 @@ int PC_Init(void)
 void PC_Shutdown(void)
 {
     PcodePrims_SetUnregisteredObserver(NULL);
+    PcodeVm_FaultProbe = NULL;
     pc_unregistered_reset();
     if (g_scripts_rpc != NULL) {
         if (g_world_up)
@@ -687,6 +705,27 @@ static int engine_handicap(void *user, int playerIndex)
 {
     (void)user;
     return playerIndex == 0 ? (int)Console_GetFloat("RULE_HANDICAP", 0.0f) : 0;
+}
+
+static void engine_player_pre_motion(World *world, Entity *e, int slot)
+{
+    float f, s, yaw, angles[3], vel[3], yr;
+
+    (void)world;
+    if (e == NULL || slot != Engine_FindPlayerSlot())
+        return;
+    if (ConsoleUI_IsOpen())
+        return;                       /* console owns input; script may steer */
+    Input_GetMoveIntent(&f, &s, &yaw);
+    (void)yaw;
+    if (f == 0.0f && s == 0.0f)
+        return;                       /* no intent: leave script velocity */
+    Entity_GetAngles(e, angles);
+    Entity_GetVelocity(e, vel);
+    yr = angles[0];
+    Entity_SetVelocity(e, cosf(yr) * f - sinf(yr) * s,
+                       sinf(yr) * f + cosf(yr) * s, vel[2]);
+
 }
 
 int Engine_FindPlayerSlot(void)
@@ -777,6 +816,48 @@ static int Engine_SpawnPlayerEntity(void)
         return -1;
     }
     g_player_slot = slot;
+
+    {
+        Entity  *pe = Entity_At(&g_entity_pool, slot);
+        uint32_t flags;
+        uint32_t pcsav;
+        int      rc;
+
+        if (pe != NULL) {
+            /* Retail marks the actor player before the constructor, then
+             * re-applies &~4|0xa0 and +0x120|=0x4000 AFTER player_spawn (the
+             * script clears some of these bits). */
+            flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
+            flags |= 0x04000000u;
+            Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u, flags);
+            /* spawner = -1 - playerIndex (P_SpawnPlayer); the port has one local
+             * player, index 0, so this is -1. */
+            Entity_SetInt(pe, ENTITY_O_SPAWNER / 4u, -1);
+        }
+        rc = World_RunActorType(&g_world, slot, "player_spawn");
+        if (pe != NULL) {
+            flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
+            flags &= ~0x00000004u;
+            flags |= 0x000000a0u;
+            Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u, flags);
+            pcsav = Entity_GetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u);
+            pcsav |= 0x00004000u;
+            Entity_SetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u, pcsav);
+        }
+        {
+            sub_line_t l;
+            sub_line(&l);
+            sub_put(&l, "PLAYER: player_spawn rc=");
+            sub_put_long(&l, (long)rc);
+            if (pe != NULL) {
+                sub_put(&l, " health=");
+                sub_put_long(&l, (long)Entity_Health(pe));
+                sub_put(&l, " routine=");
+                sub_put_long(&l, (long)Entity_GetInt(pe, 0x60u / 4u));
+            }
+            sub_emit(&l);
+        }
+    }
     {
         sub_line_t l;
         sub_line(&l);
@@ -845,6 +926,7 @@ int Engine_SpawnWorldEntities(void)
         PhysParams pp;
         Phys_DefaultParams(&pp);
         (void)World_SetMotion(&g_world, g_map, &pp);
+        World_SetPreMotion(&g_world, engine_player_pre_motion);
     }
     /* Designate the player the follow camera tracks and the input seam drives:
      * a script-spawned entity at the start if one exists, else the port's own
@@ -1062,6 +1144,21 @@ int CON_Init(void)
                               CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("RULE_HANDICAP", 0.0f, 0.0f, 100.0f,
                               CON_FLAG_CLAMP, NULL, NULL);
+    /* SV_RegisterPlayerCmdVars 0x44d5d0: the player_ai script's command block. */
+    (void)Console_AddVariable("p_CmdForward",     0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdSideways",    0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdVertical",    0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdEast",        0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdNorth",       0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdYawDelta",    0.0f, -1000.0f, 1000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdPitchDelta",  0.0f, -1000.0f, 1000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdAngleDelta",  0.0f, -1000.0f, 1000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdPlayerAngle", 0.0f, -1000.0f, 1000.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdFlags",       0.0f, 0.0f, 65535.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("p_CmdImpulse",     0.0f, 0.0f, 255.0f, 0, NULL, NULL);
+    (void)Console_AddStringVariable("teamname", "Muties", 0, NULL, NULL);
+    (void)Console_AddVariable("team", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
+    (void)Console_AddVariable("teamcolor", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
     PcodePrims_SetHandicapProvider(engine_handicap, NULL);
     con_apply_speeds();
     if (cv_snd_active != NULL)

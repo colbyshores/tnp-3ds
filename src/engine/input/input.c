@@ -33,6 +33,9 @@ typedef struct { unsigned char kind; char ch; } input_con_event;
 static input_con_event g_con_queue[64];
 static int             g_con_rd, g_con_wr, g_con_count;
 static int             g_console_mode;
+static float           g_intent_forward;
+static float           g_intent_side;
+static float           g_intent_yaw;
 
 static int key_down(pal_key k)
 {
@@ -193,6 +196,13 @@ void Input_SetMoveSpeeds(float forward, float side)
     g_side_speed = side;
 }
 
+void Input_GetMoveIntent(float *forward, float *side, float *yawDeltaRad)
+{
+    if (forward != NULL) *forward = g_intent_forward;
+    if (side != NULL)    *side = g_intent_side;
+    if (yawDeltaRad != NULL) *yawDeltaRad = g_intent_yaw;
+}
+
 void Input_SetGrab(int on)
 {
     if (g_inited)
@@ -243,6 +253,10 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     g_mouse_dx = 0;
     g_mouse_dy = 0;
 
+    g_intent_forward = 0.0f;
+    g_intent_side = 0.0f;
+    g_intent_yaw = 0.0f;
+
     if (!g_inited || pool == NULL)
         return;
     if (!Entity_IsLive(pool, playerSlot))
@@ -279,6 +293,10 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     }
 
     yawRad = angles[0];
+    g_intent_forward = fwd * g_forward_speed * speed;
+    g_intent_side    = strafe * g_side_speed * speed;
+    g_intent_yaw     = turn;
+
     vel[0] = (cosf(yawRad) * fwd * g_forward_speed -
               sinf(yawRad) * strafe * g_side_speed) * speed;
     vel[1] = (sinf(yawRad) * fwd * g_forward_speed +

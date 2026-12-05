@@ -71,6 +71,44 @@ static void phase_tic_pump(void) { }
  * (research/notes/names/hotpath.csv). The PAL seam for the input pump is
  * pal.h §7 PAL_Input_Pump ("called once per frame from the input phase of
  * the frame loop"). No-op until the input subsystem calls PAL_Input_Init. */
+static void set_pcmd(const char *name, float v)
+{
+    ConsoleCvar *c = Console_FindVariable(name);
+    if (c != NULL)
+        (void)Console_SetFloat(c, v);
+}
+
+/* Publish the retail p_Cmd* cvar block (SV_RegisterPlayerCmdVars) that the
+ * scripted player_ai routine reads. `clear` publishes zeros (console owns input
+ * or no player). Yaw/angle values are radians, matching the entity angle lanes. */
+static void publish_player_commands(int clear)
+{
+    float f = 0.0f, side = 0.0f, yaw = 0.0f, ang = 0.0f;
+    EntityPool *p = Engine_EntityPool();
+    int slot = Engine_FindPlayerSlot();
+
+    if (!clear) {
+        Input_GetMoveIntent(&f, &side, &yaw);
+        if (p != NULL && slot >= 0 && Entity_IsLive(p, slot)) {
+            const Entity *e = Entity_ConstAt(p, slot);
+            float a[3];
+            Entity_GetAngles(e, a);
+            ang = a[0];
+        }
+    }
+    set_pcmd("p_CmdForward", f);
+    set_pcmd("p_CmdSideways", side);
+    set_pcmd("p_CmdYawDelta", yaw);
+    set_pcmd("p_CmdPlayerAngle", ang);
+    set_pcmd("p_CmdVertical", 0.0f);
+    set_pcmd("p_CmdPitchDelta", 0.0f);
+    set_pcmd("p_CmdAngleDelta", 0.0f);
+    set_pcmd("p_CmdEast", 0.0f);
+    set_pcmd("p_CmdNorth", 0.0f);
+    set_pcmd("p_CmdFlags", 0.0f);
+    set_pcmd("p_CmdImpulse", 0.0f);
+}
+
 static void phase_input(void)
 {
     PAL_Input_Pump();
@@ -113,6 +151,7 @@ static void phase_input(void)
         }
         if (ConsoleUI_IsOpen()) {
             Input_ClearMenuActions();
+            publish_player_commands(1);   /* script sees no movement */
             Input_ResetMouse();           /* no mouse-look snap on close */
             /* Input_Frame is not called while the console owns input; stop the
              * player's horizontal motion instead of letting the last velocity
@@ -168,6 +207,7 @@ static void phase_input(void)
     /* Input phase owns the player intent: the entity update (World_Tick) that
      * follows applies it through the motion/physics hook. */
     Input_Frame(Engine_EntityPool(), Engine_FindPlayerSlot(), (float)fr.frame_time);
+    publish_player_commands(0);
 }
 
 /* "CL_Update" marker; client frame step, e.g. CL_SendMove 0x419d30,

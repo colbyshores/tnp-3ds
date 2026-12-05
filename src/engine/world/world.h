@@ -292,6 +292,12 @@ typedef struct WorldStats {
 struct World;
 typedef void (*WorldMotionFn)(struct World *world, Entity *e, int slot, float dt);
 
+/* Optional pre-motion hook (engine player-intent application). Called after a
+ * mover's velocity is read (script tick done) and before the PD-W7 gate/physics;
+ * the hook may rewrite the entity's velocity so engine input wins over a
+ * script-written velocity at the motion boundary. */
+typedef void (*WorldPreMotionFn)(struct World *world, Entity *e, int slot);
+
 typedef struct World {
     EntityPool         *pool;    /* borrowed; must outlive the World           */
     const PcodeObject  *object;  /* borrowed .RPC for name lookups, may be NULL */
@@ -305,6 +311,7 @@ typedef struct World {
 
     /* --- mover motion (C11). Off until World_SetMotion (PD-W7..PD-W10). ----- */
     WorldMotionFn       motionFn;       /* NULL = no motion applied in a tick    */
+    WorldPreMotionFn    preMotion;      /* NULL = no pre-motion intent override  */
     const Map          *map;            /* collision source, borrowed            */
     PhysGrids          *grids;          /* grids in use (points at embeddedGrids */
     PhysGrids           embeddedGrids;  /* when this World built them itself)    */
@@ -515,6 +522,7 @@ void World_ResetStats(World *world);
  * world/map, or WORLD_ERR_NOGRID if the grids could not be built.
  */
 int World_SetMotion(World *world, const Map *map, const PhysParams *params);
+void World_SetPreMotion(World *world, WorldPreMotionFn fn);
 
 /* Turn motion off (the hook is cleared; grids/bindings are left in place). */
 void World_DisableMotion(World *world);

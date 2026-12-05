@@ -58,6 +58,12 @@ typedef enum {
 
 void               Input_SetConsoleMode(int on);
 void               Input_ResetMouse(void);   /* consume accumulated motion */
+
+/* Last frame's movement intent, after normalisation and speed scaling:
+ * forward/side are world units per second, yawDelta is radians. Zeroed when
+ * there is no live player. The engine publishes these as the retail p_Cmd*
+ * cvars that the player_ai script reads. */
+void Input_GetMoveIntent(float *forward, float *side, float *yawDeltaRad);
 InputConsoleEvent  Input_TakeConsoleEvent(int *ch);
 void Input_HandleMouse(int dx, int dy, int buttons);
 

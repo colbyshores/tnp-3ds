@@ -38,6 +38,12 @@
 #include <stdlib.h>
 #include <string.h>
 
+static void pre_boost(World *w, Entity *e, int slot)
+{
+    (void)w; (void)slot;
+    Entity_SetVelocity(e, 60.0f, 0.0f, 0.0f);
+}
+
 static int failures;
 static int quiet;
 
@@ -283,6 +289,26 @@ static void run_motion(Zone *zone)
         check(fabsf(o[2]) <= 1.0e-3f && fabsf(v[2]) <= 1.0e-3f,
               "grounded mover rests at its origin height (no epsilon sink)", detail);
     }
+    Entity_Destroy(&pool, slot);
+
+    /* --- 6. pre-motion hook overrides a zero-velocity actor --------------- */
+    World_SetMotionGravity(&world, 0);
+    World_SetMotionFriction(&world, 0);
+    slot = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    set_hull(Entity_At(&pool, slot), 5.0f, 10.0f);
+    Entity_SetVelocity(Entity_At(&pool, slot), 0.0f, 0.0f, 0.0f);
+    World_SetPreMotion(&world, pre_boost);
+    for (i = 0; i < 10; i++) {
+        (void) World_Tick(&world, DT);
+    }
+    {
+        float o[3];
+        Entity_GetOrigin(Entity_At(&pool, slot), o);
+        snprintf(detail, sizeof detail, "x=%.5f", o[0]);
+        check(nearf(o[0], 10.0f * 60.0f * DT * PHYS_SHRINK_FREE, 1e-3f),
+              "pre-motion hook can drive a zero-velocity mover", detail);
+    }
+    World_SetPreMotion(&world, NULL);
     Entity_Destroy(&pool, slot);
 
     World_DisableMotion(&world);

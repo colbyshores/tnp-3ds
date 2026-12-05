@@ -745,8 +745,9 @@ static int pcode_compare_op(uint8_t opcode)
     }
 }
 
-/* Zero of the same tag as `a`, for the J*Z forms. Nonzero if `a` has no
- * ordering against zero (string / code / entity). */
+/* Zero of the same tag as `a`, for the J*Z forms. Entity references compare as
+ * their slot index, so entity zero is the zero; strings and code values have no
+ * ordering against zero. */
 static int pc_zero_like(const PcodeValue *a, PcodeValue *zero)
 {
     if (a->tag == (uint8_t)PCV_INT) {
@@ -755,6 +756,10 @@ static int pc_zero_like(const PcodeValue *a, PcodeValue *zero)
     }
     if (a->tag == (uint8_t)PCV_FLOAT) {
         *zero = pc_float(0.0f);
+        return 0;
+    }
+    if (a->tag == (uint8_t)PCV_ENTITY) {
+        *zero = pc_entity(0);          /* entity 0 (find miss is -1, not 0) */
         return 0;
     }
     return -1;
@@ -2081,7 +2086,10 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             if (vm_peek_top(vm, &top) != 0) {
                 goto finished;
             }
-            if (top.tag != (uint8_t)PCV_INT) {
+            /* findAllActorsNamed tags its count 5 (PCV_ENTITY), and scripts then
+             * DJNZ that value; retail decrements the raw dword. Accept entity
+             * tags here as integer counters. */
+            if (top.tag != (uint8_t)PCV_INT && top.tag != (uint8_t)PCV_ENTITY) {
                 pcvm_probe(instr.opcode, PCVM_TYPE, (int)top.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);
             }

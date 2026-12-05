@@ -80,6 +80,15 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
     }
     /* --- velocity source: entity +0x74/78/7c (PINNED, audit row 31) --------- */
     Entity_GetVelocity(e, vel);
+
+    /* Engine intent wins over a script-written velocity at the motion boundary
+     * (the player_ai routine runs before motion and may steer the actor). The
+     * hook runs before the non-finite check so it can replace a script's bad
+     * X/Y with finite intent; the post-hook value is still fully validated. */
+    if (world->preMotion != NULL) {
+        world->preMotion(world, e, slot);
+        Entity_GetVelocity(e, vel);
+    }
     /* Non-finite velocity is not physics: drop it rather than feed NaN/Inf into
      * the float->long casts downstream (audit). */
     if (vel[0] != vel[0] || vel[1] != vel[1] || vel[2] != vel[2] ||
@@ -236,6 +245,12 @@ int World_SetMotion(World *world, const Map *map, const PhysParams *params)
     world->motionOn       = 1;
     world->motionFn       = world_motion_apply;
     return WORLD_OK;
+}
+
+void World_SetPreMotion(World *world, WorldPreMotionFn fn)
+{
+    if (world != NULL)
+        world->preMotion = fn;
 }
 
 void World_DisableMotion(World *world)

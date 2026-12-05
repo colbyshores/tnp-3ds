@@ -498,6 +498,12 @@ int Pcode_ValueCompare(int op, PcodeValue a, PcodeValue b, int *outBool)
         return PCODE_VALUE_OK;
     }
 
+    /* Entity references compare as their slot index. Scripts compare a named
+     * finder result (PCV_ENTITY, incl. the -1 miss) against int sentinels; retail
+     * compares the raw dword, so mixed entity/int must not be a type fault. */
+    if (a.tag == PCV_ENTITY) a.tag = PCV_INT;
+    if (b.tag == PCV_ENTITY) b.tag = PCV_INT;
+
     if (!pcv_is_numeric(a) || !pcv_is_numeric(b)) {
         return PCODE_VALUE_ERR_TYPE;
     }
