@@ -117,3 +117,6 @@ src/engine/pcode/tests/values_selftest
 src/engine/render/sprite/tests/sfd_pixels
 src/engine/net/tests/huffman_test
 src/engine/net/tests/sizebuf_test
+src/engine/net/tests/transport_test
+src/engine/net/tests/reliable_test
+src/engine/net/tests/entity_delta_test
