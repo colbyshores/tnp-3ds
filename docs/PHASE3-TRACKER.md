@@ -40,6 +40,7 @@
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
 | Camera pcode position follow (standalone) | complete | `camera-pcode.md`/`camera-position.md`; XY=target XY (no behind offset), heights/floor/slew/springs, velocity-only + snap writes; 46/0; view-angle bridge unresolved (not wired) |
+| Camera view-angle bridge | blocked | `camera-angles.md`; shipping cl_ClientSideCamera==0 is COPY_ONLY (DAT_006b811c = client-record pfVar9[4], writer 19309-19317); native tilt/slew is the gated debug rig; entity→client-record writer untraced. tilt-90 mapping is confirmed; camera.md §5 "near-horizontal" is wrong. Unverified angle wiring reverted. |
 | Physics PD-P1 ellipsoid support | complete | `pd-p1-cylinder.md`; phys_support = sqrt((nx r)^2+(ny r)^2+(nz h/2)^2) per PH_FaceTraceSetup; broadphase AABB is a disclosed conservative superset; physics 69/69 |
 | HUD live NetStatState snapshot (ammo/armor runtime) | complete | `stat-live.md`; FUN_0047b850 mapping, chain walks, clamps, HUD refresh; stat_live 25/0; weaponIndex key fixed |
 | Netcode: message dispatch (pinned parse/store set) | complete (pinned subset) | `net-dispatch.md`; 0x27/0x2d applied; 0x02/0x21/0x23/0x24/0x25/0x2a/0x2f/0x30/0x33/0x34/0x35 parse/store; leftover/unknown/short-read arms, transactional state; dispatch 36/0; other types UNIMPLEMENTED, effects not ported |
@@ -47,7 +48,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera view-angle bridge (entity self[52]→entity pitch is traced; the entity→camRec copy and the self[52]→view-pitch convention are unpinned) and applying it to the view; NetLive is a loopback seam but is not wired into the engine loop (DirectPlay absent; class-1 ack/dedupe unpinned); §7 handlers are parse/store only (sound/particle/transition/menu effects not applied); joystick menu mapping is a disclosed port default; Blit/Screen-Size sink consumers are unported; sensitivity/volume slider ranges and CD_ACTIVE now match retail (cvar-ranges.md).
+Known open items: camera view-angle bridge (shipping path is COPY_ONLY; the entity→client-record pitch/yaw writer is untraced; the native tilt/slew path is a gated debug rig — see camera-angles.md); NetLive is a loopback seam but is not wired into the engine loop (DirectPlay absent; class-1 ack/dedupe unpinned); §7 handlers are parse/store + event ring only (sound/particle/transition/menu effects not applied); joystick menu mapping is a disclosed port default; Blit/Screen-Size sink consumers are unported; the DECOMPILER-RUNBOOK.md is untracked.
 
 ---
 
