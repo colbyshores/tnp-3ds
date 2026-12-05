@@ -106,6 +106,41 @@ void Console_RunFrameCommands(void);
 void Console_Echo(int argc, char **argv);       /* joins args with spaces     */
 void Console_Help(int argc, char **argv);       /* lists commands and cvars   */
 
+/* ---- exec / config-file loader (console-config.md §4, §6, §7) -----------
+ *
+ * The retail `exec` (0x42cdd0) pushes the file onto the scanner stack and feeds
+ * each line back through the command parser. This lane owns the loader core but
+ * does no file I/O: the engine installs a reader seam that fills a buffer with
+ * the named file's bytes. The loader applies the config-file comment/line rules
+ * and hands each command line to Console_StuffCmd, so `;`/`wait` semantics stay
+ * consistent with the rest of the console.
+ *
+ * Comment rules (the §7.4 callout — the top port-bug source): in an exec script
+ * the scanner treats ';' as a comment to end of line, and §6.2 records '#' as a
+ * comment too. Both are stripped here (outside quotes) BEFORE the line reaches
+ * Console_StuffCmd, so a config ';' is a comment, NOT the command separator that
+ * a C-string Console_StuffCmd call uses. Commands are one per line (§6.2).
+ *
+ * Bounded policy: a fixed per-level script buffer (CON_EXEC_BUF_MAX), a per-line
+ * cap (CON_EXEC_LINE_MAX, overlong lines are reported and skipped), and a script
+ * stack depth cap (CON_EXEC_MAX_DEPTH = SCRIPTSTACKSIZE, §7.1) that guards
+ * recursive `exec`. */
+#define CON_EXEC_MAX_DEPTH 32   /* SCRIPTSTACKSIZE, console-config.md §7.1 */
+#define CON_EXEC_BUF_MAX   4096 /* per-level script buffer (bounded)       */
+#define CON_EXEC_LINE_MAX  512  /* per-line cap, matches StuffCmd's segment */
+
+/* Reader seam: fill `out` (NUL-terminated) with up to `cap` bytes of `path` and
+ * return the byte count, or -1 when the file cannot be read. `user` is passed
+ * through. The lane performs no file I/O itself. */
+typedef int (*ConsoleExecReadFn)(const char *path, char *out, size_t cap,
+                                 void *user);
+void Console_SetExecReader(ConsoleExecReadFn fn, void *user);
+
+/* `exec <file>` handler (console-config.md §4). Register with
+ * Console_AddCommand("exec", Console_Exec, 0). With no reader installed it
+ * prints "Unable to EXEC <file>" and does nothing. */
+void Console_Exec(int argc, char **argv);
+
 #ifdef __cplusplus
 }
 #endif

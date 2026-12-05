@@ -2,21 +2,36 @@
  * menu.h — menu/UI core (subsystem 12): state stack, navigation, and drawing.
  *
  * Authority: research/notes/analysis/menu-ui.md (menu tree, item counts,
- * callbacks) for the shape; this first slice covers the boot menu path the
+ * callbacks) for the shape; this slice covers the boot menu path the
  * single-player game actually needs:
  *
  *   Main: Single Player / Multiplayer / Options / Quit
  *   Single Player: Recruit / Mercenary / Commando / Legionnaire / Back
  *   Multiplayer: Host Game / Join Game / Back        (parked: netcode)
- *   Options: Back                                    (parked)
+ *   Options: Controls / Audio / Video / Back         (submenus parked)
  *
- * The retail menu is a larger tree (host/join options, player name, team,
- * handicap, keys); those screens are added as their subsystems land. The
- * rendering is text over a solid palette index using the text lane's
+ * The Options screen (menu-ui.md §2.5, record 0x505AA0) has exactly three
+ * retail items — Controls, Audio, Video — all submenu pushes; Back is this
+ * lane's navigation convention (retail pops the parent chain on Escape). The
+ * Controls/Audio/Video submenu screens are NOT implemented: their items drive
+ * cvars through the console's cvar-write path (CON_FindVariable +
+ * CON_SetVariableValue, menu-ui.md §4.2), which this PAL-free lane must not
+ * call, and the note pins only the cvar *names* (JOYSTICK, MOUSE, MIDI_VOLUME,
+ * GAMMA, ...) — not the toggle states, slider min/max, or choice lists needed
+ * to reproduce their behaviour. Activating them is therefore a no-op; no
+ * command is invented. See the lane report for the exact omitted set.
+ *
+ * The rendering is text over a solid palette index using the text lane's
  * scifnt.sfd font, not the retail background art (documented port choice).
- * A skill selection's retail command string is "RULE_SKILL n" (menu-ui.md:250);
- * the engine's START transition stuffs it through the console and un-gates the
- * world tick (the skill's gameplay effect is a later slice).
+ *
+ * Command-string seam: an item whose retail behaviour is a console command line
+ * (menu-ui.md §4.2 "command string") records that line and the engine stuffs it
+ * through Console_StuffCmd. This lane never calls the console directly. The
+ * skill item's retail command string is "RULE_SKILL n" (menu-ui.md:250) and the
+ * main-menu Quit item's is "QUIT" (menu-ui.md §4.2); both are exposed via
+ * Menu_PendingCommand() so the engine's START/QUIT transitions route the exact
+ * retail string through the console (the skill's gameplay effect is a later
+ * slice).
  */
 #ifndef TNP_MENU_H
 #define TNP_MENU_H
@@ -44,6 +59,12 @@ void Menu_Move(int delta);
 void Menu_Activate(void);
 void Menu_Back(void);
 MenuAction Menu_TakeAction(void);   /* pop the pending action */
+/* The console command line for the last command-string activation, or "" when
+ * the last activation carried no command. Mirrors the retail item+0x80 command
+ * field (menu-ui.md §4.2): "RULE_SKILL n" for a skill, "QUIT" for Quit. The
+ * engine stuffs this through Console_StuffCmd; this lane never calls the
+ * console. Cleared by Menu_Init/Menu_Open. */
+const char *Menu_PendingCommand(void);
 
 const char *Menu_Title(void);
 int         Menu_ItemCount(void);

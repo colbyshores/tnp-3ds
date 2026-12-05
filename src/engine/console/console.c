@@ -37,6 +37,14 @@ static int  g_frame_phase;
 static ConsolePrintFn g_print;
 static void          *g_print_user;
 
+/* exec / config-file loader state (console-config.md §4, §6, §7). One script
+ * buffer per stack level so a nested `exec` cannot clobber its parent's text,
+ * mirroring the retail scanner's 32-entry script stack (§7.1). */
+static ConsoleExecReadFn g_exec_reader;
+static void             *g_exec_reader_user;
+static char              g_exec_buf[CON_EXEC_MAX_DEPTH][CON_EXEC_BUF_MAX];
+static int               g_exec_depth;
+
 /* ---- small helpers ------------------------------------------------------ */
 
 static int con_ci_eq(const char *a, const char *b)
@@ -118,6 +126,9 @@ void Console_Init(void)
     g_frame_phase = 0;
     g_print = NULL;
     g_print_user = NULL;
+    g_exec_reader = NULL;
+    g_exec_reader_user = NULL;
+    g_exec_depth = 0;
 }
 
 void Console_Shutdown(void)
@@ -590,4 +601,110 @@ void Console_Help(int argc, char **argv)
             snprintf(line, sizeof(line), "  %s\n", g_cvars[i].name);
             con_print(line);
         }
+}
+
+/* ---- exec / config-file loader (console-config.md §4, §6, §7) ----------- */
+
+void Console_SetExecReader(ConsoleExecReadFn fn, void *user)
+{
+    g_exec_reader = fn;
+    g_exec_reader_user = user;
+}
+
+/* Strip a trailing comment from a config line. In an exec script the scanner
+ * treats ';' as a comment to end of line (console-config.md §7.4) and §6.2
+ * records '#' as a comment too; both are stripped here, outside double quotes.
+ * This is deliberately NOT the ';' command-separator semantics that
+ * Console_StuffCmd applies to C strings — §7.4 flags that difference as the
+ * single most likely source of port bugs. */
+static void exec_strip_comment(char *line)
+{
+    char quote = 0;
+    char *p;
+
+    for (p = line; *p != '\0'; p++) {
+        if (quote != 0) {
+            if (*p == quote)
+                quote = 0;
+        } else if (*p == '"') {
+            quote = '"';
+        } else if (*p == '#' || *p == ';') {
+            *p = '\0';
+            return;
+        }
+    }
+}
+
+/* Walk a loaded script buffer one line at a time (console-config.md §6.2: one
+ * command per line). Each comment-stripped, trimmed line is handed to
+ * Console_StuffCmd, which owns the ';'/'wait' handling for the surviving text. */
+static void exec_run_buffer(char *buf)
+{
+    char *line = buf;
+    char  seg[CON_EXEC_LINE_MAX];
+
+    while (*line != '\0') {
+        char  *nl = strchr(line, '\n');
+        size_t len;
+
+        if (nl != NULL)
+            *nl = '\0';
+        len = strlen(line);
+        if (len >= sizeof(seg)) {
+            /* Bounded-buffer policy: an overlong line is reported and skipped,
+             * never silently truncated into a command (mirrors the "string too
+             * LONG!" guard in Console_Execute/Console_StuffCmd). */
+            con_print("string too LONG!\n");
+        } else {
+            char *s, *end;
+            memcpy(seg, line, len + 1);
+            exec_strip_comment(seg);
+            s = seg;
+            while (*s == ' ' || *s == '\t' || *s == '\r') s++;
+            end = s + strlen(s);
+            while (end > s && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r'))
+                end--;
+            *end = '\0';
+            if (*s != '\0')
+                Console_StuffCmd(s, 0);
+        }
+        if (nl == NULL)
+            break;
+        line = nl + 1;
+    }
+}
+
+void Console_Exec(int argc, char **argv)
+{
+    char *buf;
+    int   n;
+
+    if (argc < 2) {
+        con_print("    usage:  EXEC <filename>\n");   /* console-config.md §4 */
+        return;
+    }
+    if (g_exec_depth >= CON_EXEC_MAX_DEPTH) {
+        /* Recursive exec past the script-stack cap (console-config.md §7.1). */
+        con_print("PushScript:  ScriptStackIndex >= SCRIPTSTACKSIZE\n");
+        return;
+    }
+    if (g_exec_reader == NULL) {
+        char msg[CON_NAME_MAX + 32];
+        snprintf(msg, sizeof(msg), "Unable to EXEC %s\n", argv[1]);
+        con_print(msg);
+        return;
+    }
+
+    buf = g_exec_buf[g_exec_depth];
+    n = g_exec_reader(argv[1], buf, CON_EXEC_BUF_MAX, g_exec_reader_user);
+    if (n < 0) {
+        char msg[CON_NAME_MAX + 32];
+        snprintf(msg, sizeof(msg), "Unable to EXEC %s\n", argv[1]);
+        con_print(msg);
+        return;
+    }
+    buf[CON_EXEC_BUF_MAX - 1] = '\0';   /* belt-and-braces NUL termination */
+    g_exec_depth++;
+    exec_run_buffer(buf);
+    g_exec_depth--;
 }

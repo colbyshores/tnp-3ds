@@ -4,6 +4,7 @@
  */
 #include "menu.h"
 
+#include <stdio.h>
 #include <string.h>
 
 typedef enum {
@@ -19,12 +20,18 @@ static const char *const k_main[]  = { "Single Player", "Multiplayer",
 static const char *const k_skill[] = { "Recruit", "Mercenary", "Commando",
                                        "Legionnaire", "Back" };
 static const char *const k_multi[] = { "Host Game", "Join Game", "Back" };
-static const char *const k_opts[]  = { "Back" };
+/* Options (menu-ui.md §2.5, 0x505AA0): three submenu items in retail order,
+ * plus this lane's Back. Controls/Audio/Video are parked submenu entries —
+ * their screens bind cvars via the console (menu-ui.md §4.2), which this
+ * PAL-free lane cannot drive, so activating them is a no-op (no command is
+ * invented). */
+static const char *const k_opts[]  = { "Controls", "Audio", "Video", "Back" };
 
 static menu_screen g_screen = MENU_CLOSED;
 static int         g_sel;
 static int         g_skill;
 static MenuAction  g_action;
+static char        g_pending_cmd[64];
 static TextFont    g_font;
 static int         g_font_ok;
 
@@ -34,7 +41,7 @@ static const char *const *items(int *count)
     case MENU_MAIN:    *count = 4; return k_main;
     case MENU_SKILL:   *count = 5; return k_skill;
     case MENU_MULTI:   *count = 3; return k_multi;
-    case MENU_OPTIONS: *count = 1; return k_opts;
+    case MENU_OPTIONS: *count = 4; return k_opts;
     default:           *count = 0; return NULL;
     }
 }
@@ -49,6 +56,7 @@ void Menu_Init(void)
     g_sel = 0;
     g_skill = 0;
     g_action = MENU_ACT_NONE;
+    g_pending_cmd[0] = '\0';
     g_font_ok = Text_FontLoad("fonts\\scifnt.sfd", 0x20, &g_font);
 }
 
@@ -66,6 +74,7 @@ void Menu_Open(void)
     g_screen = MENU_MAIN;
     g_sel = 0;
     g_action = MENU_ACT_NONE;
+    g_pending_cmd[0] = '\0';
 }
 
 void Menu_Close(void) { g_screen = MENU_CLOSED; }
@@ -121,11 +130,21 @@ void Menu_Activate(void)
         if (g_sel == 0) { g_screen = MENU_SKILL; g_sel = 0; }
         else if (g_sel == 1) { g_screen = MENU_MULTI; g_sel = 0; }
         else if (g_sel == 2) { g_screen = MENU_OPTIONS; g_sel = 0; }
-        else { g_action = MENU_ACT_QUIT; g_screen = MENU_CLOSED; }
+        else {
+            /* Retail Quit item command string is "QUIT" (menu-ui.md §4.2). */
+            g_pending_cmd[0] = '\0';
+            strncat(g_pending_cmd, "QUIT", sizeof(g_pending_cmd) - 1);
+            g_action = MENU_ACT_QUIT;
+            g_screen = MENU_CLOSED;
+        }
         break;
     case MENU_SKILL:
         if (g_sel < 4) {
             g_skill = g_sel;
+            /* Retail skill item command string is "RULE_SKILL n"
+             * (menu-ui.md:250); the engine stuffs it through the console. */
+            snprintf(g_pending_cmd, sizeof(g_pending_cmd), "RULE_SKILL %d",
+                     g_skill);
             g_action = MENU_ACT_START;
             g_screen = MENU_CLOSED;
         } else {
@@ -137,12 +156,18 @@ void Menu_Activate(void)
         if (g_sel == 2) { g_screen = MENU_MAIN; g_sel = 1; }
         break;                       /* Host/Join parked until netcode */
     case MENU_OPTIONS:
-        g_screen = MENU_MAIN;
-        g_sel = 2;
+        /* Controls/Audio/Video (0..2) are parked submenu entries; Back (3)
+         * returns to Main on the Options item. */
+        if (g_sel >= 3) { g_screen = MENU_MAIN; g_sel = 2; }
         break;
     default:
         break;
     }
+}
+
+const char *Menu_PendingCommand(void)
+{
+    return g_pending_cmd;
 }
 
 void Menu_Back(void)

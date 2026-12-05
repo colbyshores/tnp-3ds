@@ -43,6 +43,7 @@ int main(void)
 
     Menu_Open();
     check(Menu_IsOpen() && Menu_ItemCount() == 4, "open main menu");
+    check(Menu_PendingCommand()[0] == '\0', "pending command cleared on open");
     check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0, "main title");
     check(Menu_Selected() == 0 && strcmp(Menu_ItemName(0), "Single Player") == 0,
           "first item + selection");
@@ -54,6 +55,8 @@ int main(void)
     Menu_Activate();
     check(!Menu_IsOpen() && Menu_TakeAction() == MENU_ACT_QUIT,
           "Quit activates and closes");
+    check(strcmp(Menu_PendingCommand(), "QUIT") == 0,
+          "Quit exposes the retail QUIT command string");
 
     Menu_Open();
     Menu_Activate();                       /* Single Player */
@@ -63,6 +66,8 @@ int main(void)
     Menu_Activate();                       /* Commando */
     check(!Menu_IsOpen() && Menu_TakeAction() == MENU_ACT_START && Menu_Skill() == 2,
           "skill selection closes the menu and records the skill");
+    check(strcmp(Menu_PendingCommand(), "RULE_SKILL 2") == 0,
+          "skill exposes the retail RULE_SKILL command string");
     check(Menu_TakeAction() == MENU_ACT_NONE, "action is consumed once");
 
     Menu_Open();
@@ -76,9 +81,23 @@ int main(void)
 
     Menu_Open();
     Menu_Move(2); Menu_Activate();         /* Options */
-    check(Menu_ItemCount() == 1, "options screen");
-    Menu_Back();
-    check(Menu_Selected() == 2, "options back returns to Options item");
+    check(Menu_ItemCount() == 4, "options screen has Controls/Audio/Video/Back");
+    check(strcmp(Menu_ItemName(0), "Controls") == 0 &&
+          strcmp(Menu_ItemName(1), "Audio") == 0 &&
+          strcmp(Menu_ItemName(2), "Video") == 0 &&
+          strcmp(Menu_ItemName(3), "Back") == 0,
+          "options items match the retail order (menu-ui.md 2.5)");
+    check(strcmp(Menu_Title(), "OPTIONS") == 0, "options title");
+    Menu_Activate();                       /* Controls parked */
+    check(Menu_IsOpen() && Menu_Selected() == 0, "Controls submenu is parked");
+    Menu_Move(1); Menu_Activate();         /* Audio parked */
+    check(Menu_IsOpen() && Menu_Selected() == 1, "Audio submenu is parked");
+    Menu_Move(1); Menu_Activate();         /* Video parked */
+    check(Menu_IsOpen() && Menu_Selected() == 2, "Video submenu is parked");
+    check(Menu_PendingCommand()[0] == '\0', "parked submenu invents no command");
+    Menu_Back();                           /* Escape from Options */
+    check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 2,
+          "options back returns to the Options item");
     Menu_Back();
     check(!Menu_IsOpen(), "back from main closes the menu");
 

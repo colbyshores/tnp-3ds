@@ -42,6 +42,25 @@ static void on_speed(ConsoleCvar *v, void *user)
     last_cb = Console_CvarValue(v);
 }
 
+/* exec reader seam: serves canned content from exec_content, or -1 when
+ * exec_fail is set. No file I/O — the lane never opens a file itself. */
+static char exec_content[1024];
+static int  exec_fail;
+static int exec_reader(const char *path, char *out, size_t cap, void *user)
+{
+    size_t n;
+    (void)path;
+    (void)user;
+    if (exec_fail)
+        return -1;
+    n = strlen(exec_content);
+    if (n >= cap)
+        n = cap - 1;
+    memcpy(out, exec_content, n);
+    out[n] = '\0';
+    return (int)n;
+}
+
 int main(void)
 {
     ConsoleCvar *speed, *name, *flag, *locked, *evar;
@@ -213,6 +232,93 @@ int main(void)
     check(Console_CommandCount() >= 4 && Console_CvarCount() >= 5, "registry counts");
     check(strcmp(Console_CvarName(0), "speed") == 0, "CvarName");
     check(Console_CvarAt(Console_CvarCount()) == NULL, "CvarAt range guard");
+
+    /* ---- exec / config-file loader (console-config.md §4, §6, §7) ---- */
+    check(Console_AddCommand("exec", Console_Exec, 0), "add exec command");
+
+    /* missing reader: clear error, no crash */
+    Console_SetExecReader(NULL, NULL);
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strstr(out, "Unable to EXEC tnp.cfg") != NULL,
+          "exec with no reader installed reports Unable to EXEC");
+
+    /* usage line when no filename is given */
+    reset_out();
+    Console_Execute("exec", 0);
+    check(strstr(out, "usage:  EXEC <filename>") != NULL, "exec usage line");
+
+    /* install the reader; a reader failure still reports Unable to EXEC */
+    Console_SetExecReader(exec_reader, NULL);
+    exec_fail = 1;
+    reset_out();
+    Console_Execute("exec missing.cfg", 0);
+    check(strstr(out, "Unable to EXEC missing.cfg") != NULL,
+          "reader failure prints Unable to EXEC");
+    exec_fail = 0;
+
+    /* one command per line */
+    snprintf(exec_content, sizeof(exec_content), "echo one\necho two\n");
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strstr(out, "one\n") && strstr(out, "two\n"),
+          "exec runs one command per line");
+
+    /* comments: '#' and ';' both comment to end of line (§6.2/§7.4) */
+    snprintf(exec_content, sizeof(exec_content),
+             "echo keep # trailing\n; whole line comment\necho also ; semi\n");
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strstr(out, "keep\n") && strstr(out, "also\n") &&
+              !strstr(out, "trailing") && !strstr(out, "whole") &&
+              !strstr(out, "semi"),
+          "exec strips # and ; comments");
+
+    /* wait/semicolon interaction: in an exec script ';' is a comment, not the
+     * StuffCmd separator (§7.4), so only the first command runs. */
+    snprintf(exec_content, sizeof(exec_content), "echo a; wait; echo b\n");
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strcmp(out, "a\n") == 0,
+          "exec treats ';' as a comment, not a StuffCmd separator");
+
+    /* a bare wait line is a safe no-op (defers nothing) */
+    snprintf(exec_content, sizeof(exec_content), "echo x\nwait\necho y\n");
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strcmp(out, "x\ny\n") == 0, "a bare wait line in exec is a no-op");
+
+    /* a quoted ';' survives comment stripping and is not a separator */
+    snprintf(exec_content, sizeof(exec_content), "echo \"a;b\"\n");
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strcmp(out, "a;b\n") == 0, "quoted ';' survives exec");
+
+    /* overlong line is reported and skipped; later lines still run */
+    {
+        int i;
+        for (i = 0; i < 600; i++) exec_content[i] = 'x';
+        exec_content[600] = '\0';
+        strncat(exec_content, "\necho ok\n",
+                sizeof(exec_content) - strlen(exec_content) - 1);
+    }
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strstr(out, "string too LONG!") != NULL && strstr(out, "ok\n") != NULL,
+          "overlong exec line is reported and skipped");
+
+    /* nested/recursive exec is bounded by the script-stack guard (§7.1) */
+    snprintf(exec_content, sizeof(exec_content), "exec loop.cfg\n");
+    reset_out();
+    Console_Execute("exec loop.cfg", 0);
+    check(strstr(out, "SCRIPTSTACKSIZE") != NULL,
+          "recursive exec is bounded by the script-stack guard");
+
+    /* the guard unwinds: a fresh single-level exec works after the recursion */
+    snprintf(exec_content, sizeof(exec_content), "echo after\n");
+    reset_out();
+    Console_Execute("exec tnp.cfg", 0);
+    check(strcmp(out, "after\n") == 0, "exec unwinds the script stack to zero");
 
     Console_Shutdown();
     printf("\n%d checks, %d failures\n", checks, failures);
