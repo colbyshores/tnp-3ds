@@ -257,6 +257,11 @@ static void test_happy_path(void)
     CHECK(Object_String(o, 5) == NULL);
     CHECK(Object_String(o, -1) == NULL);
     CHECK(Object_String(NULL, 0) == NULL);
+    CHECK(Object_StringIndex(o, "hello") == 2);
+    CHECK(Object_StringIndex(o, "HELLO") == 2);
+    CHECK(Object_StringIndex(o, "Start") == 3);
+    CHECK(Object_StringIndex(o, "missing") == 0);
+    CHECK(Object_StringIndex(NULL, "hello") == 0);
     CHECK_EQ(Object_StringOffset(o, 1), f.strSource);
     CHECK_EQ(Object_StringOffset(o, 99), 0u);
 

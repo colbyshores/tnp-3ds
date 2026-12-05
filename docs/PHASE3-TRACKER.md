@@ -27,7 +27,7 @@
 | Audio snd_pow seam + cvar (1.04f pinned) | complete | `5066038`; `verification/audio-sndpow.md` PASS; cvar wiring in the wiring commit |
 | 6-channel audio cap | blocked: needs the CLACTORS render-object array | flag at DAT_005253cc stride 0xb0 +0x28 bit 0x04000000 (audio-sndpow.md) |
 | Menu Options + console exec/config loader | in verification | `verification/menu-console-2.md`; menu 29/0, console 62/0; exec now searches VPK/TC case-insensitively and refuses oversize |
-| Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims.md` PASS WITH FINDINGS; prims 324/0; next content gaps moveActor/findAllActorsNamed |
+| Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims.md` PASS; named queries/moveActor in `136ffa2`; prims 337/0; no unregistered prims in COMPANY |
 | Netcode, player class binding, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
 
 Known open items: 6-channel cap (needs the CLACTORS render-object array); moving listener (no camera actor yet); scripted player class/health (player_spawn reaches a type fault); HUD ammo/armor from pcode; menu Controls/Audio/Video submenus; netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD), so header edits need a forced rebuild.

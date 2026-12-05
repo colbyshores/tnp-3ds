@@ -109,3 +109,4 @@ src/engine/text/tests/text_selftest
 src/engine/menu/tests/menu_selftest
 src/engine/world/tests/world_script_selftest
 src/engine/console/tests/console_ui_selftest
+*-asan

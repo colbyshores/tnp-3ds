@@ -551,6 +551,50 @@ void ENT_Shutdown(void)
 static PcodeObject *g_scripts_rpc = NULL;
 static void        *g_scripts_blob = NULL;   /* Resource_LoadFile buffer, caller-free */
 
+/* PD-E4 completion: the spawn-key table defers name/actortype because the
+ * object/string table is not bound at ENT time. Once PC binds SCRIPTS.RPC,
+ * intern each live entity's map `name` KV into the object string table and write
+ * the index to +0x1c (FUN_00459d70/FUN_004980c0). Retail's miss is 0. */
+static void Engine_InternEntityNames(void)
+{
+    int interned = 0;
+    int slot;
+
+    if (!g_world_up || g_map == NULL || g_scripts_rpc == NULL)
+        return;
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+        Entity *e;
+        int32_t kv;
+        const MapKeyValuePair *name;
+        int32_t id;
+
+        if (!Entity_IsLive(&g_entity_pool, slot))
+            continue;
+        e = Entity_At(&g_entity_pool, slot);
+        if (e == NULL)
+            continue;
+        kv = Entity_KVIndex(e);
+        if (kv < 0)
+            continue;
+        name = Map_FindKey(g_map, (uint32_t)kv, "name");
+        if (name == NULL || name->value[0] == '\0')
+            continue;
+        id = Object_StringIndex(g_scripts_rpc, name->value);
+        if (id != 0) {
+            Entity_SetInt(e, ENTITY_O_STRING_INDEX / 4u, id);
+            interned++;
+        }
+    }
+    {
+        sub_line_t l;
+        sub_line(&l);
+        sub_put(&l, "world: ");
+        sub_put_ulong(&l, (unsigned long)interned);
+        sub_put(&l, " entity names interned into +0x1c");
+        sub_emit(&l);
+    }
+}
+
 int PC_Init(void)
 {
     sub_line_t l;
@@ -807,6 +851,9 @@ int Engine_SpawnWorldEntities(void)
      * startspot player. */
     if (Engine_FindPlayerSlot() < 0)
         (void)Engine_SpawnPlayerEntity();
+    /* The entities exist only now (PC bound the object during init), so intern
+     * their map name keys here, not in PC_Init. */
+    Engine_InternEntityNames();
     return spawned;                   /* created entities; `bound` is script bindings */
 }
 
@@ -998,6 +1045,9 @@ int CON_Init(void)
 
     cv_snd_active = Console_AddVariable("snd_active", 1.0f, 0.0f, 1.0f,
                                         CON_FLAG_CLAMP, con_cb_snd_active, NULL);
+    /* Retail does not invoke a cvar's callback at registration (audio-audit
+     * H21-style); AUD_Init already set the same default, so the initial value
+     * matches until the cvar changes. */
     (void)Console_AddVariable("snd_pow", AUDIO_SND_POW_DEFAULT,
                               ENGINE_AUDIO_SND_POW_MIN, ENGINE_AUDIO_SND_POW_MAX,
                               CON_FLAG_CLAMP, con_cb_snd_pow, NULL);

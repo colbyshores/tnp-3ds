@@ -53,11 +53,12 @@
  *          (`_DAT_006c188c != 0.0`) and `SV_CheckModeAllowed` passes. This slice
  *          has no server mode, so every spawn-relevant actor is spawned and the
  *          gate is reported as not-applied in the stats.
- *   PD-E4  `name` / `actortype` are recognised but not applied. Their handlers
- *          write an interned string index into +0x1c via FUN_00459d70, which
- *          belongs to the string-table lane. Writing anything else there would be
- *          an invented value, so +0x1c keeps its pinned initial value of 0 and the
- *          two keys are counted separately (`keysDeferred`).
+ *   PD-E4  `name` / `actortype` are deferred at spawn time because the object
+ *          string table is not bound during ENT. The engine's post-spawn pass
+ *          (Engine_InternEntityNames, after PC binds SCRIPTS.RPC) interns each
+ *          live entity's map `name` KV through Object_StringIndex and writes the
+ *          index to +0x1c, reproducing FUN_00459d70/FUN_004980c0; a miss stays
+ *          0 as in retail. `actortype` is used for script binding, not +0x1c.
  *   PD-E5  allocation is the caller's. The original `MM_Malloc`'d the array with
  *          tag "a_actors". `EntityPool` is a plain object the caller may place in
  *          static storage, the zone or the heap; this lane links nothing.

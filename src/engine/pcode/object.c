@@ -833,6 +833,35 @@ const ObjectEntry *Object_RoutineContaining(const PcodeObject *o, uint32_t addr)
 /* Strings, source files, code                                         */
 /* ------------------------------------------------------------------ */
 
+static int obj_strcaseeq(const char *a, const char *b)
+{
+    while (*a != '\0' && *b != '\0') {
+        char ca = *a, cb = *b;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca - 'A' + 'a');
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb - 'A' + 'a');
+        if (ca != cb)
+            return 0;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+int32_t Object_StringIndex(const PcodeObject *o, const char *text)
+{
+    uint32_t i, n;
+
+    if (o == NULL || text == NULL)
+        return 0;
+    /* The runtime table is strings then service names (Object_String). */
+    n = o->stringCount + o->serviceCount;
+    for (i = 0; i < n; i++) {
+        const char *s = Object_String(o, (int32_t)i);
+        if (s != NULL && obj_strcaseeq(s, text))
+            return (int32_t)i;
+    }
+    return 0;                              /* retail interner miss is 0 */
+}
+
 const char *Object_String(const PcodeObject *o, int32_t index)
 {
     uint32_t i;

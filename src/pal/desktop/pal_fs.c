@@ -79,10 +79,21 @@ pal_result PAL_FS_Seek(pal_file f, long offset)
 
 size_t PAL_FS_Read(pal_file f, void *dst, size_t count)
 {
+    size_t total = 0;
     if (f == PAL_FILE_NONE || !dst)
         return 0;
-    ssize_t n = read((int)f, dst, count);
-    return n < 0 ? 0 : (size_t)n;
+    while (total < count) {
+        ssize_t n = read((int)f, (char *)dst + total, count - total);
+        if (n < 0) {
+            if (errno == EINTR)
+                continue;
+            break;
+        }
+        if (n == 0)
+            break;                        /* EOF */
+        total += (size_t)n;
+    }
+    return total;
 }
 
 size_t PAL_FS_Write(pal_file f, const void *src, size_t count)

@@ -415,6 +415,14 @@ const ObjectEntry *Object_RoutineContaining(const PcodeObject *o, uint32_t addr)
 const char *Object_String(const PcodeObject *o, int32_t index);
 
 /*
+ * Reverse string-table lookup: the index of `text` in the object's extended
+ * string table, case-insensitively, or 0 on a miss. This reproduces the retail
+ * interner FUN_00459d70 (__strcmpi scan of PC_Strings, 0 on miss). It is the
+ * `name -> entity+0x1c` path the spawn-key table defers (PD-E4).
+ */
+int32_t Object_StringIndex(const PcodeObject *o, const char *text);
+
+/*
  * The source script file a Services/Routines record was compiled from, i.e. the
  * resolved meaning of ObjectEntry::field2. The retail reader treats the index as
  * a SIGNED short, and so does this. NULL when it does not resolve (also NULL for

@@ -82,9 +82,8 @@
  *       mapping + handicap host seams; actorAlreadyMoving, findActorsInRange /
  *       NoGrid, angleSubactor and manyKeyStringsFor are self-contained (the last
  *       with a KV-string-find seam); particle is a void host seam.
- *   The next content gaps seen in a live COMPANY run are moveActor and
- *   findAllActorsNamed; they remain unregistered (fault-by-name) rather than
- *   fabricating movement/naming effects.
+ *   A 3-frame COMPANY run now reaches the entity ticks with no unregistered
+ *   prims; the next content gaps will surface from the player-class scripts.
  *     - keyNormalFor (0x453400) pushes THREE floats (the entity's `normal` KV, or
  *       0,0,1 when absent) and manyKeyValuesFor (0x4535b0) pushes N floats plus a
  *       count int (every KV matching the key). Both are MULTI-VALUE and are now
@@ -135,8 +134,8 @@
  *   Entity_Spawn), playSound / forceSound / stopSound (audio mixer), runService
  *   (service host), setIntensityColor / actorAlreadyMoving / findActorsInRange /
  *   angleSubactor / manyKeyStringsFor / the player-record prims (self-contained),
- *   and particle (host seam) — while the rest (findActorNamed,
- *   findAllActorsNamed, postMsg, thrust, moveActor, and the angleToActor /
+ *   particle (host seam), findActorNamed/findAllActorsNamed and moveActor
+ *   (self-contained) — while the rest (postMsg, thrust, and the angleToActor /
  *   distToActor family named in the brief) stay pinned by name+arity but
  *   UNREGISTERED, so the interpreter faults on them rather than fabricating a
  *   subsystem effect.

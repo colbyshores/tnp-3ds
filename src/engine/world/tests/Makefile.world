@@ -88,6 +88,15 @@ $(SCRIPT): world_script_selftest.c $(WORLD)/world_script.c $(ENT)/entity.c
 	$(CC) $(CPPFLAGS) world_script_selftest.c $(WORLD)/world_script.c \
 		$(ENT)/entity.c $(PAL)/libpal.a $(REAL_LIBS) -o $@
 
+MOTION      := world_motiontest
+MOTION_SRCS = world_motiontest.c $(WORLD)/world.c $(WORLD)/world_motion.c \
+              $(ENT)/entity.c \
+              $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
+              $(PCODE)/object.c $(PCODE)/prims.c \
+              $(PHYS)/physics.c $(MAP)/map.c \
+              $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
+MOTION_HDRS = $(HDRS) $(WORLD)/world.h $(PHYS)/physics.h
+
 check: $(SELF) $(MOTION) $(SCRIPT)
 	./$(SELF)
 	./$(MOTION)
@@ -107,14 +116,7 @@ realtest: $(REAL_SRCS) $(HDRS)
 # harness links physics.c + the zone/map/resource layers + the real PAL (the same
 # link set as world_realtest) plus the pcode VM that world.c drives. world.c
 # itself names no Phys_* symbol, which is why world_selftest stays asset-free.
-MOTION      := world_motiontest
-MOTION_SRCS = world_motiontest.c $(WORLD)/world.c $(WORLD)/world_motion.c \
-              $(ENT)/entity.c \
-              $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
-              $(PCODE)/object.c $(PCODE)/prims.c \
-              $(PHYS)/physics.c $(MAP)/map.c \
-              $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
-MOTION_HDRS = $(HDRS) $(WORLD)/world.h $(PHYS)/physics.h
+
 
 motiontest: $(MOTION_SRCS) $(MOTION_HDRS)
 	$(CC) $(CPPFLAGS) $(MOTION_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $(MOTION)
