@@ -54,6 +54,7 @@ SRCS := scene_entity_realtest.c \
         $(ENGINE)/zone/zone.c \
         $(ENGINE)/render/fb.c \
         $(ENGINE)/render/render.c \
+        $(ENGINE)/render/video_sink.c \
         $(ENGINE)/render/span.c \
         $(ENGINE)/render/view/view.c \
         $(ENGINE)/render/world/world.c \
