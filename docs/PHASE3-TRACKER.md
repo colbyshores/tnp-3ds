@@ -26,14 +26,14 @@
 | Script spawn providers + integration fixes | complete | `verification/phase3-integration.md` PASS (INT-03 intentional); spawn selftest 13/0; map-only boot spawns 258+player; menu START stuffs RULE_SKILL |
 | Audio snd_pow seam + cvar (1.04f pinned) | complete | `5066038`; `verification/audio-sndpow.md` PASS; cvar wiring in the wiring commit |
 | CLACTORS render-object array + 6-channel cap seam | complete (seam; entity/render-flag wiring pending) | `qwen-round2-review.md` PASS; clactors 47/0, audio 81/18/108 |
-| Menu Options + console exec/config loader | in verification | `verification/menu-console-2.md`; menu 29/0, console 62/0; exec now searches VPK/TC case-insensitively and refuses oversize |
-| Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims.md` PASS; named queries/moveActor in `136ffa2`; prims 337/0; no unregistered prims in COMPANY |
-| Player class spawn (`player_spawn`, health/routine) | complete | `verification/player-class-spawn.md` PASS WITH LOW; rc=0, health=599, routine player_ai; input wins at the motion boundary; spawn geometry still cramped |
-| CLACTORS render-object array + 6-channel audio cap | in progress (builder) | unblocks the cap flag and camera entity |
-| Menu Controls/Audio/Video submenus | complete | `qwen-round2-review.md` PASS; menu 45/0; cvar-name routing wiring pending |
-| Netcode, menu sub-screens | open | NET still a stub; player is the port's startspot entity, not the scripted class; menu Multiplayer/Options parked |
+| Menu Options + console exec/config loader | complete | `0e398bd`/`df416f6`; `verification/menu-console-2.md` PASS; menu, console 62/0; exec searches VPK/TC and refuses oversize |
+| Pcode content prims + primitive-registry init | complete | `verification/pcode-content-prims*.md` PASS; named queries/moveActor in `136ffa2`; prims 337/0 |
+| Player class spawn (`player_spawn`, health/routine) | complete | `600470b`; `verification/player-class-spawn.md` PASS WITH LOW; rc=0, health=599, routine player_ai; input wins at the motion boundary |
+| Player spawn placement (S06 wedged -> free single-player startspot) | in verification | `verification/spawn-placement.md`; S07 live W moved 23 units; PD-P1 cylinder is the deeper cause |
+| Live audio listener (follow camera + panYaw=yaw-pi/2) | complete | `verification/audio-listener-live.md`; pre-tick + pre-refresh publish, no-player reset, console path |
+| Netcode, remaining menu sub-screens | open | NET still a stub; cvar-value routing and Save/Load/Credits remain |
 
-Known open items: CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu cvar-value routing (values unpinned); moving listener (no camera actor yet); player spawn placement/collision (input boundary implemented); HUD ammo/armor from pcode; netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
+Known open items: PD-P1 cylinder hull (the AABB stand-in wedges the 25/64 player at S06; the port relocates to a free single-player startspot); CLACTORS entity/render-flag producer (the cap6 bit is not yet set by a render state); menu cvar-value routing (values/types unpinned); HUD ammo/armor from pcode; moving listener now follows the actual spawn (the pinned S06 pose is the init default/calibration); netcode last. Build follow-up: the engine Makefile lacks header dependency tracking (-MMD).
 
 ---
 

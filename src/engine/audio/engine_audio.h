@@ -40,9 +40,12 @@
  * shuts down a blob it did not load.
  *
  * NOT YET MODELLED / DISCLOSED
- *   - The listener is fixed at the pinned COMPANY spawn pose. There is no
- *     player/camera actor in the port yet, so EngineAudio_SetListener has no
- *     production caller; spatialisation is spawn-only until that actor exists.
+ *   - The listener tracks the follow camera each frame (engine_frame's
+ *     publish_audio_listener: eye = player origin + pinned height, panYaw =
+ *     playerYaw - pi/2). The pinned spawn pose is the init default and the
+ *     formula calibration; the port's actual spawn may be relocated (S06 is
+ *     wedged for the 25/64 hull), in which case the listener follows that pose.
+ *     With no live player the listener resets to the static pinned pose.
  *   - The per-emitter cap is the loop-flag form: walking channels in ascending
  *     index order, every matching channel past the threshold is stopped, then the
  *     new one is allocated. The threshold is 2 (3 survivors) by default and 5

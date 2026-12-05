@@ -25,6 +25,7 @@
 #include "input/input.h"
 #include "hud/hud.h"
 #include "menu/menu.h"
+#include "audio/engine_audio.h"
 #include "console/console.h"
 #include "console/ui.h"
 #include "trace/trace.h"
@@ -109,6 +110,45 @@ static void publish_player_commands(int clear)
     set_pcmd("p_CmdImpulse", 0.0f);
 }
 
+/* The camera-actor pan field DAT_006b8088 reads -pi at the pinned spawn while
+ * the measured player yaw is -1.5646363 rad (nominal -pi/2), so the port derives
+ * the pan yaw as playerYaw - pi/2. Only the spawn relation is live-pinned; this
+ * tracks a moving player with that documented nominal offset. Eye = the
+ * follow-camera origin (boom 0, pinned height). */
+#define FRAME_PAN_PI (-3.14159265358979f)
+static void publish_audio_listener(void)
+{
+    EntityPool *pool = Engine_EntityPool();
+    int         slot = Engine_FindPlayerSlot();
+    const Entity *e;
+    float       o[3], a[3];
+    Scene_FollowRig rig;
+    Scene_Camera    cam;
+
+    if (pool == NULL || slot < 0 || !Entity_IsLive(pool, slot)) {
+        /* Match phase_render's static fallback so audio and camera agree. */
+        EngineAudio_SetListener(SCENE_SPAWN_X, SCENE_SPAWN_Y,
+                                SCENE_SPAWN_Z + SCENE_FOLLOW_HEIGHT_DEFAULT,
+                                FRAME_PAN_PI);
+        return;
+    }
+    e = Entity_ConstAt(pool, slot);
+    Entity_GetOrigin(e, o);
+    Entity_GetAngles(e, a);
+
+    rig.playerOrigin[0] = o[0];
+    rig.playerOrigin[1] = o[1];
+    rig.playerOrigin[2] = o[2];
+    /* The live actor yaw is -1.5646363 rad (-89.64 deg); -pi/2 is the nominal
+     * roll-key value. panYaw = yaw - pi/2 reproduces the pinned -pi at spawn. */
+    rig.playerYawDeg    = a[0] * 57.29577951308232f;
+    rig.boom            = SCENE_FOLLOW_BOOM_DEFAULT;
+    rig.height          = SCENE_FOLLOW_HEIGHT_DEFAULT;
+    Scene_FollowCamera(&cam, &rig);
+    EngineAudio_SetListener(cam.origin[0], cam.origin[1], cam.origin[2],
+                            a[0] - 1.5707963267948966f);
+}
+
 static void phase_input(void)
 {
     PAL_Input_Pump();
@@ -152,6 +192,7 @@ static void phase_input(void)
         if (ConsoleUI_IsOpen()) {
             Input_ClearMenuActions();
             publish_player_commands(1);   /* script sees no movement */
+            publish_audio_listener();     /* the world still ticks under the console */
             Input_ResetMouse();           /* no mouse-look snap on close */
             /* Input_Frame is not called while the console owns input; stop the
              * player's horizontal motion instead of letting the last velocity
@@ -208,6 +249,7 @@ static void phase_input(void)
      * follows applies it through the motion/physics hook. */
     Input_Frame(Engine_EntityPool(), Engine_FindPlayerSlot(), (float)fr.frame_time);
     publish_player_commands(0);
+    publish_audio_listener();
 }
 
 /* "CL_Update" marker; client frame step, e.g. CL_SendMove 0x419d30,
@@ -487,6 +529,12 @@ void Engine_Frame(void)
     phase_input();
     phase_client_update();
     phase_server_update();
+
+    /* Re-publish the listener after the world tick so the 10 Hz audio refresh
+     * pairs the post-tick player origin with the post-tick listener origin (the
+     * pre-tick publish still covers sounds started inside the tick). */
+    publish_audio_listener();
+
     Engine_UpdateSubsystems();
     phase_vid_service();
     phase_before_render();
