@@ -524,6 +524,15 @@ static void test_present_gate_bridge(void)
     CHECK(Ren_Present_SyncBlitGate() == 0, "sync OFF -> returns 0");
     CHECK(PAL_Present_GetBlitGate() == 0, "sync OFF -> PAL gate 0");
 
+    /* A push then Ren_Init re-defers the sync: the reset must clear the flag. */
+    PAL_Present_SetBlitGate(1);
+    Ren_Init();
+    Ren_Present_PushBlitGate(1, 0);            /* arms forwarding, PAL 1 */
+    Ren_Init();                                 /* render gate 0, flag cleared */
+    PAL_Present_SetBlitGate(1);                 /* distinguish a forward */
+    CHECK(Ren_Present_SyncBlitGate() == -1 && PAL_Present_GetBlitGate() == 1,
+          "push -> Ren_Init re-defers sync (no placeholder forward)");
+
     /* After a push the render gate and the PAL gate are reconciled. */
     Ren_Init();
     Ren_Present_PushBlitGate(-1, 1);

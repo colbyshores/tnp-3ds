@@ -280,3 +280,10 @@ findings that matter are the transient CLACTORS flag write and the live-entity
 transport output on COMPANY, but the latter is a latent engine-level hazard that should
 be closed before describing the camera entity as persistent. The pre-existing HUD edits
 and unrelated source remain out of scope.
+
+## Errata (2026-12-06, camera-final audit)
+
+- The camera entity origin is now updated every frame to `g_cam_origin`; the
+  earlier "origin not maintained" residual and the "reserved slot" wording are
+  stale. The record selection/mirroring findings stand; the camera-pcode source
+  remains synthesized/unported.

@@ -400,6 +400,8 @@ static void camera_actor_step(void)
             if (ce != NULL) {
                 Entity_SetFloat(ce, 0xa4 / 4u, g_cam_angle.yawRad);
                 Entity_SetFloat(ce, 0xa8 / 4u, g_cam_angle.pitchRad);
+                /* The camera entity origin follows the recovered eye; the view
+                 * and listener read g_cam_origin directly, not this field. */
                 if (g_cam_origin_ready)
                     Entity_SetOrigin(ce, g_cam_origin[0], g_cam_origin[1],
                                      g_cam_origin[2]);
@@ -963,7 +965,7 @@ static void phase_before_blit(void) { }
  * PAL_Video_Init, so headless runs are safe. */
 static void phase_present(void)
 {
-    Ren_Present_SyncBlitGate();   /* resolve the Video gate and hand it to PAL */
+    Ren_Present_SyncBlitGate();   /* no-op until a Blit decision; then hand it to PAL */
     PAL_Video_Update();
 }
 

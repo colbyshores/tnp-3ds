@@ -227,9 +227,10 @@ workspace: `FUN_0041f340` = `CL_ReadFixedStringMsg`, `FUN_0041f400` =
 ALT write-cursor slot is faithful retail behaviour, tested). The raw-request
 record (`AltCount`/`LastAltText`/`LastAltFlags`) stays for the §7 consumers.
 
-`Hud_DrawText(fb,w,h,x,y,font,ink)` is the composition entry that makes all three
-draws reachable in one call: centerprint at (x,y), chat window at
-(x+12, y+12), ALT window at (x+5, y+10) — the intra-panel offsets and the 6 px
+`Hud_DrawText(fb,w,h,x,y,font,ink)` is the composition entry: centerprint at
+(x,y), chat window at (x+12, y+12), ALT window at (x+5, y+10). Chat and ALT are
+mutually exclusive modes of the same panel, so a caller supplies one active
+mode; the intra-panel offsets and the 6 px
 line advance are pinned; the **panel origin is not** (retail overlay origins come
 from `SB_LayoutOverlays`, unpinned per §3), so `Hud_Draw` does not call it and
 the coordinator wires `Hud_DrawText` once the overlay layout is pinned. The caps

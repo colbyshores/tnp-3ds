@@ -92,12 +92,14 @@ long Ren_FrameCount(void);
  * (1 = ON, 0 = OFF, -1 = AUTO) against the auto-detect value exactly as
  * Ren_SetBlitOverlays does, stores it in render state, forwards it to the PAL,
  * and returns the value pushed. Ren_Present_SyncBlitGate() forwards the
- * already-stored render gate (Ren_BlitOverlaysEnabled()) and returns it.
+ * already-stored render gate only after a push; before any push it returns -1
+ * and leaves PAL alone, so the reset placeholder cannot overwrite the retail
+ * default. Calling Ren_SetBlitOverlays directly bypasses the push gate.
  *
  * Defaults differ by layer and are intentional: the render gate resets to 0
- * (Ren_VideoSinkReset, port default off until the coordinator pushes it), while
- * the PAL gate defaults to 1 (retail DAT_0051b830 init, FUN_004a4200 :134282).
- * A push/sync reconciles them.
+ * (Ren_VideoSinkReset, port default off until a coordinator push), while the PAL
+ * gate defaults to 1 (retail DAT_0051b830 init, FUN_004a4200 :134282). A push
+ * reconciles them; a bare sync before a decision is a no-op.
  */
 int Ren_Present_PushBlitGate(int decision, int auto_detect);
 int Ren_Present_SyncBlitGate(void);

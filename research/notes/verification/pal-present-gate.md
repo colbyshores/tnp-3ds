@@ -196,3 +196,76 @@ sync can only ever publish `0`.
 The single residual is the new unconditional boot sync overwriting retail-init PAL `1` with the
 render placeholder `0`; defer it (or align the render default to `1`) before wiring a flip
 backend. Inert on SDL today, so not a release blocker.
+
+## Deferral re-audit — 2026-12-06 (HEAD `2fd05d5`)
+
+- **Verifier model:** `litellm/deepseek-v4.1-flash` (variant: `high`), independent read-only pass.
+- **Scope:** the deferred boot-sync change (`render.c`, `render.h`, `render_selftest.c`,
+  `engine_frame.c`) at HEAD `2fd05d5`. No other file edited.
+- **Verdict: PASS WITH FINDINGS.** The deferral is correct: no boot overwrite, retail `1`
+  preserved, the first push applies and arms later syncs, and `Ren_Init` clears the flag.
+  But the selftest does **not** actually discriminate the stale-flag reset (the only
+  `Sync == -1` check runs before any push, when the static initializer already gives `0`),
+  and `render.h` still documents the old forwarding behaviour. Both are low-severity.
+
+### Deferral behaviour — verified
+
+- `Ren_Init` sets `g_present_pushed = 0` (`render.c:19-27`) before each render-lane reset.
+- `Ren_Present_SyncBlitGate` returns `-1` without touching PAL while the flag is clear, and
+  forwards the stored render gate only after a push (`render.c:140-148`). `phase_present`
+  still calls it every frame (`engine_frame.c:966`), so the present seam is unchanged.
+- `Ren_Present_PushBlitGate` resolves/stores the gate, sets `g_present_pushed = 1`, then
+  forwards to PAL (`render.c:128-136`). Order is correct: flag armed before any later sync.
+- Retail init stays `1` because nothing calls `PAL_Present_SetBlitGate` before a push
+  (`pal_video.c:41`, `FUN_004a4200 :134282`).
+- Runtime proof of no boot overwrite: a gdb breakpoint on `PAL_Present_SetBlitGate` across
+  `./src/engine/tnp_engine --frames 3` (dummy video/audio) was never hit; the process exited
+  normally. Pre-deferral, the same breakpoint hit with `$edi=0` on frames 1-3.
+- No stale flag across `Ren_Init`: the reset line is present and runs before the render sink
+  reset. Correct by inspection (see the test gap below).
+
+### Findings
+
+- **F3 (low, test discrimination):** the "no stale flag after `Ren_Init`" property is not
+  exercised. `render_selftest.c:497-500` does `Ren_Init()` and then asserts
+  `Sync() == -1`/`PAL == 1`, but no `Ren_Present_PushBlitGate` has run before that point
+  (the earlier `test_blit_gate` uses `Ren_SetBlitOverlays`, not Push). The static initializer
+  alone yields `0`, so deleting `g_present_pushed = 0` from `Ren_Init` would not fail the
+  suite. Add a check after a push: `Push(OFF)` → `Ren_Init()` → `Sync() == -1` (and assert PAL
+  is unchanged), then a push and a sync. That is the only assertion that can catch a stale
+  flag. The current suite's Sync==`-1` case does still discriminate the *default* no-op from an
+  unconditional forward, and the ON/OFF post-push cases discriminate forwarding.
+- **F4 (low, docs):** `render.h:94-95` says `Ren_Present_SyncBlitGate()` "forwards the
+  already-stored render gate ... and returns it", with no mention of the `-1` no-op before a
+  push. `phase_present`'s "resolve the Video gate and hand it to PAL" comment is likewise stale.
+  Update both to state the pre-decision no-op and `-1` return.
+- **F5 (low, latent trap):** `Ren_SetBlitOverlays` remains a public setter that changes the
+  render gate without arming `g_present_pushed`. If future menu wiring calls it instead of
+  `Ren_Present_PushBlitGate`, `Sync` will silently never forward. Pass the menu decision
+  through `Push` (recommended), or make `Sync` reconcile on a change, or document the
+  one-way restriction at the setter.
+
+### Residuals (unchanged)
+
+- No production `Ren_Present_PushBlitGate` caller yet: the menu path still only calls
+  `Scene_SetBlitOverlays` (`engine_frame.c:538-539`). With the deferral, PAL therefore stays at
+  retail `1` for the whole session; no menu decision reaches presentation until the push is
+  wired. Inert on SDL; expected from the deferral.
+- `auto_detect` (`DAT_00692724`) unported; AUTO cannot be resolved without it.
+- `(void)PAL_Present_GetBlitGate()` in `PAL_Video_Update` remains inert/elidable.
+
+### Checks run
+
+| Check | Command | Result |
+|---|---|---|
+| Render | `make -C src/engine/render/tests check` | `=== 104 checks, 0 failures ===` |
+| PAL | `make -C src/pal check` | `PAL link OK` |
+| Boundary | `make -C src/engine boundary` | `PAL boundary OK` |
+| Engine build | `make -C src/engine -j2` | up to date |
+| Headless | `SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy ./src/engine/tnp_engine --frames 3` | frames 1-3, exit 0 |
+| Boot overwrite | gdb break `PAL_Present_SetBlitGate`, run 3 frames | breakpoint not hit |
+| Diff hygiene | `git status` / `git diff --check` | clean |
+
+**Bottom line:** the deferral does what the prior audit asked: PAL keeps retail `1` until a real
+decision, then the push applies it. Implementation passes; add the post-push `Ren_Init`/`Sync == -1`
+assertion and refresh the two stale comments. No behaviour change required.
