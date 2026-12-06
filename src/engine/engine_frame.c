@@ -48,7 +48,13 @@
  *   pinned constant, so the port spawns a camera entity and tracks its slot.
  *   SYNTHESIZED (the one disclosed gap): the camera entity ANGLE SOURCE. The pcode
  *   service `CameraUpdatePosition` (which writes the slew destinations self[52]
- *   +0xd0 / self[54] +0xd8) is not executable in the port, so the camera actor's
+ *   +0xd0 / self[54] +0xd8) cannot be executed in the port (attempt 2026-12-06):
+ *   it faults on unregistered prims before writing those members (first
+ *   copyFloatToInt FUN_0045a330 at 0x11617, or findNonThinkingVisible FUN_0046b4d0
+ *   at 0x11582 on the default path); the service aborts before the angle state
+ *   machine runs. Its load-bearing mode nat[16] cameraCode is unpinned — no
+ *   writer exists anywhere, and its console default is inferred, not pinned. The VM dispatch itself is not the gap (Object_FindService +
+ *   PcodeVm_SetSelf reproduce PC_CallService FUN_00459470). So the camera actor's
  *   entity angles are produced by the validated synthesized source (tilt §3 + the
  *   FUN_0046f1b0 constant-rate slew), not by running the service. The transport
  *   downstream of those angles is real.

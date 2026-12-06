@@ -210,17 +210,30 @@ layout**; `Hud_Draw` does not read them.
 ### 6.3 centerprint / chat / ALT text — `hud_text.c` / `hud_text.h`
 
 Draws the pinned §7 TEXT rings from `hud_effects.c` through the lane's text path
-(`text/text.h` `Text_Draw`):
+(`text/text.h` `Text_Draw`). This pass **closed the chat read-window and ALT
+chunked-ring seams** by tracing the retail read-side bodies (renamed in the
+workspace: `FUN_0041f340` = `CL_ReadFixedStringMsg`, `FUN_0041f400` =
+`CL_ReadStringMsg`; `FUN_00421150` is the centerprint pusher):
 
 | Ring | Pinned | Seam (disclosed, not invented) |
 |---|---|---|
-| centerprint | 5 slots, 23-char cap, drop-oldest (`FUN_00421150`) | per-slot time **expiry tick** not ported → ring is pure drop-oldest |
-| chat | 50 slots, 30-char cap, drop-oldest (`FUN_0041f340`) | the **18-entry read window / read cursor** is not modelled → draws the stored drop-oldest order, not a reconstructed retail read window |
-| ALT | channel-2 routing (`FUN_0041f400`) | the chunked 50×31 ring is not reproduced → draws the recorded last request, a seam marker |
+| centerprint | 5 slots, 23-char cap, drop-oldest (`FUN_00421150`) | per-slot time **expiry tick** not ported → ring is pure drop-oldest; display consumer (`FUN_004211f0`) untraced → font-line-height stack |
+| chat | 50 slots, 30-char cap, drop-oldest (`FUN_0041f340`); **read cursor + window now pinned** (`CL_ReadFixedStringMsg` 27311-27317 + display `FUN_00420b50` 28629-28650): keep-newest-18 cursor `(read+0x12)%50 < w → read=(w+0x20)%50`, display draws 19 slots (0x13) from the cursor **linearly** (no wrap, slots ≥ 50 skipped), 6 px per line, panel origin +0xc/+0xc | the retail **scroll keys** (26819-26850) are console-input state, not ported; the reproduced mod-based keep test leaves the auto cursor stuck at slot 31 after the ring wraps (retail quirk, verbatim) |
+| ALT | channel-2 routing + **chunked 50×31 ring now pinned** (`CL_ReadStringMsg` 27331-27391 + display `SB_DrawChat` 28668-28746): ≤31-byte chunks into slot `write%50` after the slot's old bytes shift one slot forward, free-running write cursor, read pushed to `(write+0x20)%50` once `read+0x12 < write`; display draws 19 slots from the read cursor **with wrap**, 31 bytes + NUL per line, 6 px per line, panel origin +5/+10 | the console-edit overlay (type-into-write-slot, Enter→`CL_SendConsoleCommand`, blink caret `28730-28737`) is console-input state, not ported |
 
-Vertical line spacing uses the font line height (retail per-line pixel positions are
-unpinned). The caps (23 / 30) are enforced by `hud_effects.c` before the text reaches
-`Text_Draw`.
+`Hud_Effects_ChatReadCursor/ChatWindowCount/ChatWindowLine` and
+`Hud_Effects_PushAlt/AltWindowCount/AltWindowLine` expose the pinned read side;
+`Hud_DrawChat`/`Hud_DrawAlt` draw those windows (the shift-propagated hole at the
+ALT write-cursor slot is faithful retail behaviour, tested). The raw-request
+record (`AltCount`/`LastAltText`/`LastAltFlags`) stays for the §7 consumers.
+
+`Hud_DrawText(fb,w,h,x,y,font,ink)` is the composition entry that makes all three
+draws reachable in one call: centerprint at (x,y), chat window at
+(x+12, y+12), ALT window at (x+5, y+10) — the intra-panel offsets and the 6 px
+line advance are pinned; the **panel origin is not** (retail overlay origins come
+from `SB_LayoutOverlays`, unpinned per §3), so `Hud_Draw` does not call it and
+the coordinator wires `Hud_DrawText` once the overlay layout is pinned. The caps
+(23 / 30) are enforced by `hud_effects.c` before the text reaches `Text_Draw`.
 
 ### 6.4 Tests for this slice
 
@@ -233,10 +246,16 @@ unpinned). The caps (23 / 30) are enforced by `hud_effects.c` before the text re
 - `hud_icons_test` — weapon/item selection from masks + current index, the six-row
   weapon window and scroll, the armor sticky-rotation over the mask's set bits, the
   high-bit mask, and the icon draw seam (placeholder vs supplied frame, clipping).
-- `hud_text_test` — centerprint/chat/ALT draw, the no-expiry seam (lines persist to
-  drop-oldest), the 30-char cap before draw, and the 18-window seam (all stored lines
-  drawn).
+- `hud_text_test` (53 checks) — centerprint draw + no-expiry seam (lines persist to
+  drop-oldest) + 30-char cap before draw; the pinned chat read window (cursor =
+  steady-state cursor = write−18 (read stays 0 until write=19), 19-slot linear display at 6 px, the stuck-at-31 wrap quirk, window
+  accessor bounds); the pinned ALT chunked ring (31+31+8 chunking of a 70-byte
+  message, chunk line contents, read-cursor follow, the shift-hole quirk, buffer
+  guards); and `Hud_DrawText` reachability at the pinned +0xc/+0xc and +5/+10
+  offsets.
 
-`hud_effects` (89 checks) is owned by the §7-effects lane and is unchanged here.
-`make -C src/engine boundary` passes (the new `Hud_*` / `Text_*` symbols are
-allowlisted); `./tnp_engine --frames 3` and the `--vpk … --map …` run both exit 0.
+`hud_effects` (89 checks) is owned by the §7-effects lane and is unchanged here
+(the new read-side accessors are additive; the router's raw-request record is
+kept). `make -C src/engine boundary` passes (the new `Hud_*` / `Text_*` symbols
+are allowlisted); `./tnp_engine --frames 3` and the `--vpk … --map …` run both
+exit 0.

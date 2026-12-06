@@ -243,11 +243,46 @@ void Camera_Follow(CameraFollowState *cam,
  * WHAT IS STILL SYNTHESIZED (the one disclosed gap): the camera entity ANGLE
  * SOURCE. In retail the pcode service `CameraUpdatePosition` writes the slew
  * destinations self[52] (+0xd0, look-down tilt) and self[54] (+0xd8, yaw) and
- * FUN_0046f1b0 slews the entity angles toward them. That service is not executable
- * in the port, so Camera_AnglesUpdate below reproduces the same destinations and
- * the same constant-rate slew to fill the camera actor's entity angles. The
- * transport downstream of those angles is real; only their production is
- * synthesized.
+ * FUN_0046f1b0 slews the entity angles toward them. Executing the service on the
+ * port VM was attempted (2026-12-06) and is BLOCKED, not merely unbuilt:
+ *   (1) The service faults on unregistered prims before it ever writes self[52]/
+ *       self[54]: copyFloatToInt (FUN_0045a330) at 0x11617 on the cameraCode==706
+ *       path, findNonThinkingVisible (FUN_0046b4d0) at 0x11582 on the default
+ *       path (PCVM_PRIM_UNREGISTERED, vm.c:449/948). Ten normal-path prims are
+ *       unregistered: copyIntToFloat (FUN_0045a370), findActor (FUN_0044efc0:
+ *       present && +0x54&m1 && +0x58&m2 scan, pushes indices + count),
+ *       cameraAngleAdjust (FUN_0046ce90: wrap to [-90deg,270deg)),
+ *       cameraAngleAdjust2 (FUN_0046cf20: wrap to [-180deg,180deg)), spawnXYZ
+ *       (FUN_0044e410: Actor_Create at xyz with self yaw, stamps spawner +0x24),
+ *       angleToActor (FUN_0046cc60: 2D yaw in [0,2pi)), crossProduct (0x117f0),
+ *       dotProduct (0x1188e/0x118c7). Their semantics are pinned
+ *       from the retail bodies and PcodePrims_Register/RegisterMulti are public,
+ *       so this half is closable — but it does not make the service runnable (2).
+ *   (2) The load-bearing mode is unpinned: cameraCode (SCRIPTS.RPC Nats nat[16],
+ *       int) gates the service at 0x11552 (==706 skips the trace block at
+ *       0x1155a-0x115b0). No writer of it exists: "cameraCode" is not a console
+ *       variable in tnp.exe (nats bind lazily to same-named cvars, default 0,
+ *       FUN_00459a60), the full SCRIPTS.RPC disassembly (345 services + 1242
+ *       routines) contains zero writes to nat[16], and no shipped config sets it;
+ *       after object load it becomes a console variable, so the default 0 is
+ *       inferred, not pinned. On the default path the service aborts at the
+ *       unregistered findNonThinkingVisible (0x11582) before the angle state
+ *       machine (0x11a00/0x11aba) runs; the 0x1155a +pi add is paired with a
+ *       0x11587 subtract on normal return, so the earlier "hysteresis lock" claim
+ *       was wrong. The mode's normal-play writer remains unpinned, so the angle
+ *       output cannot be reproduced without inventing it.
+ *   (3) Even with 706 assumed, the service mutates live world state outside this
+ *       lane: the player's member[41] yaw wrap (0x11b19-0x11b24), a conditional
+ *       temp-actor spawn/remove (0x11c67/0x11c7a), and the findActorsInRange
+ *       watchdog's member[25]/member[86] writes + playSound (0x115d1-0x11606).
+ *   The VM dispatch itself is NOT the gap: Object_FindService + entry codeAddr+1
+ *   + PcodeVm_SetSelf reproduce retail PC_CallService (FUN_00459470, decomp
+ *   79826-79846: args -> AMsgParm1..4 nats, return nat[1], height out nat[4])
+ *   exactly, and the World driver already runs SCRIPTS.RPC services that way
+ *   (world.c world_run_bound). So Camera_AnglesUpdate below reproduces the same
+ *   destinations and the same constant-rate slew to fill the camera actor's
+ *   entity angles. The transport downstream of those angles is real; only their
+ *   production is synthesized.
  *
  * EVIDENCE GRADE:
  *   V      = shown by code at a cited pcode offset / decomp line.

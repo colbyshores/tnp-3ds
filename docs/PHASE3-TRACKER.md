@@ -53,7 +53,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera pcode angle source (the camera entity/record/view transport is real; CameraUpdatePosition is still not executed — camera pcode service lane); HUD icon frames (pcode/SEQ), scroll-pin/chat-window and engine draw wiring seams; particle spawner/team score (requests/state stored); DirectPlay/peer transport and class-1 ack/dedupe (unpinned); presentation gate is SDL-inert with auto_detect unported; ALT read-window drawing. PD-P1 broadphase is closed (rounding/perf only, completeness proved).
+Known open items: pcode camera angle source (CameraUpdatePosition blocked by ten unregistered prims and the unpinned cameraCode mode; synthesized source retained — camera-pcode-service.md); HUD icon frames (pcode/SEQ), panel origins, chat scroll keys/ALT console-edit/caret, centerprint expiry; DirectPlay/peer transport and class-1 ack/dedupe (unpinned); presentation gate SDL-inert/auto_detect unported. HUD chat/ALT read windows, physics broadphase, camera entity/record/view transport, sound/text/transition state, and particle/score/activepulse state are closed as documented.
 
 ---
 

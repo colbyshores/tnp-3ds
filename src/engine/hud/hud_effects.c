@@ -3,8 +3,10 @@
  *
  * Reproduces the retail TEXT centreprint/chat rings and channel routing (pinned)
  * and stores transition / newlevel map names (no runtime map-load path in the
- * port). The alt print (channel 2) is a disclosed seam, not a reproduced ring.
- * See hud_effects.h for the full evidence record and what is pinned vs deferred.
+ * port). The chat read cursor / display window (FUN_0041f340 27311-27317 +
+ * FUN_00420b50 28629-28650) and the ALT chunked ring (FUN_0041f400
+ * 27331-27391) are reproduced here; see hud_effects.h for the full evidence
+ * record and what is pinned vs deferred.
  *
  * Self-contained like the rest of the HUD lane: hand-rolled bounded copies, no
  * libc, no engine calls. The only cross-lane dependency is the net_effects.h
@@ -64,13 +66,19 @@ const Hud_CenterprintLine *Hud_Effects_CenterprintLine(int index)
 }
 
 /* ---- chat ring (FUN_0041f340: 50-slot circular, 30-char cap) ------------ */
+/*
+ * The slot indices here match the retail notebuffer slots: push k (0-based)
+ * writes slot k % 50 in both models, so the read cursor below indexes the same
+ * slots the retail read cursor DAT_005258bc would.
+ */
 static Hud_ChatLine g_chat[HUD_CHAT_SLOTS];
 static int          g_chat_head;
 static int          g_chat_count;
+static int          g_chat_read;   /* retail DAT_005258bc (mod 50) */
 
 void Hud_Effects_PushChat(const char *text, int flags)
 {
-    int idx;
+    int idx, write;
 
     if (g_chat_count < HUD_CHAT_SLOTS) {
         idx = (g_chat_head + g_chat_count) % HUD_CHAT_SLOTS;
@@ -81,6 +89,20 @@ void Hud_Effects_PushChat(const char *text, int flags)
     }
     fx_copy(g_chat[idx].text, HUD_CHAT_CAP, text);
     g_chat[idx].flags = flags;
+
+    /*
+     * Retail read-cursor maintenance (FUN_0041f340 27311-27317): the write
+     * cursor advances mod 50, then if (read + 0x12) % 50 < write the read
+     * cursor is pushed to (write + 0x20) % 50 — keeping the newest 18 entries
+     * in the window. Reproduced verbatim, including the retail consequence that
+     * once the write cursor wraps past the read cursor the mod-based test stops
+     * firing and the cursor stays at 31 (the retail scroll keys, decomp
+     * 26819-26850, are the only other writer and are console-input state that
+     * is not ported here).
+     */
+    write = (g_chat_head + g_chat_count) % HUD_CHAT_SLOTS;
+    if ((g_chat_read + HUD_CHAT_WINDOW) % HUD_CHAT_SLOTS < write)
+        g_chat_read = (write + (HUD_CHAT_SLOTS - HUD_CHAT_WINDOW)) % HUD_CHAT_SLOTS;
 }
 
 int Hud_Effects_ChatCount(void)
@@ -95,7 +117,46 @@ const Hud_ChatLine *Hud_Effects_ChatLine(int index)
     return &g_chat[(g_chat_head + index) % HUD_CHAT_SLOTS];
 }
 
-/* ---- alt seam (channel 2's FUN_0041f400): recorded, not reproduced ------ */
+int Hud_Effects_ChatReadCursor(void)
+{
+    return g_chat_read;
+}
+
+int Hud_Effects_ChatWindowCount(void)
+{
+    int avail = HUD_CHAT_SLOTS - g_chat_read;   /* linear run, no wrap (28634) */
+    return (avail < HUD_CHAT_DISPLAY_SLOTS) ? avail : HUD_CHAT_DISPLAY_SLOTS;
+}
+
+const Hud_ChatLine *Hud_Effects_ChatWindowLine(int index)
+{
+    int slot, pos;
+
+    if (index < 0 || index >= Hud_Effects_ChatWindowCount())
+        return NULL;
+    slot = g_chat_read + index;
+    pos  = (slot - g_chat_head + HUD_CHAT_SLOTS) % HUD_CHAT_SLOTS;
+    if (pos >= g_chat_count)
+        return NULL;          /* never written: retail slot holds empty init bytes */
+    return &g_chat[slot];
+}
+
+/* ---- alt chunked ring (channel 2's FUN_0041f400, decomp 27331-27391) ----- */
+/*
+ * Reproduces the retail talkbuffer: 50 slots x 31 bytes, a message split into
+ * chunks of at most 31 bytes, each chunk landing in slot (write % 50) after the
+ * slot's old bytes are shifted one slot forward (27363-27369). The write cursor
+ * is FREE-RUNNING like retail DAT_00525864 (stored un-modded, modded only on
+ * use); the read cursor is mod 50 like DAT_00525428 and is pushed to
+ * (write + 0x20) % 50 whenever read + 0x12 < write (27385-27388). Chunk bytes
+ * are copied verbatim without clearing the rest of the slot — retail leaves the
+ * shifted stale bytes there and the display stops at the first NUL.
+ */
+static char     g_alt_ring[HUD_ALT_SLOTS][HUD_ALT_CHUNK];
+static unsigned g_alt_write;   /* retail DAT_00525864 (free-running) */
+static int      g_alt_read;    /* retail DAT_00525428 (mod 50) */
+
+/* Raw-request record kept beside the ring for the §7 seam consumers. */
 static int  g_alt_count;
 static char g_alt_text[HUD_EFFECTS_SEAM_CAP];
 static int  g_alt_flags;
@@ -105,6 +166,54 @@ static void fx_record_alt(const char *text, int flags)
     fx_copy(g_alt_text, HUD_EFFECTS_SEAM_CAP - 1, text);
     g_alt_flags = flags;
     g_alt_count++;
+}
+
+void Hud_Effects_PushAlt(const char *text)
+{
+    int len = 0;
+    const char *src = text;
+
+    if (src == NULL)
+        src = "";                    /* router contract: NULL text = empty */
+    while (*src != '\0') { len++; src++; }
+    src = text;
+    while (len > 0) {
+        int chunk = (len > HUD_ALT_CHUNK - 1) ? HUD_ALT_CHUNK : len; /* 0x1e < len -> 0x1f */
+        int s = (int)(g_alt_write % (unsigned)HUD_ALT_SLOTS);
+        int t = (s + 1) % HUD_ALT_SLOTS;
+        int i;
+
+        for (i = 0; i < HUD_ALT_CHUNK; i++)    /* retail shift: slot s -> slot s+1 */
+            g_alt_ring[t][i] = g_alt_ring[s][i];
+        for (i = 0; i < chunk; i++)            /* chunk bytes, no slot clear */
+            g_alt_ring[s][i] = src[i];
+
+        g_alt_write++;
+        src  += chunk;
+        len  -= chunk;
+    }
+    if ((unsigned)(g_alt_read + HUD_ALT_WINDOW) < g_alt_write)
+        g_alt_read = (int)((g_alt_write + (unsigned)(HUD_ALT_SLOTS - HUD_ALT_WINDOW))
+                           % (unsigned)HUD_ALT_SLOTS);
+}
+
+int Hud_Effects_AltWindowCount(void)
+{
+    return HUD_ALT_DISPLAY_SLOTS;   /* retail draws 19 slots unconditionally */
+}
+
+int Hud_Effects_AltWindowLine(int index, char *out, int outSize)
+{
+    int slot, i;
+
+    if (index < 0 || index >= HUD_ALT_DISPLAY_SLOTS || out == NULL
+        || outSize < HUD_ALT_CHUNK + 1)
+        return 0;
+    slot = (g_alt_read + index) % HUD_ALT_SLOTS;   /* display wraps (28715) */
+    for (i = 0; i < HUD_ALT_CHUNK; i++)
+        out[i] = g_alt_ring[slot][i];
+    out[HUD_ALT_CHUNK] = '\0';                     /* retail local_20[31] = 0 */
+    return 1;
 }
 
 int         Hud_Effects_AltCount(void)      { return g_alt_count; }
@@ -288,9 +397,10 @@ void Hud_Effects_RouteText(int32_t channel, const char *text, float time, int fl
         Hud_Effects_PushCenterprint(text, time, flags);
         Hud_Effects_PushChat(text, flags);
         break;
-    case NET_TEXT_CHANNEL_CENTER_ALT:         /* 2: centerprint + alt (seam) */
+    case NET_TEXT_CHANNEL_CENTER_ALT:         /* 2: centerprint + alt ring */
         Hud_Effects_PushCenterprint(text, time, flags);
-        fx_record_alt(text, flags);
+        Hud_Effects_PushAlt(text);             /* chunked ring (FUN_0041f400) */
+        fx_record_alt(text, flags);            /* raw-request record */
         break;
     case NET_TEXT_CHANNEL_CHAT:               /* 4: chat only */
         Hud_Effects_PushChat(text, flags);
@@ -332,13 +442,21 @@ void Hud_Effects_Reset(void)
     }
     g_chat_count = 0;
     g_chat_head  = 0;
+    g_chat_read  = 0;
     for (i = 0; i < HUD_CHAT_SLOTS; i++) {
         g_chat[i].text[0] = '\0';
-        g_chat[i].flags   = 0;
+        g_chat[i].flags   = 0xff;
     }
     g_alt_count = 0;
     g_alt_text[0] = '\0';
     g_alt_flags = 0;
+    g_alt_write = 0;
+    g_alt_read  = 0;
+    for (i = 0; i < HUD_ALT_SLOTS; i++) {
+        int j;
+        for (j = 0; j < HUD_ALT_CHUNK; j++)
+            g_alt_ring[i][j] = '\0';           /* retail talkbuffer init: zeroed */
+    }
     g_has_transition = 0;
     g_transition_map[0] = '\0';
     g_has_newlevel = 0;

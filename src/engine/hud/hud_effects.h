@@ -25,14 +25,40 @@
  * behaves as pure drop-oldest — the observable retail behaviour when no slot has
  * yet expired. Disclosed, not invented.
  *
- * ALT (channel 2's FUN_0041f400, decomp 26940) — SEAM, NOT PINNED. FUN_0041f400
- * is a *chunked* print: it splits a long message across a 50-slot ring in 31-byte
- * chunks with its own write/read cursors (DAT_00525864 / DAT_00525428). Those
- * read semantics are not pinned, so this module does NOT reproduce the chunked
- * ring. For channel 2 it fires the pinned centerprint and records the alt request
- * as a seam (a count plus the last requested text/flags, truncated to a disclosed
- * port capacity HUD_EFFECTS_SEAM_CAP — NOT a retail value). The alt text is the
- * raw request, not a retail ring slot.
+ * CHAT READ WINDOW — PINNED (FUN_0041f340 body, decomp 27287-27319; display
+ * consumer FUN_00420b50, decomp 28611-28656). The retail ring is 50 slots x 32
+ * bytes ([flags:1][text:30][NUL:1], base DAT_00525424 "notebuffer", init 25352:
+ * flags 0xff, empty text) with a mod-50 write cursor (DAT_00525754) and a read
+ * cursor (DAT_005258bc) maintained on every push: after the write cursor advances
+ * to w, if (read + 0x12) % 50 < w then read = (w + 0x20) % 50 — i.e. the window
+ * keeps the newest 18 entries (27313-27317). The display callback draws 19 slots
+ * (0x13) from the read cursor LINEARLY — slots read..read+18, skipping any >= 50
+ * (the uVar4 < 0x640 guard at 28634), it does NOT wrap the ring. Consequence,
+ * reproduced verbatim: once the write cursor passes 50 the mod-based condition
+ * leaves the read cursor stuck at 31, so the auto window shows slots 31..49 and
+ * newer lines only appear via the scroll keys (decomp 26819-26850, not ported —
+ * console input state). Hud_Effects_ChatReadCursor / ChatWindowCount /
+ * ChatWindowLine expose this window; slots never written read as empty (retail
+ * init bytes draw nothing).
+ *
+ * ALT (channel 2's FUN_0041f400, decomp 27331-27391) — CHUNKED RING, PINNED.
+ * FUN_0041f400 splits a message across a 50-slot x 31-byte ring (base
+ * DAT_00525674 "talkbuffer", 0x60e bytes zeroed at init 25366) in chunks of at
+ * most 31 bytes (0x1f; a >30-byte remainder takes a full 31-byte chunk, 27356):
+ * each chunk lands in slot (write % 50) after the slot's old bytes are shifted
+ * one slot forward (27363-27369), and the write cursor DAT_00525864 is
+ * FREE-RUNNING (not stored mod 50). The read cursor DAT_00525428 (mod 50) is
+ * then pushed to (write + 0x20) % 50 whenever read + 0x12 < write (27385-27388).
+ * The display consumer SB_DrawChat (0x420c30, decomp 28668-28746) draws 19 slots
+ * (0x13) from the read cursor WITH wrap (slot = (read + i) % 50, 28715), each
+ * slot copied as 31 bytes + NUL into a 32-byte line (28717-28724). This module
+ * reproduces the ring, the chunking, the shift, and both cursors
+ * (Hud_Effects_PushAlt / AltWindowCount / AltWindowLine). What remains unpinned
+ * and is NOT ported: the console-edit overlay that types into the write slot
+ * (DAT_0052580c edit column, Enter -> CL_SendConsoleCommand, decomp 26858-26928)
+ * and the blink caret (FUN_004aeb1a phase > 0.5 draws '_' at the edit column,
+ * 28730-28737). Hud_Effects_AltCount / LastAltText / LastAltFlags still record
+ * the raw request (count + last text/flags) for the §7 seam consumers.
  *
  * TRANSITION (0x2f) / NEWLEVEL (0x30) — STORED, NOT LOADED. Retail TRANSITION
  * copies the map name into a 256-byte buffer and calls CL_EndTransition(1)
@@ -94,9 +120,10 @@
  *
  * The provider is stateless from the caller's view (ctx unused); the ring/store
  * state is process-wide module statics, reset with Hud_Effects_Reset(). The chat
- * read cursor / 18-entry display window is a read-side seam not modelled; the
- * stored 50-slot order is not necessarily the retail read order (same class as
- * the ALT seam). Install
+ * read cursor / display window and the ALT chunked ring are modelled (see the
+ * PINNED sections above); the stored drop-oldest ChatLine() order is the ring
+ * order, NOT the retail read-window order — use the ChatWindow* accessors for
+ * the retail display order. Install
  * combined with the audio provider (engine_subsystems.c AUD_Init) and drain from
  * the frame loop via NetEffects_Drain.
  */
@@ -116,6 +143,26 @@ extern "C" {
 #define HUD_CENTERPRINT_CAP   23   /* strncpy 0x17 */
 #define HUD_CHAT_SLOTS        50   /* circular, mod 0x32 */
 #define HUD_CHAT_CAP          30   /* 0x1e */
+
+/*
+ * Pinned chat read window (FUN_0041f340 27313-27317, FUN_00420b50 28629-28650).
+ * The cursor maintenance keeps the newest HUD_CHAT_WINDOW entries; the display
+ * callback draws HUD_CHAT_DISPLAY_SLOTS slots from the read cursor linearly
+ * (no ring wrap; slots >= 50 skipped).
+ */
+#define HUD_CHAT_WINDOW        18  /* 0x12: read-cursor keep distance */
+#define HUD_CHAT_DISPLAY_SLOTS 19  /* 0x13: slots drawn per frame */
+
+/*
+ * Pinned ALT chunked ring (FUN_0041f400 27331-27391, SB_DrawChat 28668-28746):
+ * 50 slots x 31 bytes, chunks of at most 31 bytes, free-running write cursor,
+ * read cursor pushed to (write + 32) % 50 once read + 18 < write; the display
+ * draws HUD_ALT_DISPLAY_SLOTS slots from the read cursor WITH wrap.
+ */
+#define HUD_ALT_SLOTS          50  /* 0x32 (talkbuffer 0x60e = 50*31) */
+#define HUD_ALT_CHUNK          31  /* 0x1f bytes per slot / max chunk */
+#define HUD_ALT_WINDOW         18  /* 0x12: read-cursor keep distance */
+#define HUD_ALT_DISPLAY_SLOTS  19  /* 0x13: slots drawn per frame */
 
 /* Disclosed PORT SEAM capacity for the unpinned alt print and the stored
  * transition / newlevel map names. NOT a retail-pinned value; chosen to match
@@ -161,7 +208,37 @@ const Hud_CenterprintLine *Hud_Effects_CenterprintLine(int index);
 int                  Hud_Effects_ChatCount(void);
 const Hud_ChatLine  *Hud_Effects_ChatLine(int index);
 
-/* Alt seam (channel 2's FUN_0041f400): recorded, not reproduced. */
+/*
+ * Chat READ WINDOW (pinned, FUN_0041f340 27313-27317 + FUN_00420b50 28629-28650).
+ * ChatReadCursor: the retail read cursor DAT_005258bc (slot index of the window
+ * start, maintained on every push). ChatWindowCount: the number of display slots
+ * this frame = min(19, 50 - read) — the retail display runs read..read+18 and
+ * skips slots >= 50 (no wrap). ChatWindowLine: the line at window position
+ * index, or NULL when the slot was never written (retail draws its empty init
+ * bytes as nothing). The window order is the retail display order; ChatLine()
+ * order is the ring order and is NOT the same once the cursor moves.
+ */
+int                       Hud_Effects_ChatReadCursor(void);
+int                       Hud_Effects_ChatWindowCount(void);
+const Hud_ChatLine       *Hud_Effects_ChatWindowLine(int index);
+
+/*
+ * ALT chunked ring (pinned, FUN_0041f400 27331-27391). PushAlt reproduces the
+ * retail chunking: the text is split into chunks of at most 31 bytes, each
+ * landing in slot (write % 50) after the slot's old bytes shift one slot
+ * forward; the write cursor is free-running and the read cursor is pushed to
+ * (write + 32) % 50 whenever read + 18 < write. The router calls this for
+ * channel 2; exposed for tests. AltWindowCount is always 19 (the retail display
+ * draws 19 slots from the read cursor with wrap); AltWindowLine copies slot
+ * (read + index) % 50 as 31 bytes + NUL into out (outSize must be >= 32) and
+ * returns 1, or 0 for a bad index/buffer.
+ */
+void Hud_Effects_PushAlt(const char *text);
+int  Hud_Effects_AltWindowCount(void);
+int  Hud_Effects_AltWindowLine(int index, char *out, int outSize);
+
+/* Alt request record (channel 2's FUN_0041f400): raw request count + last
+ * text/flags, kept for the §7 seam consumers alongside the reproduced ring. */
 int         Hud_Effects_AltCount(void);
 const char *Hud_Effects_LastAltText(void);
 int         Hud_Effects_LastAltFlags(void);

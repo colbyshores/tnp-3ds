@@ -5,7 +5,9 @@
  * pixels and the rows written are predictable, fills the hud_effects rings via the
  * pinned router, and checks the draw. The ring caps (23 / 30) and drop-oldest order
  * are owned by hud_effects.c (tested in hud_effects_test.c); this harness owns the
- * draw and the disclosed seams (no centerprint expiry, no chat read window).
+ * draw, the pinned chat read window / cursor (FUN_0041f340 27311-27317 +
+ * FUN_00420b50 28629-28650), the pinned ALT chunked ring + window (FUN_0041f400
+ * 27331-27391 + SB_DrawChat 28707-28740), and the Hud_DrawText composition entry.
  *
  * Links hud_text.c + hud_effects.c + text.c; text.c's Resource_* references are
  * stubbed below (the test never calls Text_FontLoad).
@@ -115,7 +117,7 @@ static void test_centerprint_draw(void)
     free(raw);
 }
 
-/* ---- chat draw + cap ---------------------------------------------------- */
+/* ---- chat draw: cap + pinned read window / cursor ------------------------ */
 
 static void test_chat_draw(void)
 {
@@ -128,9 +130,12 @@ static void test_chat_draw(void)
 
     Hud_Effects_Reset();
     Hud_Effects_PushChat("hello", 0);
+    check(Hud_Effects_ChatReadCursor() == 0, "read cursor stays 0 while write <= 18");
+    check(Hud_Effects_ChatWindowCount() == HUD_CHAT_DISPLAY_SLOTS,
+          "window count is 19 slots (0x13 display loop)");
     fb = raw = fb_alloc();
     written = Hud_DrawChat(fb, FB_W, FB_H, 5, 5, &g_font, 1);
-    check(written == 5, "chat draws the line (5 px)");
+    check(written == 5, "chat draws the line (5 px), empty window slots draw nothing");
     free(raw);
 
     /* Cap seam: a >30-char line is truncated to 30 by the ring before draw. */
@@ -142,36 +147,171 @@ static void test_chat_draw(void)
     check(guard_clean(raw), "chat draw stays in bounds");
     free(raw);
 
-    /* Read-window seam: many lines draw the stored drop-oldest order (no 18-cap). */
+    /*
+     * Pinned read window: 25 pushes -> write=25, read=25-18=7 (FUN_0041f340
+     * 27313-27317). Display = slots 7..25 (19 slots, linear): slots 7..24 hold
+     * "ab" (18 lines), slot 25 was never written -> draws nothing.
+     */
     Hud_Effects_Reset();
     for (i = 0; i < 25; i++) Hud_Effects_PushChat("ab", 0);
+    check(Hud_Effects_ChatReadCursor() == 7, "read cursor = write - 18 once write passes 18");
+    check(Hud_Effects_ChatWindowCount() == 19, "window still 19 slots");
     fb = raw = fb_alloc();
     written = Hud_DrawChat(fb, FB_W, FB_H, 5, 5, &g_font, 1);
-    /* 25 lines * 2 chars = 50 px (the 18-entry window is NOT applied). */
-    check(written == 50, "chat draws all stored lines (18-window seam not applied)");
+    check(written == 36, "chat draws the 18-entry window (18x2=36 px), not all 25 lines");
+    check(fb[5 * FB_W + 5] == 1, "window line 0 at y");
+    check(fb[(5 + HUD_TEXT_LINE_PX) * FB_W + 5] == 1, "window line 1 at y+6 (pinned advance)");
+    check(fb[(5 + 18 * HUD_TEXT_LINE_PX) * FB_W + 5] == 0, "window slot 18 (unwritten) draws nothing");
+    check(guard_clean(raw), "chat window draw stays in bounds");
     free(raw);
+
+    /*
+     * Retail wrap quirk reproduced: past 50 pushes the mod-based keep test stops
+     * firing and the cursor sticks at 31 (newest lines leave the auto window;
+     * retail scroll keys are the only other cursor writer and are not ported).
+     */
+    Hud_Effects_Reset();
+    for (i = 0; i < 60; i++) Hud_Effects_PushChat("cd", 0);
+    check(Hud_Effects_ChatReadCursor() == 31, "read cursor sticks at 31 after the ring wraps");
+    fb = raw = fb_alloc();
+    written = Hud_DrawChat(fb, FB_W, FB_H, 5, 5, &g_font, 1);
+    check(written == 38, "window draws slots 31..49 (19x2=38 px), newest lines excluded");
+    free(raw);
+
+    /* Window accessors: out-of-range NULL, live slot text matches ring order. */
+    {
+        const Hud_ChatLine *l0 = Hud_Effects_ChatWindowLine(0);
+        const Hud_ChatLine *l18 = Hud_Effects_ChatWindowLine(18);
+        check(l0 != NULL && strcmp(l0->text, "cd") == 0, "window line 0 is slot 31");
+        check(l18 != NULL && strcmp(l18->text, "cd") == 0, "window line 18 is slot 49");
+        check(Hud_Effects_ChatWindowLine(19) == NULL, "window line past the end is NULL");
+        check(Hud_Effects_ChatWindowLine(-1) == NULL, "negative window index is NULL");
+    }
 }
 
-/* ---- ALT seam ----------------------------------------------------------- */
+/* ---- ALT: pinned chunked ring + display window -------------------------- */
 
 static void test_alt_draw(void)
 {
     uint8_t *raw, *fb;
-    int written;
+    char msg[80];
+    int i, written;
 
+    Hud_Text_SetMultiplayer(1);
     Hud_Effects_Reset();
     fb = raw = fb_alloc();
+    Hud_Text_SetMultiplayer(0);
     check(Hud_DrawAlt(fb, FB_W, FB_H, 10, 10, &g_font, 1) == 0,
-          "no ALT recorded -> nothing drawn");
+          "single-player ALT ring is suppressed (retail Chat Not Available branch)");
+    Hud_Text_SetMultiplayer(1);
+    check(Hud_DrawAlt(fb, FB_W, FB_H, 10, 10, &g_font, 1) == 0,
+          "no ALT pushed -> nothing drawn");
     free(raw);
 
+    /* Short message: one chunk in slot 0, window draws it at (x,y). */
     Hud_Effects_RouteText(NET_TEXT_CHANNEL_CENTER_ALT, "altmsg", 1.0f, 0);
+    check(Hud_Effects_AltCount() == 1 &&
+          strcmp(Hud_Effects_LastAltText(), "altmsg") == 0,
+          "raw-request record still tracks count/last text");
     fb = raw = fb_alloc();
     written = Hud_DrawAlt(fb, FB_W, FB_H, 10, 10, &g_font, 1);
-    check(written == 6, "ALT seam draws the recorded last text (6 px)");
+    check(written == 6, "ALT draws the chunked slot (6 px)");
     check(fb[10 * FB_W + 10] == 1, "ALT text drawn at (x,y)");
     check(guard_clean(raw), "ALT draw stays in bounds");
     free(raw);
+
+    /*
+     * Chunking (FUN_0041f400 27354-27383): a 70-byte message splits 31+31+8
+     * into slots 0..2 (write=3, read stays 0 since 0+18 < 3 is false). The
+     * window draws all three chunks: 31+31+8 = 70 px, 6 px apart.
+     */
+    Hud_Effects_Reset();
+    for (i = 0; i < 70; i++) msg[i] = (char)('A' + (i % 26));
+    msg[70] = '\0';
+    Hud_Effects_PushAlt(msg);
+    check(Hud_Effects_AltWindowCount() == 19, "ALT window is 19 slots (0x13)");
+    fb = raw = fb_alloc();
+    written = Hud_DrawAlt(fb, FB_W, FB_H, 4, 4, &g_font, 1);
+    check(written == 70, "70-byte ALT draws as 31+31+8 chunk lines (70 px)");
+    check(fb[4 * FB_W + 4] == 1, "ALT chunk line 0 at y");
+    check(fb[(4 + HUD_TEXT_LINE_PX) * FB_W + 4] == 1, "ALT chunk line 1 at y+6");
+    check(fb[(4 + 2 * HUD_TEXT_LINE_PX) * FB_W + 4] == 1, "ALT chunk line 2 at y+12");
+    check(fb[(4 + 3 * HUD_TEXT_LINE_PX) * FB_W + 4] == 0, "ALT line 3 (empty slot) draws nothing");
+    check(guard_clean(raw), "ALT chunk draw stays in bounds");
+    free(raw);
+
+    /* Chunk line content: slot i holds bytes [31i, 31i+31). */
+    {
+        char line[HUD_ALT_CHUNK + 1];
+        check(Hud_Effects_AltWindowLine(0, line, (int)sizeof line) == 1 &&
+              strncmp(line, msg, 31) == 0 && line[31] == '\0',
+              "ALT window line 0 = first 31-byte chunk + NUL");
+        check(Hud_Effects_AltWindowLine(2, line, (int)sizeof line) == 1 &&
+              strcmp(line, msg + 62) == 0,
+              "ALT window line 2 = final 8-byte chunk");
+        check(Hud_Effects_AltWindowLine(19, line, (int)sizeof line) == 0,
+              "ALT window index 19 rejected");
+        check(Hud_Effects_AltWindowLine(0, line, HUD_ALT_CHUNK) == 0,
+              "ALT window line needs a 32-byte buffer");
+    }
+
+    /*
+     * Read cursor follow (27385-27388): 20 single-chunk pushes -> write=20,
+     * read=(20+32)%50=2. Window slots 2..20: 18 live "x" lines; slot 20 holds
+     * the pre-write shift (zeros) and draws nothing -> 18 px.
+     */
+    Hud_Effects_Reset();
+    for (i = 0; i < 20; i++) Hud_Effects_PushAlt("x");
+    fb = raw = fb_alloc();
+    written = Hud_DrawAlt(fb, FB_W, FB_H, 4, 4, &g_font, 1);
+    check(written == 18, "ALT window keeps the newest 18 chunks (18 px)");
+    free(raw);
+
+    /* Past the wrap the free-running write keeps the window following: 60
+     * pushes -> read=(60+32)%50=42, the window wraps slots 42..49,0..10. The
+     * retail shift copies each slot's PRE-write bytes forward, so one hole slot
+     * (the write-cursor slot, holding the propagated pre-write zeros) walks the
+     * ring and the last window position draws nothing: 18 live lines. */
+    Hud_Effects_Reset();
+    for (i = 0; i < 60; i++) Hud_Effects_PushAlt("y");
+    fb = raw = fb_alloc();
+    written = Hud_DrawAlt(fb, FB_W, FB_H, 4, 4, &g_font, 1);
+    check(written == 18, "ALT window wraps mod 50 and keeps following (18 px + shift hole)");
+    free(raw);
+    Hud_Text_SetMultiplayer(0);
+}
+
+/* ---- Hud_DrawText composition reachability ------------------------------ */
+
+static void test_draw_text(void)
+{
+    uint8_t *raw, *fb;
+    int written;
+
+    Hud_Text_SetMultiplayer(1);
+    Hud_Effects_Reset();
+    fb = raw = fb_alloc();
+    check(Hud_DrawText(fb, FB_W, FB_H, 50, 40, &g_font, 1) == 0,
+          "Hud_DrawText with empty rings writes nothing");
+    check(Hud_DrawText(fb, FB_W, FB_H, 50, 40, NULL, 1) == 0,
+          "Hud_DrawText NULL font writes nothing");
+    free(raw);
+
+    Hud_Effects_PushCenterprint("cp", 1.0f, 0);   /* 2 px at (50,40) */
+    Hud_Effects_PushChat("ch", 0);                /* 2 px at (50+12,40+12) */
+    Hud_Effects_PushAlt("al");                    /* 2 px at (50+5,40+10) */
+
+    fb = raw = fb_alloc();
+    written = Hud_DrawText(fb, FB_W, FB_H, 50, 40, &g_font, 1);
+    check(written == 6, "Hud_DrawText reaches all three groups (2+2+2 px)");
+    check(fb[40 * FB_W + 50] == 1, "centerprint at the supplied origin");
+    check(fb[(40 + HUD_CHAT_TEXT_DY) * FB_W + (50 + HUD_CHAT_TEXT_DX)] == 1,
+          "chat window at origin + pinned +0xc/+0xc");
+    check(fb[(40 + HUD_ALT_TEXT_DY) * FB_W + (50 + HUD_ALT_TEXT_DX)] == 1,
+          "ALT window at origin + pinned +5/+10");
+    check(guard_clean(raw), "Hud_DrawText stays in bounds");
+    free(raw);
+    Hud_Text_SetMultiplayer(0);
 }
 
 int main(void)
@@ -181,6 +321,7 @@ int main(void)
     test_centerprint_draw();
     test_chat_draw();
     test_alt_draw();
+    test_draw_text();
     printf("\nhud_text: %d checks, %d failures — %s\n",
            checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;
