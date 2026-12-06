@@ -61,6 +61,11 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0048e520` | clipped rasterizer | partial: polygon clipping | `render/project/project.c` | renderer notes |
 | `FUN_0048d670` / `FUN_0048d6c0` | span depth tests | z-test semantics | `render/span.c` | renderer notes |
 | `FUN_00486670` | view sub-rect centering | centered sub-rect from stride/height + screen scale/nudge; presentation gate not PAL-wired | `render/video_sink.c` | `render-video-sinks.md` PASS WITH FINDINGS |
+| `FUN_004211f0` | centerprint expiry/display | per-slot time decrement/compaction; pinned panel origin | `hud/hud_effects.c`, `hud_text.c` | `hud-panels.md` |
+| `FUN_0041b0f0` | `CL_Score` | per-player + 4-team delta table | `hud/hud_effects.c` | `hud-panels.md` |
+| `FUN_00486670` / `FUN_004a4200` / `FUN_004a4310` | screen scale/auto-detect | eased sub-rect, 1:1 letterbox present, software auto-detect=1 | `engine_frame.c`, `pal/pal_video.c` | `render-present.md` |
+| `FUN_004878f0` / `FUN_0048bb00` / `FUN_00487860` | particle pool/emit/classifier | bounded pool, emit switch, case 0; other RNG cases unpinned | `render/particle.c` | `render-fx.md` |
+| `FUN_0041b6b0` | `CL_ActivePulse` | clear-bit record reset (LSB-first) | `render/activepulse.c` | `render-fx.md` |
 | `FUN_0041f340` / `FUN_0041f400` | `CL_ReadFixedStringMsg` / `CL_ReadStringMsg` | chat 50x30 read cursor/window (stuck-31 quirk) and ALT 50x31 shift-ring/19-wrap; per-line color/seams disclosed | `hud/hud_effects.c`, `hud/hud_text.c` | `hud-text-window.md` PASS WITH FINDINGS |
 | `FUN_0041ce50` / `FUN_0041d090` / `FUN_0041d290` / `FUN_0041ff20` | statbar weapon/item/armor icon selection | list/current/ammo/count, six-row window (scroll-pin seam), sticky armor rotation | `hud/hud_icons.c` | `hud-icons-text.md` PASS WITH FINDINGS |
 | `FUN_00443050` | menu value bar | type-2 bar draw semantics | `menu/menu.c` | `menu-values.md` PASS |

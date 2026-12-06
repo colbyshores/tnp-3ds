@@ -1,10 +1,11 @@
 /*
  * hud.c — Take No Prisoners (Vampire engine) HUD / status-bar compositor.
  *
- * Self-contained: includes only <stdint.h>/<stddef.h>. No PAL, no libc, no other
- * engine module. Writes into a caller-owned INDEX8 buffer and borrows any glyph
- * blob the caller supplies. See hud.h for the pinned-vs-open summary and
- * hud/README.md for the full evidence record.
+ * Platform-free: includes <stdint.h>/<stddef.h> plus this lane's own hud_text.h
+ * (the pinned text-layer composition). No PAL, no libc, no other engine module.
+ * Writes into a caller-owned INDEX8 buffer and borrows any glyph blob the caller
+ * supplies. See hud.h for the pinned-vs-open summary and hud/README.md for the
+ * full evidence record.
  *
  * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative. The
  * decompiled tnp.exe bodies cited by address are specification only.
@@ -13,6 +14,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "hud_text.h"
 
 /* ------------------------------------------------------------------ */
 /* Built-in placeholder digit font (3x5) — PORT DECISION               */
@@ -276,6 +279,16 @@ void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st)
                    st->health, 3, f, g_style.inkHealth);
     Hud_DrawDigits(fb, w, h, hud_sx(HUD_ARMOR_X, w),  hud_sy(HUD_ARMOR_Y, h),
                    st->armor,  3, f, g_style.inkArmor);
+
+    /*
+     * Text layers at the pinned overlay origins (centerprint always; chat or ALT
+     * by PDD panel mode). Retail blits each overlay's graphic and then calls its
+     * draw callback (OVL_DrawList 70245-70248), so text lands on top of its panel
+     * — drawing the text after the placeholder panels matches that. This is a
+     * no-op until a TextFont is installed (Hud_Text_SetFont), so the engine's
+     * output is unchanged until the coordinator supplies the statbar font.
+     */
+    (void)Hud_DrawTextAtPinnedOrigins(fb, w, h);
 }
 
 /* ------------------------------------------------------------------ */

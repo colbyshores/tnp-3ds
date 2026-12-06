@@ -87,6 +87,7 @@
 #include "clactors/clactors.h"
 #include "clactors/clactors_entity.h"
 #include "render/render.h"
+#include "render/video_sink.h"
 
 #include "pal.h"
 
@@ -114,6 +115,15 @@ static int g_player_trace;
 static int g_quit_requested;
 static int g_menu_skill = -1;
 static int g_console_was_open;
+
+/* Screen Size presentation state (FUN_00486670 :116309-116330). The animated
+ * render scale (DAT_006b81e4 analogue) eases toward the Screen Size target at the
+ * menu nudge (DAT_006b8068); the frame owns both because the scene sink stores the
+ * target and the menu-set nudge but never clears the nudge. screen_scale_step()
+ * (defined below) advances them once per frame; phase_input seeds the nudge when
+ * the menu adjusts Screen Size. */
+static float g_screen_animated = 1.0f;   /* DAT_006b81e4 analogue */
+static float g_screen_nudge    = 0.0f;   /* DAT_006b8068 analogue (frame-owned) */
 
 /* --- follow-camera POSITION wiring (camera/camera.h) -------------------- */
 /*
@@ -623,10 +633,21 @@ static void phase_input(void)
             if (Menu_OnVideoScreen() &&
                 (a == INPUT_MENU_LEFT || a == INPUT_MENU_RIGHT)) {
                 const char *sel = Menu_ItemName(Menu_Selected());
-                if (sel != NULL && strcmp(sel, "Screen Size") == 0)
+                if (sel != NULL && strcmp(sel, "Screen Size") == 0) {
                     Scene_SetScreenSize((int)Menu_ItemValue(Menu_Selected()));
-                else if (sel != NULL && strcmp(sel, "Blit Overlays") == 0)
+                    /* Adopt the menu's nudge (DAT_006b8068) into the frame's
+                     * easing state; the scene sink stores it but never clears it,
+                     * so the frame owns the live nudge (screen_scale_step). */
+                    g_screen_nudge = Scene_ScreenScaleNudge();
+                } else if (sel != NULL && strcmp(sel, "Blit Overlays") == 0) {
                     Scene_SetBlitOverlays((int)Menu_ItemValue(Menu_Selected()));
+                    /* Real decision site: resolve the menu decision against the
+                     * video layer's auto-detect (DAT_00692724) and push the gate
+                     * to PAL. Before any decision the present sync is a no-op, so
+                     * the retail-init gate (1) is never overwritten at boot. */
+                    Ren_Present_PushBlitGate(Scene_BlitOverlayDecision(),
+                                             PAL_Video_SupportsOverlayBlits());
+                }
             }
 
             if (!Menu_IsOpen())
@@ -722,6 +743,7 @@ static void reset_frame_counters(void)
 #define LIVE_W 320
 #define LIVE_H 200
 static uint8_t live_fb[LIVE_W * LIVE_H];
+static uint8_t world_fb[LIVE_W * LIVE_H];   /* world raster before letterbox placement */
 
 static void live_blit(uint8_t *dst, int stride)
 {
@@ -735,11 +757,32 @@ static void live_blit(uint8_t *dst, int stride)
                live_fb + (size_t)y * LIVE_W, LIVE_W);
 }
 
+/* --- Screen Size presentation (FUN_00486670 :116309-116330) -------------- */
+/*
+ * The animated render scale (DAT_006b81e4 analogue) eases toward the Screen Size
+ * target (Scene_ScreenScale, DAT_006bc5d4) at the menu nudge (DAT_006b8068);
+ * Ren_ScreenScaleEase reproduces the retail branch order (:116309-116318). The
+ * coordinator owns the animated scale and the live nudge: the scene sink stores
+ * the target and the menu-set nudge but never clears the nudge, so the frame owns
+ * the easing state exactly as retail's globals do. The eased scale drives the
+ * centred sub-rect the world is rasterised into (see phase_render).
+ */
+static void screen_scale_step(void)
+{
+    float dt = (float)fr.frame_time;
+    if (!(dt >= 0.0f))
+        dt = 0.0f;                       /* no backward/NaN time */
+    g_screen_animated = Ren_ScreenScaleEase(g_screen_animated, Scene_ScreenScale(),
+                                            g_screen_nudge, dt, &g_screen_nudge);
+    Ren_SetScreenScale(g_screen_animated);
+}
+
 static void phase_render(void)
 {
     Map        *map = Engine_Map();
     uint8_t    *dst = NULL;
     int         stride = 0, height = 0, drawn = 0, pslot = -1;
+    Ren_Rect    sub;
     Scene_FollowRig rig;
     Scene_Camera    cam;
 
@@ -747,6 +790,13 @@ static void phase_render(void)
         return;
     if (stride < LIVE_W || height < LIVE_H)
         return;
+
+    /* Ease the animated scale (retail eases in the render frame every frame,
+     * :116309) then compute the centred sub-rect the world is rasterised into
+     * (FUN_00486670 :116321-116330, horizontal centre from the surface stride). */
+    screen_scale_step();
+    Ren_ScreenSubRect(stride, height, Ren_ScreenScale(), &sub);
+
     if (Menu_IsOpen()) {
         (void)Menu_Draw(live_fb, LIVE_W, LIVE_H, Menu_Font(), 15);
         if (ConsoleUI_IsOpen())
@@ -816,41 +866,65 @@ static void phase_render(void)
         cam.pitchDeg = g_cam_view_pitch_applied;
     }
 
-    Engine_SyncClactors();
-    PAL_FpuBeginRender();
-    (void)Scene_RenderMapToIndex8Entities(map, LIVE_W, LIVE_H, live_fb, &drawn,
-                                         &cam, NULL, 0, Engine_EntityPool(), NULL);
-    PAL_FpuEndRender();
-
-    /* Live statbar from the player entity. The primary source is the live
-     * NetStatState (Engine_UpdateStatState, the FUN_0047b850 mapping): health,
-     * the current weapon's ammo, armor as the +0xb4 mask's piece count and the
-     * current weapon +0x58 key (matching Hud_FromPlayer). When the snapshot is
-     * unpopulated (no live player) fall back to the direct entity read. */
+    /* Rasterise the world at the centred sub-rect size (render_w x render_h,
+     * FUN_00486670 :116321-116330): the world is rendered at reduced resolution
+     * and placed 1:1 in the surface centre -- NO resampling (the sub-rect is a 1:1
+     * window, exactly as the retail /2 centring implies). live_fb is sized to the
+     * surface (320x200), so the sub-rect always fits; clamp defensively. At scale
+     * 1.0 rw==LIVE_W, rh==LIVE_H and the present covers the full surface, so the
+     * frame is byte-identical to the pre-letterbox path. */
     {
-        Hud_State st;
-        const NetStatState *ss = Engine_StatState();
+        int rw = sub.w, rh = sub.h;
+        if (rw > LIVE_W) rw = LIVE_W;
+        if (rh > LIVE_H) rh = LIVE_H;
 
-        if (ss != NULL) {
-            st.health     = ss->health;
-            st.ammo       = NetStat_CurrentAmmo(ss);
-            st.armor      = NetStat_ArmorPieces(ss);
-            st.armorMask  = ss->stat7;
-            st.weaponIndex = ss->currentWeaponIndex >= 0
-                           ? ss->weaponList[ss->currentWeaponIndex] : -1;
-            st.stats[0] = ss->stats[0]; st.stats[1] = ss->stats[1];
-            st.stats[2] = ss->stats[2]; st.stats[3] = ss->stats[3];
-        } else {
-            Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
+        int y;
+        Engine_SyncClactors();
+        PAL_FpuBeginRender();
+        (void)Scene_RenderMapToIndex8Entities(map, rw, rh, world_fb, &drawn,
+                                             &cam, NULL, 0, Engine_EntityPool(), NULL);
+        PAL_FpuEndRender();
+
+        /* Retail composes the full surface: the world occupies the centred
+         * sub-rect, the HUD/console draw at absolute full-surface coordinates
+         * (FUN_00434510/FUN_0042f320), and the full surface is presented with
+         * the border left at the clear colour. */
+        memset(live_fb, 0, sizeof live_fb);
+        for (y = 0; y < rh; y++)
+            memcpy(live_fb + (size_t)(sub.y + y) * LIVE_W + sub.x,
+                   world_fb + (size_t)y * rw, (size_t)rw);
+
+        /* Live statbar from the player entity. The primary source is the live
+         * NetStatState (Engine_UpdateStatState, the FUN_0047b850 mapping): health,
+         * the current weapon's ammo, armor as the +0xb4 mask's piece count and the
+         * current weapon +0x58 key (matching Hud_FromPlayer). When the snapshot is
+         * unpopulated (no live player) fall back to the direct entity read. */
+        {
+            Hud_State st;
+            const NetStatState *ss = Engine_StatState();
+
+            if (ss != NULL) {
+                st.health     = ss->health;
+                st.ammo       = NetStat_CurrentAmmo(ss);
+                st.armor      = NetStat_ArmorPieces(ss);
+                st.armorMask  = ss->stat7;
+                st.weaponIndex = ss->currentWeaponIndex >= 0
+                               ? ss->weaponList[ss->currentWeaponIndex] : -1;
+                st.stats[0] = ss->stats[0]; st.stats[1] = ss->stats[1];
+                st.stats[2] = ss->stats[2]; st.stats[3] = ss->stats[3];
+            } else {
+                Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
+            }
+            Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
         }
-        Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
+
+        if (ConsoleUI_IsOpen())
+            (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
+
+        fr.faces_drawn = (unsigned long)(drawn > 0 ? drawn : 0);
+        live_blit(dst, stride);
+        (void)height;
     }
-
-    if (ConsoleUI_IsOpen())
-        (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
-
-    fr.faces_drawn = (unsigned long)(drawn > 0 ? drawn : 0);
-    live_blit(dst, stride);
 }
 
 /* Network frame close, NET_EndFrame / NET_IdleFrame 0x449830 / 0x449d00

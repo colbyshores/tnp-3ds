@@ -20,10 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* Stubs for text.c's resource references (Text_FontLoad path is never exercised). */
-int  Resource_LoadFile(const char *name, void **out, size_t *len)
-{ (void)name; (void)out; (void)len; return -1; }
-void Resource_Free(void *buf) { (void)buf; }
+/* text.c's resource references are stubbed in text_stubs.c (linked here). */
 
 static int checks, failures;
 static void check(int ok, const char *what)
@@ -69,7 +66,7 @@ static void make_font(void)
     }
 }
 
-/* ---- centerprint draw + expiry seam ------------------------------------- */
+/* ---- centerprint draw + pinned expiry tick ------------------------------- */
 
 static void test_centerprint_draw(void)
 {
@@ -85,11 +82,11 @@ static void test_centerprint_draw(void)
     /* "alpha" (5) + "beta" (4) = 9 glyph pixels, stacked at y and y+8. */
     check(written == 9, "centerprint draws both lines (9 px)");
     check(fb[20 * FB_W + 100] == 1, "centerprint line0 at y");
-    check(fb[28 * FB_W + 100] == 1, "centerprint line1 at y+lineHeight");
+    check(fb[28 * FB_W + 100] == 1, "centerprint line1 at y + the pinned 8 px advance");
     check(guard_clean(raw), "centerprint draw stays in bounds");
     free(raw);
 
-    /* Expiry seam: lines persist (no countdown) until overwritten drop-oldest. */
+    /* While every slot is live the ring caps at 5 (drop-oldest via the shift). */
     Hud_Effects_Reset();
     {
         int i; char tag[4];
@@ -99,10 +96,32 @@ static void test_centerprint_draw(void)
         }
     }
     check(Hud_Effects_CenterprintCount() == HUD_CENTERPRINT_SLOTS,
-          "centerprint ring capped at 5 (no expiry frees slots)");
+          "centerprint ring capped at 5 while every slot is live");
     fb = raw = fb_alloc();
     written = Hud_DrawCenterprint(fb, FB_W, FB_H, 100, 20, &g_font, 1);
     check(written == 5, "centerprint draws the 5 surviving slots");
+    free(raw);
+
+    /* The pinned tick frees expired lines: they stop drawing with no push at all. */
+    Hud_Effects_TickCenterprint(9.5f);
+    fb = raw = fb_alloc();
+    check(Hud_Effects_CenterprintCount() == 0 &&
+          Hud_DrawCenterprint(fb, FB_W, FB_H, 100, 20, &g_font, 1) == 0,
+          "after the tick expires them the lines are gone from the draw");
+    check(guard_clean(raw), "expired-ring draw stays in bounds");
+    free(raw);
+
+    /* Only live slots draw, and the survivors stack from the top (running y). */
+    Hud_Effects_Reset();
+    Hud_Effects_PushCenterprint("short", 1.0f, 0);
+    Hud_Effects_PushCenterprint("long", 9.0f, 0);
+    Hud_Effects_TickCenterprint(2.0f);
+    fb = raw = fb_alloc();
+    written = Hud_DrawCenterprint(fb, FB_W, FB_H, 100, 20, &g_font, 1);
+    check(written == 4, "only the live slot draws after a tick (4 px)");
+    check(fb[20 * FB_W + 100] == 1, "the surviving line stacks at the top");
+    check(fb[28 * FB_W + 100] == 0, "no gap is left for the expired slot");
+    check(guard_clean(raw), "live-slot draw stays in bounds");
     free(raw);
 
     /* NULL font / empty ring write nothing. */
@@ -314,6 +333,90 @@ static void test_draw_text(void)
     Hud_Text_SetMultiplayer(0);
 }
 
+/* ---- pinned composition origins (Hud_DrawTextAtPinnedOrigins) ------------ */
+
+static void test_pinned_origins(void)
+{
+    uint8_t *raw, *fb;
+    int written;
+
+    check(HUD_CENTERPRINT_TEXT_X == 70 && HUD_CENTERPRINT_TEXT_Y == 0 &&
+          HUD_CHAT_TEXT_X == 76 && HUD_CHAT_TEXT_Y == 12 &&
+          HUD_ALT_TEXT_X == 69 && HUD_ALT_TEXT_Y == 10,
+          "pinned text origins: centerprint (70,0), chat (76,12), ALT (69,10)");
+
+    Hud_Effects_Reset();
+    Hud_Text_SetPanelMode(0);
+    Hud_Text_SetFont(NULL, 0);
+    Hud_Text_SetMultiplayer(1);
+    Hud_Effects_PushCenterprint("cp", 5.0f, 0);   /* 2 px */
+    Hud_Effects_PushChat("ch", 0);                /* 2 px */
+    Hud_Effects_PushAlt("al");                    /* 2 px */
+
+    /* No font installed (the port's default): the composition is a no-op. */
+    fb = raw = fb_alloc();
+    check(Hud_DrawTextAtPinnedOrigins(fb, FB_W, FB_H) == 0,
+          "no installed font: the pinned composition writes nothing");
+    check(guard_clean(raw), "no-font composition touches nothing");
+    free(raw);
+
+    Hud_Text_SetFont(&g_font, 1);
+
+    /* Panel mode 0 (SB_Init's value): only the centerprint overlay draws. */
+    fb = raw = fb_alloc();
+    written = Hud_DrawTextAtPinnedOrigins(fb, FB_W, FB_H);
+    check(written == 2, "mode 0 draws only the centerprint ring");
+    check(fb[HUD_CENTERPRINT_TEXT_Y * FB_W + HUD_CENTERPRINT_TEXT_X] == 1,
+          "centerprint draws at its pinned origin");
+    check(guard_clean(raw), "mode 0 composition stays in bounds");
+    free(raw);
+
+    /* Chat mode: chat at its origin; the ALT ring is not drawn (exclusive modes). */
+    Hud_Text_SetPanelMode(HUD_PANEL_MODE_CHAT);
+    fb = raw = fb_alloc();
+    written = Hud_DrawTextAtPinnedOrigins(fb, FB_W, FB_H);
+    check(written == 4, "chat mode draws centerprint + chat (2+2 px)");
+    check(fb[HUD_CHAT_TEXT_Y * FB_W + HUD_CHAT_TEXT_X] == 1,
+          "chat draws at its pinned origin");
+    check(fb[HUD_ALT_TEXT_Y * FB_W + HUD_ALT_TEXT_X] == 0,
+          "ALT is not drawn in chat mode (one panel, one mode)");
+    check(guard_clean(raw), "chat composition stays in bounds");
+    free(raw);
+
+    /* ALT mode: ALT at its origin; chat is not drawn. */
+    Hud_Text_SetPanelMode(HUD_PANEL_MODE_ALT);
+    fb = raw = fb_alloc();
+    written = Hud_DrawTextAtPinnedOrigins(fb, FB_W, FB_H);
+    check(written == 4, "ALT mode draws centerprint + ALT (2+2 px)");
+    check(fb[HUD_ALT_TEXT_Y * FB_W + HUD_ALT_TEXT_X] == 1,
+          "ALT draws at its pinned origin");
+    check(fb[HUD_CHAT_TEXT_Y * FB_W + HUD_CHAT_TEXT_X] == 0,
+          "chat is not drawn in ALT mode");
+    check(guard_clean(raw), "ALT composition stays in bounds");
+    free(raw);
+
+    /* The origins are virtual: a 640x400 buffer maps them by 2x. */
+    {
+        const int W = 640, H = 400;
+        size_t n = (size_t)W * H;
+        uint8_t *big = (uint8_t *)malloc(n);
+        memset(big, 0, n);
+        Hud_Text_SetPanelMode(HUD_PANEL_MODE_CHAT);
+        (void)Hud_DrawTextAtPinnedOrigins(big, W, H);
+        check(big[HUD_CENTERPRINT_TEXT_Y * W + HUD_CENTERPRINT_TEXT_X * 2] == 1,
+              "centerprint origin scales to (140,0) at 640x400");
+        check(big[(HUD_CHAT_TEXT_Y * 2) * W + HUD_CHAT_TEXT_X * 2] == 1,
+              "chat origin scales to (152,24) at 640x400");
+        free(big);
+    }
+
+    /* Restore the defaults so no other test inherits the installed font. */
+    Hud_Text_SetFont(NULL, 0);
+    Hud_Text_SetPanelMode(0);
+    Hud_Text_SetMultiplayer(0);
+    Hud_Effects_Reset();
+}
+
 int main(void)
 {
     printf("hud_text_test:\n");
@@ -322,6 +425,7 @@ int main(void)
     test_chat_draw();
     test_alt_draw();
     test_draw_text();
+    test_pinned_origins();
     printf("\nhud_text: %d checks, %d failures — %s\n",
            checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

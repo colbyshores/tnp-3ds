@@ -9,7 +9,9 @@
  *   alt         — 50x31 chunked ring (FUN_0041f400) + pinned read cursor /
  *                 19-slot display window (see below).
  * This module is the DRAW half: it reads those rings through the public
- * Hud_Effects_* accessors and blits their text with Text_Draw. It adds no state.
+ * Hud_Effects_* accessors and blits their text with Text_Draw. Its only own state
+ * is the installed font/ink and the PDD panel mode (both injection points, see
+ * the seams below).
  *
  * PINNED: the ring contents, capacities and per-line caps (23 / 30) are enforced by
  * hud_effects.c, so the strings handed to Text_Draw are already bounded. The
@@ -29,31 +31,47 @@
  *     caret (blink phase, edit column DAT_0052580c, 28730-28737) is NOT ported —
  *     console input state, disclosed.
  *
+ * PINNED PANEL ORIGINS (320x200 virtual space). The retail text draws receive
+ * their (x,y) from the overlay layout, and both overlays used here are pinned:
+ *   - centerprint: OVL_Create(&DAT_00525810,0x41,0,0,99) at decomp 25397, draw
+ *     func installed at 25434, and that overlay is never repositioned anywhere in
+ *     the binary (no OVL_SetPos/OVL_MoveTo on it). Its display adds +5 to x
+ *     (29168) and advances y by 8 (29170) => text origin (0x46,0) = (70,0).
+ *   - chat / ALT: the pddmid overlay &DAT_005256d8, laid out by SB_LayoutOverlays
+ *     (25572-25588). Modes 0..3 take x = the pddleft width = OVL_SetWidth
+ *     (&DAT_00525430,0x40) = 64; modes 4..7 take x = (0x140 - 0xc6) - 0x3a = 64
+ *     (widths set at 25452 / 25450). Both branches are 64. y = 0 while the
+ *     statbar is visible (DAT_0052566c != 0, 25566-25571); otherwise the overlay
+ *     is parked at y = -height and OVL_DrawList culls it (0 < height + y).
+ *     => chat text (64+12, 0+12) = (76,12), ALT text (64+5, 0+10) = (69,10).
+ * Chat and ALT are mutually exclusive modes (6/7) of that SAME panel, so the
+ * composition picks one by the panel mode — it never draws both (audit F3).
+ *
  * DISCLOSED SEAMS (not invented here):
- *   - Centerprint expiry. Retail FUN_00421150 stores a per-slot time and a
- *     per-frame tick frees a slot when its time reaches 0. hud_effects.c stores the
- *     time verbatim and runs no expiry tick (disclosed in hud_effects.h), so the
- *     ring is pure drop-oldest. Hud_DrawCenterprint therefore draws every surviving
- *     slot; it does NOT model the countdown. Its stacking uses the font line
- *     height (the retail centerprint display consumer is untraced).
- *   - Panel origins. The retail chat/ALT callbacks receive their (x,y) from the
- *     overlay layout (SB_LayoutOverlays), whose values are NOT pinned
- *     (hud/README.md §3). Hud_Draw therefore does NOT call the text draws:
- *     Hud_DrawText is the disclosed reachable entry — the caller supplies the
- *     statbar text origin and the lane applies only the pinned intra-panel
- *     offsets (+0xc/+0xc chat, +5/+10 ALT). Chat and ALT are mutually exclusive
- *     modes (6/7) of the SAME overlay panel; the single caller-supplied origin
- *     is the disclosed seam, the offsets are not.
+ *   - Text font installation. Nothing in the port installs a TextFont for the HUD
+ *     text layers; Hud_Text_SetFont is the injection point and Hud_DrawTextAtPinnedOrigins
+ *     is a no-op until one is set. Retail loads the statbar font during statbar
+ *     init; the asset/DR font path is not ported.
+ *   - Panel mode. Retail DAT_00525658 is driven by the PDD-open message and the
+ *     statbar key cycling (26473/26506); the port's seam delivers PDDOPEN but no
+ *     HUD-side mode plumbing exists, so Hud_Text_SetPanelMode is the injection
+ *     point and defaults to 0 (SB_Init's value) — i.e. neither chat nor ALT.
+ *   - Statbar visibility. Retail parks the panel off-screen when the statbar is
+ *     hidden (DAT_0052566c == 0). The port always draws at the visible origin;
+ *     there is no statbar-visibility state to consult.
+ *   - Centerprint alpha ramp. The retail display fades a line by its remaining
+ *     time / total ratio (29152-29167); the port draws with one uniform ink. The
+ *     countdown itself IS ported (Hud_Effects_TickCenterprint) but no frame-loop
+ *     caller exists yet, so lines persist until something ticks them.
  *   - ALT single-player branch. SB_DrawChat :28693-28704 draws "Chat Not
  *     Available" and never the ring when netgame_isMultiplayer == 0. The port
  *     suppresses the ALT ring by default; Hud_Text_SetMultiplayer(1) enables the
  *     ring draw. The replacement panel text/centering is not invented.
  *   - Chat per-line color. Retail derives the line color from its flags byte;
  *     the port draws with one uniform ink.
- *
- * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative. The decompiled
- * tnp.exe bodies cited by address are specification only — nothing here is copied
- * from the binary.
+ *   - Chat scroll / ALT caret. The scroll keys live in the statbar key responder
+ *     (OVL_KeyResponder case 6, 26815-26850) and the caret in the ALT display
+ *     (28730-28737); both need input-owner state the port does not have.
  */
 #ifndef TNP_HUD_TEXT_H
 #define TNP_HUD_TEXT_H
@@ -79,9 +97,54 @@ extern "C" {
 #define HUD_ALT_TEXT_DY   10  /* pinned: SB_DrawChat param_2 + 10 */
 
 /*
- * Draw the centerprint ring (oldest -> newest) stacked from (x,y), one line per
- * slot, advancing y by the font line height. Returns pixels written. NULL font or
- * an empty ring writes nothing. Never writes outside [0,w) x [0,h).
+ * Pinned overlay panel origins in the 320x200 virtual space the lane already
+ * maps (see hud.h HUD_VIRT_W/H and the header above).
+ */
+#define HUD_CENTERPRINT_PANEL_X 0x41  /* OVL_Create(&DAT_00525810,0x41,0,...) 25397 */
+#define HUD_CENTERPRINT_PANEL_Y 0
+#define HUD_PDD_PANEL_X         64    /* SB_LayoutOverlays 25572-25588, modes 0..7 */
+#define HUD_PDD_PANEL_Y         0     /* statbar-visible branch, 25566-25571 */
+
+/* Pinned intra-panel offsets for the centerprint display (FUN_004211f0). */
+#define HUD_CENTERPRINT_TEXT_DX 5    /* 29168: param_1 + 5 */
+#define HUD_CENTERPRINT_TEXT_DY 0    /* 29168: param_2 unchanged */
+#define HUD_CENTERPRINT_LINE_PX 8    /* 29170: param_2 += 8 */
+
+/* Absolute pinned text origins (virtual pixels). */
+#define HUD_CENTERPRINT_TEXT_X (HUD_CENTERPRINT_PANEL_X + HUD_CENTERPRINT_TEXT_DX) /* 70 */
+#define HUD_CENTERPRINT_TEXT_Y (HUD_CENTERPRINT_PANEL_Y + HUD_CENTERPRINT_TEXT_DY)  /* 0 */
+#define HUD_CHAT_TEXT_X        (HUD_PDD_PANEL_X + HUD_CHAT_TEXT_DX)                 /* 76 */
+#define HUD_CHAT_TEXT_Y        (HUD_PDD_PANEL_Y + HUD_CHAT_TEXT_DY)                 /* 12 */
+#define HUD_ALT_TEXT_X         (HUD_PDD_PANEL_X + HUD_ALT_TEXT_DX)                  /* 69 */
+#define HUD_ALT_TEXT_Y         (HUD_PDD_PANEL_Y + HUD_ALT_TEXT_DY)                  /* 10 */
+
+/*
+ * PDD panel modes — the retail DAT_00525658 values that select which display the
+ * pddmid overlay runs (SB_LayoutOverlays switch + the draw-func table). Chat and
+ * ALT are modes 6 and 7 of the SAME panel and are never both visible.
+ */
+#define HUD_PANEL_MODE_WEAPON 0   /* SB_Init's value: weapon PDD panel */
+#define HUD_PANEL_MODE_CHAT   6   /* FUN_00420b50 (chat) */
+#define HUD_PANEL_MODE_ALT    7   /* SB_DrawChat (ALT) */
+
+/*
+ * Install the font + ink the pinned composition draws with. font == NULL (the
+ * default) makes Hud_DrawTextAtPinnedOrigins a no-op — the retail statbar font is
+ * not loaded by the port, so nothing draws until a coordinator installs one.
+ */
+void             Hud_Text_SetFont(const TextFont *font, int ink);
+const TextFont  *Hud_Text_Font(void);
+int              Hud_Text_FontInk(void);
+
+/* The PDD panel mode the composition honours (retail DAT_00525658). Default 0. */
+void Hud_Text_SetPanelMode(int mode);
+int  Hud_Text_PanelMode(void);
+
+/*
+ * Draw the centerprint ring (live slots, oldest -> newest) stacked from (x,y),
+ * one line per slot, advancing y by HUD_CENTERPRINT_LINE_PX (pinned, 8 px).
+ * Returns pixels written. NULL font or an empty ring writes nothing. Never
+ * writes outside [0,w) x [0,h).
  */
 int Hud_DrawCenterprint(uint8_t *fb, int w, int h, int x, int y,
                         const TextFont *font, int ink);
@@ -111,15 +174,26 @@ int Hud_DrawAlt(uint8_t *fb, int w, int h, int x, int y,
 void Hud_Text_SetMultiplayer(int on);
 
 /*
- * Hud_DrawText — the composition entry that makes all three text draws
- * reachable from one call at a caller-supplied statbar text origin (x,y).
- * Draws the centerprint ring at (x,y), the chat read window at
- * (x + HUD_CHAT_TEXT_DX, y + HUD_CHAT_TEXT_DY) and the ALT read window at
- * (x + HUD_ALT_TEXT_DX, y + HUD_ALT_TEXT_DY). The intra-panel offsets and line
- * advance are pinned; the origin is not (retail overlay origins unpinned, see
- * the header), which is why Hud_Draw does not call this — the coordinator wires
- * it once the overlay layout is pinned. Returns pixels written. NULL font or
- * empty rings write nothing; never writes outside [0,w) x [0,h).
+ * Hud_DrawTextAtPinnedOrigins — the composition Hud_Draw calls every frame. It
+ * maps the pinned virtual origins into the (w,h) buffer and draws:
+ *   - the centerprint ring at (HUD_CENTERPRINT_TEXT_X, HUD_CENTERPRINT_TEXT_Y);
+ *   - the chat read window at (HUD_CHAT_TEXT_X, HUD_CHAT_TEXT_Y) when the panel
+ *     mode is HUD_PANEL_MODE_CHAT;
+ *   - the ALT read window at (HUD_ALT_TEXT_X, HUD_ALT_TEXT_Y) when the mode is
+ *     HUD_PANEL_MODE_ALT (and multiplayer, retail's own gate).
+ * Chat and ALT are exclusive because they are modes of one panel. No-op with no
+ * font installed. Returns pixels written; never writes outside [0,w) x [0,h).
+ */
+int Hud_DrawTextAtPinnedOrigins(uint8_t *fb, int w, int h);
+
+/*
+ * Hud_DrawText — the caller-origin variant of the same composition, for a
+ * consumer that positions the statbar panel itself. Draws the centerprint ring at
+ * (x,y), the chat read window at (x + HUD_CHAT_TEXT_DX, y + HUD_CHAT_TEXT_DY) and
+ * the ALT read window at (x + HUD_ALT_TEXT_DX, y + HUD_ALT_TEXT_DY), ignoring the
+ * panel mode (both chat and ALT draw here, which retail never does — prefer
+ * Hud_DrawTextAtPinnedOrigins). Returns pixels written. NULL font or empty rings
+ * write nothing; never writes outside [0,w) x [0,h).
  */
 int Hud_DrawText(uint8_t *fb, int w, int h, int x, int y,
                  const TextFont *font, int ink);

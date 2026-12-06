@@ -27,11 +27,15 @@
  * statbar overlay system above. See hud/README.md.
  *
  * WHAT THIS LANE IS, AND IS NOT.
- *   IN  — a self-contained INDEX8 status-bar compositor: a labelled placeholder
+ *   IN  — a platform-free INDEX8 status-bar compositor: a labelled placeholder
  *         panel background and the three numeric fields (health / ammo / armor)
  *         drawn with a built-in placeholder digit font, plus an optional path to
  *         install the REAL `.sfd` digit glyphs (decompressed by the caller) and
  *         the real panel art once the coordinator wires it after the world render.
+ *         Hud_Draw also composes the lane's text layers (hud_text.h) at their
+ *         PINNED overlay origins — centerprint, and chat or ALT by PDD panel mode
+ *         — which is a no-op until a TextFont is installed. hud.c itself stays
+ *         PAL/libc-free; the text half pulls only text/text.h.
  *   OUT — the overlay manager (ovl_man), the per-panel `.sfd` frame->piece mapping,
  *         the weapon/item ICON animation (pcode: PC_CallScriptFunction
  *         "TranslateWeaponToInvAnim"/"TranslateItemToInvAnim"), the PDD string

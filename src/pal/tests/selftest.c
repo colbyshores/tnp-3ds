@@ -7,6 +7,30 @@ int main(void){
   printf("rand=%d time=%.3f\n", PAL_Rand(), PAL_Time_Seconds());
   pal_mode m[8]; int n=PAL_Video_ListModes(m,8);
   printf("modes=%d first=%dx%d\n", n, n?m[0].width:0, n?m[0].height:0);
+  { /* Screen Size letterbox present + Blit auto-detect (presentation block).
+     * auto-detect (DAT_00692724) is the pinned software-mode value 1; the
+     * letterbox present clears the border and places the sub-rect 1:1 (no
+     * resampling); scale 1.0 (full present) leaves no letterbox. */
+    int ok=1, i;
+    uint8_t src[4*2], back[8*4];
+    const uint8_t want[8*4]={
+      0,0,0,0,0,0,0,0,
+      0,0,0xA0,0xA1,0xA2,0xA3,0,0,
+      0,0,0xA4,0xA5,0xA6,0xA7,0,0,
+      0,0,0,0,0,0,0,0};
+    if (PAL_Video_SupportsOverlayBlits()!=1){printf("auto-detect FAIL (got %d)\n",PAL_Video_SupportsOverlayBlits());ok=0;}
+    if (PAL_Video_Init(8,4,0)!=PAL_OK){printf("video init FAIL\n");return 1;}
+    for (i=0;i<8;i++) src[i]=(uint8_t)(0xA0+i);
+    if (PAL_Video_PresentSubRect(src,4,2,2,1,0)!=PAL_OK){printf("present sub-rect FAIL\n");ok=0;}
+    if (PAL_Video_ReadPixels(back,8)!=PAL_OK){printf("read pixels FAIL\n");ok=0;}
+    else if (memcmp(back,want,sizeof want)!=0){printf("letterbox geometry FAIL\n");ok=0;}
+    { uint8_t full[8*4]; int all=1; for(i=0;i<32;i++) full[i]=0x5C;
+      PAL_Video_PresentSubRect(full,8,4,0,0,0); PAL_Video_ReadPixels(back,8);
+      for(i=0;i<32;i++) if(back[i]!=0x5C) all=0;
+      if(!all){printf("full present (scale 1.0) FAIL\n");ok=0;} }
+    PAL_Video_Shutdown();
+    printf("present letterbox + auto-detect %s\n", ok?"OK":"FAIL");
+    if (!ok) return 1; }
   const pal_transport_t *t=PAL_Net_Transport();
   printf("transport=%s maxmsg=%d\n", t?t->name:"(null)", t?t->GetMaxMessageSize():0);
   PAL_Shutdown();

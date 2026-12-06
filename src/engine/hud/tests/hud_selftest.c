@@ -21,6 +21,8 @@
  * subsystem under test (src/engine/hud/hud.c) does not.
  */
 #include "hud.h"
+#include "hud_effects.h"
+#include "hud_text.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -360,6 +362,68 @@ static void test_stat_shorts(void)
     fb_free(&f);
 }
 
+/* ------------------------------------------------------------------ */
+/* Hud_Draw reaches the pinned text layers (hud_text composition)      */
+/* ------------------------------------------------------------------ */
+
+/* A font of 1x1 glyphs (value 7) over printable ASCII. */
+static uint8_t g_text_px = 7;
+static TextFont g_text_font;
+
+static void make_text_font(void)
+{
+    int i;
+    memset(&g_text_font, 0, sizeof g_text_font);
+    g_text_font.firstChar = 0x20;
+    g_text_font.count = 95;
+    g_text_font.lineHeight = 8;
+    for (i = 0; i < 95; i++) {
+        g_text_font.glyphs[i].pixels = &g_text_px;
+        g_text_font.glyphs[i].width = 1;
+        g_text_font.glyphs[i].height = 1;
+    }
+}
+
+static void test_hud_draw_text(void)
+{
+    Fb f;
+    Hud_State st;
+
+    memset(&st, 0, sizeof st);
+    st.health = 100; st.armor = 50; st.ammo = 30; st.weaponIndex = -1;
+    Hud_SetStyle(NULL);
+    make_text_font();
+    Hud_Effects_Reset();
+    Hud_Text_SetPanelMode(0);
+    Hud_Text_SetFont(NULL, 0);
+
+    /* Default (no text font installed): Hud_Draw's output is unchanged. */
+    Hud_Effects_PushCenterprint("cp", 5.0f, 0);
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(f.fb[HUD_CENTERPRINT_TEXT_Y * FB_W + HUD_CENTERPRINT_TEXT_X] == 0,
+          "Hud_Draw draws no text with no font installed");
+    fb_free(&f);
+
+    /* With a font, the composition runs from Hud_Draw at the pinned origins. */
+    Hud_Text_SetFont(&g_text_font, 7);
+    Hud_Text_SetPanelMode(HUD_PANEL_MODE_CHAT);
+    Hud_Effects_PushChat("ch", 0);
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(f.fb[HUD_CENTERPRINT_TEXT_Y * FB_W + HUD_CENTERPRINT_TEXT_X] == 7,
+          "Hud_Draw reaches the centerprint layer at (70,0)");
+    check(f.fb[HUD_CHAT_TEXT_Y * FB_W + HUD_CHAT_TEXT_X] == 7,
+          "Hud_Draw reaches the chat layer at (76,12)");
+    check(guard_clean(&f), "the text composition never writes past the buffer");
+    fb_free(&f);
+
+    /* Restore the defaults so no other test inherits the font. */
+    Hud_Text_SetFont(NULL, 0);
+    Hud_Text_SetPanelMode(0);
+    Hud_Effects_Reset();
+}
+
 int main(void)
 {
     printf("hud_selftest:\n");
@@ -373,6 +437,7 @@ int main(void)
     test_full_hud();
     test_glyph_blit();
     test_stat_shorts();
+    test_hud_draw_text();
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED",
            failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

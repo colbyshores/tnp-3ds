@@ -54,6 +54,20 @@ int PAL_Present_GetBlitGate(void)
     return g_present_blit_gate;
 }
 
+/*
+ * The retail DAT_00692724 auto-detect ("does this mode support overlay blits").
+ * Pinned to 1 for this backend: the SDL desktop path is the software path (no
+ * Direct3D device, no overlay surface), and the software branches of the video
+ * init set DAT_00692724 = 1 (FUN_004a4200 :134283, FUN_004a4310 :134372). The
+ * accelerated branch (FUN_004a4310 :134378-134382) clears it to 0 only when the
+ * D3D device caps byte reports both bit3 and bit7 (FUN_00403f30) — a query with
+ * no SDL equivalent, so it is not reachable here. See pal.h.
+ */
+int PAL_Video_SupportsOverlayBlits(void)
+{
+    return 1;
+}
+
 /* A neutral grayscale ramp so an unset palette still shows something. */
 #ifdef PAL_HAVE_SDL2
 static void default_palette(uint8_t *rgb)
@@ -248,6 +262,44 @@ pal_result PAL_Video_GetFramebuffer(uint8_t **pixels, int *stride, int *height)
     if (pixels) *pixels = vid.pixels;
     if (stride) *stride = vid.stride;
     if (height) *height = vid.height;
+    return PAL_OK;
+}
+
+/*
+ * Screen Size letterbox present (FUN_00486670 :116321-116330 centring). Clear the
+ * whole framebuffer to `bg` (the letterbox border), then copy the packed source
+ * 1:1 into the framebuffer at (x,y). No resampling — the source is a 1:1 window
+ * of the surface, exactly as the retail /2 centring implies. At scale 1.0 the
+ * caller passes the full surface, so the clear is fully overwritten (identical to
+ * a plain full present). See pal.h.
+ */
+pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
+                                    int x, int y, uint8_t bg)
+{
+    int row, col;
+
+    if (!vid.inited || !vid.pixels)
+        return PAL_NOTREADY;
+    if (!src)
+        return PAL_NOTREADY;
+
+    /* Letterbox border: clear the full surface, then overwrite the sub-rect. */
+    for (row = 0; row < vid.height; row++)
+        memset(vid.pixels + (size_t)row * (size_t)vid.stride, bg,
+               (size_t)vid.width);
+
+    for (row = 0; row < srcH; row++) {
+        int dy = y + row;
+        if (dy < 0 || dy >= vid.height)
+            continue;
+        for (col = 0; col < srcW; col++) {
+            int dx = x + col;
+            if (dx < 0 || dx >= vid.width)
+                continue;
+            vid.pixels[(size_t)dy * (size_t)vid.stride + (size_t)dx] =
+                src[(size_t)row * (size_t)srcW + (size_t)col];
+        }
+    }
     return PAL_OK;
 }
 

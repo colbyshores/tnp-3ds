@@ -37,6 +37,7 @@
 | Netcode: sizebuf/MSG primitive layer | complete | `sizebuf-msg.md`; 27/0; LE writers/readers, angle/fixed-point, non-fatal overflow/under-read, poison; N1/N2/N4 fixed |
 | Netcode: transport seam + loopback | complete | `net-transport.md`; 18-slot C seam, caller-owned 0x1fa0 ring, 42/0; framing/one-queue are port decisions |
 | Netcode: STATINFO server writer + event ring | complete | `net-stat-write.md`; FUN_0047b850 masks, full loopback convergence, one-count-per-message, removal 9 bytes; effects are events (not applied) |
+| Render particles/activepulse | partial | `render-fx.md`; bounded pool + emit/classifier + case 0, activepulse clear-bit reset; remaining RNG cases/thinker/render consumer unpinned |
 | Net effects: text/transition/newlevel | complete (pinned subset) | `hud-effects.md`; center/chat rings with pinned caps/channels, transition/newlevel store-only, ALT seam; particle/score/welcome/playerinfo still NULL |
 | Net effects: sound consumer | complete | `audio-net-effects.md`; 0x28/0x29 -> EngineAudio_PlaySoundAt (wire pos spawn, refresh entity origin), other §7 events consumed with NULL callbacks (not applied) |
 | Engine net stat loop (local loopback) | complete | `engine-net-loop.md`; STATINFO delta -> NetLive class-1 -> dispatch -> HUD stat, one pump/frame; no DirectPlay peer; effects remain events |
@@ -46,6 +47,7 @@
 | Camera actor record | complete | `camera-actor-record.md`; real camera entity + dedicated present|camera CLACTORS record, player record untouched, trace shows slot/flags; angle source synthesized |
 | Camera view-angle transport | partial | `camera-transport.md`; camera angles mirrored into the console-player CLACTORS record (+0x10/+0x0c) and read back COPY_ONLY (loopback collapse); angle source synthesized; camera-actor index route unported; default -65 |
 | Physics PD-P1 ellipsoid support | complete | `pd-p1-cylinder.md`, `physics-broadphase.md`; support = sqrt((nx r)^2+(ny r)^2+(nz h/2)^2); broadphase is the pinned swept AABB (port omits retail slop; floor vs nearest rounding, completeness proved); physics 69/69 |
+| HUD panels/expiry/team score | complete | `hud-panels.md`; pinned panel origins + text draw wiring, centerprint expiry quirks, 4-team score delta; chat scroll/ALT caret/per-player team seams |
 | HUD icons/text (pinned state) | partial | `hud-icons-text.md`; weapon/item/armor selection, six-row window, stat shorts, center/chat/ALT draw; icon frames pcode/SEQ, scroll-pin and engine draw wiring are seams |
 | HUD live NetStatState snapshot (ammo/armor runtime) | complete | `stat-live.md`; FUN_0047b850 mapping, chain walks, clamps, HUD refresh; stat_live 25/0; weaponIndex key fixed |
 | Netcode: message dispatch (pinned parse/store set) | complete (pinned subset) | `net-dispatch.md`; 0x27/0x2d applied; 0x02/0x21/0x23/0x24/0x25/0x2a/0x2f/0x30/0x33/0x34/0x35 parse/store; leftover/unknown/short-read arms, transactional state; dispatch 36/0; other types UNIMPLEMENTED, effects not ported |
@@ -53,7 +55,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: pcode camera angle source (CameraUpdatePosition blocked by ten unregistered prims and the unpinned cameraCode mode; synthesized source retained — camera-pcode-service.md); HUD icon frames (pcode/SEQ), panel origins, chat scroll keys/ALT console-edit/caret, centerprint expiry; DirectPlay/peer transport and class-1 ack/dedupe (unpinned); presentation gate SDL-inert/auto_detect unported. HUD chat/ALT read windows, physics broadphase, camera entity/record/view transport, sound/text/transition state, and particle/score/activepulse state are closed as documented.
+Known open items: camera pcode angle source (unpinned cameraCode + ten prims); HUD icon frames via pcode/SEQ, chat scroll/ALT caret, per-player team source; particle RNG cases/thinker/render consumer; DirectPlay/peer transport and class-1 ack/dedupe; presentation SDL flip path/auto-detect hardware branch. Closed: HUD panel origins/expiry/team score, screen-size letterbox presentation, auto-detect software value, particle pool/case 0, activepulse reset.
 
 ---
 

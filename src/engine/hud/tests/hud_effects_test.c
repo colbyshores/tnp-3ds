@@ -71,7 +71,7 @@ static void test_channel_routing(void)
 
     /* an out-of-set channel value takes the else arm (centerprint only). */
     Hud_Effects_Reset();
-    Hud_Effects_RouteText(7, "odd", 0.0f, 0);
+    Hud_Effects_RouteText(7, "odd", 1.0f, 0);
     check(Hud_Effects_CenterprintCount() == 1 && Hud_Effects_ChatCount() == 0 &&
           Hud_Effects_AltCount() == 0,
           "unknown channel value takes the else arm");
@@ -87,7 +87,7 @@ static void test_caps(void)
     big[63] = '\0';                          /* 63 chars, longer than both caps */
 
     Hud_Effects_Reset();
-    Hud_Effects_RouteText(NET_TEXT_CHANNEL_CENTER, big, 0.0f, 0);
+    Hud_Effects_RouteText(NET_TEXT_CHANNEL_CENTER, big, 5.0f, 0);
     {
         const Hud_CenterprintLine *c = Hud_Effects_CenterprintLine(0);
         check(c != NULL && (int)strlen(c->text) == HUD_CENTERPRINT_CAP,
@@ -114,12 +114,14 @@ static void test_order(void)
     int i;
     char tag[8];
 
-    /* centerprint: 7 pushes into a 5-slot ring -> oldest two dropped, the 3rd
-     * pushed survives as the oldest line, newest last. */
+    /* centerprint: 7 pushes into a 5-slot ring. With every slot live the pusher
+     * finds no free slot, shifts the ring down one (retail FUN_00421150 29052-29065)
+     * and writes the last slot, so the oldest two are dropped and the 3rd pushed
+     * survives as the oldest line. */
     Hud_Effects_Reset();
     for (i = 0; i < 7; i++) {
         tag[0] = (char)('A' + i); tag[1] = '\0';
-        Hud_Effects_RouteText(NET_TEXT_CHANNEL_CENTER, tag, 0.0f, i);
+        Hud_Effects_RouteText(NET_TEXT_CHANNEL_CENTER, tag, 5.0f, i);
     }
     check(Hud_Effects_CenterprintCount() == HUD_CENTERPRINT_SLOTS,
           "centerprint ring capped at 5 after overflow");
@@ -148,6 +150,175 @@ static void test_order(void)
         check(last != NULL && last->flags == 51,
               "chat newest line is the last pushed");
     }
+}
+
+/* ---- centreprint expiry (FUN_004211f0 29126-29146) ----------------------- */
+
+static void test_centerprint_expiry(void)
+{
+    Hud_Effects_Reset();
+    Hud_Effects_PushCenterprint("one", 2.0f, 0);
+    {
+        const Hud_CenterprintLine *c = Hud_Effects_CenterprintLine(0);
+        check(c != NULL && c->time == 2.0f && c->total == 2.0f,
+              "push stores the duration as both time and total (29066-29067)");
+    }
+    check(Hud_Effects_CenterprintFreeSlot() == 1, "free-slot scan finds the next slot");
+
+    Hud_Effects_TickCenterprint(1.0f);
+    check(Hud_Effects_CenterprintCount() == 1 &&
+          Hud_Effects_CenterprintLine(0)->time == 1.0f,
+          "the tick subtracts dt from every slot");
+
+    Hud_Effects_TickCenterprint(1.0f);
+    check(Hud_Effects_CenterprintCount() == 0, "a line whose time reaches 0 is not drawn");
+    /*
+     * The compaction copies slot i down over an expired slot i-1 rather than
+     * clearing it in place, so the expired slot inherits the next slot's negative
+     * time and the single zeroed (reusable) slot ends up at the END of the ring.
+     * That is retail's own bookkeeping, not a port artifact.
+     */
+    check(Hud_Effects_CenterprintFreeSlot() == HUD_CENTERPRINT_SLOTS - 1,
+          "after an expiry the reusable slot is the last one (negative migration)");
+
+    /* compaction: the expired head is removed and order is preserved. */
+    Hud_Effects_Reset();
+    Hud_Effects_PushCenterprint("a", 1.0f, 1);
+    Hud_Effects_PushCenterprint("b", 9.0f, 2);
+    Hud_Effects_PushCenterprint("c", 9.0f, 3);
+    check(Hud_Effects_CenterprintCount() == 3, "three live lines before the tick");
+    Hud_Effects_TickCenterprint(1.0f);
+    check(Hud_Effects_CenterprintCount() == 2, "the expired head is compacted out");
+    check(Hud_Effects_CenterprintLine(0) != NULL &&
+          text_eq(Hud_Effects_CenterprintLine(0)->text, "b") &&
+          Hud_Effects_CenterprintLine(1) != NULL &&
+          text_eq(Hud_Effects_CenterprintLine(1)->text, "c"),
+          "compaction keeps oldest-to-newest order");
+
+    /*
+     * Pinned quirk: the pusher's free test is `time == 0.0` EXACTLY (29048), and
+     * the compaction only ever zeroes a slot it shifts from — so a trailing slot
+     * that goes negative behind live slots is neither drawn nor reusable.
+     */
+    Hud_Effects_Reset();
+    Hud_Effects_PushCenterprint("a", 10.0f, 0);
+    Hud_Effects_PushCenterprint("b", 10.0f, 0);
+    Hud_Effects_PushCenterprint("c", 10.0f, 0);
+    Hud_Effects_PushCenterprint("d", 10.0f, 0);
+    Hud_Effects_PushCenterprint("e", 1.0f, 0);
+    Hud_Effects_TickCenterprint(2.0f);
+    check(Hud_Effects_CenterprintCount() == 4, "a negative slot is not drawn");
+    check(Hud_Effects_CenterprintFreeSlot() == HUD_CENTERPRINT_SLOTS,
+          "a negative slot is not free: the exact-equality scan finds none");
+    Hud_Effects_PushCenterprint("new", 5.0f, 0);
+    check(Hud_Effects_CenterprintCount() == 4 &&
+          Hud_Effects_CenterprintLine(3) != NULL &&
+          text_eq(Hud_Effects_CenterprintLine(3)->text, "new"),
+          "with no free slot the push shifts the ring and takes the last slot");
+
+    /* A push with time 0 is written but never live, and never takes a second slot. */
+    Hud_Effects_Reset();
+    Hud_Effects_PushCenterprint("zero", 0.0f, 0);
+    Hud_Effects_PushCenterprint("zero2", 0.0f, 0);
+    check(Hud_Effects_CenterprintCount() == 0 &&
+          Hud_Effects_CenterprintFreeSlot() == 0,
+          "a push with time 0 never becomes a live line (retail quirk)");
+
+    /*
+     * Consequence of the unconditional decrement: on an idle ring every slot goes
+     * negative and the compaction leaves exactly one zeroed slot at the end, so
+     * the next line enters at the LAST slot and migrates down as the ring
+     * compacts. The display stacks live lines with a running y (29168-29170), so
+     * the migration is invisible — which is why the port advances per live line.
+     */
+    Hud_Effects_Reset();
+    Hud_Effects_TickCenterprint(0.5f);
+    check(Hud_Effects_CenterprintCount() == 0 &&
+          Hud_Effects_CenterprintFreeSlot() == HUD_CENTERPRINT_SLOTS - 1,
+          "a ticked idle ring leaves only the last slot free");
+    Hud_Effects_PushCenterprint("first", 3.0f, 0);
+    check(Hud_Effects_CenterprintCount() == 1 &&
+          text_eq(Hud_Effects_CenterprintLine(0)->text, "first"),
+          "the first line after an idle period still reads back as line 0");
+
+    /* reset clears the countdown state, not just the text. */
+    Hud_Effects_Reset();
+    check(Hud_Effects_CenterprintCount() == 0 &&
+          Hud_Effects_CenterprintFreeSlot() == 0,
+          "reset restores a fully free ring");
+}
+
+/* ---- team score (CL_Score team branch) ---------------------------------- */
+
+static void test_team_score(void)
+{
+    NetNewLevelEvent nl;
+
+    Hud_Effects_Reset();
+    check(Hud_Effects_Teamplay() == 0, "teamplay is off after reset");
+    check(text_eq(Hud_Effects_TeamName(0), "Punks") &&
+          text_eq(Hud_Effects_TeamName(1), "Muties") &&
+          text_eq(Hud_Effects_TeamName(2), "Brotherhood") &&
+          text_eq(Hud_Effects_TeamName(3), "Hard Cases"),
+          "the four pinned team names");
+    check(Hud_Effects_TeamName(HUD_TEAM_COUNT) == NULL &&
+          Hud_Effects_TeamName(-1) == NULL,
+          "team name out of range is NULL");
+    check(Hud_Effects_TeamColor(0) == 0xff &&
+          Hud_Effects_TeamColor(HUD_TEAM_COUNT) == -1,
+          "team colour is the pinned init byte (0xff)");
+    check(Hud_Effects_TeamScore(0) == 0, "team totals start at 0");
+
+    /* Without teamplay a score never touches a team total. */
+    check(Hud_Effects_SetPlayerTeam(1, 0) == 1, "SetPlayerTeam claims a slot");
+    Hud_Effects_SetScore(1, 10);
+    check(Hud_Effects_ScoreFor(1) == 10 && Hud_Effects_TeamScore(0) == 0,
+          "free-for-all: the score does not move a team total");
+
+    /* Teamplay on: the team total moves by the player's DELTA (24596-24603). */
+    Hud_Effects_SetTeamplay(1);
+    check(Hud_Effects_Teamplay() == 1, "SetTeamplay turns the flag on");
+    Hud_Effects_SetScore(1, 25);
+    check(Hud_Effects_TeamScore(0) == 15, "team total moves by the score delta (+15)");
+    Hud_Effects_SetScore(1, 20);
+    check(Hud_Effects_TeamScore(0) == 10 && Hud_Effects_ScoreFor(1) == 20,
+          "a losing score moves the team total down by the delta (-5)");
+
+    check(Hud_Effects_SetPlayerTeam(2, 1) == 1, "second player assigned to team 1");
+    Hud_Effects_SetScore(2, 7);
+    check(Hud_Effects_TeamScore(1) == 7 && Hud_Effects_TeamScore(0) == 10,
+          "each team accumulates only its own players");
+
+    /* A player with no known team credits nothing (no seam delivers a team). */
+    Hud_Effects_SetScore(3, 50);
+    check(Hud_Effects_PlayerTeam(3) == -1 &&
+          Hud_Effects_TeamScore(0) == 10 && Hud_Effects_TeamScore(1) == 7,
+          "an unassigned player moves no team total");
+    check(Hud_Effects_PlayerTeam(4321) == -1, "unknown playerId has no team");
+
+    check(Hud_Effects_SetPlayerTeam(4, HUD_TEAM_COUNT) == 0 &&
+          Hud_Effects_SetPlayerTeam(4, -1) == 0,
+          "an out-of-range team is rejected (disclosed, not clamped)");
+
+    /* The flag arrives as the third RL of NEWLEVEL (24167). */
+    Hud_Effects_Reset();
+    check(Hud_Effects_Teamplay() == 0, "reset clears the teamplay flag");
+    nl.args[0] = 1; nl.args[1] = 2; nl.args[2] = 1; nl.map = "DEATH";
+    Hud_NetEffectsProvider.newlevel(NULL, &nl);
+    check(Hud_Effects_Teamplay() == 1, "newlevel args[2] sets the teamplay flag");
+    nl.args[2] = 0;
+    Hud_NetEffectsProvider.newlevel(NULL, &nl);
+    check(Hud_Effects_Teamplay() == 0, "a zero third RL clears it again");
+
+    /* Reset clears the team totals with everything else. */
+    Hud_Effects_SetTeamplay(1);
+    Hud_Effects_SetPlayerTeam(9, 2);
+    Hud_Effects_SetScore(9, 33);
+    check(Hud_Effects_TeamScore(2) == 33, "delta from a fresh record is the whole score");
+    Hud_Effects_Reset();
+    check(Hud_Effects_TeamScore(2) == 0 && Hud_Effects_PlayerTeam(9) == -1 &&
+          Hud_Effects_ScoreFor(9) == 0,
+          "reset clears team totals, assignments and scores");
 }
 
 /* ---- transition / newlevel store ---------------------------------------- */
@@ -205,7 +376,7 @@ static void test_provider_layout(void)
 
     /* NULL text / NULL event are safe (no crash, empty stored). */
     Hud_Effects_Reset();
-    Hud_Effects_RouteText(NET_TEXT_CHANNEL_CENTER, NULL, 0.0f, 0);
+    Hud_Effects_RouteText(NET_TEXT_CHANNEL_CENTER, NULL, 4.0f, 0);
     check(Hud_Effects_CenterprintCount() == 1 &&
           Hud_Effects_CenterprintLine(0)->text[0] == '\0',
           "NULL text routes as empty centerprint");
@@ -432,12 +603,14 @@ int main(void)
     test_channel_routing();
     test_caps();
     test_order();
+    test_centerprint_expiry();
     test_transition_newlevel();
     test_provider_layout();
     test_reset();
     test_combine();
     test_particle_ring();
     test_score_table();
+    test_team_score();
     test_welcome_playerinfo();
     test_activepulse();
     test_new_state_reset();

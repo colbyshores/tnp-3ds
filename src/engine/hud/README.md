@@ -1,9 +1,12 @@
 # HUD / status-bar lane — `src/engine/hud/` (Phase 3, C11)
 
 Prototype compositor for the in-level status bar (health / ammo / armor). This
-lane is **self-contained**: `hud.c` includes only `<stdint.h>`/`<stddef.h>` — no
-PAL, no libc, no other engine module — and writes into a caller-owned INDEX8
-buffer. The coordinator calls `Hud_Draw(fb, w, h, &state)` after the world render.
+lane is **platform-free**: `hud.c` includes `<stdint.h>`/`<stddef.h>` plus this
+lane's own `hud_text.h` — no PAL, no libc, no other engine module — and writes
+into a caller-owned INDEX8 buffer. The coordinator calls
+`Hud_Draw(fb, w, h, &state)` after the world render; that call now also composes
+the lane's text layers (centerprint, chat/ALT by PDD mode) at their pinned
+overlay origins, and is a no-op for text until a `TextFont` is installed.
 
 Evidence standard per `AGENTS.md` / PROJECT-SPEC §0.4: `V` = anchored by an
 embedded string or a name-registration site; `G` = derived from call graph /
@@ -118,6 +121,34 @@ positions); **the weapon/item/armor ICONS** are pcode/asset-driven. The armor *n
    0..0x33 (a ramp index); the exact palette mapping is unpinned.
 5. **`FUN_0048bd30` naming.** See §0 — flagged for the coordinator/verifier.
 
+**Closed since the overlay trace (was OPEN here).** The **text overlay origins**
+are now pinned and wired: centerprint `&DAT_00525810` is created at `(0x41,0)`
+(25397) and never repositioned, its display adds `+5` and advances 8 px
+(29168/29170) → text origin **(70,0)**; the pddmid overlay `&DAT_005256d8` is
+laid out at `x = 64` for every mode 0..7 (`SB_LayoutOverlays` 25572-25588, both
+branches) and `y = 0` while the statbar is visible (25566-25571) → chat **(76,12)**,
+ALT **(69,10)**. `Hud_Draw` composes them through
+`Hud_DrawTextAtPinnedOrigins`. Item 1 above stays open: those are the *digit*
+field tables, which are a different set of values.
+
+**Still open, with what would pin each:**
+
+6. **Text font installation.** Nothing in the port loads the statbar font, so the
+   text composition is inert by default. **To pin/close:** load the retail statbar
+   font through `Text_FontLoad` and hand it to `Hud_Text_SetFont`.
+7. **PDD panel mode plumbing.** `Hud_Text_SetPanelMode` mirrors `DAT_00525658`,
+   which retail drives from PDDOPEN and the statbar key cycling (26473/26506). The
+   seam delivers PDDOPEN but nothing wires it to the HUD yet.
+8. **Frame-delta tick.** `Hud_Effects_TickCenterprint(dt)` is the pinned countdown
+   + free, but no frame-loop caller exists (`engine_frame.c` is outside this lane).
+   **To close:** call it once per frame with the clamped frame delta (retail
+   `DAT_006bc684`, clamped to [0.001, 0.1] at 115344-115349).
+9. **Per-player team.** The team table and the delta rule are pinned, but no
+   message in the seam carries a player's team (retail player `+0x34`), so
+   `Hud_Effects_SetPlayerTeam` has no caller. **To pin:** find where the server
+   writes `player+0x34` (PNAME/PLAYERINFO payload or a pcode side effect) and
+   extend the seam with it.
+
 ---
 
 ## 4. API (see `hud.h`)
@@ -142,7 +173,8 @@ positions); **the weapon/item/armor ICONS** are pcode/asset-driven. The armor *n
 
 ## 5. Tests — `src/engine/hud/tests/`
 
-`make check` (no game data, no PAL, no libasset — the lane is self-contained):
+`make check` (no game data, no PAL, no libasset — the lane is platform-free; the
+text binaries link only `text.c` plus two Resource stubs in `text_stubs.c`):
 
 - **Exact-byte digit drawing** for `"999"`, `"022"`, `"080"` at known positions:
   ink pixels, transparent interiors, the inter-digit gap, and the total pixel
@@ -158,7 +190,7 @@ positions); **the weapon/item/armor ICONS** are pcode/asset-driven. The armor *n
 - **Full `Hud_Draw`**: the three fields land at the layout positions and the
   placeholder panel is drawn; `Hud_Draw(...,NULL)` writes nothing.
 
-Result: **39 checks, 0 failures.** `make -C src/engine boundary` passes (hud.o
+Result: **55 checks, 0 failures.** `make -C src/engine boundary` passes (hud.o
 exports no platform symbols).
 
 ---
@@ -217,7 +249,7 @@ workspace: `FUN_0041f340` = `CL_ReadFixedStringMsg`, `FUN_0041f400` =
 
 | Ring | Pinned | Seam (disclosed, not invented) |
 |---|---|---|
-| centerprint | 5 slots, 23-char cap, drop-oldest (`FUN_00421150`) | per-slot time **expiry tick** not ported → ring is pure drop-oldest; display consumer (`FUN_004211f0`) untraced → font-line-height stack |
+| centerprint | 5 slots, 23-char cap (`FUN_00421150`); **expiry tick now pinned** (`FUN_004211f0` 29126-29146): every slot's time -= frame dt, then a single-pass compaction (s=1..4) copies slot s into an expired slot s-1 and zeroes s's time/total; pusher free test is `time == 0.0` exactly (29048); display draws `time > 0` at +5, 8 px advance | the tick has no frame-loop caller yet (README §3 item 8); the display's remaining-time alpha ramp (29152-29167) is not ported → uniform ink |
 | chat | 50 slots, 30-char cap, drop-oldest (`FUN_0041f340`); **read cursor + window now pinned** (`CL_ReadFixedStringMsg` 27311-27317 + display `FUN_00420b50` 28629-28650): keep-newest-18 cursor `(read+0x12)%50 < w → read=(w+0x20)%50`, display draws 19 slots (0x13) from the cursor **linearly** (no wrap, slots ≥ 50 skipped), 6 px per line, panel origin +0xc/+0xc | the retail **scroll keys** (26819-26850) are console-input state, not ported; the reproduced mod-based keep test leaves the auto cursor stuck at slot 31 after the ring wraps (retail quirk, verbatim) |
 | ALT | channel-2 routing + **chunked 50×31 ring now pinned** (`CL_ReadStringMsg` 27331-27391 + display `SB_DrawChat` 28668-28746): ≤31-byte chunks into slot `write%50` after the slot's old bytes shift one slot forward, free-running write cursor, read pushed to `(write+0x20)%50` once `read+0x12 < write`; display draws 19 slots from the read cursor **with wrap**, 31 bytes + NUL per line, 6 px per line, panel origin +5/+10 | the console-edit overlay (type-into-write-slot, Enter→`CL_SendConsoleCommand`, blink caret `28730-28737`) is console-input state, not ported |
 
@@ -227,36 +259,45 @@ workspace: `FUN_0041f340` = `CL_ReadFixedStringMsg`, `FUN_0041f400` =
 ALT write-cursor slot is faithful retail behaviour, tested). The raw-request
 record (`AltCount`/`LastAltText`/`LastAltFlags`) stays for the §7 consumers.
 
-`Hud_DrawText(fb,w,h,x,y,font,ink)` is the composition entry: centerprint at
-(x,y), chat window at (x+12, y+12), ALT window at (x+5, y+10). Chat and ALT are
-mutually exclusive modes of the same panel, so a caller supplies one active
-mode; the intra-panel offsets and the 6 px
-line advance are pinned; the **panel origin is not** (retail overlay origins come
-from `SB_LayoutOverlays`, unpinned per §3), so `Hud_Draw` does not call it and
-the coordinator wires `Hud_DrawText` once the overlay layout is pinned. The caps
-(23 / 30) are enforced by `hud_effects.c` before the text reaches `Text_Draw`.
+`Hud_DrawTextAtPinnedOrigins(fb,w,h)` is the composition `Hud_Draw` calls every
+frame: centerprint at the pinned **(70,0)** (8 px stack), the chat window at
+**(76,12)** when the PDD panel mode is 6, the ALT window at **(69,10)** when it is
+7. Chat and ALT are modes of one panel, so exactly one of them draws; the origins
+are virtual coordinates and map to the buffer the same way the digit layout does.
+It is a no-op until `Hud_Text_SetFont` installs a font (README §3 item 6).
+`Hud_DrawText(fb,w,h,x,y,font,ink)` remains the caller-origin variant for a
+consumer that positions the panel itself (it draws chat and ALT together, which
+retail never does). The caps (23 / 30) are enforced by `hud_effects.c` before the
+text reaches `Text_Draw`.
 
 ### 6.4 Tests for this slice
 
 `make check` now runs five binaries:
 
 - `hud_selftest` — adds `Hud_DrawGlyph` (own-value blit, transparency, clipping) and
-  `Hud_DrawStatShorts` (four fields, NULL-state safety).
+  `Hud_DrawStatShorts` (four fields, NULL-state safety), plus the `Hud_Draw` →
+  text-composition reachability check (no font = unchanged output; with a font the
+  centerprint and chat pixels land at the pinned origins).
 - `hud_player_test` — adds the four stat shorts from `+0xf4/f8/fc/0x100`, the
   `0..2000` clamp, and zeroing on a bad slot.
 - `hud_icons_test` — weapon/item selection from masks + current index, the six-row
   weapon window and scroll, the armor sticky-rotation over the mask's set bits, the
   high-bit mask, and the icon draw seam (placeholder vs supplied frame, clipping).
-- `hud_text_test` (53 checks) — centerprint draw + no-expiry seam (lines persist to
-  drop-oldest) + 30-char cap before draw; the pinned chat read window (cursor =
+- `hud_text_test` (75 checks) — centerprint draw at the pinned 8 px advance + the
+  expiry tick (expired lines stop drawing, survivors stack with a running y) + the
+  30-char cap before draw; the pinned chat read window (cursor =
   steady-state cursor = write−18 (read stays 0 until write=19), 19-slot linear display at 6 px, the stuck-at-31 wrap quirk, window
   accessor bounds); the pinned ALT chunked ring (31+31+8 chunking of a 70-byte
   message, chunk line contents, read-cursor follow, the shift-hole quirk, buffer
-  guards); and `Hud_DrawText` reachability at the pinned +0xc/+0xc and +5/+10
-  offsets.
+  guards); `Hud_DrawText` reachability at the pinned +0xc/+0xc and +5/+10
+  offsets; and `Hud_DrawTextAtPinnedOrigins` — the (70,0)/(76,12)/(69,10) origins,
+  the chat/ALT mode exclusivity, the no-font no-op, and 2x mapping at 640x400.
 
-`hud_effects` (89 checks) is owned by the §7-effects lane and is unchanged here
-(the new read-side accessors are additive; the router's raw-request record is
-kept). `make -C src/engine boundary` passes (the new `Hud_*` / `Text_*` symbols
+`hud_effects` (124 checks) is owned by the §7-effects lane: the centreprint ring
+now carries the pinned expiry tick (countdown, compaction order, the
+exact-equality free-slot quirk, the negative-trailing-slot quirk, the idle-ring
+migration) and the team-score store (four pinned names/colour, the delta rule,
+the teamplay gate, `newlevel` args[2], reset). The router's raw-request record is
+kept. `make -C src/engine boundary` passes (the new `Hud_*` / `Text_*` symbols
 are allowlisted); `./tnp_engine --frames 3` and the `--vpk … --map …` run both
 exit 0.

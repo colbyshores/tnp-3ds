@@ -5,38 +5,57 @@
  * The chat and ALT draws reproduce the pinned retail display windows (chat:
  * FUN_00420b50 28611-28656 — 19 slots from the read cursor, linear, 6 px per
  * line; ALT: SB_DrawChat 28668-28746 — 19 slots from the read cursor with wrap,
- * 31-byte slots, 6 px per line). Hud_DrawText composes all three at a
- * caller-supplied origin using the pinned intra-panel offsets. Adds no state.
- * See hud_text.h for the pinned-vs-seam record.
+ * 31-byte slots, 6 px per line), and the centerprint draw uses the pinned 8 px
+ * advance from FUN_004211f0:29170. Hud_DrawTextAtPinnedOrigins composes them at
+ * the pinned overlay origins and is what Hud_Draw calls; Hud_DrawText is the
+ * caller-origin variant. State is limited to the installed font/ink and the PDD
+ * panel mode. See hud_text.h for the pinned-vs-seam record.
  */
 #include "hud_text.h"
 
+#include "hud.h"
 #include "hud_effects.h"
 
-/* A safe line height when a font reports none (centerprint stack only). */
-#define HUD_TEXT_FALLBACK_LINEHEIGHT 8
+/* Virtual->buffer mapping, identical to hud.c's (the origins are virtual). */
+static int hud_text_sx(int v, int w) { return (int)((long)v * w / HUD_VIRT_W); }
+static int hud_text_sy(int v, int h) { return (int)((long)v * h / HUD_VIRT_H); }
 
-static int hud_line_height(const TextFont *font)
+static const TextFont *g_text_font;
+static int             g_text_ink;
+static int             g_panel_mode;   /* retail DAT_00525658 */
+
+void Hud_Text_SetFont(const TextFont *font, int ink)
 {
-    if (font == NULL || font->lineHeight <= 0)
-        return HUD_TEXT_FALLBACK_LINEHEIGHT;
-    return font->lineHeight;
+    g_text_font = font;
+    g_text_ink  = ink;
 }
+
+const TextFont *Hud_Text_Font(void) { return g_text_font; }
+int Hud_Text_FontInk(void)          { return g_text_ink; }
+
+void Hud_Text_SetPanelMode(int mode) { g_panel_mode = mode; }
+int  Hud_Text_PanelMode(void)        { return g_panel_mode; }
 
 int Hud_DrawCenterprint(uint8_t *fb, int w, int h, int x, int y,
                         const TextFont *font, int ink)
 {
-    int n, i, written = 0, lh;
+    int n, i, written = 0;
 
     if (fb == NULL || w <= 0 || h <= 0 || font == NULL)
         return 0;
+    /*
+     * Retail display (FUN_004211f0 29148-29171): walk the slots, draw those whose
+     * time is > 0 at (x, y) and advance y by 8 — the count/line accessors already
+     * filter to the live slots. The remaining-time alpha ramp (29152-29167) is
+     * not ported; the line is drawn in the caller's uniform ink.
+     */
     n = Hud_Effects_CenterprintCount();
-    lh = hud_line_height(font);
     for (i = 0; i < n; i++) {
         const Hud_CenterprintLine *line = Hud_Effects_CenterprintLine(i);
         if (line == NULL)
             continue;
-        written += Text_Draw(fb, w, h, x, y + i * lh, line->text, font, ink);
+        written += Text_Draw(fb, w, h, x, y + i * HUD_CENTERPRINT_LINE_PX,
+                             line->text, font, ink);
     }
     return written;
 }
@@ -103,5 +122,33 @@ int Hud_DrawText(uint8_t *fb, int w, int h, int x, int y,
                             font, ink);
     written += Hud_DrawAlt(fb, w, h, x + HUD_ALT_TEXT_DX, y + HUD_ALT_TEXT_DY,
                            font, ink);
+    return written;
+}
+
+int Hud_DrawTextAtPinnedOrigins(uint8_t *fb, int w, int h)
+{
+    int written = 0;
+
+    if (fb == NULL || w <= 0 || h <= 0 || g_text_font == NULL)
+        return 0;
+
+    /* Centerprint: its own overlay, always in the retail draw list. */
+    written += Hud_DrawCenterprint(fb, w, h,
+                                   hud_text_sx(HUD_CENTERPRINT_TEXT_X, w),
+                                   hud_text_sy(HUD_CENTERPRINT_TEXT_Y, h),
+                                   g_text_font, g_text_ink);
+
+    /* Chat and ALT are modes 6/7 of the one pddmid panel — never both. */
+    if (g_panel_mode == HUD_PANEL_MODE_CHAT) {
+        written += Hud_DrawChat(fb, w, h,
+                                hud_text_sx(HUD_CHAT_TEXT_X, w),
+                                hud_text_sy(HUD_CHAT_TEXT_Y, h),
+                                g_text_font, g_text_ink);
+    } else if (g_panel_mode == HUD_PANEL_MODE_ALT) {
+        written += Hud_DrawAlt(fb, w, h,
+                               hud_text_sx(HUD_ALT_TEXT_X, w),
+                               hud_text_sy(HUD_ALT_TEXT_Y, h),
+                               g_text_font, g_text_ink);
+    }
     return written;
 }

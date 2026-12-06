@@ -19,11 +19,19 @@
  *   chat        FUN_0041f340 (decomp 26900): 50-slot circular ring (mod 0x32),
  *                                            0x1e -> 30-char cap.
  * This module reproduces those two rings (capacity + cap + drop-oldest) and the
- * channel routing above. It stores the time/flags verbatim but wires NO
- * centreprint expiry tick (the retail per-frame countdown that frees a slot when
- * its time reaches 0 is HUD-draw state and is not ported here), so the ring
- * behaves as pure drop-oldest — the observable retail behaviour when no slot has
- * yet expired. Disclosed, not invented.
+ * channel routing above, plus the PINNED CENTREPRINT EXPIRY TICK, which lives in
+ * the retail centreprint DISPLAY consumer FUN_004211f0 (decomp 29126-29146, the
+ * row the ledger misnames NET_SuffixName): every frame each slot's time is
+ * decremented by the frame delta (DAT_006bc684, the clamped frame time —
+ * 115344-115349 clamp it to [0.001, 0.1]), then a SINGLE-PASS compaction walks
+ * s = 1..4 and, whenever slot s-1's time has reached <= 0, copies slot s down
+ * into slot s-1 and zeroes slot s's time and total (29132-29146). The pusher's
+ * free-slot test is `time == 0.0` EXACTLY (29048), so a slot whose time went
+ * negative is not reusable until the compaction has zeroed it, and a message
+ * pushed with time 0 is never retained as a second line — both reproduced
+ * verbatim, quirks included. Hud_Effects_TickCenterprint(dt) is that tick; the
+ * frame loop must call it once per frame with the same clamped dt the retail
+ * uses (no engine caller exists yet — disclosed).
  *
  * CHAT READ WINDOW — PINNED (FUN_0041f340 body, decomp 27287-27319; display
  * consumer FUN_00420b50, decomp 28611-28656). The retail ring is 50 slots x 32
@@ -90,14 +98,35 @@
  * SCORE (0x2c) — PINNED STATE, BOUNDED TABLE. CL_Score @ 0x41b0f0 reads RL
  * playerId, RL score and writes the score into the player record at +0x3c
  * (stride 0x4c dwords = 0x130 bytes) via SV_PlayerSlotIndex(playerId). The
- * retail team-score delta branch is not modelled (no team table); only the
- * per-player score is stored. The retail player table is the
+ * retail player table is the
  * 33-entry table (NET_DISPATCH_MAX_PLAYERS). The port has no player-record table
  * or slot allocator, so this module keeps a bounded score table keyed by the wire
  * playerId (HUD_SCORE_MAX == NET_DISPATCH_MAX_PLAYERS == 33): SetScore updates an
  * existing id or claims a free slot, and rejects (disclosed) when the table is
  * full rather than overrunning. Accessors expose the score per id and a compact
  * iteration for a future scoreboard; no UI is invented.
+ *
+ * TEAM SCORE (CL_Score team branch, decomp 24596-24603) — TABLE PINNED, PAYLOAD
+ * NOT DELIVERED. When the teamplay flag is set, retail reads the player's team
+ * from record +0x34 and calls P_AddTeamScore(team, (newScore - oldScore) +
+ * P_TeamScoreForSlot(team)) — i.e. the team total moves by the player's score
+ * DELTA, not to it. The team table is pinned: 4 records of 60 bytes at
+ * DAT_006d4ac0 (+0x00 colour byte, initialised 0xff at 70913; +0x04 name[48];
+ * +0x38 score, P_TeamScoreForSlot 71419 / P_AddTeamScore 71435), and the four
+ * names are embedded strings written at init (70918-70921): "Punks", "Muties",
+ * "Brotherhood", "Hard Cases". SB_TeamScores (V, 'Team Scores' + '%s  %d') walks
+ * exactly `iVar5 < 4` teams behind the same teamplay gate. The flag itself is
+ * DAT_006c1760, which the server sets as the THIRD RL of NEWLEVEL (24167) — the
+ * seam's NetNewLevelEvent.args[2] — so fx_newlevel records it (Hud_Effects_Teamplay).
+ * What is NOT delivered by any seam is the per-player team (retail player+0x34):
+ * the port has no player record and no message carries it, so Hud_Effects_SetPlayerTeam
+ * is the explicit injection point and has NO caller today (disclosed, not
+ * invented). A player with no known team contributes nothing to a team total.
+ * Retail differs in one respect: CL_Score creates a missing player slot with
+ * P_SetPlayerNameSlot(id,0,0) before the team branch (24589-24594), so a first
+ * score for an unknown id can land on whatever team that leaves in +0x34. The
+ * port keeps the team unknown (-1) and credits no team — inventing a default team
+ * would be a guess.
  *
  * WELCOME (0x22) / PLAYERINFO (0x31) — NOTIFICATION ONLY THROUGH THE SEAM. The
  * NetEffects provider hands these callbacks only the header + count and the two
@@ -170,9 +199,10 @@ extern "C" {
 #define HUD_EFFECTS_SEAM_CAP  256
 
 typedef struct Hud_CenterprintLine {
-    char  text[HUD_CENTERPRINT_CAP + 1];  /* truncated to 23 chars */
-    float time;                            /* RF time, stored verbatim (no expiry tick) */
-    int   flags;                           /* RC flags, stored verbatim */
+    char  text[HUD_CENTERPRINT_CAP + 1];  /* truncated to 23 chars (retail +0x0c) */
+    float time;                           /* remaining countdown, retail +0x04     */
+    float total;                          /* initial duration, retail +0x08        */
+    int   flags;                          /* RC flags, retail byte at +0x00        */
 } Hud_CenterprintLine;
 
 typedef struct Hud_ChatLine {
@@ -200,9 +230,36 @@ void Hud_Effects_RouteText(int32_t channel, const char *text, float time, int fl
 void Hud_Effects_PushCenterprint(const char *text, float time, int flags);
 void Hud_Effects_PushChat(const char *text, int flags);
 
-/* Centerprint ring. index 0 = oldest surviving line; NULL for out-of-range. */
+/*
+ * Centerprint ring. Count is the number of LIVE slots (time > 0) — exactly the
+ * slots the retail display draws (FUN_004211f0 29149 `0 < *pfVar9`) — and
+ * CenterprintLine(index) walks those live slots in slot order, which is
+ * oldest -> newest because the retail ring is always compacted from the front.
+ * NULL for out-of-range.
+ */
 int                       Hud_Effects_CenterprintCount(void);
 const Hud_CenterprintLine *Hud_Effects_CenterprintLine(int index);
+
+/*
+ * The pinned per-frame countdown + free (FUN_004211f0 29126-29146): subtract dt
+ * from every slot, then walk s = 1..4 and, whenever slot s-1 has reached <= 0,
+ * copy slot s down into slot s-1 and zero slot s's time and total. dt is the
+ * retail frame delta DAT_006bc684 (clamped to [0.001, 0.1] by the frame timer at
+ * 115344-115349); this function does NOT clamp it — the caller passes the same
+ * value the rest of the frame uses. The compaction is a SINGLE pass, so a slot
+ * that expires behind another expired slot can survive one extra frame with a
+ * negative time; it is invisible to the display (which needs time > 0) and is
+ * retail behaviour, reproduced verbatim.
+ */
+void Hud_Effects_TickCenterprint(float dt);
+
+/*
+ * The pusher's free-slot scan (FUN_00421150 29045-29051): the index of the first
+ * slot whose time is EXACTLY 0.0, or HUD_CENTERPRINT_SLOTS when none is free (the
+ * push then drops the oldest and writes the last slot). Exposed because the
+ * exact-equality test is a pinned quirk a consumer must not "fix".
+ */
+int Hud_Effects_CenterprintFreeSlot(void);
 
 /* Chat ring. index 0 = oldest surviving line; NULL for out-of-range. */
 int                  Hud_Effects_ChatCount(void);
@@ -287,16 +344,46 @@ typedef struct Hud_ScoreEntry {
     int     inUse;
     int32_t playerId;
     int32_t score;
+    int     team;      /* retail player +0x34; -1 = unknown (no seam delivers it) */
 } Hud_ScoreEntry;
 
 /* Update playerId's score, or claim a free slot. Returns 1 on success, 0 if the
- * table is full and the id was not already present (disclosed reject). */
+ * table is full and the id was not already present (disclosed reject). Under
+ * teamplay this also moves that player's team total by the score DELTA
+ * (CL_Score 24596-24603); a player with no known team moves no team total. */
 int         Hud_Effects_SetScore(int32_t playerId, int32_t score);
 int         Hud_Effects_HasScore(int32_t playerId);
 int32_t     Hud_Effects_ScoreFor(int32_t playerId);   /* 0 if absent */
 int         Hud_Effects_ScoreCount(void);             /* tracked players */
 /* index over the tracked entries in slot order; NULL for out-of-range. */
 const Hud_ScoreEntry *Hud_Effects_ScoreEntry(int index);
+
+/* ---- TEAM SCORE store (CL_Score team branch): 4-team table ----------------- */
+/*
+ * Retail's team table is pinned: 4 records of 60 bytes at DAT_006d4ac0 — +0x00
+ * colour byte (init 0xff, 70913), +0x04 name[48], +0x38 score — with the names
+ * "Punks", "Muties", "Brotherhood", "Hard Cases" written by the init calls at
+ * 70918-70921, and SB_TeamScores gated on the same teamplay flag with a literal
+ * `iVar5 < 4` bound. What is NOT pinned for the port is which player is on which
+ * team: retail reads player record +0x34, and no message in this seam carries it,
+ * so SetPlayerTeam has no caller yet (disclosed gap, not invented behaviour).
+ */
+#define HUD_TEAM_COUNT 4
+
+/* The teamplay flag (retail DAT_006c1760), set from the third RL of NEWLEVEL. */
+void Hud_Effects_SetTeamplay(int on);
+int  Hud_Effects_Teamplay(void);
+
+/* Assign playerId's team. Returns 1 on success, 0 for a team outside
+ * [0, HUD_TEAM_COUNT) or a full table (disclosed reject). Retail clamps an
+ * out-of-range team instead (NET_ClampTeam); the port rejects so a bad caller is
+ * visible rather than silently merged into a real team. */
+int Hud_Effects_SetPlayerTeam(int32_t playerId, int team);
+int Hud_Effects_PlayerTeam(int32_t playerId);        /* -1 if unknown */
+
+int32_t     Hud_Effects_TeamScore(int team);         /* 0 out of range */
+const char *Hud_Effects_TeamName(int team);          /* NULL out of range */
+int         Hud_Effects_TeamColor(int team);         /* retail colour byte, -1 out of range */
 
 /* ---- WELCOME (0x22) / PLAYERINFO (0x31) notifications --------------------- */
 /* The seam delivers only header+count / count+n2; the per-player lists stay on

@@ -69,7 +69,8 @@ void Ren_ScreenSubRect(int surface_w, int surface_h, float scale, Ren_Rect *out)
         scale = 1.0f;
 
     /* Port decision: round-to-nearest (half-up). Retail rounds via the x87
-     * stack (not exposed by the decompile); see the file header GAP note. */
+     * view-setup control word rounds nearest-even; half-up differs only at exact
+     * .5 ties (see the file header note). */
     rw = (int)((float)surface_w * scale + 0.5f);
     rh = (int)((float)surface_h * scale + 0.5f);
 

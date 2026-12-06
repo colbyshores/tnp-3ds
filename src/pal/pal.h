@@ -267,6 +267,50 @@ void PAL_Present_SetBlitGate(int gate);
 int  PAL_Present_GetBlitGate(void);
 
 /*
+ * PAL_Video_SupportsOverlayBlits — the video layer's answer to "does this mode
+ * support overlay blits", the retail DAT_00692724 auto-detect value the Blit
+ * Overlays AUTO branch defers to (video_sink.h / render.h).
+ *
+ * Retail evidence. DAT_00692724 is written by the video-mode init FUN_004a4310:
+ *   - software branch (Direct3D device creation failed, :134372) and the
+ *     software init FUN_004a4200 (:134283): DAT_00692724 = 1.
+ *   - accelerated branch (:134378-134382): defaults 1, then FUN_00403f30 queries
+ *     the D3D device caps and clears it to 0 only when the caps byte has BOTH
+ *     bit3 (0x08) and bit7 (0x80) set.
+ * The AUTO rule (FUN_004a4310 :134388, FUN_004a4680 :134566) then reads it as
+ * DAT_0051b830 = DAT_00692724.
+ *
+ * Port value (pinned for this backend). The SDL desktop backend is the software
+ * path — there is no Direct3D device and no overlay surface, so the device-caps
+ * query (FUN_00403f30) has no SDL equivalent and the software-mode value 1
+ * applies. This is the pinned software value, not a guess; the hardware caps
+ * branch is the unpinned path and is not reachable here. The coordinator feeds
+ * this to Ren_Present_PushBlitGate(decision, auto_detect) at the Blit Overlays
+ * decision site (engine_frame phase_input).
+ */
+int PAL_Video_SupportsOverlayBlits(void);
+
+/*
+ * PAL_Video_PresentSubRect — the pinned Screen Size letterbox present.
+ *
+ * The engine rasterises the world at the centred sub-rect size (render_w x
+ * render_h, FUN_00486670 :116321-116330) into `src` (packed srcW x srcH, one
+ * byte per index) and this places it 1:1 into the framebuffer at (x,y), clearing
+ * the surrounding border to `bg`. There is NO resampling: the source is copied
+ * pixel-for-pixel, exactly as the retail /2 centring implies (the sub-rect is a
+ * 1:1 window of the surface). At scale 1.0 the caller passes the full surface
+ * (x==y==0, srcW==stride, srcH==height), which clears then fully overwrites the
+ * surface — byte-identical to a plain full present.
+ *
+ * The centring offset (x,y) is the caller's (the render lane's
+ * Ren_ScreenSubRect computes it from the surface stride/height); PAL only does
+ * the clear + 1:1 blit. Out-of-range sources are clamped to the framebuffer.
+ * Returns PAL_NOTREADY before PAL_Video_Init or with a NULL src, else PAL_OK.
+ */
+pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
+                                    int x, int y, uint8_t bg);
+
+/*
  * PAL_FpuBeginRender / PAL_FpuEndRender — the x87 control-word bracket the
  * software rasteriser depends on. Replaces VID_BeginFrame @ 0x47e360 (set
  * 24-bit precision + round-chop) and VID_EndFrame @ 0x47e380 (restore

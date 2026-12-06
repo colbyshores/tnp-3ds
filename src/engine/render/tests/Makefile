@@ -21,6 +21,7 @@ CSTD    := -std=c11
 WARN    := -Wall -Wextra -Wno-unused-parameter
 
 RENDDIR := ..
+ENGINE  := ../..
 PAL     := ../../../pal
 
 PKGCONFIG ?= pkg-config
@@ -29,12 +30,16 @@ MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
 CPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(PAL)
+# The particle / activepulse selftest is pure computation (no PAL): it pulls
+# clactors.h for the render-record mirror type, so the engine root is on the path.
+FXCPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(ENGINE)
 
 SELF := render_selftest
+FXSELF := render_fx_selftest
 
-.PHONY: all check clean
+.PHONY: all check fxcheck clean
 
-all: $(SELF)
+all: $(SELF) $(FXSELF)
 
 fb.o: $(RENDDIR)/fb.c $(RENDDIR)/fb.h
 	$(CC) $(CPPFLAGS) -c $(RENDDIR)/fb.c -o fb.o
@@ -52,8 +57,22 @@ $(SELF): render_selftest.c render.o span.o fb.o video_sink.o $(PAL)/libpal.a
 	$(CC) $(CPPFLAGS) render_selftest.c render.o span.o fb.o video_sink.o \
 		$(PAL)/libpal.a $(LDLIBS) -o $@
 
-check: $(SELF)
+check: $(SELF) $(FXSELF)
 	./$(SELF)
+	./$(FXSELF)
+
+# The particle pool / emit / §7 spawn entry and the ACTIVEPULSE render-record
+# reset are pure byte computation: link particle.c + activepulse.c + clactors.c
+# against the test only (no PAL). clactors.c backs the render-record mirror the
+# test drives (Clactors_Init / SetFlags / GetFlags).
+$(FXSELF): render_fx_selftest.c $(RENDDIR)/particle.c $(RENDDIR)/particle.h \
+           $(RENDDIR)/activepulse.c $(RENDDIR)/activepulse.h \
+           $(ENGINE)/clactors/clactors.c $(ENGINE)/clactors/clactors.h
+	$(CC) $(FXCPPFLAGS) render_fx_selftest.c $(RENDDIR)/particle.c $(RENDDIR)/activepulse.c \
+		$(ENGINE)/clactors/clactors.c -o $@
+
+fxcheck: $(FXSELF)
+	./$(FXSELF)
 
 clean:
-	rm -f $(SELF) render.o span.o fb.o video_sink.o
+	rm -f $(SELF) $(FXSELF) render.o span.o fb.o video_sink.o

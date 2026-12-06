@@ -32,37 +32,95 @@ static void fx_copy(char *dst, int cap, const char *src)
     dst[i] = '\0';
 }
 
-/* ---- centreprint ring (FUN_00421150: 5 slots, 23-char cap) -------------- */
+/* ---- centreprint ring (FUN_00421150 pusher + FUN_004211f0 display tick) --- */
+/*
+ * Retail keeps five fixed 9-dword slots (DAT_005254d0, stride 0x24): a flags byte
+ * at +0x00, time at +0x04, total at +0x08, and a 23-char string at +0x0c. There is
+ * no head/count ring — the ring is kept compacted from the front by the display
+ * consumer, and the pusher picks the first slot whose time is EXACTLY 0.0. Both
+ * are reproduced here field for field, including the exact-equality free test and
+ * the single-pass compaction.
+ */
 static Hud_CenterprintLine g_cp[HUD_CENTERPRINT_SLOTS];
-static int                 g_cp_head;   /* index of the oldest line */
-static int                 g_cp_count;
+
+/* FUN_00421150 29045-29051: first slot with time == 0.0, else HUD_CENTERPRINT_SLOTS. */
+int Hud_Effects_CenterprintFreeSlot(void)
+{
+    int i;
+
+    for (i = 0; i < HUD_CENTERPRINT_SLOTS; i++) {
+        if (g_cp[i].time == 0.0f)
+            return i;
+    }
+    return HUD_CENTERPRINT_SLOTS;
+}
+
+/* FUN_00421150 29052-29065: shift slots 1..4 down one (drop the oldest). */
+static void fx_cp_shift_down(void)
+{
+    int i;
+
+    for (i = 0; i + 1 < HUD_CENTERPRINT_SLOTS; i++)
+        g_cp[i] = g_cp[i + 1];
+}
 
 void Hud_Effects_PushCenterprint(const char *text, float time, int flags)
 {
-    int idx;
+    int idx = Hud_Effects_CenterprintFreeSlot();
 
-    if (g_cp_count < HUD_CENTERPRINT_SLOTS) {
-        idx = (g_cp_head + g_cp_count) % HUD_CENTERPRINT_SLOTS;
-        g_cp_count++;
-    } else {
-        idx = g_cp_head;                       /* full: overwrite oldest */
-        g_cp_head = (g_cp_head + 1) % HUD_CENTERPRINT_SLOTS;
+    if (idx >= HUD_CENTERPRINT_SLOTS) {   /* 29052: no free slot -> drop oldest */
+        fx_cp_shift_down();
+        idx = HUD_CENTERPRINT_SLOTS - 1;
     }
-    fx_copy(g_cp[idx].text, HUD_CENTERPRINT_CAP, text);
-    g_cp[idx].time  = time;
+    g_cp[idx].time  = time;               /* 29066-29067: time written to both fields */
+    g_cp[idx].total = time;
     g_cp[idx].flags = flags;
+    fx_copy(g_cp[idx].text, HUD_CENTERPRINT_CAP, text);
 }
 
+/* FUN_004211f0 29126-29146: countdown every slot, then compact once. */
+void Hud_Effects_TickCenterprint(float dt)
+{
+    int i;
+
+    for (i = 0; i < HUD_CENTERPRINT_SLOTS; i++)   /* 29129: time -= DAT_006bc684 */
+        g_cp[i].time -= dt;
+
+    for (i = 1; i < HUD_CENTERPRINT_SLOTS; i++) { /* 29132-29146, single pass */
+        if (g_cp[i - 1].time <= 0.0f) {
+            g_cp[i - 1] = g_cp[i];
+            g_cp[i].time  = 0.0f;         /* 29142-29143: vacated slot */
+            g_cp[i].total = 0.0f;
+        }
+    }
+}
+
+/* The display walks the slots and draws those with time > 0 (29149). */
 int Hud_Effects_CenterprintCount(void)
 {
-    return g_cp_count;
+    int i, n = 0;
+
+    for (i = 0; i < HUD_CENTERPRINT_SLOTS; i++) {
+        if (g_cp[i].time > 0.0f)
+            n++;
+    }
+    return n;
 }
 
 const Hud_CenterprintLine *Hud_Effects_CenterprintLine(int index)
 {
-    if (index < 0 || index >= g_cp_count)
+    int i, n = 0;
+
+    if (index < 0)
         return NULL;
-    return &g_cp[(g_cp_head + index) % HUD_CENTERPRINT_SLOTS];
+    for (i = 0; i < HUD_CENTERPRINT_SLOTS; i++) {
+        if (g_cp[i].time > 0.0f) {
+            if (n == index)
+                return &g_cp[i];
+            n++;
+        }
+    }
+    return NULL;
 }
 
 /* ---- chat ring (FUN_0041f340: 50-slot circular, 30-char cap) ------------ */
@@ -287,12 +345,35 @@ const Hud_ParticleLine *Hud_Effects_ParticleLine(int index)
 /* ---- SCORE store (0x2c): bounded table keyed by wire playerId ------------- */
 static Hud_ScoreEntry g_score[HUD_SCORE_MAX];
 
+/*
+ * Team state (CL_Score team branch, decomp 24596-24603). The retail table is four
+ * 60-byte records at DAT_006d4ac0: colour byte at +0x00 (init 0xff, 70913),
+ * name[48] at +0x04, score at +0x38 — the init loop covers exactly four records
+ * (stride 0xf dwords, exit at 0x6d4be8) and the names are the four literals at
+ * 70918-70921.
+ */
+static int               g_teamplay;
+static int32_t           g_team_score[HUD_TEAM_COUNT];
+static const char *const g_team_name[HUD_TEAM_COUNT] = {
+    "Punks", "Muties", "Brotherhood", "Hard Cases"
+};
+static const int         g_team_color[HUD_TEAM_COUNT] = { 0xff, 0xff, 0xff, 0xff };
+
+/* Retail: P_AddTeamScore(team, (newScore - oldScore) + P_TeamScoreForSlot(team)). */
+static void fx_team_add(int team, int32_t delta)
+{
+    if (team >= 0 && team < HUD_TEAM_COUNT)
+        g_team_score[team] += delta;
+}
+
 int Hud_Effects_SetScore(int32_t playerId, int32_t score)
 {
     int i, free_slot = -1;
 
     for (i = 0; i < HUD_SCORE_MAX; i++) {
         if (g_score[i].inUse && g_score[i].playerId == playerId) {
+            if (g_teamplay)                       /* CL_Score 24596-24603 */
+                fx_team_add(g_score[i].team, score - g_score[i].score);
             g_score[i].score = score;            /* update existing id */
             return 1;
         }
@@ -303,6 +384,9 @@ int Hud_Effects_SetScore(int32_t playerId, int32_t score)
         return 0;                                /* table full: disclosed reject */
     g_score[free_slot].inUse    = 1;
     g_score[free_slot].playerId = playerId;
+    g_score[free_slot].score    = 0;             /* new record: retail score starts 0 */
+    g_score[free_slot].team     = -1;            /* no seam delivers a team yet, so the
+                                                  * first score moves no team total */
     g_score[free_slot].score    = score;
     return 1;
 }
@@ -347,6 +431,71 @@ const Hud_ScoreEntry *Hud_Effects_ScoreEntry(int index)
         n++;
     }
     return NULL;
+}
+
+/* ---- TEAM store accessors -------------------------------------------------- */
+void Hud_Effects_SetTeamplay(int on)
+{
+    g_teamplay = on ? 1 : 0;
+}
+
+int Hud_Effects_Teamplay(void)
+{
+    return g_teamplay;
+}
+
+int Hud_Effects_SetPlayerTeam(int32_t playerId, int team)
+{
+    int i, free_slot = -1;
+
+    if (team < 0 || team >= HUD_TEAM_COUNT)
+        return 0;                                 /* disclosed reject */
+
+    for (i = 0; i < HUD_SCORE_MAX; i++) {
+        if (g_score[i].inUse && g_score[i].playerId == playerId) {
+            g_score[i].team = team;
+            return 1;
+        }
+        if (!g_score[i].inUse && free_slot < 0)
+            free_slot = i;
+    }
+    if (free_slot < 0)
+        return 0;                                 /* table full: disclosed reject */
+    g_score[free_slot].inUse    = 1;
+    g_score[free_slot].playerId = playerId;
+    g_score[free_slot].score    = 0;
+    g_score[free_slot].team     = team;
+    return 1;
+}
+
+int Hud_Effects_PlayerTeam(int32_t playerId)
+{
+    int i;
+    for (i = 0; i < HUD_SCORE_MAX; i++)
+        if (g_score[i].inUse && g_score[i].playerId == playerId)
+            return g_score[i].team;
+    return -1;
+}
+
+int32_t Hud_Effects_TeamScore(int team)
+{
+    if (team < 0 || team >= HUD_TEAM_COUNT)
+        return 0;
+    return g_team_score[team];
+}
+
+const char *Hud_Effects_TeamName(int team)
+{
+    if (team < 0 || team >= HUD_TEAM_COUNT)
+        return NULL;
+    return g_team_name[team];
+}
+
+int Hud_Effects_TeamColor(int team)
+{
+    if (team < 0 || team >= HUD_TEAM_COUNT)
+        return -1;
+    return g_team_color[team];
 }
 
 /* ---- WELCOME (0x22) / PLAYERINFO (0x31) notifications --------------------- */
@@ -433,11 +582,10 @@ void Hud_Effects_Reset(void)
 {
     int i;
 
-    g_cp_count = 0;
-    g_cp_head  = 0;
     for (i = 0; i < HUD_CENTERPRINT_SLOTS; i++) {
         g_cp[i].text[0] = '\0';
         g_cp[i].time    = 0.0f;
+        g_cp[i].total   = 0.0f;
         g_cp[i].flags   = 0;
     }
     g_chat_count = 0;
@@ -470,7 +618,12 @@ void Hud_Effects_Reset(void)
         g_score[i].inUse    = 0;
         g_score[i].playerId = 0;
         g_score[i].score    = 0;
+        g_score[i].team     = -1;
     }
+
+    g_teamplay = 0;                              /* retail DAT_006c1760 */
+    for (i = 0; i < HUD_TEAM_COUNT; i++)
+        g_team_score[i] = 0;                     /* retail team record +0x38 */
 
     g_welcome_seen   = 0;
     g_welcome_header = 0;
@@ -509,6 +662,11 @@ static void fx_newlevel(void *ctx, const NetNewLevelEvent *ev)
     g_newlevel_args[0] = ev->args[0];
     g_newlevel_args[1] = ev->args[1];
     g_newlevel_args[2] = ev->args[2];
+    /* Retail NEWLEVEL reads the third RL straight into the teamplay flag
+     * DAT_006c1760 (decomp 24167), which CL_Score (24596) and the scoreboard's
+     * "Team Scores" section (22326) then gate on. The seam decodes the three RLs
+     * in wire order (net/dispatch.c handle_newlevel), so args[2] is that value. */
+    Hud_Effects_SetTeamplay(ev->args[2] != 0);
     fx_copy(g_newlevel_map, HUD_EFFECTS_SEAM_CAP - 1, ev->map);
     g_has_newlevel = 1;
 }
