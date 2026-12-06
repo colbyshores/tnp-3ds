@@ -45,7 +45,7 @@
 | Camera pcode position follow (standalone) | complete | `camera-pcode.md`/`camera-position.md`; XY=target XY (no behind offset), heights/floor/slew/springs, velocity-only + snap writes; 46/0; view-angle bridge unresolved (not wired) |
 | Camera actor record | complete | `camera-actor-record.md`; real camera entity + dedicated present|camera CLACTORS record, player record untouched, trace shows slot/flags; angle source synthesized |
 | Camera view-angle transport | partial | `camera-transport.md`; camera angles mirrored into the console-player CLACTORS record (+0x10/+0x0c) and read back COPY_ONLY (loopback collapse); angle source synthesized; camera-actor index route unported; default -65 |
-| Physics PD-P1 ellipsoid support | complete | `pd-p1-cylinder.md`; phys_support = sqrt((nx r)^2+(ny r)^2+(nz h/2)^2) per PH_FaceTraceSetup; broadphase AABB is a disclosed conservative superset; physics 69/69 |
+| Physics PD-P1 ellipsoid support | complete | `pd-p1-cylinder.md`, `physics-broadphase.md`; support = sqrt((nx r)^2+(ny r)^2+(nz h/2)^2); broadphase is the pinned swept AABB (port omits retail slop; floor vs nearest rounding, completeness proved); physics 69/69 |
 | HUD icons/text (pinned state) | partial | `hud-icons-text.md`; weapon/item/armor selection, six-row window, stat shorts, center/chat/ALT draw; icon frames pcode/SEQ, scroll-pin and engine draw wiring are seams |
 | HUD live NetStatState snapshot (ammo/armor runtime) | complete | `stat-live.md`; FUN_0047b850 mapping, chain walks, clamps, HUD refresh; stat_live 25/0; weaponIndex key fixed |
 | Netcode: message dispatch (pinned parse/store set) | complete (pinned subset) | `net-dispatch.md`; 0x27/0x2d applied; 0x02/0x21/0x23/0x24/0x25/0x2a/0x2f/0x30/0x33/0x34/0x35 parse/store; leftover/unknown/short-read arms, transactional state; dispatch 36/0; other types UNIMPLEMENTED, effects not ported |
@@ -53,7 +53,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera view-angle transport (CLACTORS loopback readback is real; the camera-actor index route and pcode angle source remain synthesized/unported — camera-transport.md); the engine net path is a local loopback seam with no DirectPlay peer and no class-1 ack/dedupe (unpinned); §7 handlers parse/store + an event ring, but sound/particle/transition/menu effects are not applied; the Blit/Screen-Size sinks are stored and menu-wired, but their render consumers (letterbox/overlay/scale) are not ported; joystick menu mapping is a disclosed port default; DECOMPILER-RUNBOOK.md is untracked.
+Known open items: camera pcode angle source (the camera entity/record/view transport is real; CameraUpdatePosition is still not executed — camera pcode service lane); HUD icon frames (pcode/SEQ), scroll-pin/chat-window and engine draw wiring seams; particle spawner/team score (requests/state stored); DirectPlay/peer transport and class-1 ack/dedupe (unpinned); presentation gate is SDL-inert with auto_detect unported; ALT read-window drawing. PD-P1 broadphase is closed (rounding/perf only, completeness proved).
 
 ---
 
