@@ -160,6 +160,34 @@ int main(void)
     check(Clactors_GetAnglePitch(&arr, 49) == 0.0f && Clactors_GetAnglePitch(&arr, 51) == 0.0f,
           "angle writes do not touch neighbour slots");
 
+    /* --- camera flag (+0x28 bit 30) and COPY_ONLY record selection ------ */
+    check(CLACTORS_FLAG_CAMERA == 0x40000000u, "camera flag is bit 30");
+    check(CLACTORS_FLAG_CAMERA != CLACTORS_FLAG_AUDIO_CAP6,
+          "camera flag is distinct from the audio cap6 bit");
+    /* empty array has no camera record */
+    Clactors_Init(&arr);
+    check(Clactors_FindCameraSlot(&arr) == -1, "no camera slot in a fresh array");
+    check(Clactors_FindCameraSlot(NULL) == -1, "FindCameraSlot(NULL) is -1");
+    /* present alone is not a camera record */
+    Clactors_SetFlags(&arr, 4, CLACTORS_FLAG_PRESENT);
+    check(Clactors_FindCameraSlot(&arr) == -1, "present-only slot is not a camera record");
+    /* camera alone (not present) is not selected */
+    Clactors_Init(&arr);
+    Clactors_SetFlags(&arr, 4, CLACTORS_FLAG_CAMERA);
+    check(Clactors_FindCameraSlot(&arr) == -1, "camera-only (not present) is not selected");
+    /* present|camera is selected */
+    Clactors_SetFlags(&arr, 4, CLACTORS_FLAG_PRESENT | CLACTORS_FLAG_CAMERA);
+    check(Clactors_FindCameraSlot(&arr) == 4, "present|camera slot is selected");
+    /* the scan returns the LOWEST such slot (retail walks low-to-high) */
+    Clactors_Init(&arr);
+    Clactors_SetFlags(&arr, 200, CLACTORS_FLAG_PRESENT | CLACTORS_FLAG_CAMERA);
+    Clactors_SetFlags(&arr, 7,   CLACTORS_FLAG_PRESENT | CLACTORS_FLAG_CAMERA);
+    check(Clactors_FindCameraSlot(&arr) == 7, "scan returns the lowest present|camera slot");
+    /* a camera record can also carry other bits (e.g. the audio cap) and still match */
+    Clactors_Init(&arr);
+    Clactors_SetFlags(&arr, 11, CLACTORS_FLAG_PRESENT | CLACTORS_FLAG_CAMERA | CLACTORS_FLAG_AUDIO_CAP6);
+    check(Clactors_FindCameraSlot(&arr) == 11, "camera record with extra flag bits still matches");
+
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

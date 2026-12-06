@@ -175,6 +175,43 @@ int Hud_DrawDigits(uint8_t *fb, int w, int h, int x, int y,
     return written;
 }
 
+int Hud_DrawGlyph(uint8_t *fb, int w, int h, int x, int y,
+                  const Hud_Glyph *glyph, int ink)
+{
+    if (fb == NULL || w <= 0 || h <= 0) {
+        return 0;
+    }
+    return hud_blit_glyph(fb, w, h, glyph, x, y, ink);
+}
+
+/*
+ * Column pitch for the four stat shorts. PORT PLACEHOLDER (see hud.h): retail has
+ * no native layout for these fields, so this is a legible fixed pitch, not a
+ * recovered value.
+ */
+#define HUD_STAT_SHORT_PITCH 28
+
+int Hud_DrawStatShorts(uint8_t *fb, int w, int h, int x, int y,
+                       const Hud_State *st, const Hud_DigitFont *font, int ink)
+{
+    const Hud_DigitFont *f = (font != NULL) ? font : &HUD_BUILTIN_DIGITS;
+    int written = 0;
+    int i;
+
+    if (fb == NULL || w <= 0 || h <= 0 || st == NULL) {
+        return 0;
+    }
+    for (i = 0; i < 4; i++) {
+        int v = st->stats[i];
+        if (v < 0) {
+            v = 0;
+        }
+        written += Hud_DrawDigits(fb, w, h, x + i * HUD_STAT_SHORT_PITCH, y,
+                                  v, 1, f, ink);
+    }
+    return written;
+}
+
 /* ------------------------------------------------------------------ */
 /* Placeholder panel                                                   */
 /* ------------------------------------------------------------------ */

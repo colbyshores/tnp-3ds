@@ -131,6 +131,16 @@ typedef struct Hud_State {
     int armor;        /* drawn "%03d" (green); port placeholder = armor-bit count */
     int armorMask;    /* entity +0xb4 armor-equipment mask (retail draws icons) */
     int weaponIndex;  /* current weapon +0x58 key, -1 = none  */
+    /*
+     * The four stat shorts (client stat[1..4], entity +0xf4/f8/fc/0x100, clamped
+     * 0..2000 by CL_StatInfo 0x41b220). PINNED as STATE (values + clamp);
+     * FUN_0041d290:25632-25662 reads all four and blits a presence icon per
+     * positive stat, but no native callback draws them as numeric fields, so the
+     * numeric on-screen layout is NOT pinned. They are carried for
+     * Hud_DrawStatShorts at a DISCLOSED placeholder layout; Hud_Draw does not
+     * read them.
+     */
+    int stats[4];
 } Hud_State;
 
 /*
@@ -210,6 +220,32 @@ void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st);
 int Hud_DrawDigits(uint8_t *fb, int w, int h, int x, int y,
                    int value, int minDigits,
                    const Hud_DigitFont *font, int ink);
+
+/*
+ * Hud_DrawGlyph — blit one glyph/frame at (x,y). This is the lane's 2-D `.sfd`
+ * sprite path (the same blitter Hud_DrawDigits uses): index 0 is transparent
+ * (formats/sfd.md §1.4), `ink >= 0` paints every opaque pixel with `ink`, `ink < 0`
+ * writes the glyph's own pixel value (a real coloured `.sfd` frame). Out-of-bounds
+ * pixels are skipped, so a glyph may hang off any edge. Returns pixels written.
+ * Exposed so the icon layer (hud_icons.c) can blit a supplied `.sfd` frame through
+ * the same path the digits use.
+ */
+int Hud_DrawGlyph(uint8_t *fb, int w, int h, int x, int y,
+                  const Hud_Glyph *glyph, int ink);
+
+/*
+ * Hud_DrawStatShorts — draw the four stat shorts (st->stats[0..3]) as four
+ * left-to-right decimal fields starting at (x,y), each advancing by a fixed
+ * column width. LAYOUT IS A PORT PLACEHOLDER: the four shorts are pinned as
+ * STATE (client stat[1..4], clamped 0..2000) but no native statbar callback draws
+ * them (they are surfaced through the pcode/PDD module path in retail), so there
+ * is no recovered pixel layout. This is the "expose them for the compositor with
+ * a disclosed layout" branch — Hud_Draw does NOT call it. `font` NULL selects
+ * HUD_BUILTIN_DIGITS; `ink < 0` uses the glyph's own value. Returns pixels
+ * written. Never writes outside [0,w) x [0,h).
+ */
+int Hud_DrawStatShorts(uint8_t *fb, int w, int h, int x, int y,
+                       const Hud_State *st, const Hud_DigitFont *font, int ink);
 
 /*
  * Hud_DigitFontFromSFD — parse an UNCOMPRESSED `.sfd` digit sheet (the form the

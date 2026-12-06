@@ -27,10 +27,17 @@ int main(void)
 
     set(Entity_At(&pool, p), 0xec, 599);
     set(Entity_At(&pool, p), 0xb4, 0x5);          /* two armor bits */
+    set(Entity_At(&pool, p), 0xf4, 100);          /* stat[1] */
+    set(Entity_At(&pool, p), 0xf8, 250);          /* stat[2] */
+    set(Entity_At(&pool, p), 0xfc, 5000);         /* stat[3] -> clamps to 2000 */
+    set(Entity_At(&pool, p), 0x100, -7);          /* stat[4] -> clamps to 0 */
     set(Entity_At(&pool, p), 0x144, -1);
     Hud_FromPlayer(&pool, p, &st);
     check(st.health == 599, "health from +0xec");
     check(st.armorMask == 5 && st.armor == 2, "armor mask + popcount");
+    check(st.stats[0] == 100 && st.stats[1] == 250, "stat shorts from +0xf4/+0xf8");
+    check(st.stats[2] == 2000, "stat short clamps to 2000");
+    check(st.stats[3] == 0, "negative stat short clamps to 0");
     check(st.ammo == 0 && st.weaponIndex == -1, "no current weapon");
 
     w = Entity_Spawn(&pool, 0, 0, 0, 0, 0, 0);
@@ -69,8 +76,9 @@ int main(void)
     check(st.health == 999, "health clamps to 999");
 
     Hud_FromPlayer(&pool, -1, &st);
-    check(st.health == 0 && st.armor == 0 && st.weaponIndex == -1,
-          "bad slot zeroes the state");
+    check(st.health == 0 && st.armor == 0 && st.weaponIndex == -1 &&
+          st.stats[0] == 0 && st.stats[1] == 0 && st.stats[2] == 0 && st.stats[3] == 0,
+          "bad slot zeroes the state (incl. stat shorts)");
     Hud_FromPlayer(NULL, 0, &st);
     check(st.health == 0, "NULL pool zeroes the state");
 

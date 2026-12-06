@@ -27,23 +27,28 @@
  * the pitch from the transported record.
  *
  * SCOPE — POSITION + VIEW ANGLE. The position subset is §7. The view-angle hop is
- * pinned as retail evidence (verification/camera-escalation.md); the port
- * models a single-player loopback collapse of it: the camera entity pitch/yaw
- * (+0xa8/+0xa4) reach the selected CLACTORS record (+0x10/+0x0c) through the
- * shipping entity delta (SV_WriteEntityDelta mask 0x40 pitch / 0x80 yaw,
+ * pinned as retail evidence (verification/camera-escalation.md): the camera entity
+ * pitch/yaw (+0xa8/+0xa4) reach the selected CLACTORS record (+0x10/+0x0c) through
+ * the shipping entity delta (SV_WriteEntityDelta mask 0x40 pitch / 0x80 yaw,
  * CL_ReadEntityDelta), and CL_UpdateConsolePlayerCamera (COPY_ONLY under
- * cl_ClientSideCamera==0) copies those to the view pitch/yaw. The caller now runs
- * that transport: it tracks a camera actor (the CameraAngleState below holds the
- * camera entity's +0xa8/+0xa4 angles), mirrors them into the console player's
- * CLACTORS record (+0x10/+0x0c), and the view reads the copied record back via the
- * COPY_ONLY tilt-90 mapping. The synthesized steps are the camera entity angle
- * source and the camera-actor→console-player index route; everything else is the
- * ANGLE SOURCE: the pcode service `CameraUpdatePosition` is not executable in the
- * port, so the camera actor's entity angles are produced by the validated
- * synthesized source (look-down tilt §3 + the constant-rate entity-angle slew
- * FUN_0046f1b0) rather than by running the service. The transport itself (entity
- * -> CLACTORS -> COPY_ONLY view) is modelled as the loopback collapse, not the
- * retail index route. NOT modelled (no
+ * cl_ClientSideCamera==0) SELECTS the view record by scanning CLACTORS +0x28 for
+ * present|camera (bit31|bit30) and copies that record's +0x10/+0x0c to the view
+ * pitch/yaw. The camera flag (bit30) is set on the camera entity's +0x11c by the
+ * `Camera` pcode (self[71] |= 0x40010060) and mirrored to +0x28 by the delta, so
+ * the view reads the CAMERA entity's own record — CAM_Init spawns the camera as a
+ * separate entity. The caller runs that transport: it tracks a camera actor (the
+ * CameraAngleState below holds the camera entity's +0xa8/+0xa4 angles), writes them
+ * into a DEDICATED camera-actor CLACTORS record (+0x10/+0x0c, flagged present|camera),
+ * and the view reads that record back via the COPY_ONLY tilt-90 mapping. The port
+ * spawns a camera entity and uses its CLACTORS slot as
+ * the camera actor's record rather than overwriting the console player's record;
+ * the retail camera entity index is dynamic (Actor_Create), not a pinned constant.
+ * The one synthesized step is the camera entity ANGLE SOURCE: the pcode service
+ * `CameraUpdatePosition` is not executable in the port, so the camera actor's
+ * entity angles are produced by the validated synthesized source (look-down tilt §3
+ * + the constant-rate entity-angle slew FUN_0046f1b0) rather than by running the
+ * service. The transport itself (entity -> dedicated CLACTORS record -> COPY_ONLY
+ * view) is the pinned route. NOT modelled (no
  * invention): the nat[2] mode bit (slot[-5] bit 28) that selects the tilted-look
  * vs level branch, the local3 hysteresis bits (128/256) that gate the
  * destination/rate writes, and the branch-dependent slew-rate values — see the
@@ -230,10 +235,10 @@ void Camera_Follow(CameraFollowState *cam,
  * selected CLACTORS record (+0x10 / +0x0c) and copied to the view by
  * CL_UpdateConsolePlayerCamera (verification/camera-escalation.md §B; decomp
  * SV_WriteEntityDelta snapshot_v2 107387-107416, CL_ReadEntityDelta 24761-24791,
- * COPY_ONLY 19223-19229). The caller models that transport: it tracks a camera
- * actor (CameraAngleState below = the camera entity's +0xa8/+0xa4 angles), mirrors
- * them into the console player's CLACTORS record, and the view reads the record
- * back (COPY_ONLY, tilt-90).
+ * COPY_ONLY 0x414ff0 (snapshot 19135-19148)). The caller models that transport: it tracks a camera
+ * actor (CameraAngleState below = the camera entity's +0xa8/+0xa4 angles), writes
+ * them into a dedicated camera-actor CLACTORS record (flagged present|camera), and
+ * the view reads that record back (COPY_ONLY, tilt-90).
  *
  * WHAT IS STILL SYNTHESIZED (the one disclosed gap): the camera entity ANGLE
  * SOURCE. In retail the pcode service `CameraUpdatePosition` writes the slew
@@ -273,14 +278,17 @@ void Camera_Follow(CameraFollowState *cam,
  *     sets self[49]=pi/2, self[51]=3pi/2). Those are the defaults passed by the
  *     caller; the rate only shapes the transient, not the steady-state view angle.
  *   - Roll (self[53] dest = 0) is not modelled: the view roll stays 0.
- *   - UNRESOLVED routing hop: COPY_ONLY reads the console-player-indexed record
- *     (snapshot_v2 19156), and the entity delta carries a camera entity's angles
- *     into the record selected by that entity's index. Whether the camera actor's
- *     entity index IS the console player's index is NOT established by the decomp
- *     (CAM_Init makes the camera a separate entity). The port has no separate
- *     camera-actor entity index, so the caller mirrors the camera actor's angles
- *     directly into the console player's record — a single-player loopback
- *     approximation of that hop, NOT a pinned retail route. Disclosed.
+ *   - ROUTING HOP (resolved): COPY_ONLY selects the view record by scanning CLACTORS
+ *     +0x28 for present|camera (bit31|bit30, decomp 0x414ff0 (snapshot 19135-19148)), i.e. it reads the
+ *     CAMERA entity's own record, not the console player's. The camera flag (bit30)
+ *     is set on the camera entity's +0x11c by the `Camera` pcode (self[71] |=
+ *     0x40010060) and mirrored to +0x28 by the delta; CAM_Init (0x414e90) spawns the
+ *     camera as a separate entity. The camera entity index is dynamic (Actor_Create),
+ *     not a pinned constant. The port spawns a real camera entity (Entity_Spawn,
+ *     +0x11c bit30) and uses its live CLACTORS slot (present|camera); the console
+ *     player's record is untouched. The spawned entity is the stable stand-in for
+ *     the retail dynamic camera entity index; Clactors_FindCameraSlot implements
+ *     the pinned present|camera predicate.
  */
 
 /* CameraTilt cvar default (degrees). camera.md §5/§6:

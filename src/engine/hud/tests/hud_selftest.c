@@ -304,6 +304,62 @@ static void test_full_hud(void)
     fb_free(&f);
 }
 
+/* ------------------------------------------------------------------ */
+/* Glyph blit (public 2-D `.sfd` path)                                 */
+/* ------------------------------------------------------------------ */
+
+static void test_glyph_blit(void)
+{
+    Fb f;
+    static const uint8_t px[12] = { 3,3,3, 3,0,3, 3,3,3, 0,0,0 };
+    Hud_Glyph g;
+    int written;
+
+    g.width = 3; g.height = 4; g.pixels = px;
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    written = Hud_DrawGlyph(f.fb, FB_W, FB_H, 20, 30, &g, -1);
+    /* 3x4 with 4 transparent (one centre + bottom row) = 8 opaque. */
+    check(written == 8, "Hud_DrawGlyph writes 8 opaque px (own values)");
+    check(f.fb[30 * FB_W + 20] == 3, "glyph uses its own pixel value");
+    check(f.fb[31 * FB_W + 21] == 0, "glyph transparent centre skipped");
+    check(f.fb[33 * FB_W + 20] == 0, "glyph bottom row transparent");
+    check(guard_clean(&f), "glyph blit stays in bounds");
+    fb_free(&f);
+
+    /* NULL glyph / off-edge never write past the buffer. */
+    fb_alloc(&f);
+    check(Hud_DrawGlyph(f.fb, FB_W, FB_H, 5, 5, NULL, 1) == 0, "NULL glyph writes nothing");
+    Hud_DrawGlyph(f.fb, FB_W, FB_H, FB_W - 1, FB_H - 1, &g, 1);
+    check(guard_clean(&f), "off-edge glyph draw never writes past the buffer");
+    fb_free(&f);
+}
+
+/* ------------------------------------------------------------------ */
+/* Four stat shorts (disclosed placeholder layout)                     */
+/* ------------------------------------------------------------------ */
+
+static void test_stat_shorts(void)
+{
+    Fb f;
+    Hud_State st;
+    int written;
+
+    memset(&st, 0, sizeof st);
+    st.stats[0] = 1; st.stats[1] = 22; st.stats[2] = 333; st.stats[3] = 4;
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    written = Hud_DrawStatShorts(f.fb, FB_W, FB_H, 10, 40, &st, &HUD_BUILTIN_DIGITS, 6);
+    check(written > 0, "Hud_DrawStatShorts draws the four shorts");
+    /* First short is '1' (3x5): row0 col0 is transparent, row1 col0 is ink. */
+    check(f.fb[(40 + 1) * FB_W + 10] == 6, "stat short 0 ('1') drawn at x");
+    /* NULL state / NULL fb are safe. */
+    check(Hud_DrawStatShorts(f.fb, FB_W, FB_H, 10, 40, NULL, &HUD_BUILTIN_DIGITS, 6) == 0,
+          "stat shorts NULL state writes nothing");
+    check(guard_clean(&f), "stat shorts draw stays in bounds");
+    fb_free(&f);
+}
+
 int main(void)
 {
     printf("hud_selftest:\n");
@@ -315,6 +371,8 @@ int main(void)
     test_sfd_reject();
     test_clipping();
     test_full_hud();
+    test_glyph_blit();
+    test_stat_shorts();
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED",
            failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

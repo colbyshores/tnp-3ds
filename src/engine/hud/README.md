@@ -160,3 +160,83 @@ positions); **the weapon/item/armor ICONS** are pcode/asset-driven. The armor *n
 
 Result: **39 checks, 0 failures.** `make -C src/engine boundary` passes (hud.o
 exports no platform symbols).
+
+---
+
+## 6. Icons, stat shorts, and centerprint/chat/ALT text (this slice)
+
+This slice closes the visible HUD gaps: weapon/item/armor **icon selection**, the
+**four stat shorts**, and **centerprint/chat/ALT text drawing**. Each is split into
+what is pinned (state/selection) and what is a disclosed draw seam.
+
+### 6.1 Weapon / item / armor icons — `hud_icons.c` / `hud_icons.h`
+
+**Selection is pinned.** The statbar icon callbacks select an inventory key from the
+client stat record and hand it to a pcode script function:
+
+| Element | Pinned selection | Evidence |
+|---|---|---|
+| Current weapon icon | `weaponList[currentWeaponIndex]` (bit) + `weaponListAmmo[...]` | `FUN_0041ce50` `tnp_decompiled.c:25431-25451` |
+| Weapon list | scrolling list, **six** rows visible (`iVar7 < 0x29`, step 8) | `FUN_0041d090` `:25506-25555` |
+| Current item icon | `itemList[currentItemIndex]` (bit) + `itemListCount[...]` | `FUN_0041d290` `:25589-25610` |
+| Armor icon | rotate a display slot over the **six** `DAT_004ee908` entries (mod 6), advancing only when the current entry's mask bit is lost; selected entry's mask is the key; none → "No Armor Information" | `FUN_0041ff20` `:27688-27737` |
+
+`Hud_SelectCurrentWeaponIcon` / `Hud_VisibleWeaponWindow` / `Hud_SelectCurrentItemIcon`
+/ `Hud_SelectArmorIcon` reproduce these over the live `NetStatState` (`net/stat.h`,
+which mirrors the same client record). The armor rotation models the six
+`DAT_004ee908` entries as the six low bits of the armor mask (entry *i* = bit *i*),
+because the table's mask **values** are not in the exports — the **algorithm** is
+pinned, the entry-mask table is a disclosed assumption.
+
+**The icon FRAMES are a draw seam.** Every icon is resolved through the pcode VM
+(`TranslateWeaponToInvAnim` / `TranslateItemToInvAnim` / `TranslateArmorToPDDAnim`)
+into a SEQ animation handle and drawn as a SEQ sprite (`SEQ_ModelFromHandle` →
+`FUN_00434a10`). There is **no static `.sfd` atlas frame index** to recover, so
+`Hud_DrawIcon` blits a caller-supplied `.sfd` frame through the lane's 2-D sprite
+path (`Hud_DrawGlyph`) when one is available, and otherwise draws a clearly-marked
+placeholder box. A later lane that wires the pcode/SEQ icon path supplies the real
+frame and the seam closes without touching the selection logic.
+
+### 6.2 Four stat shorts — `Hud_State.stats[4]` + `Hud_DrawStatShorts`
+
+The four shorts are client `stat[1..4]` (entity `+0xf4/f8/fc/0x100`), clamped
+`0..2000` by `CL_StatInfo` (`tnp_decompiled.c:24359-24375`). **Pinned as state**
+(values + clamp, populated in `hud_player.c`). **Layout is NOT pinned**:
+`FUN_0041d290:25632-25662` reads all four and blits a presence icon per positive
+stat, but no native callback draws them as numeric fields. They are carried in
+`Hud_State` and exposed via `Hud_DrawStatShorts` at a **disclosed placeholder
+layout**; `Hud_Draw` does not read them.
+
+### 6.3 centerprint / chat / ALT text — `hud_text.c` / `hud_text.h`
+
+Draws the pinned §7 TEXT rings from `hud_effects.c` through the lane's text path
+(`text/text.h` `Text_Draw`):
+
+| Ring | Pinned | Seam (disclosed, not invented) |
+|---|---|---|
+| centerprint | 5 slots, 23-char cap, drop-oldest (`FUN_00421150`) | per-slot time **expiry tick** not ported → ring is pure drop-oldest |
+| chat | 50 slots, 30-char cap, drop-oldest (`FUN_0041f340`) | the **18-entry read window / read cursor** is not modelled → draws the stored drop-oldest order, not a reconstructed retail read window |
+| ALT | channel-2 routing (`FUN_0041f400`) | the chunked 50×31 ring is not reproduced → draws the recorded last request, a seam marker |
+
+Vertical line spacing uses the font line height (retail per-line pixel positions are
+unpinned). The caps (23 / 30) are enforced by `hud_effects.c` before the text reaches
+`Text_Draw`.
+
+### 6.4 Tests for this slice
+
+`make check` now runs five binaries:
+
+- `hud_selftest` — adds `Hud_DrawGlyph` (own-value blit, transparency, clipping) and
+  `Hud_DrawStatShorts` (four fields, NULL-state safety).
+- `hud_player_test` — adds the four stat shorts from `+0xf4/f8/fc/0x100`, the
+  `0..2000` clamp, and zeroing on a bad slot.
+- `hud_icons_test` — weapon/item selection from masks + current index, the six-row
+  weapon window and scroll, the armor sticky-rotation over the mask's set bits, the
+  high-bit mask, and the icon draw seam (placeholder vs supplied frame, clipping).
+- `hud_text_test` — centerprint/chat/ALT draw, the no-expiry seam (lines persist to
+  drop-oldest), the 30-char cap before draw, and the 18-window seam (all stored lines
+  drawn).
+
+`hud_effects` (89 checks) is owned by the §7-effects lane and is unchanged here.
+`make -C src/engine boundary` passes (the new `Hud_*` / `Text_*` symbols are
+allowlisted); `./tnp_engine --frames 3` and the `--vpk … --map …` run both exit 0.

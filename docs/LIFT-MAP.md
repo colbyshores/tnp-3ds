@@ -46,7 +46,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
 | `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store + default audio provider (PLAY/STOP; -1 all, negative restart) | `net/dispatch.c`, `audio/net_effects_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_00415330` | `CAM_UpdatePosition` | native camera service call / frame order | `engine_frame.c` follow step | `camera-wiring.md`, `camera-escalation.md` |
-| `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | COPY_ONLY view pitch/yaw; port mirrors camera angles into the console-player CLACTORS record and reads it back (loopback collapse) | `engine_frame.c` `phase_render` | `camera-transport.md` KEEP WITH DISCLOSURE |
+| `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | COPY_ONLY view pitch/yaw; port spawns a camera entity and reads its dedicated present|camera CLACTORS record | `engine_frame.c` `phase_render` | `camera-actor-record.md` |
 | `FUN_0046f1b0` | entity angle slew | constant-rate camera-actor angle slew; source still synthesized | `camera/camera.c` `Camera_AngleSlewAxis` | `camera-angle-v2.md`, `camera-transport.md` |
 | `FUN_00480a10` | `VP_Frame` | actor tick → camera → view → render order | `engine_frame.c` frame loop | `camera-escalation.md` |
 | `FUN_00402b80` | `Actor_TickEntities` | actor/physics tick ordering | `engine_frame.c`, `world` | `camera-escalation.md` |
@@ -61,6 +61,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0048e520` | clipped rasterizer | partial: polygon clipping | `render/project/project.c` | renderer notes |
 | `FUN_0048d670` / `FUN_0048d6c0` | span depth tests | z-test semantics | `render/span.c` | renderer notes |
 | `FUN_00486670` | view sub-rect centering | centered sub-rect from stride/height + screen scale/nudge; presentation gate not PAL-wired | `render/video_sink.c` | `render-video-sinks.md` PASS WITH FINDINGS |
+| `FUN_0041ce50` / `FUN_0041d090` / `FUN_0041d290` / `FUN_0041ff20` | statbar weapon/item/armor icon selection | list/current/ammo/count, six-row window (scroll-pin seam), sticky armor rotation | `hud/hud_icons.c` | `hud-icons-text.md` PASS WITH FINDINGS |
 | `FUN_00443050` | menu value bar | type-2 bar draw semantics | `menu/menu.c` | `menu-values.md` PASS |
 | `FUN_00403d30` / `FUN_00403d80` / `FUN_00403da0` / `FUN_004a4680` | presentation flip-vs-blit selector | DAT_0051b830: 1=flip/lock-present-unlock, 0=blit; default 1; read presentation-side | `pal/pal.h`, `pal/desktop/pal_video.c` | `pal-present-gate.md` PASS |
 | `FUN_004a4310` / `FUN_004a4680` | blit-overlay consumer rule | force_on/force_off/auto -> presentation gate value (exposed, not PAL-wired) | `render/video_sink.c` | `render-video-sinks.md` |

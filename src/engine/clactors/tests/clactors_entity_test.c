@@ -98,6 +98,23 @@ int main(void)
     }
     check(b >= 0 && Clactors_IsLinked(&arr, b), "reclaimed slot ends linked");
 
+    /* Camera-actor record: a live camera-flagged entity survives SyncAll. */
+    {
+        int cs = Entity_Spawn(&pool, 0, 0, 0, 0, 0, 0);
+        Entity *ce = Entity_At(&pool, cs);
+        Entity_OrFlags(ce, 0x40000000u);         /* CLACTORS_FLAG_CAMERA */
+        Clactors_SetAnglePitch(&arr, cs, 0.436f);
+        Clactors_SetAngleYaw(&arr, cs, -1.5f);
+        Clactors_SyncAll(&arr, &pool);
+        check((Clactors_GetFlags(&arr, cs) & CLACTORS_FLAG_CAMERA) != 0 &&
+              (Clactors_GetFlags(&arr, cs) & CLACTORS_FLAG_PRESENT) != 0,
+              "SyncAll preserves a live camera-flagged record");
+        check(Clactors_GetAnglePitch(&arr, cs) == 0.436f &&
+              Clactors_GetAngleYaw(&arr, cs) == -1.5f,
+              "SyncAll leaves camera-record angles intact");
+        Entity_Destroy(&pool, cs);
+    }
+
     /* Provider. */
     Clactors_SetFlags(&arr, b, CLACTORS_FLAG_PRESENT | CLACTORS_FLAG_AUDIO_CAP6);
     check(Clactors_RenderFlagsProvider(b, &arr) ==

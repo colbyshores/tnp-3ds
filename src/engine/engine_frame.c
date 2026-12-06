@@ -18,30 +18,34 @@
  * PAL_Video_Init, so the loop is headless-safe.
  *
  * CAMERA VIEW-ANGLE BRIDGE — what is wired and what is not.
- *   WIRED (VALUE + LOOPBACK TRANSPORT): the follow POSITION, the camera actor,
- *   the CLACTORS record readback and the view PITCH. The transport is a
- *   single-player loopback collapse, not the pinned retail actor index route.
+ *   WIRED (VALUE + DEDICATED-RECORD TRANSPORT): the follow POSITION, the camera
+ *   actor, its dedicated CLACTORS record, the record readback and the view PITCH.
+ *   The view reads the CAMERA actor's own record, not the console player's.
  *   camera_follow_step() drives the recovered position subset of
  *   `CameraUpdatePosition` (camera-pcode.md §7) once per frame and feeds the eye
  *   ORIGIN to the renderer and the audio listener. camera_actor_step() then runs
  *   the camera actor: it produces the camera entity angles (look-down tilt §3 +
- *   the constant-rate entity-angle slew FUN_0046f1b0), mirrors them into the
- *   console player's CLACTORS record (+0x10 pitch / +0x0c yaw), and the renderer
- *   reads that record back (COPY_ONLY, tilt-90) for the view pitch. FOV/projection
- *   and the rendered YAW are unchanged.
+ *   the constant-rate entity-angle slew FUN_0046f1b0), writes them into the camera
+ *   actor's OWN CLACTORS record (+0x10 pitch / +0x0c yaw, flagged present|camera),
+ *   and the renderer reads that record back (COPY_ONLY, tilt-90) for the view
+ *   pitch. FOV/projection and the rendered YAW are unchanged.
  *   TRANSPORT TRACED (verification/camera-escalation.md §B, re-read in snapshot_v2):
  *   the camera entity pitch +0xa8 / yaw +0xa4 reach the selected CLACTORS record
  *   through the shipping entity delta (SV_WriteEntityDelta 107387-107416 mask 0x40
  *   pitch / 0x80 yaw; CL_ReadEntityDelta 24761-24791 -> +0x10 / +0x0c), and
- *   CL_UpdateConsolePlayerCamera COPY_ONLY (19223-19229, under cl_ClientSideCamera
- *   == 0) copies +0x10/+0x0c to the view pitch/yaw. The port models this transport:
- *   camera_actor_step mirrors the camera entity angles into the console player's
- *   CLACTORS record (the single-player loopback collapse of the delta hop, since
- *   the port has no separate camera-actor entity index) and phase_render reads the
- *   record back via the COPY_ONLY tilt-90 mapping. This uses the console-player
- *   record because the port has no separate camera-actor entity index; it
- *   overwrites that record's +0x10/+0x0c fields (no current consumer reads the
- *   player record angles).
+ *   CL_UpdateConsolePlayerCamera COPY_ONLY (0x414ff0 (snapshot 19135-19148), under cl_ClientSideCamera
+ *   == 0) selects the view record by scanning CLACTORS +0x28 for present|camera
+ *   (bit31|bit30) and copies that record's +0x10/+0x0c to the view pitch/yaw. The
+ *   camera flag (bit30) is set on the camera entity's +0x11c by the `Camera` pcode
+ *   (self[71] |= 0x40010060, camera-pcode.md §1) and mirrored to +0x28 by the delta,
+ *   so the view reads the CAMERA entity's own record — CAM_Init (0x414e90) spawns
+ *   the camera as a separate entity. The port models this: camera_actor_step writes
+ *   the camera entity angles into a DEDICATED CLACTORS slot flagged present|camera
+ *   (camera_entity_spawn — the port now spawns a real camera entity and uses
+ *   its slot as the camera actor's record) and phase_render reads that record
+ *   back via the COPY_ONLY tilt-90 mapping. The console player's record is no longer
+ *   overwritten. The camera entity index is dynamic in retail (Actor_Create), not a
+ *   pinned constant, so the port spawns a camera entity and tracks its slot.
  *   SYNTHESIZED (the one disclosed gap): the camera entity ANGLE SOURCE. The pcode
  *   service `CameraUpdatePosition` (which writes the slew destinations self[52]
  *   +0xd0 / self[54] +0xd8) is not executable in the port, so the camera actor's
@@ -75,6 +79,7 @@
 #include "trace/trace.h"
 #include "camera/camera.h"
 #include "clactors/clactors.h"
+#include "clactors/clactors_entity.h"
 #include "render/render.h"
 
 #include "pal.h"
@@ -140,6 +145,7 @@ static int   g_cam_origin_ready;         /* g_cam_origin is valid          */
  */
 static CameraAngleState g_cam_angle;     /* camera actor entity angle state */
 static int   g_cam_angle_ready;          /* camera actor live + record seeded */
+static int   g_cam_slot = -1;            /* dedicated camera-actor CLACTORS slot */
 static float g_cam_view_pitch_deg = -65.0f;  /* camera-actor source pitch     */
 static float g_cam_view_pitch_applied = -65.0f; /* pitch actually applied to view */
 static float g_cam_tilt_deg = CAMERA_TILT_DEFAULT_DEG; /* last look-down tilt */
@@ -251,12 +257,16 @@ static void camera_follow_step(void)
 /*
  * Run the camera actor once per frame: produce its entity angles (the synthesized
  * source — FUN_0046f1b0's constant-rate slew toward the pcode destinations
- * self[52] = look-down tilt, self[54] = player yaw - pi/2), then mirror them into
- * the console player's CLACTORS record (+0x10 pitch / +0x0c yaw). That mirror is
- * the entity->CLACTORS hop (SV_WriteEntityDelta mask 0x40/0x80 -> CL_ReadEntityDelta
- * -> record +0x10/+0x0c, camera-escalation.md §B), collapsed to a direct write in
- * single-player loopback because the port has no separate camera-actor entity
- * index. The renderer reads the record back via COPY_ONLY (phase_render).
+ * self[52] = look-down tilt, self[54] = player yaw - pi/2), then write them into
+ * the camera actor's OWN CLACTORS record (+0x10 pitch / +0x0c yaw), flagged
+ * present|camera. That is the entity->CLACTORS hop (SV_WriteEntityDelta mask
+ * 0x40/0x80 -> CL_ReadEntityDelta -> record +0x10/+0x0c, camera-escalation.md §B)
+ * landing on the camera entity's record: retail gives the camera a separate entity
+ * (CAM_Init) whose record COPY_ONLY selects by the camera flag (decomp 0x414ff0 (snapshot 19135-19148)).
+ * The port spawns a dedicated camera entity and uses its CLACTORS slot as that
+ * record (camera_entity_spawn) instead of overwriting the console
+ * player's record. The renderer reads the camera record back via COPY_ONLY
+ * (phase_render).
  *
  * The rendered YAW is NOT re-derived here: the port's renderer consumes view yaw =
  * player yaw (Scene_FollowCamera), which is the port-convention equivalent of the
@@ -273,6 +283,53 @@ static void camera_follow_step(void)
  * writes the next destinations; this runs after the position follow and computes
  * the destination from the current player angle. During a destination transient it
  * leads retail by one frame (dormant while pitch is 0/constant). */
+
+/*
+ * Reserve a CLACTORS slot for the camera actor's own render record. Retail gives
+ * the camera a SEPARATE entity (CAM_Init 0x414e90, decomp 19146-19154) whose
+ * CLACTORS record is flagged present|camera and read by COPY_ONLY; the camera
+ * entity index is dynamic (Actor_Create), not a pinned constant. The port has no
+ * camera entity in its pool, so it spawns one; its live slot is excluded from
+ * a live entity) as the camera actor's record. Scans high-to-low so the low slots
+ * the entity allocator favours stay free. Returns -1 only if every slot is live.
+ */
+/* Spawn the port's camera actor as a real entity, matching CAM_Init's separate
+ * camera entity (0x414e90). A real live slot keeps Clactors_SyncAll from clearing
+ * the record and prevents the entity allocator from reusing the record index.
+ * The camera entity is flagged +0x11c bit30 and carries the synthesized angles;
+ * its CLACTORS record is flagged present|camera and read COPY_ONLY by the view. */
+static int camera_entity_spawn(EntityPool *pool, const Entity *player)
+{
+    int s;
+    Entity *ce;
+    ClactorsArray *cl;
+
+    if (pool == NULL)
+        return -1;
+    s = Entity_Spawn(pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+    if (s < 0) {
+        PAL_Log("CAM: camera entity spawn failed; synthesized view fallback");
+        return -1;
+    }
+    ce = Entity_At(pool, s);
+    if (ce == NULL) {
+        PAL_Log("CAM: camera entity slot invalid; synthesized view fallback");
+        return -1;
+    }
+    Entity_OrFlags(ce, 0x40000000u);          /* camera flag (+0x11c bit30) */
+    if (player != NULL) {
+        float o[3];
+        Entity_GetOrigin(player, o);
+        Entity_SetOrigin(ce, o[0], o[1], o[2]);
+    }
+    Entity_SetInt(ce, 0x08 / 4u, 0);          /* no sprite model */
+    cl = Engine_Clactors();
+    if (cl != NULL)
+        Clactors_SyncEntity(cl, ce, s);       /* mirror camera flag, keep record */
+    PAL_Log("CAM: camera actor entity created");
+    return s;
+}
+
 static void camera_actor_step(void)
 {
     EntityPool       *pool = Engine_EntityPool();
@@ -315,13 +372,37 @@ static void camera_actor_step(void)
     /* Synthesized source: produce the camera actor's entity angles. */
     Camera_AnglesUpdate(&g_cam_angle, &in);
 
-    /* Entity -> CLACTORS hop: mirror the camera entity angles into the console
-     * player's record (+0x10 pitch / +0x0c yaw). The renderer reads them back via
-     * COPY_ONLY. */
+    /* Entity -> CLACTORS hop: write the camera entity angles into the camera
+     * actor's OWN CLACTORS record (+0x10 pitch / +0x0c yaw), flagged present|camera
+     * exactly as the retail camera entity's record is (the Camera pcode sets the
+     * camera entity's +0x11c bit30; the entity delta mirrors it to +0x28). Retail
+     * COPY_ONLY selects the view record by scanning for present|camera (decomp
+     * 0x414ff0 (snapshot 19135-19148)), so the view reads the CAMERA entity's record, not the console
+     * player's. The console player's record is left untouched. */
     cl = Engine_Clactors();
     if (cl != NULL) {
-        Clactors_SetAnglePitch(cl, slot, g_cam_angle.pitchRad);
-        Clactors_SetAngleYaw(cl, slot, g_cam_angle.yawRad);
+        if (g_cam_slot < 0 || g_cam_slot == slot) {
+            g_cam_slot = camera_entity_spawn(pool, Entity_ConstAt(pool, slot));
+        } else {
+            const Entity *ce = Entity_ConstAt(pool, g_cam_slot);
+            if (ce == NULL || !Entity_IsLive(pool, g_cam_slot) ||
+                !(Entity_Flags(ce) & 0x40000000u))
+                g_cam_slot = camera_entity_spawn(pool, Entity_ConstAt(pool, slot));
+        }
+        if (g_cam_slot >= 0) {
+            Entity *ce = Entity_At(pool, g_cam_slot);
+            if (ce != NULL) {
+                Entity_SetFloat(ce, 0xa4 / 4u, g_cam_angle.yawRad);
+                Entity_SetFloat(ce, 0xa8 / 4u, g_cam_angle.pitchRad);
+                if (g_cam_origin_ready)
+                    Entity_SetOrigin(ce, g_cam_origin[0], g_cam_origin[1],
+                                     g_cam_origin[2]);
+            }
+            Clactors_SetFlags(cl, g_cam_slot,
+                              CLACTORS_FLAG_PRESENT | CLACTORS_FLAG_CAMERA);
+            Clactors_SetAnglePitch(cl, g_cam_slot, g_cam_angle.pitchRad);
+            Clactors_SetAngleYaw(cl, g_cam_slot, g_cam_angle.yawRad);
+        }
     }
 
     /* The view pitch the transport delivers (entity pitch - 90). phase_render reads
@@ -708,17 +789,20 @@ static void phase_render(void)
         cam.origin[1] = g_cam_origin[1];
         cam.origin[2] = g_cam_origin[2];
     }
-    /* COPY_ONLY view copy (CL_UpdateConsolePlayerCamera, snapshot_v2 19223-19229):
-     * read the camera-record pitch (+0x10) that camera_actor_step mirrored into the
-     * console player's CLACTORS record and apply the tilt-90 mapping. In the
+    /* COPY_ONLY view copy (CL_UpdateConsolePlayerCamera, decomp 0x414ff0 (snapshot 19135-19148)): read
+     * the pitch (+0x10) from the camera actor's OWN CLACTORS record (the slot
+     * camera_actor_step flagged present|camera) and apply the tilt-90 mapping. In
+     * retail COPY_ONLY selects this record by scanning for present|camera; the port
+     * tracks the camera slot directly (its stable equivalent of that scan). In the
      * default level case this equals the Scene_FollowCamera -65; it moves only where
-     * the tilt delta is pinned. If the CLACTORS array is unavailable, fall back to
-     * the value camera_actor_step computed (the same pitch, degraded path). */
+     * the tilt delta is pinned. If the camera record is unavailable, fall back to the
+     * value camera_actor_step computed (the same pitch, degraded path). */
     if (g_cam_angle_ready) {
         ClactorsArray *cl = Engine_Clactors();
-        if (cl != NULL && pslot >= 0)
+        if (cl != NULL && g_cam_slot >= 0 &&
+            Entity_IsLive(Engine_EntityPool(), g_cam_slot))
             g_cam_view_pitch_applied = Camera_ViewPitchDeg(
-                Clactors_GetAnglePitch(cl, pslot));
+                Clactors_GetAnglePitch(cl, g_cam_slot));
         else
             g_cam_view_pitch_applied = g_cam_view_pitch_deg;
         cam.pitchDeg = g_cam_view_pitch_applied;
@@ -746,6 +830,8 @@ static void phase_render(void)
             st.armorMask  = ss->stat7;
             st.weaponIndex = ss->currentWeaponIndex >= 0
                            ? ss->weaponList[ss->currentWeaponIndex] : -1;
+            st.stats[0] = ss->stats[0]; st.stats[1] = ss->stats[1];
+            st.stats[2] = ss->stats[2]; st.stats[3] = ss->stats[3];
         } else {
             Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
         }
@@ -847,6 +933,13 @@ static void report_frame_stats(void)
                 p = fmt_append(line, sizeof(line), p, " tilt_deg ");
                 p = fmt_long(line, sizeof(line), p, lrintf(g_cam_tilt_deg)); p = fmt_append(line, sizeof(line), p, " view_pitch_deg ");
                 p = fmt_long(line, sizeof(line), p, lrintf(g_cam_view_pitch_applied));
+                p = fmt_append(line, sizeof(line), p, " cam_slot ");
+                p = fmt_long(line, sizeof(line), p, g_cam_slot);
+                p = fmt_append(line, sizeof(line), p, " cam_flags ");
+                p = fmt_long(line, sizeof(line), p,
+                             (g_cam_slot >= 0 && Engine_Clactors() != NULL)
+                             ? (long)Clactors_GetFlags(Engine_Clactors(), g_cam_slot)
+                             : 0L);
             }
         } else {
             p = fmt_append(line, sizeof(line), p, " player none");

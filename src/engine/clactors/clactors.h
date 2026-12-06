@@ -128,6 +128,16 @@ extern "C" {
 /* bit 26 — raises SND_Play's per-emitter cap from 3 to 6 channels
  * (decomp SND_Play 107992). The audio provider reads this bit. */
 #define CLACTORS_FLAG_AUDIO_CAP6  0x04000000u
+/* bit 30 — "camera" flag. PINNED: the camera entity's flag word +0x11c carries
+ * bit 30 (the `Camera` pcode sets self[71] |= 0x40010060, camera-pcode.md §1),
+ * and CL_ReadEntityDelta mirrors actor +0x11c into CLACTORS +0x28 (decomp
+ * 24676-24705). Two independent readers confirm the meaning: the render/cull
+ * passes SKIP bit-30 records (decomp 105389 / 110633 / 110738 — a camera is not
+ * drawn), and the per-record yaw passes apply the camera rule (yaw - pi/2) only
+ * to bit-30 records (decomp 20852 / 20981). CL_UpdateConsolePlayerCamera COPY_ONLY
+ * selects the view record by scanning for present|camera (decomp 0x414ff0 (snapshot 19135-19148)),
+ * so the view reads the CAMERA entity's own record, not the console player's. */
+#define CLACTORS_FLAG_CAMERA      0x40000000u
 
 /* ------------------------------------------------------------------ */
 /* Result codes                                                        */
@@ -238,6 +248,17 @@ int   Clactors_SetAnglePitch(ClactorsArray *a, int slot, float pitchRad);
 float Clactors_GetAnglePitch(const ClactorsArray *a, int slot);
 int   Clactors_SetAngleYaw  (ClactorsArray *a, int slot, float yawRad);
 float Clactors_GetAngleYaw  (const ClactorsArray *a, int slot);
+
+/*
+ * Faithful COPY_ONLY record selection (CL_UpdateConsolePlayerCamera, decomp
+ * 0x414ff0 (snapshot 19135-19148)): return the first slot whose render flags carry BOTH present
+ * (bit 31) and camera (bit 30) — the camera entity's own render record — else -1.
+ * The retail COPY_ONLY path indexes the view record by this scan, so the view
+ * reads the camera entity's record rather than the console player's. The scan
+ * walks slots low-to-high exactly as the retail loop does (decomp 19229-19234).
+ * NULL array yields -1.
+ */
+int Clactors_FindCameraSlot(const ClactorsArray *a);
 
 #ifdef __cplusplus
 }

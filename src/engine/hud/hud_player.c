@@ -6,6 +6,10 @@
 #include <stdint.h>
 
 #define E_HEALTH   0xec
+#define E_STAT1    0xf4
+#define E_STAT2    0xf8
+#define E_STAT3    0xfc
+#define E_STAT4    0x100
 #define E_ARMOR    0xb4
 #define E_ITEM_CUR 0x13c
 #define E_WEAP_NEXT 0x140
@@ -41,6 +45,10 @@ void Hud_FromPlayer(const EntityPool *pool, int playerSlot, Hud_State *st)
     st->armor = 0;
     st->armorMask = 0;
     st->weaponIndex = -1;
+    st->stats[0] = 0;
+    st->stats[1] = 0;
+    st->stats[2] = 0;
+    st->stats[3] = 0;
 
     if (pool == NULL || playerSlot < 0 || playerSlot >= ENTITY_MAX_SLOTS)
         return;
@@ -51,6 +59,13 @@ void Hud_FromPlayer(const EntityPool *pool, int playerSlot, Hud_State *st)
     st->health    = clamp((int)raw(p, E_HEALTH), 0, 999);
     st->armorMask = (int)raw(p, E_ARMOR);
     st->armor     = popcount32((uint32_t)st->armorMask);
+    /* The four stat shorts (client stat[1..4]), clamped 0..2000 exactly as
+     * CL_StatInfo 0x41b220 clamps DAT_005258c0[1..4]. Pinned as state; their
+     * on-screen layout is unpinned (see hud.h Hud_State.stats). */
+    st->stats[0]  = clamp((int)raw(p, E_STAT1), 0, 2000);
+    st->stats[1]  = clamp((int)raw(p, E_STAT2), 0, 2000);
+    st->stats[2]  = clamp((int)raw(p, E_STAT3), 0, 2000);
+    st->stats[3]  = clamp((int)raw(p, E_STAT4), 0, 2000);
 
     {
         /* The current weapon must be a member of the +0x140 inventory chain;

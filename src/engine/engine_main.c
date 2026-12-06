@@ -926,6 +926,7 @@ int Engine_Main(int argc, char **argv)
             Hud_State st;
             st.health = 999; st.ammo = 22; st.armor = 80;
             st.armorMask = 0; st.weaponIndex = -1;
+            st.stats[0] = st.stats[1] = st.stats[2] = st.stats[3] = 0;
             Hud_Draw(fb, DW, DH, &st);
         }
         distinct = eng_count_distinct_colors(fb, DW, DH, pal);

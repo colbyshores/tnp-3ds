@@ -205,3 +205,16 @@ float Clactors_GetAngleYaw(const ClactorsArray *a, int slot)
         return 0.0f;
     return cl_bits_float(cl_rd32(a->slots[slot].bytes + CLACTORS_O_YAW));
 }
+
+int Clactors_FindCameraSlot(const ClactorsArray *a)
+{
+    int i;
+    const uint32_t want = CLACTORS_FLAG_PRESENT | CLACTORS_FLAG_CAMERA;
+    if (a == NULL)
+        return -1;
+    for (i = 0; i < CLACTORS_MAX_SLOTS; i++) {
+        if ((cl_rd32(a->slots[i].bytes + CLACTORS_O_RENDER_FLAGS) & want) == want)
+            return i;
+    }
+    return -1;
+}
