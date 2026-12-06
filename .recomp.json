@@ -1,0 +1,17 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Take No Prisoners",
+  "wikidata": "Q3284431",
+  "system": "PC (Windows)",
+  "type": "port",
+  "project": "tnp-3ds",
+  "status": "in-progress",
+  "targets": ["Linux"],
+  "toolchain": "SDL2",
+  "approach": "Evidence-backed GPL v2 source reconstruction of the 1997 Vampire engine, ported natively with per-slice adversarial audits and tests.",
+  "maintainers": [
+    { "name": "colbyshores", "link": "https://github.com/colbyshores" }
+  ],
+  "tags": ["reconstruction", "SDL2", "reverse-engineering"],
+  "notes": "Engine, renderer, HUD, camera, audio, and netcode layers reconstructed and tested; COMPANY boots and renders. Remaining: pcode camera source, HUD icon frames, and peer transport."
+}
