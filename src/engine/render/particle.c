@@ -62,6 +62,7 @@ void Ren_ParticleInit(Ren_ParticlePool *pool)
     if (pool == NULL)
         return;
     memset(pool->records, 0, sizeof pool->records);
+    memset(pool->thinkers, 0, sizeof pool->thinkers);
     pool->activeHead  = -1;
     pool->activeCount = 0;
     pool->emitScale   = 1.0f;
@@ -175,10 +176,38 @@ int Ren_ParticleClassify(int effectId)
     }
 }
 
+int Ren_ParticleCaseKind(int effectId)
+{
+    if ((effectId & 0xff) > REN_PARTICLE_CASE_MAX)
+        return REN_PARTICLE_KIND_UNPINNED;
+    switch (effectId & 0xff) {
+    /* Deterministic FX_EmitParticle emits (FX_DispatchEffect cases 0 / 0x1c / 0x1d). */
+    case 0x00:
+    case 0x1c:
+    case 0x1d:
+        return REN_PARTICLE_KIND_EMIT;
+    /* Deterministic FX_SpawnParticleThinker spawns (FX_DispatchEffect cases
+     * 0xa/0xb/0xc/0xe/0x20/0x23/0x29/0x2a). */
+    case 0x0a:
+    case 0x0b:
+    case 0x0c:
+    case 0x0e:
+    case 0x20:
+    case 0x23:
+    case 0x29:
+    case 0x2a:
+        return REN_PARTICLE_KIND_THINKER;
+    /* 0x12 / 0x1f route to FX_DrawEffectSprite (RNG in the callee, draws a sprite
+     * directly); every other label calls the LCG in the dispatcher body. Both are
+     * unpinned here. */
+    default:
+        return REN_PARTICLE_KIND_UNPINNED;
+    }
+}
+
 int Ren_ParticleCaseIsPinned(int effectId)
 {
-    /* Only case 0 is a deterministic pass-through (no RNG). */
-    return (effectId & 0xff) == 0;
+    return Ren_ParticleCaseKind(effectId) != REN_PARTICLE_KIND_UNPINNED;
 }
 
 int Ren_ParticleCaseInRange(int effectId)
@@ -197,18 +226,217 @@ int Ren_ParticleSpawn(Ren_ParticlePool *pool, int type0, int type1,
     if (pool == NULL || pos == NULL)
         return REN_PARTICLE_ERR_ARG;
 
-    if ((type0 & 0xff) != 0) {
-        /* Cases 1..0x31 (and out-of-range ids) are RNG-driven and not ported. */
+    switch (Ren_ParticleCaseKind(type0)) {
+    case REN_PARTICLE_KIND_EMIT: {
+        /* FX_DispatchEffect deterministic emits. scalar5 = the wire angle float f,
+         * sprite masked to a byte. scalar6: 0 for case 0 / 0x1c, 0.3f for 0x1d. */
+        float scalar6 = ((type0 & 0xff) == 0x1d) ? 0.3f : 0.0f;
+        r = Ren_ParticleEmit(pool, type0 & 0xff, pos, extra, type1 & 0xff, f, scalar6);
+        if (r < 0)
+            return r;
+        return REN_PARTICLE_SPAWNED;
+    }
+    case REN_PARTICLE_KIND_THINKER: {
+        /* FX_DispatchEffect thinker spawns: FX_SpawnParticleThinker(type0, pos,
+         * extra, (byte)type1, f). */
+        r = Ren_ParticleSpawnThinker(pool, type0 & 0xff, pos, extra, type1 & 0xff, f);
+        if (r < 0)
+            return r;
+        return REN_PARTICLE_SPAWNED;
+    }
+    default:
+        /* RNG cases (and the sprite-draw cases 0x12/0x1f) are not ported. */
         return REN_PARTICLE_CASE_UNPINNED;
     }
+}
 
-    /* Case 0 (FX_DispatchEffect @ 0x4878f0, decomp 117123):
-     *   FX_EmitParticle(type0, pos, extra, (byte)type1, f, 0)
-     * i.e. scalar5 = the wire angle float f, scalar6 = 0, sprite masked to a byte. */
-    r = Ren_ParticleEmit(pool, 0, pos, extra, type1 & 0xff, f, 0.0f);
-    if (r < 0)
-        return r;
-    return REN_PARTICLE_SPAWNED;
+int Ren_ParticleSpawnThinker(Ren_ParticlePool *pool, int effectId,
+                             const float pos[3], const float vel[3],
+                             int sprite, float scalar)
+{
+    int slot;
+    int lo;
+    uint8_t *rec;
+    float lifetime;
+
+    if (pool == NULL || pos == NULL)
+        return REN_PARTICLE_ERR_ARG;
+
+    /* Linear scan for the first free slot (lifetime <= 0), as retail does. */
+    for (slot = 0; slot < REN_PARTICLE_THINKER_RECORDS; slot++) {
+        if (p_bits_float(p_rd32(pool->thinkers[slot] + REN_PARTICLE_T_LIFETIME)) <= 0.0f)
+            break;
+    }
+    if (slot >= REN_PARTICLE_THINKER_RECORDS)
+        return REN_PARTICLE_ERR_EXHAUSTED; /* retail: "Too many thinkers!" */
+
+    rec = pool->thinkers[slot];
+    lo  = effectId & 0xff;
+
+    rec[REN_PARTICLE_T_EFFECT] = (uint8_t)lo;
+    p_wr32(rec + REN_PARTICLE_T_POS_X, p_float_bits(pos[0]));
+    p_wr32(rec + REN_PARTICLE_T_POS_Y, p_float_bits(pos[1]));
+    p_wr32(rec + REN_PARTICLE_T_POS_Z, p_float_bits(pos[2]));
+    /* Retail writes velocity only when param_3 != NULL (leaves stale bytes otherwise). */
+    if (vel != NULL) {
+        p_wr32(rec + REN_PARTICLE_T_VEL_X, p_float_bits(vel[0]));
+        p_wr32(rec + REN_PARTICLE_T_VEL_Y, p_float_bits(vel[1]));
+        p_wr32(rec + REN_PARTICLE_T_VEL_Z, p_float_bits(vel[2]));
+    }
+    p_wr32(rec + REN_PARTICLE_T_SPRITE, (uint32_t)(int32_t)sprite);
+    p_wr32(rec + REN_PARTICLE_T_SCALAR, p_float_bits(scalar));
+
+    /* Fixed lifetime per effect id (FX_SpawnParticleThinker switch). The default
+     * branch leaves the lifetime unchanged (the slot stays free). */
+    switch (lo) {
+    case 0x0a:        lifetime = 3.0f; break;
+    case 0x0b:
+    case 0x29:
+    case 0x2a:        lifetime = 3.4028235e+38f; break; /* FLT_MAX */
+    case 0x0c:        lifetime = scalar; break;
+    case 0x0e:
+    case 0x23:        lifetime = 7.0f; break;
+    case 0x20:        lifetime = 5.0f; break;
+    default:          return slot; /* fields filled, lifetime untouched (still free) */
+    }
+    p_wr32(rec + REN_PARTICLE_T_LIFETIME, p_float_bits(lifetime));
+    return slot;
+}
+
+int Ren_ParticleThink(Ren_ParticlePool *pool, float dt)
+{
+    int prev = -2;   /* -2 = "the previous pointer is the active head" */
+    int idx;
+    int freed = 0;
+
+    if (pool == NULL)
+        return REN_PARTICLE_ERR_ARG;
+
+    idx = pool->activeHead;
+    while (idx >= 0) {
+        uint8_t *rec = pool->records[idx];
+        int next = (int)p_link(pool, idx);
+        int eff  = rec[REN_PARTICLE_O_EFFECT];
+
+        float px = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_X));
+        float py = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_Y));
+        float pz = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_Z));
+        float vx = p_bits_float(p_rd32(rec + REN_PARTICLE_O_VEL_X));
+        float vy = p_bits_float(p_rd32(rec + REN_PARTICLE_O_VEL_Y));
+        float vz = p_bits_float(p_rd32(rec + REN_PARTICLE_O_VEL_Z));
+        float s6 = p_bits_float(p_rd32(rec + REN_PARTICLE_O_SCALAR6));
+
+        switch (eff) {
+        case 0x16:
+        case 0x21:
+        case 0x22:
+            /* RNG-driven movement (FUN_004aed40) — not reproduced: position frozen. */
+            break;
+        case 0x29:
+        case 0x2a: {
+            /* Fixed steering step (FX_DrawParticleThinkers case 0x29/0x2a). */
+            float f1 = (vz - pz) * s6;
+            float nx = px - ((vy - py) + f1) * -0.1f;
+            float ny = py - (-(vx - nx) - f1) * -0.1f;
+            float nz = pz - ((vy - ny) - (vx - nx)) * s6 * -0.1f;
+            p_wr32(rec + REN_PARTICLE_O_POS_X, p_float_bits(nx));
+            p_wr32(rec + REN_PARTICLE_O_POS_Y, p_float_bits(ny));
+            p_wr32(rec + REN_PARTICLE_O_POS_Z, p_float_bits(nz));
+            break;
+        }
+        case 0x30: {
+            /* Fixed swirl step (FX_DrawParticleThinkers case 0x30). */
+            float nx = (vy - py) + px;
+            float ny = py - (vx - nx);
+            float nz = pz - dt * 200.0f;
+            p_wr32(rec + REN_PARTICLE_O_POS_X, p_float_bits(nx));
+            p_wr32(rec + REN_PARTICLE_O_POS_Y, p_float_bits(ny));
+            p_wr32(rec + REN_PARTICLE_O_POS_Z, p_float_bits(nz));
+            break;
+        }
+        default:
+            /* Linear motion + gravity on the z velocity (FX_DrawParticleThinkers
+             * default branch). */
+            p_wr32(rec + REN_PARTICLE_O_POS_X, p_float_bits(vx * dt + px));
+            p_wr32(rec + REN_PARTICLE_O_POS_Y, p_float_bits(vy * dt + py));
+            p_wr32(rec + REN_PARTICLE_O_POS_Z, p_float_bits(vz * dt + pz));
+            p_wr32(rec + REN_PARTICLE_O_VEL_Z, p_float_bits(vz - s6 * dt));
+            break;
+        }
+
+        /* Age the record and free it when expired (retail: scalar5 -= dt). */
+        {
+            float life = p_bits_float(p_rd32(rec + REN_PARTICLE_O_SCALAR5)) - dt;
+            p_wr32(rec + REN_PARTICLE_O_SCALAR5, p_float_bits(life));
+            if (life <= 0.0f) {
+                if (prev == -2)
+                    pool->activeHead = next;
+                else
+                    p_set_link(pool, prev, next);
+                p_set_link(pool, idx, pool->freeHead);
+                pool->freeHead = idx;
+                pool->activeCount--;
+                freed++;
+                /* prev unchanged: the freed slot's predecessor now points to next. */
+            } else {
+                prev = idx;
+            }
+        }
+
+        idx = next;
+    }
+
+    return freed;
+}
+
+int Ren_ParticleRender(const Ren_ParticlePool *pool, Ren_ParticleDrawFn draw, void *user)
+{
+    int idx;
+    int n = 0;
+
+    if (pool == NULL)
+        return REN_PARTICLE_ERR_ARG;
+
+    for (idx = pool->activeHead; idx >= 0; idx = (int)p_link(pool, idx)) {
+        const uint8_t *rec = pool->records[idx];
+        if (draw != NULL) {
+            float pos[3];
+            pos[0] = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_X));
+            pos[1] = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_Y));
+            pos[2] = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_Z));
+            draw(user, idx, pos,
+                 (int)(int32_t)p_rd32(rec + REN_PARTICLE_O_SPRITE),
+                 rec[REN_PARTICLE_O_EFFECT]);
+        }
+        n++;
+    }
+    return n;
+}
+
+int Ren_ParticleRenderClass(int effectId, int *blend)
+{
+    int lo = effectId & 0xff;
+    int size = REN_PARTICLE_SIZE_SCREEN;
+    int bl = 0xff; /* opaque (retail cVar4 = -1) */
+
+    /* FX_DrawParticles @ 0x48ca50, decomp 119288-119314 (effect byte as signed char;
+     * all listed ids are < 0x80 so the sign does not change the grouping). */
+    if (lo == 0x06 || lo == 0x19 || lo == 0x07 || lo == 0x1c ||
+        lo == 0x2d || lo == 0x2f || lo == 0x1d || lo == 0x30) {
+        size = REN_PARTICLE_SIZE_480; bl = 0x80;
+    } else if (lo == 0x04) {
+        size = REN_PARTICLE_SIZE_320; bl = 0x80;
+    } else if (lo == 0x0a || lo == 0x11) {
+        size = REN_PARTICLE_SIZE_SCREEN; bl = 0x80;
+    } else if (lo == 0x0d || lo == 0x31) {
+        size = REN_PARTICLE_SIZE_480; bl = 0xff;
+    } else {
+        size = REN_PARTICLE_SIZE_SCREEN; bl = 0xff;
+    }
+
+    if (blend != NULL)
+        *blend = bl;
+    return size;
 }
 
 int Ren_ParticleActiveCount(const Ren_ParticlePool *pool)
@@ -285,4 +513,74 @@ float Ren_ParticleGetScalar6(const Ren_ParticlePool *pool, int idx)
     if (!p_idx_ok(pool, idx))
         return 0.0f;
     return p_bits_float(p_rd32(pool->records[idx] + REN_PARTICLE_O_SCALAR6));
+}
+
+static int t_idx_ok(const Ren_ParticlePool *pool, int idx)
+{
+    return pool != NULL && idx >= 0 && idx < REN_PARTICLE_THINKER_RECORDS;
+}
+
+int Ren_ParticleThinkerActiveCount(const Ren_ParticlePool *pool)
+{
+    int i, n = 0;
+    if (pool == NULL)
+        return 0;
+    for (i = 0; i < REN_PARTICLE_THINKER_RECORDS; i++)
+        if (p_bits_float(p_rd32(pool->thinkers[i] + REN_PARTICLE_T_LIFETIME)) > 0.0f)
+            n++;
+    return n;
+}
+
+float Ren_ParticleGetThinkerLifetime(const Ren_ParticlePool *pool, int idx)
+{
+    if (!t_idx_ok(pool, idx))
+        return 0.0f;
+    return p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_LIFETIME));
+}
+
+int Ren_ParticleGetThinkerEffect(const Ren_ParticlePool *pool, int idx)
+{
+    if (!t_idx_ok(pool, idx))
+        return 0;
+    return pool->thinkers[idx][REN_PARTICLE_T_EFFECT];
+}
+
+int Ren_ParticleGetThinkerSprite(const Ren_ParticlePool *pool, int idx)
+{
+    if (!t_idx_ok(pool, idx))
+        return 0;
+    return (int)(int32_t)p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_SPRITE);
+}
+
+void Ren_ParticleGetThinkerPos(const Ren_ParticlePool *pool, int idx, float out[3])
+{
+    if (out == NULL)
+        return;
+    if (!t_idx_ok(pool, idx)) {
+        out[0] = out[1] = out[2] = 0.0f;
+        return;
+    }
+    out[0] = p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_POS_X));
+    out[1] = p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_POS_Y));
+    out[2] = p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_POS_Z));
+}
+
+void Ren_ParticleGetThinkerVel(const Ren_ParticlePool *pool, int idx, float out[3])
+{
+    if (out == NULL)
+        return;
+    if (!t_idx_ok(pool, idx)) {
+        out[0] = out[1] = out[2] = 0.0f;
+        return;
+    }
+    out[0] = p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_VEL_X));
+    out[1] = p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_VEL_Y));
+    out[2] = p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_VEL_Z));
+}
+
+float Ren_ParticleGetThinkerScalar(const Ren_ParticlePool *pool, int idx)
+{
+    if (!t_idx_ok(pool, idx))
+        return 0.0f;
+    return p_bits_float(p_rd32(pool->thinkers[idx] + REN_PARTICLE_T_SCALAR));
 }

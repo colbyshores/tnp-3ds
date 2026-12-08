@@ -103,7 +103,7 @@ they are kept inline below because they reveal the intended phase names.
   FUN_0047e630()  FUN_004848e0()     VID service
   FUN_004493d0("Before Render")
   FUN_00476390()                     (zone 6)
-  FUN_0048bd30()                     2-D HUD / status composition (3226 B)
+  FUN_0048bd30()                     FX_DrawParticleThinkers (3226 B; HUD name was wrong)
   FUN_00416600()                     (zone 3)
 
   DAT_006b61cc = 0   faces visited      DAT_006b61d4 = 0  faces drawn
@@ -621,7 +621,7 @@ Note the Z buffer is **not** used for opaque BSP ordering (that is the BSP trave
   heavy use of `FUN_004aed40` (random) and `FUN_0048bb00`. It is the **particle / effect event dispatcher**
   (one case per effect id). Refuting the inventory's frame-loop guess is `V`-adjacent: `FUN_00480a10` is
   the only per-frame caller and is anchored by `Vampire.c`. Confidence `G`.
-* `FUN_0048bd30` (3226 B, 1 caller from the frame loop, before `R_RenderFrame`) is the 2-D HUD/status
+* `FUN_0048bd30` (3226 B, 1 caller from the frame loop, before `R_RenderFrame`) is FX_DrawParticleThinkers (the earlier 2-D HUD/status
   composition pass; `FUN_0048ca50` (1383 B) is the sprite/beam pass inside `R_RenderFrame`.
 
 ---
@@ -716,7 +716,7 @@ Ordered by how much work they cost:
 | `0x486b90` | 1213 | `R_BuildVisibleSet` | G | PVS/visible-set build |
 | `0x487050` | 1009 | `VP_DrawPlayerOverlay` | G | underwater/full-screen overlay (`Vp_main.c`) |
 | `0x4878f0` | 15973 | `FX_DispatchEffect` | G | 49-case effect dispatcher (**not** the frame loop) |
-| `0x48bd30` | 3226 | `HUD_ComposeFrame` | G | 2-D HUD composition before render |
+| `0x48bd30` | 3226 | `FX_DrawParticleThinkers` | G | particle thinker update; HUD_ComposeFrame name was wrong |
 | `0x48cfc0` | 465 | `R_SurfaceStyleColor` | G | animated surface colour / jitter LUT |
 | `0x48d670` | 78 | `R_FillSpanZ` | G | Z-tested flat span fill |
 | `0x48d6c0` | 126 | `R_BlendSpanZ` | G | Z-tested `transtbl.lmp` blend |

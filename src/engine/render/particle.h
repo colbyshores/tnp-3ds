@@ -43,23 +43,71 @@
  *     reproduces exactly. (The 0.75f / 0.3f constants belong to case 1, which IS
  *     RNG-driven.)
  *
+ * PER-FRAME THINKER — FX_DrawParticleThinkers @ 0x48bd30 (decomp 118897, called
+ *   from the demo/frame shim at decomp 112260 / 112454; exact loop attribution is
+ *   ACTIVE particle list (head DAT_00691578, threaded through +0x24) and, per
+ *   record, applies a movement step keyed on the effect byte (+0x28), then ages the
+ *   record and frees it back to the free list when it expires:
+ *     lifetime = scalar5(+0x1c) - dt;  scalar5 := lifetime;
+ *     if (lifetime <= 0) { unlink from active; push onto free list; count--; }
+ *   where dt is the retail frame delta DAT_006bc684 (exposed as the `dt` argument).
+ *   The movement step is DETERMINISTIC for the default branch and cases 0x29/0x2a/
+ *   0x30 (no RNG):
+ *     default:   pos += vel*dt;  vel.z -= scalar6(+0x20)*dt;
+ *     0x29/0x2a: a fixed steering step toward the record's own velocity target;
+ *     0x30:      a fixed swirl step (pos.z -= dt*200).
+ *   Ren_ParticleThink reproduces all of this. The movement for effect bytes
+ *   0x16/0x21/0x22 is RNG-driven (FUN_004aed40) and is NOT reproduced: those records
+ *   keep their position frozen for the frame but still age and free faithfully.
+ *
+ * THINKER ARRAY — FX_SpawnParticleThinker @ 0x48bc20 (decomp 118839). A separate
+ *   64-record array (MM_Malloc(0xb00,"ptclethink") = 0xb00/0x2c = 64) of "spawner"
+ *   records with a DIFFERENT layout (lifetime at +0x00, position at +0x08, velocity
+ *   at +0x14, sprite +0x20, scalar +0x24, effect byte +0x28). A spawn scans the array
+ *   linearly for the first slot whose lifetime <= 0 and fills it; the lifetime is a
+ *   fixed constant per effect id (0xa->3.0, 0xb/0x29/0x2a->FLT_MAX, 0xc->param_5,
+ *   0xe/0x23->7.0, 0x20->5.0). The spawn is fully deterministic and is ported as
+ *   Ren_ParticleSpawnThinker. The array's per-frame AGING (the thinker branch of
+ *   FX_DrawParticleThinkers) ages by -=dt; its effect BODIES are RNG-driven, and the
+ *   thinker record is a faithful but inert spawner record. The array lives inside the
+ *   port pool struct (a port detail — retail keeps it as a separate allocation).
+ *
+ * RENDER CONSUMER — FX_DrawParticles @ 0x48ca50 (decomp 119239, called from the
+ *   render frame at decomp 116442). It walks the active list, projects each record's
+ *   world position to screen space through the view basis, picks a palette colour and
+ *   a screen-space size/blend class keyed on the effect byte, and rasterises a
+ *   screen-aligned quad through the span core (or the software beam drawer
+ *   FUN_0048d230). The projection needs the camera/view basis and the span rasteriser
+ *   (both out of this lane), and the colour pick uses RNG for several effect bytes.
+ *   So the DRAW is unpinned: Ren_ParticleRender walks the active list and hands each
+ *   record's world position + sprite + effect byte to a caller-supplied draw
+ *   callback (the draw seam); the render lane owns projection + sprite rasterisation.
+ *   The deterministic, screen-independent part of the consumer's per-record
+ *   classification (the blend flag and size class keyed on the effect byte) is pinned
+ *   as Ren_ParticleRenderClass.
+ *
  * WHAT IS UNPINNED / NOT REPRODUCED (the honest gap — no invented visuals):
- *   - The other 48 dispatcher cases (1..0x31) are RNG-driven: each calls the MSVC
- *     LCG (FUN_004aed40, seed*0x343fd+0x269ec3, (seed>>16)&0x7fff) a variable
- *     number of times and mixes the result with magic float constants to jitter
- *     positions/velocities and pick sprite indices. Reproducing them faithfully
- *     requires the whole 15973-byte dispatcher AND the x87 24-bit/chop FPU mode the
- *     jitter feeds (renderer.md §13.8) — neither is ported. Ren_ParticleSpawn
- *     therefore emits ONLY for case 0 and reports every other case as unpinned.
- *   - The per-frame thinker (aging / motion / expiry of a pool record) is not
- *     ported: a spawned record is inert data, not an animated particle.
- *   - The particle render consumer (how a pool record becomes a drawn sprite prim)
- *     is not ported (the retail sprite/beam pass FUN_0048ca50 is unmodelled). So a
- *     spawned record is NOT drawn — this module is the pinned pool + spawn seam,
- *     not a visible effect.
+ *   - The dispatcher has 49 case labels / 43 groups (decomp 117121-118273) with 140
+ *     LCG (FUN_004aed40) call sites. Thirteen labels are RNG-free: case 0 plus the
+ *     twelve non-zero labels below. The other 36 non-zero labels are RNG-driven
+ *     (jitter positions/velocities and pick sprite indices with the MSVC LCG mixed
+ *     with magic float constants, feeding the x87 24-bit/chop FPU mode of
+ *     renderer.md §13.8) and are reported CASE_UNPINNED. The deterministic labels:
+ *       * pool emits (FX_EmitParticle): 0 (scalar6 0), 0x1c (scalar6 0),
+ *         0x1d (scalar6 0.3f = 0x3e99999a) — reproduced by Ren_ParticleSpawn.
+ *       * thinker spawns (FX_SpawnParticleThinker): 0xa,0xb,0xc,0xe,0x20,0x23,0x29,
+ *         0x2a — reproduced by Ren_ParticleSpawnThinker (inert: aging is RNG-driven).
+ *       * sprite draws (FX_DrawEffectSprite @ 0x48b820): 0x12, 0x1f — the dispatcher
+ *         body is RNG-free but the callee (a SEQ-model grid emitter) uses RNG internally
+ *         directly (not a pool record), so these stay CASE_UNPINNED.
+ *   - The RNG movement cases (0x16/0x21/0x22) of the particle thinker are not
+ *     reproduced; aging is a plain -=dt and IS reproduced (see above).
+ *   - The particle DRAW (projection + sprite rasterisation) is out of this lane; only
+ *     the walk + draw seam and the deterministic size/blend class are provided.
  *   - The default-case scalar6 scale is the runtime global _DAT_006e974c, whose
  *     value is not pinned. It is exposed as Ren_ParticlePool.emitScale (caller-set);
- *     the reproduced case-0 path passes scalar6 == 0, so the scale never affects it.
+ *     the reproduced case-0 / 0x1c paths pass scalar6 == 0, so the scale never affects
+ *     them; 0x1d passes 0.3f and so is subject to the disclosed emitScale.
  *
  * REPRESENTATION NOTE: retail threads both lists through +0x24 with raw heap
  * pointers. The port pool is caller-owned storage that may live anywhere, so the
@@ -109,6 +157,42 @@ extern "C" {
 /* The §7 dispatcher switches on the low byte of the effect id over 0..0x31. */
 #define REN_PARTICLE_CASE_MAX  0x31
 
+/* ---- Pinned thinker-array geometry (FX_SpawnParticleThinker @ 0x48bc20) -----
+ * A separate 64-record "ptclethink" array (0xb00 / 0x2c = 64). Same 0x2c stride as
+ * the particle pool but a DIFFERENT field layout (lifetime first). The port keeps it
+ * inside Ren_ParticlePool (a disclosed port detail; retail allocates it separately). */
+#define REN_PARTICLE_THINKER_RECORDS 64
+#define REN_PARTICLE_THINKER_BYTES   0xb00u   /* 64 * 0x2c */
+
+/* Thinker-record field offsets (byte offsets from the thinker-record base). */
+#define REN_PARTICLE_T_LIFETIME 0x00u   /* float: <= 0 means the slot is free      */
+#define REN_PARTICLE_T_POS_X   0x08u
+#define REN_PARTICLE_T_POS_Y   0x0cu
+#define REN_PARTICLE_T_POS_Z   0x10u
+#define REN_PARTICLE_T_VEL_X   0x14u
+#define REN_PARTICLE_T_VEL_Y   0x18u
+#define REN_PARTICLE_T_VEL_Z   0x1cu
+#define REN_PARTICLE_T_SPRITE  0x20u   /* param_4 (sprite byte)                     */
+#define REN_PARTICLE_T_SCALAR  0x24u   /* param_5 (the wire angle float)            */
+#define REN_PARTICLE_T_EFFECT  0x28u   /* effect id byte                            */
+
+/* Dispatcher-case kinds (FX_DispatchEffect @ 0x4878f0). */
+typedef enum ren_particle_case_kind {
+    REN_PARTICLE_KIND_UNPINNED = 0,   /* RNG-driven, not reproduced                 */
+    REN_PARTICLE_KIND_EMIT     = 1,   /* deterministic FX_EmitParticle emit         */
+    REN_PARTICLE_KIND_THINKER  = 2    /* deterministic FX_SpawnParticleThinker spawn */
+} ren_particle_case_kind;
+
+/* Render-consumer size classes (FX_DrawParticles @ 0x48ca50, effect-byte keyed).
+ * The absolute pixel size for CLASS_SCREEN depends on the screen width (out of this
+ * lane); the class + blend flag are the screen-independent, pinned part. */
+typedef enum ren_particle_render_size {
+    REN_PARTICLE_SIZE_SCREEN = 0,   /* DAT_006b8320 * 0.25 (screen-relative)        */
+    REN_PARTICLE_SIZE_320    = 1,   /* fixed 320                                     */
+    REN_PARTICLE_SIZE_480    = 2    /* fixed 480                                     */
+} ren_particle_render_size;
+
+
 /* Result codes. */
 typedef enum ren_particle_result {
     REN_PARTICLE_OK            =  0,
@@ -129,18 +213,25 @@ typedef struct Ren_ParticlePool {
     int32_t activeCount;
     float   emitScale;
     uint8_t records[REN_PARTICLE_POOL_RECORDS][REN_PARTICLE_RECORD_BYTES];
+    /* The 64-record "ptclethink" spawner array (FX_SpawnParticleThinker). Retail
+     * keeps it as a separate MM_Malloc block; the port folds it into the pool struct
+     * so one caller-owned buffer owns the whole particle system. */
+    uint8_t thinkers[REN_PARTICLE_THINKER_RECORDS][REN_PARTICLE_RECORD_BYTES];
 } Ren_ParticlePool;
 
 #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L
 _Static_assert(REN_PARTICLE_POOL_RECORDS * REN_PARTICLE_RECORD_BYTES == REN_PARTICLE_POOL_BYTES,
                "2048 records x 0x2c must equal the retail 0x16000 particle block");
+_Static_assert(REN_PARTICLE_THINKER_RECORDS * REN_PARTICLE_RECORD_BYTES == REN_PARTICLE_THINKER_BYTES,
+               "64 thinker records x 0x2c must equal the retail 0xb00 ptclethink block");
 #endif
 
 /*
- * Initialise the pool: zero every record, thread the free list through +0x24
- * (record k -> k+1, last -> -1), set activeHead = -1, activeCount = 0, and set
- * emitScale to 1.0 (disclosed default — see the file header; the case-0 path is
- * scale-independent). NULL is a no-op. Reproduces FX_InitParticleThinkers.
+ * Initialise the pool: zero every record AND every thinker-array slot, thread the
+ * free list through +0x24 (record k -> k+1, last -> -1), set activeHead = -1,
+ * activeCount = 0, and set emitScale to 1.0 (disclosed default — see the file
+ * header; the case-0 path is scale-independent). NULL is a no-op. Reproduces
+ * FX_InitParticleThinkers.
  */
 void Ren_ParticleInit(Ren_ParticlePool *pool);
 
@@ -169,9 +260,16 @@ int Ren_ParticleEmit(Ren_ParticlePool *pool, int effectId,
  */
 int Ren_ParticleClassify(int effectId);
 
-/* 1 when the dispatcher case for `effectId` is deterministic (only case 0),
- * else 0 (RNG-driven, not reproduced). Out-of-range ids return 0. */
+/* 1 when the dispatcher case for `effectId` is deterministic AND reproduced by this
+ * module (a pool emit or a thinker spawn), else 0 (RNG-driven, not reproduced).
+ * Out-of-range ids return 0. The reproduced set is {0,0x1c,0x1d} (emits) and
+ * {0xa,0xb,0xc,0xe,0x20,0x23,0x29,0x2a} (thinker spawns). */
 int Ren_ParticleCaseIsPinned(int effectId);
+
+/* The reproduction target for `effectId`: REN_PARTICLE_KIND_EMIT,
+ * REN_PARTICLE_KIND_THINKER, or REN_PARTICLE_KIND_UNPINNED (RNG-driven or the
+ * sprite-draw cases 0x12/0x1f, whose callee is RNG-driven). Out-of-range -> UNPINNED. */
+int Ren_ParticleCaseKind(int effectId);
 
 /* 1 when (effectId & 0xff) is within the dispatcher's 0..0x31 case range. */
 int Ren_ParticleCaseInRange(int effectId);
@@ -184,16 +282,71 @@ int Ren_ParticleCaseInRange(int effectId);
  * does not depend on the net lane. The mapping is the pinned §7 reader mapping
  * (pos->param_1, type0->param_2, type1->param_3, extra->param_4, f->param_5).
  *
- * For case 0 (deterministic) it emits one particle exactly as FX_DispatchEffect
- * case 0 does: FX_EmitParticle(0, pos, extra, type1, f, 0). For every
- * other case it emits NOTHING and returns REN_PARTICLE_CASE_UNPINNED (the RNG
- * visuals are not ported — see the file header). `extra` may be NULL (treated as
- * zero velocity). Returns REN_PARTICLE_SPAWNED (1), REN_PARTICLE_CASE_UNPINNED (0),
- * or a negative error code.
+ * For a deterministic case it reproduces the dispatcher exactly:
+ *   emit cases 0 / 0x1c / 0x1d -> FX_EmitParticle(type0, pos, extra, type1, f, s)
+ *     with s = 0 (0, 0x1c) or 0.3f (0x1d);
+ *   thinker cases 0xa,0xb,0xc,0xe,0x20,0x23,0x29,0x2a -> FX_SpawnParticleThinker
+ *     (a 64-slot spawner record, see Ren_ParticleSpawnThinker).
+ * For every RNG case (and the sprite-draw cases 0x12/0x1f) it emits NOTHING and
+ * returns REN_PARTICLE_CASE_UNPINNED (the RNG visuals are not ported — see the file
+ * header). `extra` may be NULL (treated as zero velocity). Returns
+ * REN_PARTICLE_SPAWNED (1), REN_PARTICLE_CASE_UNPINNED (0), or a negative error code.
  */
 int Ren_ParticleSpawn(Ren_ParticlePool *pool, int type0, int type1,
                       const float pos[3], float f, int extraKind,
                       const float extra[3]);
+
+/* ---- Pinned thinker-array spawn (FX_SpawnParticleThinker @ 0x48bc20) -------- */
+/*
+ * Scan the 64-slot thinker array for the first slot whose lifetime <= 0 and fill it:
+ * effect byte = effectId, position = pos, velocity = vel (only when vel != NULL —
+ * retail leaves the slot's stale velocity otherwise), sprite = sprite, scalar =
+ * scalar, and lifetime = the fixed constant for effectId (0xa->3.0, 0xb/0x29/0x2a->
+ * FLT_MAX, 0xc->scalar, 0xe/0x23->7.0, 0x20->5.0; any other id fills the fields but
+ * leaves lifetime unchanged, exactly as retail's default branch). Returns the slot
+ * index (>= 0), REN_PARTICLE_ERR_ARG on NULL pool/pos, or REN_PARTICLE_ERR_EXHAUSTED
+ * when all 64 slots are live (retail prints "Too many thinkers!").
+ */
+int Ren_ParticleSpawnThinker(Ren_ParticlePool *pool, int effectId,
+                             const float pos[3], const float vel[3],
+                             int sprite, float scalar);
+
+/* ---- Per-frame particle thinker (FX_DrawParticleThinkers @ 0x48bd30) -------- */
+/*
+ * Walk the active list once: apply the deterministic movement step for the record's
+ * effect byte (default linear + gravity, 0x29/0x2a steering, 0x30 swirl), then age
+ * scalar5 by dt and free the record back to the free list when it reaches <= 0. For
+ * the RNG movement cases (0x16/0x21/0x22) the position is left frozen (disclosed)
+ * but the record still ages and frees. `dt` is the retail frame delta DAT_006bc684.
+ * Returns the number of records freed, or REN_PARTICLE_ERR_ARG on NULL pool.
+ */
+int Ren_ParticleThink(Ren_ParticlePool *pool, float dt);
+
+/* ---- Render consumer seam (FX_DrawParticles @ 0x48ca50) --------------------- */
+/*
+ * A draw callback handed one active particle: its record index, world position,
+ * sprite byte and effect byte. The render lane owns the view projection and the
+ * sprite/quad rasterisation (both out of this lane); this seam only walks the pool.
+ */
+typedef void (*Ren_ParticleDrawFn)(void *user, int idx,
+                                   const float pos[3], int sprite, int effect);
+
+/*
+ * Walk the active list and invoke `draw` for every active record (in list order,
+ * matching the retail consumer's traversal). `draw` may be NULL, in which case the
+ * walk is a pure count (the no-op seam). Returns the number of records visited, or
+ * REN_PARTICLE_ERR_ARG on NULL pool.
+ */
+int Ren_ParticleRender(const Ren_ParticlePool *pool, Ren_ParticleDrawFn draw, void *user);
+
+/*
+ * The screen-independent part of the consumer's per-record classification: the blend
+ * flag (0x80 additive vs 0xff opaque) and the size class, keyed on the effect byte
+ * (FX_DrawParticles @ 0x48ca50, decomp 119288-119314). Writes *blend and returns the
+ * size class. The absolute pixel size for REN_PARTICLE_SIZE_SCREEN is the screen
+ * width * 0.25 (out of this lane).
+ */
+int Ren_ParticleRenderClass(int effectId, int *blend);
 
 /* ---- State accessors (for tests and a future thinker / render lane) -------- */
 int   Ren_ParticleActiveCount(const Ren_ParticlePool *pool);
@@ -208,6 +361,15 @@ void  Ren_ParticleGetPos  (const Ren_ParticlePool *pool, int idx, float out[3]);
 void  Ren_ParticleGetVel  (const Ren_ParticlePool *pool, int idx, float out[3]);
 float Ren_ParticleGetScalar5(const Ren_ParticlePool *pool, int idx);
 float Ren_ParticleGetScalar6(const Ren_ParticlePool *pool, int idx);
+
+/* ---- Thinker-array accessors (idx outside 0..63 -> 0 / zeros) --------------- */
+int   Ren_ParticleThinkerActiveCount(const Ren_ParticlePool *pool); /* lifetime > 0 */
+float Ren_ParticleGetThinkerLifetime(const Ren_ParticlePool *pool, int idx);
+int   Ren_ParticleGetThinkerEffect(const Ren_ParticlePool *pool, int idx);
+int   Ren_ParticleGetThinkerSprite(const Ren_ParticlePool *pool, int idx);
+void  Ren_ParticleGetThinkerPos  (const Ren_ParticlePool *pool, int idx, float out[3]);
+void  Ren_ParticleGetThinkerVel  (const Ren_ParticlePool *pool, int idx, float out[3]);
+float Ren_ParticleGetThinkerScalar(const Ren_ParticlePool *pool, int idx);
 
 #ifdef __cplusplus
 }
