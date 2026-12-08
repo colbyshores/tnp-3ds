@@ -91,6 +91,7 @@
 #include "zone/zone.h"
 #include "map/map.h"
 #include "render/render.h"
+#include "render/particle.h"
 #include "tex/tex.h"
 #include "entity/entity.h"
 #include "pcode/object.h"
@@ -553,6 +554,39 @@ static NetEffectsProvider g_fx_provider;   /* audio sound slots + HUD text/trans
 static int               g_net_up = 0;
 static uint8_t           g_net_send_buf[NET_LIVE_MAX_MESSAGE];
 
+/* ---- Particle pool (render lane Ren_Particle*, engine-owned storage) --------
+ * The single live particle pool the §7 PARTICLE net events spawn into and the
+ * render phase thinks/draws from. Retail keeps it as an MM_Malloc block
+ * (FX_InitParticleThinkers @ 0x487450, "particle" tag); the port owns it as
+ * static storage alongside the entity pool (particle.h LIFETIME/OWNERSHIP: the
+ * pool is caller-owned, never a stack temporary). No other particle state is
+ * allocated anywhere. */
+static Ren_ParticlePool g_particles;
+static int              g_particles_up = 0;
+
+/* The HUD lane's §7 particle consumer (installed by Hud_Effects_CombineProvider
+ * into g_fx_provider.particle). It only STORES the parsed request
+ * (Hud_Effects_PushParticle) — it does not spawn. The engine chains it so the
+ * HUD's storage keeps receiving events while the deterministic spawn path also
+ * runs; clobbering it would silently drop the HUD's particle ring. */
+static void (*g_hud_particle_cb)(void *ctx, const NetParticleEvent *ev);
+
+/* The §7 PARTICLE -> Ren_ParticleSpawn seam. NetEffects_Drain invokes this once
+ * per PARTICLE event (ring order) with the decoded fields. Ren_ParticleSpawn
+ * reproduces the deterministic dispatcher cases (emit 0/0x1c/0x1d, thinker
+ * 0xa/0xb/0xc/0xe/0x20/0x23/0x29/0x2a) and emits NOTHING for the RNG cases
+ * (returns REN_PARTICLE_CASE_UNPINNED) — the RNG visuals are not ported, so no
+ * RNG-only case ever creates a record. */
+static void engine_particle_event(void *ctx, const NetParticleEvent *ev)
+{
+    if (g_hud_particle_cb != NULL)
+        g_hud_particle_cb(ctx, ev);          /* preserve the HUD's particle store */
+    if (ev == NULL || !g_particles_up)
+        return;
+    (void)Ren_ParticleSpawn(&g_particles, ev->type0, ev->type1, ev->pos,
+                            ev->f, ev->extraKind, ev->extra);
+}
+
 static int engine_destroy_entity(void *user, int entityIndex)
 {
     EntityPool *pool = (EntityPool *)user;
@@ -581,6 +615,11 @@ int ENT_Init(void)
     PcodePrims_SetDestroyProvider(engine_destroy_entity, &g_entity_pool);
     World_Init(&g_world, &g_entity_pool, NULL);
     g_world_up = 1;
+    /* The live particle pool (render lane). Zeroed + free-list threaded here,
+     * before AUD_Init chains the §7 spawn provider and before any frame thinks
+     * or draws it. */
+    Ren_ParticleInit(&g_particles);
+    g_particles_up = 1;
     /* The pcode `spawn` prim's host providers (Actor_Create + level clock). */
     World_InstallScriptSpawn(&g_world, g_map, &g_entity_pool);
     PcodePrims_SetPlayerProvider(engine_player_index, NULL);
@@ -603,6 +642,8 @@ void ENT_Shutdown(void)
     EntityPool_SetEventCallbacks(&g_entity_pool, NULL, NULL, NULL);
     g_net_up = 0;
     g_world_up = 0;
+    g_particles_up = 0;
+    g_hud_particle_cb = NULL;
 }
 
 /* ---- 8. Scripting VM (PC_Interpret FUN_00455a40) ------------------------ */
@@ -1018,6 +1059,14 @@ const NetStatState *Engine_StatState(void)
     return g_stat_populated ? &g_stat_state : NULL;
 }
 
+/* The live particle pool (render lane), or NULL before ENT_Init / after
+ * ENT_Shutdown. Borrowed; the engine owns the storage. The render phase thinks
+ * and draws it; the §7 net drain spawns into it via engine_particle_event. */
+struct Ren_ParticlePool *Engine_Particles(void)
+{
+    return g_particles_up ? &g_particles : NULL;
+}
+
 int Engine_SpawnWorldEntities(void)
 {
     EntityWorldSpawn stats;
@@ -1103,6 +1152,13 @@ int AUD_Init(void)
      * ready (engine-net-effects.md F1: early install is safe because the
      * provider is only invoked post-init from the frame-loop drain). */
     Hud_Effects_CombineProvider(&EngineAudio_NetEffectsProvider, &g_fx_provider);
+    /* Chain the engine's deterministic particle spawn onto the combined
+     * provider's particle slot: the HUD's fx_particle only stores the request,
+     * so the engine wraps it to also spawn the reproducible dispatcher cases
+     * into g_particles (engine_particle_event). Set before NetEffects_Init so the
+     * drain reads the wrapped callback. */
+    g_hud_particle_cb = g_fx_provider.particle;
+    g_fx_provider.particle = engine_particle_event;
     NetEffects_Init(&g_net_effects, &g_fx_provider, NULL);
 
     audio_ok = (EngineAudio_Init() == 0);

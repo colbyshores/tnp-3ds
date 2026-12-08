@@ -132,3 +132,4 @@ src/engine/net/tests/net_peer_test
 src/engine/net/tests/net_recv_test
 src/engine/hud/tests/hud_glyphs_test
 src/engine/render/tests/render_color_selftest
+src/engine/render/tests/particle_draw_smoke

@@ -136,9 +136,10 @@ static void test_weapon_window(void)
     check(rows[0].bit == (1<<3) && rows[4].bit == (1<<7), "scrolled rows are bits 3..7");
     check(rows[0].listIndex == 3, "scrolled row0 absolute list index 3");
 
-    /* negative scroll clamps to 0. */
+    /* negative top keeps fixed rows: only list 0/1 land in rows 4/5. */
     n = Hud_VisibleWeaponWindow(&s, -4, rows);
-    check(n == HUD_WEAPON_VISIBLE && rows[0].bit == 1, "negative scroll clamps to 0");
+    check(n == 2 && !rows[0].valid && rows[4].bit == 1 && rows[5].bit == 2,
+          "negative top keeps fixed row slots");
 
     /* fewer than six owned -> only those rows. */
     build_weapons(&s, (1u<<0)|(1u<<1), ammo, 0);
@@ -241,7 +242,9 @@ static void test_icon_draw(void)
         static const uint8_t px[16] = {
             7,7,7,7, 7,0,0,7, 7,0,0,7, 7,7,7,7
         };
-        Hud_Glyph g; g.width = 4; g.height = 4; g.pixels = px;
+        Hud_Glyph g;
+        g.width = 4; g.height = 4; g.pixels = px;
+        g.originX = 0; g.originY = 0;
         fb = raw = fb_alloc();
         written = Hud_DrawIcon(fb, FB_W, FB_H, 10, 10, &g, 1);
         check(written == 12, "real frame writes 12 opaque px (centre hollow)");
@@ -258,11 +261,78 @@ static void test_icon_draw(void)
     free(raw);
 }
 
+/* ---- weapon-list row layout + scroll-pin (recovered tables) ------------- */
+
+static void test_weapon_list_layout(void)
+{
+    Hud_WeaponRow lay;
+    int i;
+
+    /* The recovered retail tables: icon (30,8+18i), text (48,11+18i), hl (0,18i). */
+    check(Hud_WeaponListRowLayout(0, &lay) &&
+          lay.iconX == 30 && lay.iconY == 8 &&
+          lay.textX == 48 && lay.textY == 11 &&
+          lay.hlX == 0 && lay.hlY == 0,
+          "row0 layout = icon(30,8) text(48,11) hl(0,0)");
+    check(Hud_WeaponListRowLayout(5, &lay) &&
+          lay.iconX == 30 && lay.iconY == 98 &&
+          lay.textX == 48 && lay.textY == 101 &&
+          lay.hlX == 0 && lay.hlY == 90,
+          "row5 layout = icon(30,98) text(48,101) hl(0,90)");
+    /* Every row advances y by 18 (the retail row pitch). */
+    for (i = 1; i < HUD_WEAPON_VISIBLE; i++) {
+        Hud_WeaponRow prev, cur;
+        Hud_WeaponListRowLayout(i - 1, &prev);
+        Hud_WeaponListRowLayout(i, &cur);
+        check(cur.iconY - prev.iconY == 18 && cur.textY - prev.textY == 18 &&
+              cur.hlY - prev.hlY == 18 && cur.iconX == prev.iconX &&
+              cur.textX == prev.textX,
+              "row pitch is 18 px, x constant");
+    }
+    /* Out of range -> 0, zeroed. */
+    check(Hud_WeaponListRowLayout(6, &lay) == 0 && lay.iconX == 0, "row 6 out of range -> 0");
+    check(Hud_WeaponListRowLayout(-1, &lay) == 0, "row -1 out of range -> 0");
+    check(Hud_WeaponListRowLayout(0, NULL) == 0, "NULL layout out -> 0");
+}
+
+static void test_weapon_scroll_pin(void)
+{
+    int top;
+
+    /* current inside the window -> unchanged. */
+    top = 0; Hud_WeaponListScrollPin(&top, 2);
+    check(top == 0, "current 2 with top 0 -> stays 0");
+    top = 0; Hud_WeaponListScrollPin(&top, 5);
+    check(top == 1, "current 5 with top 0 -> push to current-4");
+
+    /* current below the window -> push so current is the 6th row. */
+    top = 0; Hud_WeaponListScrollPin(&top, 6);
+    check(top == 2, "current 6 with top 0 -> top 2");
+    top = 0; Hud_WeaponListScrollPin(&top, 7);
+    check(top == 3, "current 7 with top 0 -> top 3");
+
+    /* current above the window -> pull up to current. */
+    top = 3; Hud_WeaponListScrollPin(&top, 0);
+    check(top == -1, "current 0 with top 3 -> top -1 (row 1)");
+    top = 4; Hud_WeaponListScrollPin(&top, 2);
+    check(top == 1, "current 2 with top 4 -> top 1 (row 1)");
+
+    /* no current weapon -> cursor untouched. */
+    top = 3; Hud_WeaponListScrollPin(&top, -1);
+    check(top == 3, "no current weapon -> cursor unchanged");
+
+    /* NULL cursor is safe. */
+    Hud_WeaponListScrollPin(NULL, 4);
+    check(1, "NULL scroll cursor -> no crash");
+}
+
 int main(void)
 {
     printf("hud_icons_test:\n");
     test_weapon_selection();
     test_weapon_window();
+    test_weapon_list_layout();
+    test_weapon_scroll_pin();
     test_item_selection();
     test_armor_rotation();
     test_icon_draw();

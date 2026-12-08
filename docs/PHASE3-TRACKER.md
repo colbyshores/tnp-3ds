@@ -37,6 +37,7 @@
 | Netcode: sizebuf/MSG primitive layer | complete | `sizebuf-msg.md`; 27/0; LE writers/readers, angle/fixed-point, non-fatal overflow/under-read, poison; N1/N2/N4 fixed |
 | Netcode: transport seam + loopback | complete | `net-transport.md`; 18-slot C seam, caller-owned 0x1fa0 ring, 42/0; framing/one-queue are port decisions |
 | Netcode: STATINFO server writer + event ring | complete | `net-stat-write.md`; FUN_0047b850 masks, full loopback convergence, one-count-per-message, removal 9 bytes; effects are events (not applied) |
+| Particle frame integration | complete (deterministic) | `particle-frame.md`; spawn/think/age/draw wired, RNG cases/additive/blend seams |
 | Render particles/activepulse | partial | `particle-color.md`; deterministic colour/palette/box fill added; RNG/blend/Z seams | `particle-draw.md`; projection/size/reject/clamp/vertex draw added; colour palette/rasterizer remain seams | `particle-thinker.md`; thinker aging/free, deterministic emits/thinker spawns, render walk/class; RNG bodies and draw consumer unpinned | `render-fx.md`; bounded pool + emit/classifier + case 0, activepulse clear-bit reset; remaining RNG cases/thinker/render consumer unpinned |
 | Net effects: text/transition/newlevel | complete (pinned subset) | `hud-effects.md`; center/chat rings with pinned caps/channels, transition/newlevel store-only, ALT seam; particle/score/welcome/playerinfo still NULL |
 | Net effects: sound consumer | complete | `audio-net-effects.md`; 0x28/0x29 -> EngineAudio_PlaySoundAt (wire pos spawn, refresh entity origin), other §7 events consumed with NULL callbacks (not applied) |
@@ -52,6 +53,7 @@
 | Physics PD-P1 ellipsoid support | complete | `pd-p1-cylinder.md`, `physics-broadphase.md`; support = sqrt((nx r)^2+(ny r)^2+(nz h/2)^2); broadphase is the pinned swept AABB (port omits retail slop; floor vs nearest rounding, completeness proved); physics 69/69 |
 | HUD chat scroll/team | complete (pinned) | `hud-seams.md`; chat scroll transitions pinned (return 0, binding/owner seam), WELCOME/PLAYERINFO team 3rd RL wired to HUD |
 | HUD panels/expiry/team score | complete | `hud-panels.md`; pinned panel origins + text draw wiring, centerprint expiry quirks, 4-team score delta; chat scroll/ALT caret/per-player team seams |
+| HUD weapon list | complete (pinned) | `hud-weapon-list.md`; six rows, scroll-pin rows 1..4, 60x17 0xe9 highlight; weaplist visibility caller seam |
 | HUD icon glyphs | complete (pinned draw) | `hud-glyphs.md`; pinned origins (0/260/64), default SFD provider, drawer connected after SCRIPTS.RPC bind, shutdown disconnect |
 | HUD icon frame resolver | complete (descriptor) | `hud-frames.md`; Translate* services via VM -> SEQ sfd/frame; glyph pixel/position seam remains |
 | HUD icons/text (pinned state) | partial | `hud-icons-text.md`; weapon/item/armor selection, six-row window, stat shorts, center/chat/ALT draw; icon frames pcode/SEQ, scroll-pin and engine draw wiring are seams |

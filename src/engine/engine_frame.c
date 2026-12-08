@@ -87,6 +87,9 @@
 #include "clactors/clactors.h"
 #include "clactors/clactors_entity.h"
 #include "render/render.h"
+#include "render/particle.h"
+#include "render/particle_color.h"
+#include "render/view/view.h"
 #include "render/video_sink.h"
 
 #include "pal.h"
@@ -777,6 +780,72 @@ static void screen_scale_step(void)
     Ren_SetScreenScale(g_screen_animated);
 }
 
+/* ---- particle draw (render lane Ren_Particle*, phase_render seam) ----------
+ * The live pool is thought once per frame and drawn after the world and before
+ * the HUD. The draw uses the SAME camera basis + focal as the world pass: scene.c
+ * builds its view with View_Setup + View_SetCamera at SCENE_FOVY_RAD, which
+ * reproduces the engine's pinned focal vpFov 1.5 (view.c: vpFov =
+ * 2*aspect_fix*tan(fovY/2)). Ren_ParticleDrawView walks the active list in retail
+ * order, projects each record through this view (the pinned centred projection),
+ * and hands each visible one to the raster callback, which fills the clamped box
+ * through the span core (Ren_DrawSolidSpan) into the live framebuffer, clipped to
+ * the world sub-rect so a particle cannot bleed into the letterbox border. */
+#define PARTICLE_RNG_INK 0x7e   /* documented single ink for RNG colour classes */
+
+typedef struct {
+    Ren_DrawState *ds;
+    int   originX, originY;   /* sub-rect top-left in live_fb */
+    float centreX, centreY;   /* sub-rect centre (view metrics) */
+    int   drawn;
+} Particle_RasterCtx;
+
+/* Fill one projected particle. The retail D3D consumer fills a quad via the
+ * renderer vtable (FUN_004044c0, out of lane); the span core is the port's fill,
+ * so the integer rounding of the centred box is a port detail. Additive boxes
+ * (blend 0x80) need the transtbl blend drawer (particle_color.h SEAM_BLEND) and
+ * are skipped — no blend is invented. Colour: the deterministic class resolves to
+ * the sprite byte (Ren_ParticleColorIndex); RNG colour classes use
+ * PARTICLE_RNG_INK (the retail FUN_0048cfc0 RNG + DAT_0051a9c0 noise table are
+ * not ported, and RNG cases are never spawned, so this arm is defensive). */
+static void particle_raster(void *user, const Ren_ParticleDraw *d)
+{
+    Particle_RasterCtx *c = (Particle_RasterCtx *)user;
+    int x0, x1, y0, y1, row, idx;
+    uint8_t ink;
+
+    if (d->blend != 0xff)
+        return;                                   /* additive: blend drawer out of lane */
+    if (Ren_ParticleColorIndex(d->effect, d->sprite, &idx) == 1)
+        ink = (uint8_t)idx;
+    else
+        ink = PARTICLE_RNG_INK;
+
+    x0 = (int)(d->left   + c->centreX) + c->originX;
+    x1 = (int)(d->right  + c->centreX) + c->originX;
+    y0 = (int)(d->top    + c->centreY) + c->originY;
+    y1 = (int)(d->bottom + c->centreY) + c->originY;
+    for (row = y0; row <= y1; row++)
+        Ren_DrawSolidSpan(c->ds, x0, x1, row, ink);
+    c->drawn++;
+}
+
+/* Build the particle draw view from the live camera pose + the world-pass render
+ * size. Same basis + focal as scene.c's world view (see the block comment): the
+ * FOV is the inversion of View_SetCamera's vpFov formula at VIEW_DEFAULT_VP_FOV,
+ * numerically equivalent to scene.c's SCENE_FOVY_RAD literal (one ULP). */
+static void particle_build_view(Ren_View *view, const Scene_Camera *sc,
+                                int rw, int rh)
+{
+    Ren_Camera cam;
+    cam.origin = Ren_V3(sc->origin[0], sc->origin[1], sc->origin[2]);
+    cam.yaw   = sc->yawDeg   * 0.017453292519943295f;
+    cam.pitch = sc->pitchDeg * 0.017453292519943295f;
+    cam.roll  = sc->rollDeg  * 0.017453292519943295f;
+    View_Setup(view, rw, rh);
+    View_SetCamera(view, &cam,
+                   2.0f * atanf(VIEW_DEFAULT_VP_FOV / (2.0f * VIEW_PIXEL_ASPECT_FIX)));
+}
+
 static void phase_render(void)
 {
     Map        *map = Engine_Map();
@@ -893,6 +962,43 @@ static void phase_render(void)
         for (y = 0; y < rh; y++)
             memcpy(live_fb + (size_t)(sub.y + y) * LIVE_W + sub.x,
                    world_fb + (size_t)y * rw, (size_t)rw);
+
+        /* Particles: think once per frame, then draw after the world and before
+         * the HUD (retail FX_DrawParticleThinkers runs in the render pass, after
+         * the world and before the HUD overlay). The pool is empty until a §7
+         * PARTICLE event spawns a deterministic case, so on a quiet net this is a
+         * no-op walk. dt is the engine's clamped frame time (same clamp the camera
+         * follow uses). The draw runs inside the FPU bracket like the sprite pass
+         * it stands in for; the port's Ren_Particle* math is FPU-independent, so
+         * the bracket is for call-order fidelity, not numeric effect. */
+        {
+            Ren_ParticlePool *pp = Engine_Particles();
+            if (pp != NULL) {
+                Ren_View            pview;
+                Ren_Framebuffer     pfb;
+                Ren_DrawState       pds;
+                Particle_RasterCtx  pctx;
+                float               pdt = (float)fr.frame_time;
+
+                if (!(pdt >= 0.0f)) pdt = 0.0f;
+                if (pdt > 0.1f)     pdt = 0.1f;   /* PORT clamp, matches camera follow */
+
+                PAL_FpuBeginRender();
+                (void)Ren_ParticleThink(pp, pdt);
+                particle_build_view(&pview, &cam, rw, rh);
+                Ren_FramebufferBind(&pfb, live_fb, LIVE_W, LIVE_W, LIVE_H);
+                Ren_DrawStateInit(&pds, &pfb);
+                pds.clipX0 = sub.x;         pds.clipX1 = sub.x + rw - 1;
+                pds.clipY0 = sub.y;         pds.clipY1 = sub.y + rh - 1;
+                pctx.ds      = &pds;
+                pctx.originX = sub.x;       pctx.originY = sub.y;
+                pctx.centreX = pview.centreX;
+                pctx.centreY = pview.centreY;
+                pctx.drawn   = 0;
+                (void)Ren_ParticleDrawView(pp, &pview, particle_raster, &pctx);
+                PAL_FpuEndRender();
+            }
+        }
 
         /* Live statbar from the player entity. The primary source is the live
          * NetStatState (Engine_UpdateStatState, the FUN_0047b850 mapping): health,

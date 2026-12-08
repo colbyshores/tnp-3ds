@@ -41,10 +41,11 @@ COLORCPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(ENGINE) -I$(PAL)
 SELF := render_selftest
 FXSELF := render_fx_selftest
 COLORSELF := render_color_selftest
+SMOKE := particle_draw_smoke
 
-.PHONY: all check fxcheck colorcheck clean
+.PHONY: all check fxcheck colorcheck smokecheck clean
 
-all: $(SELF) $(FXSELF) $(COLORSELF)
+all: $(SELF) $(FXSELF) $(COLORSELF) $(SMOKE)
 
 fb.o: $(RENDDIR)/fb.c $(RENDDIR)/fb.h
 	$(CC) $(CPPFLAGS) -c $(RENDDIR)/fb.c -o fb.o
@@ -62,10 +63,11 @@ $(SELF): render_selftest.c render.o span.o fb.o video_sink.o $(PAL)/libpal.a
 	$(CC) $(CPPFLAGS) render_selftest.c render.o span.o fb.o video_sink.o \
 		$(PAL)/libpal.a $(LDLIBS) -o $@
 
-check: $(SELF) $(FXSELF) $(COLORSELF)
+check: $(SELF) $(FXSELF) $(COLORSELF) $(SMOKE)
 	./$(SELF)
 	./$(FXSELF)
 	./$(COLORSELF)
+	./$(SMOKE)
 
 # The particle pool / emit / §7 spawn entry and the ACTIVEPULSE render-record
 # reset are pure byte computation: link particle.c + activepulse.c + clactors.c
@@ -91,5 +93,19 @@ $(COLORSELF): render_color_selftest.c $(RENDDIR)/particle_color.c $(RENDDIR)/par
 colorcheck: $(COLORSELF)
 	./$(COLORSELF)
 
+# The phase_render particle draw smoke test: spawn -> think -> project -> span
+# fill into a sub-rect-clipped framebuffer. Pure computation + the span core + the
+# view builder: links particle.c + particle_color.c + span.c + view/view.c against
+# the test only (no PAL link, no fb.o — the Ren_Framebuffer struct is filled
+# directly).
+$(SMOKE): particle_draw_smoke.c $(RENDDIR)/particle.c $(RENDDIR)/particle_color.c \
+          $(RENDDIR)/span.c $(RENDDIR)/span.h $(RENDDIR)/fb.h \
+          $(RENDDIR)/view/view.c $(RENDDIR)/view/view.h $(RENDDIR)/r3d.h
+	$(CC) $(COLORCPPFLAGS) particle_draw_smoke.c $(RENDDIR)/particle.c \
+		$(RENDDIR)/particle_color.c $(RENDDIR)/span.c $(RENDDIR)/view/view.c -lm -o $@
+
+smokecheck: $(SMOKE)
+	./$(SMOKE)
+
 clean:
-	rm -f $(SELF) $(FXSELF) $(COLORSELF) render.o span.o fb.o video_sink.o
+	rm -f $(SELF) $(FXSELF) $(COLORSELF) $(SMOKE) render.o span.o fb.o video_sink.o

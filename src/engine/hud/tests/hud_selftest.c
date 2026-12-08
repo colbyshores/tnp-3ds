@@ -318,6 +318,7 @@ static void test_glyph_blit(void)
     int written;
 
     g.width = 3; g.height = 4; g.pixels = px;
+    g.originX = 0; g.originY = 0;
     Hud_SetStyle(NULL);
     fb_alloc(&f);
     written = Hud_DrawGlyph(f.fb, FB_W, FB_H, 20, 30, &g, -1);
@@ -425,6 +426,49 @@ static void test_hud_draw_text(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Frame anchor (originX/originY) applied by Hud_DrawGlyph             */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The retail blitter DR_Blit (FUN_00434510) places a frame's top-left at
+ * (drawX - originX, drawY - originY). A 2x2 all-opaque glyph drawn at (10,10) with
+ * origin (3,4) must land at (7,6): the pixel at (7,6) is set, (10,10) is not.
+ */
+static void test_glyph_anchor(void)
+{
+    Fb f;
+    static const uint8_t px[4] = { 5, 5, 5, 5 };
+    Hud_Glyph g;
+    int written;
+
+    g.width = 2; g.height = 2; g.pixels = px;
+    g.originX = 3; g.originY = 4;
+    Hud_SetStyle(NULL);
+    fb_alloc(&f);
+    written = Hud_DrawGlyph(f.fb, FB_W, FB_H, 10, 10, &g, -1);
+    check(written == 4, "anchored glyph writes all 4 opaque px");
+    check(f.fb[6 * FB_W + 7] == 5, "anchor: top-left at (10-3,10-4)=(7,6)");
+    check(f.fb[7 * FB_W + 8] == 5, "anchor: bottom-right at (8,7)");
+    check(f.fb[10 * FB_W + 10] == 0, "anchor: draw point (10,10) itself untouched");
+    check(guard_clean(&f), "anchored glyph stays in bounds");
+    fb_free(&f);
+
+    /* A negative origin pushes the top-left past the draw point; clipping holds. */
+    g.originX = -2; g.originY = -2;
+    fb_alloc(&f);
+    Hud_DrawGlyph(f.fb, FB_W, FB_H, FB_W - 1, FB_H - 1, &g, 1);
+    check(guard_clean(&f), "negative-origin glyph at the edge clips, guard clean");
+    fb_free(&f);
+
+    /* origin 0 places the glyph exactly at (x,y) (the digit/no-anchor case). */
+    g.originX = 0; g.originY = 0;
+    fb_alloc(&f);
+    Hud_DrawGlyph(f.fb, FB_W, FB_H, 50, 50, &g, 6);
+    check(f.fb[50 * FB_W + 50] == 6, "origin 0 places the glyph at (x,y)");
+    fb_free(&f);
+}
+
+/* ------------------------------------------------------------------ */
 /* Icon-drawer seam (hud.c calls an installed drawer; no pcode linked)  */
 /* ------------------------------------------------------------------ */
 
@@ -496,6 +540,7 @@ int main(void)
     test_clipping();
     test_full_hud();
     test_glyph_blit();
+    test_glyph_anchor();
     test_stat_shorts();
     test_hud_draw_text();
     test_icon_drawer_seam();

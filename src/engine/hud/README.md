@@ -217,7 +217,7 @@ client stat record and hand it to a pcode script function:
 | Element | Pinned selection | Evidence |
 |---|---|---|
 | Current weapon icon | `weaponList[currentWeaponIndex]` (bit) + `weaponListAmmo[...]` | `FUN_0041ce50` `tnp_decompiled.c:25431-25451` |
-| Weapon list | scrolling list, **six** rows visible (`iVar7 < 0x29`, step 8) | `FUN_0041d090` `:25506-25555` |
+| Weapon list | six rows; current kept in rows 1..4 (`top=current-1` pull / `current-4` push, negative top allowed); highlight 60x17 palette 0xe9; icon/ammo tables recovered | `FUN_0041d090` `:25506-25555`; draw has no engine caller (visibility owner unpinned) |
 | Current item icon | `itemList[currentItemIndex]` (bit) + `itemListCount[...]` | `FUN_0041d290` `:25589-25610` |
 | Armor icon | rotate a display slot over the **six** `DAT_004ee908` entries (mod 6), advancing only when the current entry's mask bit is lost; selected entry's mask is the key; none → "No Armor Information" | `FUN_0041ff20` `:27688-27737` |
 
@@ -322,17 +322,18 @@ the pinned `SB_LayoutOverlays` arithmetic - **not** read off a reference frame.
 `SEQ_FrameResources` (0x475820) returns the frame's `(sfd resid, frame index)`,
 not a position; the blit position is the overlay origin, and `DR_DrawResource`
 (0x434a10) clips to the screen rect and offsets by the `.sfd` frame's own
-`originX/originY` anchor. The six-row weapon list (`FUN_0041d090`) is **not**
-drawn: its per-row positions come from the `DAT_004ef088` table, whose values are
-not in the exports (stays a seam).
+`originX/originY` anchor. The six-row weapon list (`FUN_0041d090`) is drawn by
+`Hud_DrawWeaponList` with the recovered `DAT_004ee700/ef088/ef1f0` tables, the
+pinned scroll-pin (current in rows 1..4) and the 60x17 palette-0xe9 highlight;
+weaplist visibility has no pinned engine caller yet.
 
 **PINNED:** the three overlay origins (`HUD_ICON_WEAPON_X/Y`, `HUD_ICON_ITEM_X/Y`,
 `HUD_ICON_ARMOR_X/Y` in `hud.h`), the selection (weapon bit / armor rotation /
 item bit), the index-0-transparent blit, and the clip-to-buffer guarantee.
 
 **SEAM (disclosed, not invented):**
-- The `.sfd` frame's per-frame `originX/originY` anchor is not applied - `Hud_Glyph`
-  carries no anchor field, so the glyph's top-left is placed at the overlay origin.
+- The `.sfd` frame's `originX/originY` anchor IS applied (Hud_Glyph carries it;
+  Hud_DrawGlyph subtracts it), matching DR_Blit.
 - The engine installs the drawer after the SCRIPTS.RPC bind: `Hud_Draw` calls an injected
   `Hud_IconDrawer` (hud.h "Icon-drawer seam") that is NULL by default, so the
   compositor's output is unchanged until a consumer wires it. The wiring call is

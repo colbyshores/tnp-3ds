@@ -153,12 +153,16 @@ int Hud_DrawResolvedIcon(uint8_t *fb, int w, int h, int x, int y,
     glyph.pixels = NULL;
     glyph.width = 0;
     glyph.height = 0;
+    glyph.originX = 0;
+    glyph.originY = 0;
 
     if (Hud_ResolveIconFrame(scripts, service, key, &frame) && provide != NULL)
         if (provide(user, &frame, &glyph) != 0) {
             glyph.pixels = NULL;
             glyph.width = 0;
             glyph.height = 0;
+            glyph.originX = 0;
+            glyph.originY = 0;
         }
 
     /* Hud_DrawIcon blits glyph pixels when present, else the placeholder box. */
@@ -251,6 +255,68 @@ int Hud_DrawIcons(uint8_t *fb, int w, int h, const Hud_State *st)
                         icon_map_x(HUD_ICON_ITEM_X, w), icon_map_y(HUD_ICON_ITEM_Y, h),
                         g_icon_scripts, HUD_ICON_SVC_ITEM, item_bit,
                         g_icon_provider, g_icon_user, HUD_ICON_PLACEHOLDER_INK);
+    }
+
+    return written;
+}
+
+int Hud_DrawWeaponList(uint8_t *fb, int w, int h,
+                       int overlay_x, int overlay_y,
+                       const NetStatState *stat,
+                       const struct PcodeObject *scripts,
+                       Hud_IconGlyphProvider provide, void *user,
+                       int *scrollTop,
+                       const Hud_DigitFont *ammoFont, int ammoInk)
+{
+    Hud_WeaponIcon rows[HUD_WEAPON_VISIBLE];
+    int written = 0;
+    int i, top;
+
+    if (fb == NULL || w <= 0 || h <= 0 || stat == NULL)
+        return 0;
+
+    /* Pin the scroll window to the current weapon (retail DAT_005258d4). */
+    top = (scrollTop != NULL) ? *scrollTop : 0;
+    Hud_WeaponListScrollPin(&top, stat->currentWeaponIndex);
+    if (scrollTop != NULL)
+        *scrollTop = top;
+
+    (void)Hud_VisibleWeaponWindow(stat, top, rows);
+
+    for (i = 0; i < HUD_WEAPON_VISIBLE; i++) {
+        Hud_WeaponRow lay;
+        int ix, iy, tx, ty;
+
+        if (!rows[i].valid || !Hud_WeaponListRowLayout(i, &lay))
+            continue;
+
+        /* Current-row highlight: pinned 60x17 box at the row's hl origin. */
+        if (rows[i].listIndex == stat->currentWeaponIndex) {
+            int bx = overlay_x + lay.hlX, by = overlay_y + lay.hlY;
+            int xx, yy;
+            for (yy = 0; yy < 17; yy++)
+                for (xx = 0; xx < 60; xx++) {
+                    int px = bx + xx, py = by + yy;
+                    if (px >= 0 && px < w && py >= 0 && py < h) {
+                        fb[(size_t)py * w + px] = 0xe9;
+                        written++;
+                    }
+                }
+        }
+
+        /* Icon anchor: overlay origin + the recovered per-row icon offset, mapped
+         * to the framebuffer. Hud_DrawResolvedIcon -> Hud_DrawGlyph applies the
+         * frame's own originX/originY anchor (retail DR_Blit subtracts it). */
+        ix = icon_map_x(overlay_x + lay.iconX, w);
+        iy = icon_map_y(overlay_y + lay.iconY, h);
+        written += Hud_DrawResolvedIcon(fb, w, h, ix, iy,
+                        scripts, HUD_ICON_SVC_WEAPON, rows[i].bit,
+                        provide, user, HUD_ICON_PLACEHOLDER_INK);
+
+        /* Ammo text: overlay origin + the recovered per-row text offset, "%03d". */
+        tx = icon_map_x(overlay_x + lay.textX, w);
+        ty = icon_map_y(overlay_y + lay.textY, h);
+        written += Hud_DrawDigits(fb, w, h, tx, ty, rows[i].ammo, 3, ammoFont, ammoInk);
     }
 
     return written;

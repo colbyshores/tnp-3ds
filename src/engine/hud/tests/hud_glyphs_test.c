@@ -75,6 +75,12 @@ static void test_glyph_from_sprite(void)
     check(Hud_GlyphFromSprite(s, 1, &g) && g.width == 2 && g.height == 3 &&
           g.pixels[0] == 6,
           "frame 1 -> 2x3 glyph");
+    /* The provider carries the frame's signed anchor through to the glyph so the
+     * draw path can subtract it (formats/sfd.md §1.5). Frame 1 has origin (1,2). */
+    check(Hud_GlyphFromSprite(s, 1, &g) && g.originX == 1 && g.originY == 2,
+          "frame 1 -> glyph carries origin (1,2)");
+    check(Hud_GlyphFromSprite(s, 0, &g) && g.originX == 0 && g.originY == 0,
+          "frame 0 -> glyph origin (0,0)");
     check(Hud_GlyphFromSprite(s, 2, &g) == 0 && g.pixels == NULL,
           "out-of-range frame -> failure, glyph cleared");
     check(Hud_GlyphFromSprite(NULL, 0, &g) == 0, "NULL sprite -> failure");

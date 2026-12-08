@@ -36,20 +36,74 @@ int Hud_VisibleWeaponWindow(const NetStatState *s, int scrollTop,
 
     if (s == NULL || out == NULL)
         return 0;
-    if (scrollTop < 0)
-        scrollTop = 0;
 
+    /* Fixed six row slots: the top can be negative (retail selection roams rows
+     * 1..4); rows above list 0/at the end are simply invalid, not compacted. */
     for (i = 0; i < HUD_WEAPON_VISIBLE; i++) {
         int li = scrollTop + i;
-        if (li >= s->weaponCount)
-            break;
-        out[n].valid = 1;
-        out[n].listIndex = li;
-        out[n].bit = s->weaponList[li];
-        out[n].ammo = s->weaponListAmmo[li];
-        n++;
+        out[i].valid = 0;
+        out[i].listIndex = li;
+        if (li >= 0 && li < s->weaponCount) {
+            out[i].valid = 1;
+            out[i].bit = s->weaponList[li];
+            out[i].ammo = s->weaponListAmmo[li];
+            n++;
+        }
     }
     return n;
+}
+
+/*
+ * The three recovered weapon-list position tables (retail `.data`, one int pair per
+ * row, advanced by 8 bytes per row in FUN_0041d090). Values recovered from the
+ * canonical retail PE (sha256 1b67aba5...) at DAT_004ee700 / DAT_004ef088 /
+ * DAT_004ef1f0; the Ghidra exports carried no values for them.
+ */
+static const int g_wlist_icon[HUD_WEAPON_VISIBLE][2] = {
+    { 30,  8 }, { 30, 26 }, { 30, 44 }, { 30, 62 }, { 30, 80 }, { 30, 98 }
+};
+static const int g_wlist_text[HUD_WEAPON_VISIBLE][2] = {
+    { 48, 11 }, { 48, 29 }, { 48, 47 }, { 48, 65 }, { 48, 83 }, { 48, 101 }
+};
+static const int g_wlist_hl[HUD_WEAPON_VISIBLE][2] = {
+    {  0,  0 }, {  0, 18 }, {  0, 36 }, {  0, 54 }, {  0, 72 }, {  0, 90 }
+};
+
+int Hud_WeaponListRowLayout(int row, Hud_WeaponRow *out)
+{
+    if (out == NULL)
+        return 0;
+    if (row < 0 || row >= HUD_WEAPON_VISIBLE) {
+        out->iconX = out->iconY = 0;
+        out->textX = out->textY = 0;
+        out->hlX   = out->hlY   = 0;
+        return 0;
+    }
+    out->iconX = g_wlist_icon[row][0];
+    out->iconY = g_wlist_icon[row][1];
+    out->textX = g_wlist_text[row][0];
+    out->textY = g_wlist_text[row][1];
+    out->hlX   = g_wlist_hl[row][0];
+    out->hlY   = g_wlist_hl[row][1];
+    return 1;
+}
+
+void Hud_WeaponListScrollPin(int *scrollTop, int currentWeaponIndex)
+{
+    int top;
+
+    if (scrollTop == NULL || currentWeaponIndex < 0)
+        return;
+    top = *scrollTop;
+
+    /* Retail :25506-25519 keeps the current row in rows 1..4 (top may be
+     * negative): pull top = current-1, push top = current-4. */
+    if (currentWeaponIndex <= top) {
+        top = currentWeaponIndex - 1;
+    } else if (currentWeaponIndex >= top + (HUD_WEAPON_VISIBLE - 1)) {
+        top = currentWeaponIndex - (HUD_WEAPON_VISIBLE - 2);
+    }
+    *scrollTop = top;
 }
 
 Hud_ItemIcon Hud_SelectCurrentItemIcon(const NetStatState *s)

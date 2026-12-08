@@ -60,6 +60,8 @@ int Hud_GlyphFromSprite(const Sprite *s, int frameIndex, Hud_Glyph *out)
     out->pixels = NULL;
     out->width  = 0;
     out->height = 0;
+    out->originX = 0;
+    out->originY = 0;
     if (s == NULL || frameIndex < 0) {
         return 0;
     }
@@ -72,6 +74,14 @@ int Hud_GlyphFromSprite(const Sprite *s, int frameIndex, Hud_Glyph *out)
     out->pixels = sf.pixels;
     out->width  = sf.width;
     out->height = sf.height;
+    /*
+     * Carry the frame's signed anchor through to the glyph. The retail blitter
+     * DR_Blit (FUN_00434510) places the frame top-left at (drawX - originX,
+     * drawY - originY); Hud_DrawGlyph applies that subtraction, so the provider
+     * only has to hand the anchor along (formats/sfd.md §1.5).
+     */
+    out->originX = sf.originX;
+    out->originY = sf.originY;
     return 1;
 }
 

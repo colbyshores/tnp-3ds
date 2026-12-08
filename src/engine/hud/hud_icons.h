@@ -107,14 +107,56 @@ typedef struct Hud_ArmorIcon {
 Hud_WeaponIcon Hud_SelectCurrentWeaponIcon(const NetStatState *s);
 
 /*
- * The scrolling weapon list (FUN_0041d090): fill out[0..n) with the six visible
- * rows starting at list index `scrollTop` (clamped to >= 0), stopping at the end
- * of the list. Returns the number of rows filled (0..HUD_WEAPON_VISIBLE). Each
- * row's listIndex is its absolute index into the weapon list, so the caller can
- * mark the current one (listIndex == currentWeaponIndex).
+ * The scrolling weapon list (FUN_0041d090): fill six fixed row slots with list
+ * index scrollTop+i. scrollTop may be negative (retail keeps the current weapon
+ * in rows 1..4); rows outside the list are marked invalid, not compacted.
+ * Returns the number of valid rows (0..HUD_WEAPON_VISIBLE).
  */
 int Hud_VisibleWeaponWindow(const NetStatState *s, int scrollTop,
                             Hud_WeaponIcon out[HUD_WEAPON_VISIBLE]);
+
+/*
+ * The six-row weapon list (FUN_0041d090 / TranslateWeaponToInvAnim2) draws each
+ * visible row from three static position tables, offset by the `weaplist`
+ * overlay's screen origin (the (param_1,param_2) the overlay draw callback
+ * receives). The table VALUES were recovered from the retail PE's `.data`
+ * (the Ghidra exports carried no values for them):
+ *
+ *   icon    DAT_004ee700  (30, 8+18*i)   the row's icon ANCHOR (DR_DrawResource)
+ *   text    DAT_004ef088  (48, 11+18*i)  the "%03d" ammo text origin (DR_DrawFont)
+ *   highlight DAT_004ef1f0 (0, 18*i)     the current-row highlight box origin
+ *
+ * for row i = 0..5 (loop `iVar7 < 0x29`, step 8). All three are offsets from the
+ * overlay origin, so the absolute screen position is (overlay + table). The icon
+ * is drawn at its anchor and the frame's own originX/originY is applied by the
+ * blitter (see Hud_DrawGlyph), exactly as retail DR_Blit subtracts it.
+ *
+ * The highlight is a pinned 60x17 box filled with palette index 0xe9 at that
+ * origin (retail 0x41d13d-0x41d152); Hud_DrawWeaponList paints it for the current
+ * row. Visibility of the weaplist overlay is not pinned, so no engine caller yet.
+ */
+typedef struct Hud_WeaponRow {
+    int iconX, iconY;   /* icon anchor offset from the overlay origin (DAT_004ee700) */
+    int textX, textY;   /* ammo text origin offset (DAT_004ef088)                    */
+    int hlX,   hlY;     /* current-row highlight origin offset (DAT_004ef1f0)        */
+} Hud_WeaponRow;
+
+/*
+ * Fill *out with the pinned layout for row `row` (0..HUD_WEAPON_VISIBLE-1). Returns
+ * 1 on success, 0 with *out zeroed when `row` is out of range or `out` is NULL.
+ */
+int Hud_WeaponListRowLayout(int row, Hud_WeaponRow *out);
+
+/*
+ * The retail scroll-pin (DAT_005258d4, FUN_0041d090 :25506-25519): keep the
+ * current weapon in rows 1..4 of the six-row window. `*scrollTop` is read and
+ * updated in place:
+ *   if current <= scrollTop      -> scrollTop = current - 1   (row 1; may be negative)
+ *   else if current >= scrollTop+5 -> scrollTop = current - 4 (row 4)
+ *   else unchanged.
+ * A negative current index leaves the cursor untouched.
+ */
+void Hud_WeaponListScrollPin(int *scrollTop, int currentWeaponIndex);
 
 /* Current item icon (FUN_0041d290). NULL / out-of-range -> { valid=0, bit=-1 }. */
 Hud_ItemIcon Hud_SelectCurrentItemIcon(const NetStatState *s);

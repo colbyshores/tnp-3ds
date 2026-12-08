@@ -41,16 +41,16 @@ static const uint8_t hud_builtin_px[10][15] = { D0, D1, D2, D3, D4, D5, D6, D7, 
 
 const Hud_DigitFont HUD_BUILTIN_DIGITS = {
     {
-        { 3, 5, hud_builtin_px[0] },
-        { 3, 5, hud_builtin_px[1] },
-        { 3, 5, hud_builtin_px[2] },
-        { 3, 5, hud_builtin_px[3] },
-        { 3, 5, hud_builtin_px[4] },
-        { 3, 5, hud_builtin_px[5] },
-        { 3, 5, hud_builtin_px[6] },
-        { 3, 5, hud_builtin_px[7] },
-        { 3, 5, hud_builtin_px[8] },
-        { 3, 5, hud_builtin_px[9] }
+        { 3, 5, hud_builtin_px[0], 0, 0 },
+        { 3, 5, hud_builtin_px[1], 0, 0 },
+        { 3, 5, hud_builtin_px[2], 0, 0 },
+        { 3, 5, hud_builtin_px[3], 0, 0 },
+        { 3, 5, hud_builtin_px[4], 0, 0 },
+        { 3, 5, hud_builtin_px[5], 0, 0 },
+        { 3, 5, hud_builtin_px[6], 0, 0 },
+        { 3, 5, hud_builtin_px[7], 0, 0 },
+        { 3, 5, hud_builtin_px[8], 0, 0 },
+        { 3, 5, hud_builtin_px[9], 0, 0 }
     },
     4 /* advance: 3px glyph + 1px gap */
 };
@@ -199,7 +199,16 @@ int Hud_DrawGlyph(uint8_t *fb, int w, int h, int x, int y,
     if (fb == NULL || w <= 0 || h <= 0) {
         return 0;
     }
-    return hud_blit_glyph(fb, w, h, glyph, x, y, ink);
+    /*
+     * Apply the `.sfd` frame anchor: the retail blitter DR_Blit (FUN_00434510)
+     * places the frame top-left at (drawX - originX, drawY - originY). The anchor
+     * is a per-glyph field, so a glyph that carries no anchor (origin 0 — the
+     * built-in font, the digit sheets) is placed exactly at (x,y) as before.
+     */
+    if (glyph == NULL) {
+        return 0;
+    }
+    return hud_blit_glyph(fb, w, h, glyph, x - glyph->originX, y - glyph->originY, ink);
 }
 
 /*
@@ -377,6 +386,16 @@ int Hud_DigitFontFromSFD(const void *blob, size_t size,
         out->digits[d].width  = gw;
         out->digits[d].height = gh;
         out->digits[d].pixels = b + off + 8;
+        /*
+         * The digit path (Hud_DrawDigits) advances by the frame width and places
+         * each glyph at the running pen x — it does NOT apply the frame anchor, so
+         * the pinned digit layout is unchanged. The retail DR_DrawFont routes each
+         * glyph through DR_Blit (which subtracts originX/originY), but the statbar
+         * digit sheets are authored with origin 0 and the task pins the digit text
+         * layout as-is, so the parsed glyphs carry origin 0.
+         */
+        out->digits[d].originX = 0;
+        out->digits[d].originY = 0;
         if (gw > maxw) {
             maxw = gw;
         }

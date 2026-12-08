@@ -129,6 +129,42 @@ int Hud_DrawResolvedIcon(uint8_t *fb, int w, int h, int x, int y,
 int Hud_DrawIcons(uint8_t *fb, int w, int h, const Hud_State *st);
 
 /*
+ * The six-row scrolling weapon list (FUN_0041d090 / TranslateWeaponToInvAnim2),
+ * drawn at the recovered row positions. This is the `weaplist` overlay's draw
+ * callback reproduced: it pins the scroll window to the current weapon
+ * (Hud_WeaponListScrollPin), fills up to six rows (Hud_VisibleWeaponWindow), and
+ * for each row blits the weapon icon (resolved through TranslateWeaponToInvAnim +
+ * the SEQ lane via `provide`) at the row's icon anchor and draws its "%03d" ammo
+ * at the row's text origin. The per-row origins come from the recovered tables
+ * (Hud_WeaponListRowLayout, hud_icons.h) and are offsets from the `weaplist`
+ * overlay origin (overlay_x, overlay_y) in the 320x200 virtual space, mapped to
+ * (w,h) the same way Hud_DrawIcons maps the single-icon origins.
+ *
+ *   fb,w,h   the INDEX8 target; never written outside [0,w) x [0,h).
+ *   overlay_x,overlay_y  the weaplist overlay origin in virtual coords (retail
+ *            passes the overlay's screen position to its draw callback; the
+ *            compositor owns the final placement).
+ *   stat     the live NetStatState (weapon list + current index). NULL -> nothing.
+ *   scripts  the loaded SCRIPTS.RPC (borrowed) for the Translate service; NULL ->
+ *            icons fall to the disclosed placeholder box.
+ *   provide  turns a resolved frame into pixels (e.g. Hud_DefaultGlyphProvider);
+ *            NULL -> placeholder.
+ *   scrollTop  the persistent scroll cursor (retail DAT_005258d4); read, pinned to
+ *            keep the current weapon visible, and written back. NULL -> fixed at 0.
+ *   ammoFont,ammoInk  the digit font + ink for the "%03d" ammo (retail wepnfnt2).
+ *
+ * Returns pixels written. The current-row highlight is a pinned 60x17 box at
+ * palette index 0xe9. Weaplist visibility has no pinned engine caller yet.
+ */
+int Hud_DrawWeaponList(uint8_t *fb, int w, int h,
+                       int overlay_x, int overlay_y,
+                       const NetStatState *stat,
+                       const struct PcodeObject *scripts,
+                       Hud_IconGlyphProvider provide, void *user,
+                       int *scrollTop,
+                       const Hud_DigitFont *ammoFont, int ammoInk);
+
+/*
  * Wire the icon drawer. `scripts` is the loaded SCRIPTS.RPC (borrowed), `provider`
  * turns a resolved frame into pixels (e.g. Hud_DefaultGlyphProvider), `user` is
  * passed through, and `stat` is the live NetStatState (borrowed) used for the item

@@ -386,6 +386,19 @@ int Ren_ParticleThink(Ren_ParticlePool *pool, float dt)
         idx = next;
     }
 
+    /* The 64-slot thinker array ages by -=dt; otherwise every spawn occupies a
+     * slot permanently. Effect-body emission remains unported (disclosed). */
+    {
+        int i;
+        for (i = 0; i < REN_PARTICLE_THINKER_RECORDS; i++) {
+            uint8_t *t = pool->thinkers[i];
+            float life = p_bits_float(p_rd32(t + REN_PARTICLE_T_LIFETIME));
+            if (life > 0.0f) {
+                life -= dt;
+                p_wr32(t + REN_PARTICLE_T_LIFETIME, p_float_bits(life));
+            }
+        }
+    }
     return freed;
 }
 

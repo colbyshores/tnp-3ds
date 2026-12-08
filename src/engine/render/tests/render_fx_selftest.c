@@ -459,6 +459,9 @@ static void test_spawn_thinker_cases(void)
     CHECK(nearly(Ren_ParticleGetThinkerLifetime(&g_pool, slot), 3.0f), "spawn 0xa: lifetime 3.0");
     CHECK(Ren_ParticleGetThinkerSprite(&g_pool, slot) == 0x07, "spawn 0xa: sprite");
     CHECK(nearly(Ren_ParticleGetThinkerScalar(&g_pool, slot), 9.0f), "spawn 0xa: scalar = f");
+    Ren_ParticleThink(&g_pool, 10.0f);
+    CHECK(Ren_ParticleThinkerActiveCount(&g_pool) == 0,
+          "thinker aging frees the 64-slot array");
     Ren_ParticleGetThinkerPos(&g_pool, slot, out);
     CHECK(nearly(out[0], 4.0f) && nearly(out[1], 5.0f) && nearly(out[2], 6.0f), "spawn 0xa: pos");
     Ren_ParticleGetThinkerVel(&g_pool, slot, out);

@@ -63,6 +63,8 @@ static int provide_glyph(void *user, const Hud_IconFrame *frame, Hud_Glyph *out)
     out->pixels = g_glyph_px;
     out->width = 4;
     out->height = 4;
+    out->originX = 0;
+    out->originY = 0;
     return 0;
 }
 static int provide_fail(void *user, const Hud_IconFrame *frame, Hud_Glyph *out)
@@ -316,10 +318,104 @@ static void real_tests(const char *rpc_path, const char *seq_dir)
     free(blob);
 }
 
+/* ---- six-row weapon list draw (guard tier: placeholder icons + digit text) */
+/*
+ * With no scripts connected the icon resolves to nothing, so each row's icon is the
+ * disclosed placeholder box at the recovered icon anchor (overlay + (30, 8+18i)) and
+ * each row's "%03d" ammo is drawn at the recovered text origin (overlay + (48,
+ * 11+18i)). This exercises the recovered table positions, the scroll-pin, and
+ * clipping without any game data.
+ */
+static void build_stat_weapons(NetStatState *s, int count, int current)
+{
+    int i;
+    memset(s, 0, sizeof *s);
+    s->weaponCount = count;
+    s->currentWeaponIndex = current;
+    for (i = 0; i < count && i < 32; i++) {
+        s->weaponList[i] = 1 << i;
+        s->weaponListAmmo[i] = 100 + i;   /* distinct "%03d" per row */
+    }
+}
+
+static void weapon_list_tests(void)
+{
+    NetStatState s;
+    uint8_t *raw;
+    int n, top;
+
+    printf("hud_frames: weapon list (recovered positions / scroll-pin / clipping)\n");
+
+    /* Current 0 pins top=-1, so list 0 is row 1 (retail rows 1..4). */
+    build_stat_weapons(&s, 6, 0);
+    top = 0;
+    raw = fb_alloc();
+    n = Hud_DrawWeaponList(raw, FB_W, FB_H, 0, 0, &s, NULL, NULL, NULL, &top,
+                           &HUD_BUILTIN_DIGITS, 7);
+    check(n > 0, "weapon list writes pixels");
+    check(px(raw, 30, 26) == HUD_ICON_PLACEHOLDER_INK, "list0 icon at row1 (30,26)");
+    /* ammo 100 -> "100": built-in '1' top-left is transparent, the middle '0'
+     * (advance 4) inks at (48+4, 11). */
+    check(px(raw, 52, 29) == 7, "list0 ammo text at row1 (52,29)");
+    check(px(raw, 30, 44) == HUD_ICON_PLACEHOLDER_INK, "list1 icon at row2 (30,44)");
+    check(px(raw, 52, 47) == 7, "list1 ammo text at row2 (52,47)");
+    check(px(raw, 30, 98) == HUD_ICON_PLACEHOLDER_INK, "row5 icon placeholder at (30,98)");
+    check(px(raw, 52, 101) == 7, "row5 ammo text at (52,101)");
+    check(px(raw, 1, 19) == 0xe9, "current row highlight box (60x17 palette 0xe9)");
+    check(guard_clean(raw), "six-row list stays in bounds");
+    free(raw);
+
+    /* Overlay origin offsets every row by (overlay_x, overlay_y). */
+    build_stat_weapons(&s, 6, 0);
+    top = 0;
+    raw = fb_alloc();
+    Hud_DrawWeaponList(raw, FB_W, FB_H, 100, 50, &s, NULL, NULL, NULL, &top,
+                       &HUD_BUILTIN_DIGITS, 7);
+    check(px(raw, 130, 76) == HUD_ICON_PLACEHOLDER_INK, "overlay (100,50): list0 icon at row1 (130,76)");
+    check(px(raw, 152, 79) == 7, "overlay (100,50): list0 text at row1 (152,79)");
+    free(raw);
+
+    /* Scroll-pin: current 7 of 8 -> top becomes 3, so rows 3..7 occupy rows 0..4;
+     * row 0 is list 3 and the current weapon sits at row 4. */
+    build_stat_weapons(&s, 8, 7);
+    top = 0;
+    raw = fb_alloc();
+    Hud_DrawWeaponList(raw, FB_W, FB_H, 0, 0, &s, NULL, NULL, NULL, &top,
+                       &HUD_BUILTIN_DIGITS, 7);
+    check(top == 3, "scroll-pin: current 7 -> top 3");
+    check(px(raw, 30, 8) == HUD_ICON_PLACEHOLDER_INK, "pinned window row0 icon at (30,8)");
+    free(raw);
+
+    /* NULL stat / NULL fb are safe. */
+    raw = fb_alloc();
+    check(Hud_DrawWeaponList(raw, FB_W, FB_H, 0, 0, NULL, NULL, NULL, NULL, &top,
+                             &HUD_BUILTIN_DIGITS, 7) == 0, "NULL stat -> 0");
+    check(Hud_DrawWeaponList(NULL, FB_W, FB_H, 0, 0, &s, NULL, NULL, NULL, &top,
+                             &HUD_BUILTIN_DIGITS, 7) == 0, "NULL fb -> 0");
+    check(guard_clean(raw), "NULL-arg weapon-list calls write nothing");
+    free(raw);
+
+    /* Clipping: a small buffer with a large overlay origin keeps the guard clean. */
+    {
+        uint8_t small[40 * 40 + 32];
+        memset(small, 0, sizeof small);
+        build_stat_weapons(&s, 6, 0);
+        top = 0;
+        Hud_DrawWeaponList(small, 40, 40, 0, 0, &s, NULL, NULL, NULL, &top,
+                           &HUD_BUILTIN_DIGITS, 7);
+        {
+            int i, clean = 1;
+            for (i = 1600; i < (int)sizeof small; i++) if (small[i] != 0) clean = 0;
+            check(clean, "weapon list on a 40x40 buffer clips, guard clean");
+        }
+    }
+}
+
 int main(int argc, char **argv)
 {
     guard_tests();
     draw_icons_tests();
+    weapon_list_tests();
     if (argc >= 3) {
         real_tests(argv[1], argv[2]);
     } else {

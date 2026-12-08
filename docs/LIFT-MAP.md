@@ -67,10 +67,12 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_004211f0` | centerprint expiry/display | per-slot time decrement/compaction; pinned panel origin | `hud/hud_effects.c`, `hud_text.c` | `hud-panels.md` |
 | `FUN_0041b0f0` | `CL_Score` | per-player + 4-team delta table | `hud/hud_effects.c` | `hud-panels.md` |
 | `FUN_00486670` / `FUN_004a4200` / `FUN_004a4310` | screen scale/auto-detect | eased sub-rect, 1:1 letterbox present, software auto-detect=1 | `engine_frame.c`, `pal/pal_video.c` | `render-present.md` |
+| `FUN_0048ca50` (frame wiring) | particle frame integration | spawn chain, think/age, draw view/raster into world sub-rect | `engine_subsystems.c`, `engine_frame.c` | `particle-frame.md` PASS |
 | `FUN_0048ca50` | `R_DrawSprites` particle draw | projection/size/reject/clamp/vertex walk; colour/raster/z seams | `render/particle.c` | `particle-draw.md` PASS |
 | `FUN_004878f0` / `FUN_0048bb00` / `FUN_00487860` / `FUN_0048bd30` | particle pool/emit/classifier/thinker | bounded pool, emit switch, case 0/deterministic emits, thinker aging/free, thinker spawns, render walk+class; RNG bodies/draw unpinned | `render/particle.c` | `render-fx.md`, `particle-thinker.md` |
 | `FUN_0041b6b0` | `CL_ActivePulse` | clear-bit record reset (LSB-first) | `render/activepulse.c` | `render-fx.md` |
 | `FUN_00459280` (Translate*) | weapon/item/armor animation services | run service with AMsg key -> SEQ state -> sfd/frame descriptor; pixel provider seam | `hud/hud_frames.c` | `hud-frames.md` PASS |
+| `FUN_0041d090` | six-row weapon list | recovered icon/text/hl tables, scroll-pin rows 1..4, 60x17 0xe9 highlight | `hud/hud_icons.c`, `hud_frames.c` | `hud-weapon-list.md` PASS |
 | `FUN_0041f340` (scroll/team) | chat scroll + per-player team | pinned cursor transitions; WELCOME/PLAYERINFO 3rd RL team fed to HUD | `hud/hud_effects.c`, `engine_subsystems.c` | `hud-seams.md` PASS |
 | `FUN_0041f340` / `FUN_0041f400` | `CL_ReadFixedStringMsg` / `CL_ReadStringMsg` | chat 50x30 read cursor/window (stuck-31 quirk) and ALT 50x31 shift-ring/19-wrap; per-line color/seams disclosed | `hud/hud_effects.c`, `hud/hud_text.c` | `hud-text-window.md` PASS WITH FINDINGS |
 | `FUN_0041ce50` / `FUN_0041d290` / `FUN_0041ff20` | statbar icon draw | pinned overlay origins (0/260/64), default SFD glyph provider, drawer seam wired to Hud_Draw/scripts/stat | `hud/hud_glyphs.c`, `hud_frames.c` | `hud-glyphs.md` PASS |

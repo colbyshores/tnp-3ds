@@ -36,13 +36,9 @@
  *         PINNED overlay origins — centerprint, and chat or ALT by PDD panel mode
  *         — which is a no-op until a TextFont is installed. hud.c itself stays
  *         PAL/libc-free; the text half pulls only text/text.h.
- *   OUT — the overlay manager (ovl_man), the per-panel `.sfd` frame->piece mapping,
- *         the weapon/item ICON animation (pcode: PC_CallScriptFunction
- *         "TranslateWeaponToInvAnim"/"TranslateItemToInvAnim"), the PDD string
- *         tables, the health colour ramp, and the exact field pixel positions
- *         (they live in static tables DAT_004ef070.. whose values are not in the
- *         available exports and are relative to overlay positions). Those are
- *         listed as OPEN in hud/README.md; nothing here pretends to reproduce them.
+ *   OUT — the overlay manager (ovl_man), the PDD string tables, the health colour
+ *         ramp. The icon animation, frame anchors, statbar origins and the
+ *         six-row weapon tables are now recovered (hud_frames.c/hud_glyphs.c).
  *
  * SELF-CONTAINED. hud.c includes only <stdint.h>/<stddef.h>: no PAL, no libc, no
  * other engine module. It writes into a caller-owned INDEX8 buffer and borrows any
@@ -128,11 +124,10 @@ extern "C" {
  * they are derived from the pinned content sizes + the pinned layout arithmetic,
  * NOT read off a reference frame. The retail blitter (DR_DrawResource 0x434a10)
  * additionally offsets the sprite by the `.sfd` frame's own originX/originY
- * anchor; Hud_Glyph carries no anchor field, so the glyph's top-left is placed at
- * the overlay origin and the per-frame anchor offset is a disclosed residual
- * (see hud/README.md). The six-row weapon list (FUN_0041d090) is NOT drawn here:
- * its per-row positions come from the DAT_004ef088 table, whose values are not in
- * the exports, so it stays a seam.
+ * anchor; Hud_Glyph carries those fields and Hud_DrawGlyph subtracts them. The
+ * six-row weapon list (FUN_0041d090) is drawn by Hud_DrawWeaponList with the
+ * recovered DAT_004ee700/ef088/ef1f0 tables; weaplist visibility has no pinned
+ * engine caller yet.
  */
 #define HUD_ICON_WEAPON_X 0
 #define HUD_ICON_WEAPON_Y 0
@@ -185,11 +180,21 @@ typedef struct Hud_State {
 /*
  * One glyph: a tight bitmap, row-major, stride == width, index 0 transparent
  * (formats/sfd.md §1.4: TRANSPARENT_COLOR 0, blitter `if (*px != 0)`).
+ *
+ * originX/originY are the `.sfd` frame's signed anchor (formats/sfd.md §1.5,
+ * spritedef_t fields +4/+6). The retail blitter DR_Blit (FUN_00434510) places the
+ * frame's top-left at `(drawX - originX, drawY - originY)` — the anchor is
+ * SUBTRACTED from the draw position (confirmed: `screen_x = drawX - p[2]`,
+ * `screen_y = drawY - p[3]`; 1955/6730 shipped frames carry a negative origin).
+ * Hud_DrawGlyph applies this anchor; the digit-text path (Hud_DrawDigits) does
+ * not (its glyphs carry origin 0), so the pinned digit layout is unchanged.
  */
 typedef struct Hud_Glyph {
     int             width;
     int             height;
     const uint8_t  *pixels;   /* width*height, 0 = transparent */
+    int             originX;  /* signed frame anchor, subtracted from the draw x */
+    int             originY;  /* signed frame anchor, subtracted from the draw y */
 } Hud_Glyph;
 
 /*
@@ -283,13 +288,14 @@ int Hud_DrawDigits(uint8_t *fb, int w, int h, int x, int y,
                    const Hud_DigitFont *font, int ink);
 
 /*
- * Hud_DrawGlyph — blit one glyph/frame at (x,y). This is the lane's 2-D `.sfd`
- * sprite path (the same blitter Hud_DrawDigits uses): index 0 is transparent
- * (formats/sfd.md §1.4), `ink >= 0` paints every opaque pixel with `ink`, `ink < 0`
- * writes the glyph's own pixel value (a real coloured `.sfd` frame). Out-of-bounds
- * pixels are skipped, so a glyph may hang off any edge. Returns pixels written.
- * Exposed so the icon layer (hud_icons.c) can blit a supplied `.sfd` frame through
- * the same path the digits use.
+ * Hud_DrawGlyph — blit one glyph/frame with its anchor at (x,y). This is the lane's
+ * 2-D `.sfd` sprite path: index 0 is transparent (formats/sfd.md §1.4), `ink >= 0`
+ * paints every opaque pixel with `ink`, `ink < 0` writes the glyph's own pixel value
+ * (a real coloured `.sfd` frame). The frame's originX/originY anchor is applied: the
+ * top-left lands at `(x - originX, y - originY)`, matching the retail blitter
+ * DR_Blit (FUN_00434510). Out-of-bounds pixels are skipped, so a glyph may hang off
+ * any edge (clipping preserved). Returns pixels written. Exposed so the icon layer
+ * (hud_icons.c) can blit a supplied `.sfd` frame through the same path.
  */
 int Hud_DrawGlyph(uint8_t *fb, int w, int h, int x, int y,
                   const Hud_Glyph *glyph, int ink);
