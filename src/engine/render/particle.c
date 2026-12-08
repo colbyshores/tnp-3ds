@@ -419,7 +419,7 @@ int Ren_ParticleRenderClass(int effectId, int *blend)
     int size = REN_PARTICLE_SIZE_SCREEN;
     int bl = 0xff; /* opaque (retail cVar4 = -1) */
 
-    /* FX_DrawParticles @ 0x48ca50, decomp 119288-119314 (effect byte as signed char;
+    /* R_DrawSprites @ 0x48ca50, decomp 123610-123640 (effect byte as signed char;
      * all listed ids are < 0x80 so the sign does not change the grouping). */
     if (lo == 0x06 || lo == 0x19 || lo == 0x07 || lo == 0x1c ||
         lo == 0x2d || lo == 0x2f || lo == 0x1d || lo == 0x30) {
@@ -437,6 +437,141 @@ int Ren_ParticleRenderClass(int effectId, int *blend)
     if (blend != NULL)
         *blend = bl;
     return size;
+}
+
+int Ren_ParticleProject(const Ren_View *view, const float pos[3], int effect,
+                        Ren_ParticleDraw *out)
+{
+    float dx, dy, dz;
+    float rx, ry, w, invw;
+    float fx, fy, sx, sy;
+    float baseSize, rawHalf, half;
+    float top, bottom, left, right;
+    float cx05, cy05;
+    int   blend, sizeClass;
+
+    if (view == NULL || pos == NULL || out == NULL)
+        return REN_PARTICLE_ERR_ARG;
+
+    memset(out, 0, sizeof *out);
+    out->effect = effect & 0xff;
+
+    /* d = pos - eye (retail FUN_0043e820; eye = DAT_006b8090 = view->origin). */
+    dx = pos[0] - view->origin.x;
+    dy = pos[1] - view->origin.y;
+    dz = pos[2] - view->origin.z;
+
+    /* view basis -> (rx, ry, w) (retail FUN_00485610 / R_LoadTexVec, projection.md §1.1). */
+    rx = dx * view->right.x   + dy * view->right.y   + dz * view->right.z;
+    ry = dx * view->up.x      + dy * view->up.y      + dz * view->up.z;
+    w  = dx * view->forward.x + dy * view->forward.y + dz * view->forward.z;
+    out->depth = w;
+
+    /* Depth gate: retail draws only when 20.0 < w (decomp 119286). A non-positive or
+     * NaN w fails the test and is culled. */
+    if (!(w > REN_PARTICLE_DRAW_MIN_DEPTH)) {
+        out->visible = 0;
+        return 0;
+    }
+    invw = 1.0f / w;
+    out->invDepth = invw;
+
+    /* Focal (projection.md §1.2): fx = width/vpFov, fy = fx*aspect. A zero vpFov
+     * (an unbuilt view) yields a zero focal rather than a divide-by-zero. */
+    if (view->vpFov == 0.0f) {           /* no focal: cull rather than draw at 0.5 */
+        out->visible = 0;
+        return 0;
+    }
+    fx = (float)view->width / view->vpFov;
+    fy = fx * view->aspect;
+
+    /* Centred screen centre + half-pixel offset (retail local_82c / local_834). */
+    sx = rx * invw * fx + 0.5f;
+    sy = 0.5f - ry * invw * fy;
+    out->cx = sx;
+    out->cy = sy;
+
+    /* Size/blend class keyed on the effect byte (pinned). */
+    sizeClass = Ren_ParticleRenderClass(effect, &blend);
+    out->sizeClass = sizeClass;
+    out->blend = blend;
+    baseSize = (sizeClass == REN_PARTICLE_SIZE_480) ? 480.0f
+             : (sizeClass == REN_PARTICLE_SIZE_320) ? 320.0f
+             : ((float)view->width * 0.25f);   /* DAT_006b8320 * 0.25 */
+
+    /* Half-size = clamp((base*1.5)/w, 0.5, 4) (retail local_844 / local_848). */
+    rawHalf = (baseSize * 1.5f) * invw;
+    half = rawHalf;
+    if (half < REN_PARTICLE_HALF_MIN) half = REN_PARTICLE_HALF_MIN;
+    if (half > REN_PARTICLE_HALF_MAX) half = REN_PARTICLE_HALF_MAX;
+    out->half = half;
+
+    top    = sy - half;
+    bottom = sy + half;
+    left   = sx - half;
+    right  = sx + half;
+
+    /* Off-screen reject on the UNCLAMPED box (retail decomp 119338-119339). The
+     * centred bounds are centreX-0.5 / centreY-0.5 (DAT_006b61e4 / DAT_006b61e0). */
+    cx05 = view->centreX - 0.5f;
+    cy05 = view->centreY - 0.5f;
+    if (!(top < cy05 && -cy05 < bottom && left < cx05 && -cx05 < right)) {
+        out->visible = 0;
+        return 0;
+    }
+
+    /* Clamp to the screen (retail decomp 123720-123800). Bounds are +/-centreY for
+     * the vertical pair and +/-centreX for the horizontal pair, with -1 on the max
+     * side. Reproduced with the retail comparison operators, not a plain min/max. */
+    if (top    < -view->centreY) top    = -view->centreY;
+    if (view->centreY  <= bottom) bottom = view->centreY  - 1.0f;
+    if (left   < -view->centreX) left   = -view->centreX;
+    if (view->centreX  <= right) right  = view->centreX  - 1.0f;
+
+    /* Degenerate after clamp (retail: if (local_840 < local_84c), decomp 123806). */
+    if (!(top < bottom)) {
+        out->top = top; out->bottom = bottom;
+        out->left = left; out->right = right;
+        out->visible = 0;
+        return 0;
+    }
+
+    out->top = top; out->bottom = bottom;
+    out->left = left; out->right = right;
+    /* Quad (6 verts) when the half-size reaches 2, else a 3-vert triangle
+     * (retail decomp 119357 / 119440). */
+    out->vertexCount = (half >= 2.0f) ? 6 : 3;
+    out->visible = 1;
+    return 1;
+}
+
+int Ren_ParticleDrawView(const Ren_ParticlePool *pool, const Ren_View *view,
+                         Ren_ParticleRasterFn raster, void *user)
+{
+    int idx;
+    int drawn = 0;
+
+    if (pool == NULL || view == NULL)
+        return REN_PARTICLE_ERR_ARG;
+
+    for (idx = pool->activeHead; idx >= 0; idx = (int)p_link(pool, idx)) {
+        const uint8_t *rec = pool->records[idx];
+        Ren_ParticleDraw d;
+        float pos[3];
+
+        pos[0] = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_X));
+        pos[1] = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_Y));
+        pos[2] = p_bits_float(p_rd32(rec + REN_PARTICLE_O_POS_Z));
+
+        if (Ren_ParticleProject(view, pos, rec[REN_PARTICLE_O_EFFECT], &d) == 1) {
+            d.index  = idx;
+            d.sprite = (int)(int32_t)p_rd32(rec + REN_PARTICLE_O_SPRITE);
+            if (raster != NULL)
+                raster(user, &d);
+            drawn++;
+        }
+    }
+    return drawn;
 }
 
 int Ren_ParticleActiveCount(const Ren_ParticlePool *pool)

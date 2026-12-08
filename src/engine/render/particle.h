@@ -72,19 +72,48 @@
  *   thinker record is a faithful but inert spawner record. The array lives inside the
  *   port pool struct (a port detail — retail keeps it as a separate allocation).
  *
- * RENDER CONSUMER — FX_DrawParticles @ 0x48ca50 (decomp 119239, called from the
- *   render frame at decomp 116442). It walks the active list, projects each record's
- *   world position to screen space through the view basis, picks a palette colour and
- *   a screen-space size/blend class keyed on the effect byte, and rasterises a
- *   screen-aligned quad through the span core (or the software beam drawer
- *   FUN_0048d230). The projection needs the camera/view basis and the span rasteriser
- *   (both out of this lane), and the colour pick uses RNG for several effect bytes.
- *   So the DRAW is unpinned: Ren_ParticleRender walks the active list and hands each
- *   record's world position + sprite + effect byte to a caller-supplied draw
- *   callback (the draw seam); the render lane owns projection + sprite rasterisation.
- *   The deterministic, screen-independent part of the consumer's per-record
- *   classification (the blend flag and size class keyed on the effect byte) is pinned
- *   as Ren_ParticleRenderClass.
+ * RENDER CONSUMER — R_DrawSprites @ 0x48ca50 (decomp 123606, called from the
+ *   render frame at decomp 116442, the "sprite / beam pass" of renderer.md §6).
+ *   It walks the active list and, per record, projects the world position to a
+ *   CENTRED screen space, picks a size/blend class keyed on the effect byte,
+ *   clamps a screen-aligned box, and rasterises a flat quad/triangle. The
+ *   projection, size/blend class, half-size, reject/clamp and quad-vs-triangle
+ *   decision are DETERMINISTIC and are pinned as Ren_ParticleProject (see the
+ *   "draw projection" block below). The two parts that are NOT reproduced:
+ *     * the colour pick FUN_0048cfc0 (RNG + the DAT_0051a9c0 palette table) and
+ *       the palette->RGB lookup FUN_00482920 — RNG/palette visuals, not ported;
+ *       the consumer hands the effect byte + sprite to the rasterise seam and
+ *       the colour lane owns the index. No palette is invented.
+ *     * the rasteriser FUN_004044c0 (the renderer-vtable polygon fill) and, when
+ *       the renderer flag DAT_00692720 == 0, the software fill path
+ *       FUN_0048d230 — both out of this lane. Ren_ParticleDrawView walks the
+ *       list, projects each record and invokes a caller-supplied rasterise
+ *       callback for the visible ones (the draw seam); the span/sprite/colour
+ *       lane owns the fill. The world-space walk seam Ren_ParticleRender (which
+ *       hands raw world position + sprite + effect) is retained unchanged.
+ *
+ * DRAW PROJECTION (pinned, R_DrawSprites @ 0x48ca50 decomp 123606-123833 +
+ *   projection.md §1). The retail uses the same view basis as R_TransformPoly
+ *   (R_LoadTexVec FUN_00485610: rows = right/up/forward) and the same focal
+ *   (fx = width/vp_fov, fy = fx*aspect, projection.md §1.2), but a CENTRED
+ *   screen space (origin = screen centre) rather than absolute pixels:
+ *     d   = pos - eye                       (eye = DAT_006b8090, the view origin)
+ *     rx  = dot(d, right); ry = dot(d, up); w = dot(d, forward)
+ *     gate: draw only when w > 20           (decomp 119286)
+ *     invw = 1/w
+ *     sx  = rx*invw*fx + 0.5                (decomp 119289, centred + half-pixel)
+ *     sy  = 0.5 - ry*invw*fy                (decomp 119290)
+ *     size/blend class from the effect byte (Ren_ParticleRenderClass)
+ *     base = 480 | 320 | (renderWidth*0.25) (DAT_006b8320*0.25 for the screen class)
+ *     half = clamp((base*1.5)*invw, 0.5, 4) (decomp 123660-123690)
+ *     box  = [sx-half, sx+half] x [sy-half, sy+half]
+ *     reject if the box is entirely outside the centred bounds
+ *            (|x| < centreX-0.5, |y| < centreY-0.5)   (decomp 123700-123720)
+ *     clamp to +/-centreX, +/-centreY (max side -1)    (decomp 123720-123800)
+ *     draw only when top < bottom after clamp          (decomp 123806)
+ *     vertexCount = (half >= 2) ? 6 (quad) : 3 (tri)   (decomp 119357)
+ *   The z-buffer value local_800[2] = invw*_DAT_0051aa84 + _DAT_0051aa80 uses two
+ *   unpinned globals and is left to the rasterise lane; the seam exposes invDepth.
  *
  * WHAT IS UNPINNED / NOT REPRODUCED (the honest gap — no invented visuals):
  *   - The dispatcher has 49 case labels / 43 groups (decomp 117121-118273) with 140
@@ -102,8 +131,11 @@
  *         directly (not a pool record), so these stay CASE_UNPINNED.
  *   - The RNG movement cases (0x16/0x21/0x22) of the particle thinker are not
  *     reproduced; aging is a plain -=dt and IS reproduced (see above).
- *   - The particle DRAW (projection + sprite rasterisation) is out of this lane; only
- *     the walk + draw seam and the deterministic size/blend class are provided.
+ *   - The particle DRAW colour (FUN_0048cfc0 RNG palette pick + FUN_00482920
+ *     palette->RGB) and the rasteriser (FUN_004044c0 vtable fill, or the software
+ *     beam drawer FUN_0048d230 when DAT_00692720 == 0) are out of this lane; the
+ *     deterministic projection / size / blend / reject / clamp / vertex-count are
+ *     pinned (Ren_ParticleProject) and the walk + rasterise seam is provided.
  *   - The default-case scalar6 scale is the runtime global _DAT_006e974c, whose
  *     value is not pinned. It is exposed as Ren_ParticlePool.emitScale (caller-set);
  *     the reproduced case-0 / 0x1c paths pass scalar6 == 0, so the scale never affects
@@ -131,6 +163,10 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+/* Shared render-lane types (Ren_View / Ren_Vec3) for the pinned draw projection.
+ * r3d.h pulls only <stdint.h>, so this adds no PAL / libc to the FX test link. */
+#include "r3d.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -183,7 +219,7 @@ typedef enum ren_particle_case_kind {
     REN_PARTICLE_KIND_THINKER  = 2    /* deterministic FX_SpawnParticleThinker spawn */
 } ren_particle_case_kind;
 
-/* Render-consumer size classes (FX_DrawParticles @ 0x48ca50, effect-byte keyed).
+/* Render-consumer size classes (R_DrawSprites @ 0x48ca50, effect-byte keyed).
  * The absolute pixel size for CLASS_SCREEN depends on the screen width (out of this
  * lane); the class + blend flag are the screen-independent, pinned part. */
 typedef enum ren_particle_render_size {
@@ -322,7 +358,7 @@ int Ren_ParticleSpawnThinker(Ren_ParticlePool *pool, int effectId,
  */
 int Ren_ParticleThink(Ren_ParticlePool *pool, float dt);
 
-/* ---- Render consumer seam (FX_DrawParticles @ 0x48ca50) --------------------- */
+/* ---- Render consumer seam (R_DrawSprites @ 0x48ca50) --------------------- */
 /*
  * A draw callback handed one active particle: its record index, world position,
  * sprite byte and effect byte. The render lane owns the view projection and the
@@ -342,11 +378,76 @@ int Ren_ParticleRender(const Ren_ParticlePool *pool, Ren_ParticleDrawFn draw, vo
 /*
  * The screen-independent part of the consumer's per-record classification: the blend
  * flag (0x80 additive vs 0xff opaque) and the size class, keyed on the effect byte
- * (FX_DrawParticles @ 0x48ca50, decomp 119288-119314). Writes *blend and returns the
+ * (R_DrawSprites @ 0x48ca50, decomp 123610-123640). Writes *blend and returns the
  * size class. The absolute pixel size for REN_PARTICLE_SIZE_SCREEN is the screen
  * width * 0.25 (out of this lane).
  */
 int Ren_ParticleRenderClass(int effectId, int *blend);
+
+/* ---- Pinned draw projection (R_DrawSprites @ 0x48ca50, decomp 123606-123833) --
+ *
+ * The deterministic, colour-independent half of the retail draw consumer. Given a
+ * caller-supplied view (camera basis + screen metrics) and one record's world
+ * position + effect byte, it reproduces the retail projection, size/blend class,
+ * half-size, off-screen reject and screen clamp, and the quad-vs-triangle vertex
+ * count. It does NOT pick a colour (the retail FUN_0048cfc0 RNG palette pick and the
+ * FUN_00482920 palette->RGB lookup are out of this lane — see the file header) and
+ * it does NOT rasterise. The retail eye DAT_006b8090 is taken as view->origin and the
+ * retail view matrix DAT_0051a360..388 as view->right/up/forward (structurally
+ * identical, projection.md §1.1); the retail render width DAT_006b8320 is view->width.
+ *
+ * The screen space is CENTRED at the screen origin (x in [-centreX, centreX], y in
+ * [-centreY, centreY]) with a +0.5 half-pixel offset, exactly as the retail consumer
+ * (NOT the absolute-pixel space R_TransformPoly uses).
+ */
+#define REN_PARTICLE_DRAW_MIN_DEPTH 20.0f   /* retail: draw only when w > 20 */
+#define REN_PARTICLE_HALF_MIN       0.5f    /* retail half-size clamp floor  */
+#define REN_PARTICLE_HALF_MAX       4.0f    /* retail half-size clamp ceiling */
+
+typedef struct Ren_ParticleDraw {
+    int   visible;     /* 1 = passes depth gate + reject + non-degenerate clamp */
+    int   index;       /* pool record index (set by Ren_ParticleDrawView)        */
+    int   sprite;      /* record sprite byte (set by Ren_ParticleDrawView)       */
+    int   effect;      /* effect byte (low byte of the effect id)                */
+    int   sizeClass;   /* REN_PARTICLE_SIZE_*                                    */
+    int   blend;       /* 0x80 additive / 0xff opaque (Ren_ParticleRenderClass)  */
+    int   vertexCount; /* 6 (screen quad) when half >= 2, else 3 (triangle)      */
+    float cx, cy;      /* projected screen centre (centred coords)               */
+    float depth;       /* view depth w (the perspective divisor)                 */
+    float invDepth;    /* 1/w (the rasterise lane derives its z from this)       */
+    float half;        /* clamped half-size in [0.5, 4]                          */
+    float top, bottom, left, right;  /* clamped screen box (centred coords)      */
+} Ren_ParticleDraw;
+
+/*
+ * Project one particle to the deterministic screen box. Returns 1 when the record
+ * is visible (out->visible == 1, box valid), 0 when culled (out is still filled with
+ * the computed cx/cy/depth/half/sizeClass/blend for diagnostics, visible == 0), or
+ * REN_PARTICLE_ERR_ARG on a NULL view / pos / out. `effect` is the record effect
+ * byte. The view basis and screen metrics come entirely from `view`; nothing here
+ * reads a global.
+ */
+int Ren_ParticleProject(const Ren_View *view, const float pos[3], int effect,
+                        Ren_ParticleDraw *out);
+
+/*
+ * The rasterise seam: receives one projected, visible particle. The render/span/
+ * colour lane owns the fill (FUN_004044c0) and the colour index (FUN_0048cfc0 +
+ * palette, both unpinned) — it maps d->effect / d->sprite / d->blend to a colour and
+ * fills the box. This lane never invents a palette or RNG visual.
+ */
+typedef void (*Ren_ParticleRasterFn)(void *user, const Ren_ParticleDraw *d);
+
+/*
+ * Walk the active list in retail traversal order, project each record through `view`,
+ * and invoke `raster` for every visible one (in list order — the retail consumer does
+ * NOT depth-sort, it draws in active-list order). `raster` may be NULL (pure count).
+ * Returns the number of visible records handed to `raster` (>= 0), or
+ * REN_PARTICLE_ERR_ARG on a NULL pool / view. The callback count is bounded by the
+ * active count, so a fixed-size sink cannot overflow.
+ */
+int Ren_ParticleDrawView(const Ren_ParticlePool *pool, const Ren_View *view,
+                         Ren_ParticleRasterFn raster, void *user);
 
 /* ---- State accessors (for tests and a future thinker / render lane) -------- */
 int   Ren_ParticleActiveCount(const Ren_ParticlePool *pool);

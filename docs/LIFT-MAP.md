@@ -67,6 +67,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_004211f0` | centerprint expiry/display | per-slot time decrement/compaction; pinned panel origin | `hud/hud_effects.c`, `hud_text.c` | `hud-panels.md` |
 | `FUN_0041b0f0` | `CL_Score` | per-player + 4-team delta table | `hud/hud_effects.c` | `hud-panels.md` |
 | `FUN_00486670` / `FUN_004a4200` / `FUN_004a4310` | screen scale/auto-detect | eased sub-rect, 1:1 letterbox present, software auto-detect=1 | `engine_frame.c`, `pal/pal_video.c` | `render-present.md` |
+| `FUN_0048ca50` | `R_DrawSprites` particle draw | projection/size/reject/clamp/vertex walk; colour/raster/z seams | `render/particle.c` | `particle-draw.md` PASS |
 | `FUN_004878f0` / `FUN_0048bb00` / `FUN_00487860` / `FUN_0048bd30` | particle pool/emit/classifier/thinker | bounded pool, emit switch, case 0/deterministic emits, thinker aging/free, thinker spawns, render walk+class; RNG bodies/draw unpinned | `render/particle.c` | `render-fx.md`, `particle-thinker.md` |
 | `FUN_0041b6b0` | `CL_ActivePulse` | clear-bit record reset (LSB-first) | `render/activepulse.c` | `render-fx.md` |
 | `FUN_00459280` (Translate*) | weapon/item/armor animation services | run service with AMsg key -> SEQ state -> sfd/frame descriptor; pixel provider seam | `hud/hud_frames.c` | `hud-frames.md` PASS |

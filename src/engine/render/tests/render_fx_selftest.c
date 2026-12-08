@@ -577,6 +577,260 @@ static void test_render_class(void)
 }
 
 /* ------------------------------------------------------------------ */
+/* Pinned draw projection + rasterise seam (FX_DrawParticles @ 0x48ca50) */
+/* ------------------------------------------------------------------ */
+
+/* A hand-built view (the FX test links no view.c, so the basis is set directly).
+ * width 640 / height 480 -> centreX 320, centreY 240; vpFov 1.5, aspect 1.0 so
+ * fx = fy = 640/1.5 = 426.6667. Basis forward=+X, right=+Y, up=+Z (orthonormal;
+ * the projection only uses dot products, so any orthonormal set is valid). */
+static void make_view(Ren_View *v)
+{
+    v->width = 640; v->height = 480;
+    v->centreX = 320.0f; v->centreY = 240.0f;
+    v->xScale = 320.0f; v->yScale = 240.0f;
+    v->aspect = 1.0f;
+    v->vpFov = 1.5f;
+    v->origin = Ren_V3(0.0f, 0.0f, 0.0f);
+    v->forward = Ren_V3(1.0f, 0.0f, 0.0f);
+    v->right   = Ren_V3(0.0f, 1.0f, 0.0f);
+    v->up      = Ren_V3(0.0f, 0.0f, 1.0f);
+}
+
+static void test_project_centre(void)
+{
+    Ren_View v;
+    Ren_ParticleDraw d;
+    float pos[3] = {100.0f, 0.0f, 0.0f};   /* straight ahead, w = 100 */
+
+    make_view(&v);
+    /* effect 0 -> SIZE_SCREEN (base 640*0.25 = 160), opaque. */
+    CHECK(Ren_ParticleProject(&v, pos, 0x00, &d) == 1 && d.visible == 1,
+          "project centre: visible");
+    CHECK(nearly(d.depth, 100.0f), "project centre: depth = w");
+    CHECK(nearly(d.invDepth, 0.01f), "project centre: invDepth = 1/w");
+    CHECK(nearly(d.cx, 0.5f) && nearly(d.cy, 0.5f),
+          "project centre: centred (0.5,0.5)");
+    /* rawHalf = 160*1.5/100 = 2.4 -> half 2.4 (>=2 -> quad). */
+    CHECK(nearly(d.half, 2.4f), "project centre: half = base*1.5/w");
+    CHECK(d.vertexCount == 6, "project centre: half>=2 -> 6 verts");
+    CHECK(d.sizeClass == REN_PARTICLE_SIZE_SCREEN && d.blend == 0xff,
+          "project centre: size/blend class");
+    CHECK(nearly(d.top, 0.5f - 2.4f) && nearly(d.bottom, 0.5f + 2.4f),
+          "project centre: box = centre +/- half");
+}
+
+static void test_project_offaxis(void)
+{
+    Ren_View v;
+    Ren_ParticleDraw d;
+    float pos[3] = {100.0f, 50.0f, 30.0f};  /* rx=50, ry=30, w=100 */
+    /* fx = fy = 640/1.5 = 426.6667. sx = 50*0.01*fx + 0.5; sy = 0.5 - 30*0.01*fy. */
+    make_view(&v);
+    CHECK(Ren_ParticleProject(&v, pos, 0x00, &d) == 1, "project offaxis: visible");
+    CHECK(nearly(d.cx, 50.0f * 0.01f * (640.0f / 1.5f) + 0.5f),
+          "project offaxis: sx = rx*invw*fx + 0.5");
+    CHECK(nearly(d.cy, 0.5f - 30.0f * 0.01f * (640.0f / 1.5f)),
+          "project offaxis: sy = 0.5 - ry*invw*fy");
+}
+
+static void test_project_depth_gate(void)
+{
+    Ren_View v;
+    Ren_ParticleDraw d;
+    float near[3] = {10.0f, 0.0f, 0.0f};    /* w = 10, not > 20 */
+    float edge[3] = {20.0f, 0.0f, 0.0f};    /* w = 20, not > 20 (strict) */
+    float past[3] = {20.0001f, 0.0f, 0.0f}; /* w just over 20 */
+
+    make_view(&v);
+    CHECK(Ren_ParticleProject(&v, near, 0x00, &d) == 0 && d.visible == 0,
+          "project gate: w=10 culled");
+    CHECK(Ren_ParticleProject(&v, edge, 0x00, &d) == 0 && d.visible == 0,
+          "project gate: w=20 culled (strict >)");
+    CHECK(Ren_ParticleProject(&v, past, 0x00, &d) == 1 && d.visible == 1,
+          "project gate: w just over 20 drawn");
+    /* behind the camera (negative w) is culled too. */
+    {
+        float back[3] = {-50.0f, 0.0f, 0.0f};
+        CHECK(Ren_ParticleProject(&v, back, 0x00, &d) == 0, "project gate: behind camera culled");
+    }
+}
+
+static void test_project_half_clamp(void)
+{
+    Ren_View v;
+    Ren_ParticleDraw d;
+    float far[3]  = {100000.0f, 0.0f, 0.0f}; /* rawHalf tiny -> floor 0.5 */
+    float close[3] = {20.0001f, 0.0f, 0.0f}; /* effect 0x1c base 480 -> rawHalf huge -> ceil 4 */
+
+    make_view(&v);
+    CHECK(Ren_ParticleProject(&v, far, 0x00, &d) == 1, "project clamp: far visible");
+    CHECK(nearly(d.half, 0.5f), "project clamp: half floors to 0.5");
+    CHECK(d.vertexCount == 3, "project clamp: half<2 -> 3 verts (triangle)");
+
+    CHECK(Ren_ParticleProject(&v, close, 0x1c, &d) == 1, "project clamp: close visible");
+    CHECK(nearly(d.half, 4.0f), "project clamp: half ceilings to 4");
+    CHECK(d.vertexCount == 6, "project clamp: half>=2 -> 6 verts");
+}
+
+static void test_project_size_classes(void)
+{
+    Ren_View v;
+    Ren_ParticleDraw d;
+    float pos[3] = {100.0f, 0.0f, 0.0f};
+
+    make_view(&v);
+    Ren_ParticleProject(&v, pos, 0x04, &d);   /* SIZE_320, additive */
+    CHECK(d.sizeClass == REN_PARTICLE_SIZE_320 && d.blend == 0x80,
+          "project class 0x04 -> 320/additive");
+    Ren_ParticleProject(&v, pos, 0x0a, &d);   /* SIZE_SCREEN, additive */
+    CHECK(d.sizeClass == REN_PARTICLE_SIZE_SCREEN && d.blend == 0x80,
+          "project class 0x0a -> screen/additive");
+    Ren_ParticleProject(&v, pos, 0x0d, &d);   /* SIZE_480, opaque */
+    CHECK(d.sizeClass == REN_PARTICLE_SIZE_480 && d.blend == 0xff,
+          "project class 0x0d -> 480/opaque");
+}
+
+static void test_project_reject(void)
+{
+    Ren_View v;
+    Ren_ParticleDraw d;
+    /* Far off to the side: sx is enormous, box entirely outside the centred bounds. */
+    float side[3] = {100.0f, 100000.0f, 0.0f};
+    /* Far above: sy is large negative, box outside the vertical bounds. */
+    float above[3] = {100.0f, 0.0f, 100000.0f};
+
+    make_view(&v);
+    CHECK(Ren_ParticleProject(&v, side, 0x00, &d) == 0 && d.visible == 0,
+          "project reject: far right off-screen culled");
+    CHECK(Ren_ParticleProject(&v, above, 0x00, &d) == 0 && d.visible == 0,
+          "project reject: far up off-screen culled");
+
+    /* Partially on-screen at the right edge: reject passes, clamp applies. */
+    {
+        float edge[3] = {100.0f, 75.0f, 0.0f};  /* sx ~= centreX, half 2.4 */
+        CHECK(Ren_ParticleProject(&v, edge, 0x00, &d) == 1 && d.visible == 1,
+              "project clamp: edge particle visible");
+        CHECK(nearly(d.right, v.centreX - 1.0f),
+              "project clamp: right clamped to centreX-1");
+    }
+
+    /* A zero focal is culled, not drawn at the centred origin. */
+    v.vpFov = 0.0f;
+    CHECK(Ren_ParticleProject(&v, side, 0x00, &d) == 0, "project: zero vpFov culled");
+}
+
+static void test_project_null(void)
+{
+    Ren_View v;
+    Ren_ParticleDraw d;
+    float pos[3] = {100.0f, 0.0f, 0.0f};
+    make_view(&v);
+    CHECK(Ren_ParticleProject(NULL, pos, 0, &d) == REN_PARTICLE_ERR_ARG, "project NULL view");
+    CHECK(Ren_ParticleProject(&v, NULL, 0, &d) == REN_PARTICLE_ERR_ARG, "project NULL pos");
+    CHECK(Ren_ParticleProject(&v, pos, 0, NULL) == REN_PARTICLE_ERR_ARG, "project NULL out");
+}
+
+/* Bounded rasterise sink: proves the callback count is bounded by the active count. */
+#define SINK_MAX 4096
+static int g_sink_idx[SINK_MAX];
+static int g_sink_count;
+
+static void raster_probe(void *user, const Ren_ParticleDraw *d)
+{
+    (void)user;
+    if (g_sink_count < SINK_MAX)
+        g_sink_idx[g_sink_count] = d->index;
+    g_sink_count++;
+}
+
+static void test_drawview_empty(void)
+{
+    Ren_View v;
+    make_view(&v);
+    Ren_ParticleInit(&g_pool);
+    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == 0,
+          "drawview empty: 0 visible");
+    CHECK(Ren_ParticleDrawView(NULL, &v, raster_probe, NULL) == REN_PARTICLE_ERR_ARG,
+          "drawview NULL pool -> ERR_ARG");
+    CHECK(Ren_ParticleDrawView(&g_pool, NULL, raster_probe, NULL) == REN_PARTICLE_ERR_ARG,
+          "drawview NULL view -> ERR_ARG");
+}
+
+static void test_drawview_order_and_bound(void)
+{
+    Ren_View v;
+    float pos[3] = {100.0f, 0.0f, 0.0f};
+    int i, walked, head;
+
+    make_view(&v);
+    Ren_ParticleInit(&g_pool);
+    for (i = 0; i < 5; i++)
+        Ren_ParticleEmit(&g_pool, 0, pos, NULL, i, 10.0f, 0.0f);
+
+    g_sink_count = 0;
+    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == 5,
+          "drawview: 5 visible");
+    CHECK(g_sink_count == 5, "drawview: callback per visible record");
+    CHECK(g_sink_count <= Ren_ParticleActiveCount(&g_pool),
+          "drawview: callback count bounded by active count");
+
+    /* The retail consumer draws in active-list order (no depth sort): the sink order
+     * must equal the active-list walk order. */
+    head = Ren_ParticleActiveHead(&g_pool);
+    walked = 0;
+    for (i = head; i >= 0; i = Ren_ParticleActiveNext(&g_pool, i)) {
+        CHECK(walked < g_sink_count && g_sink_idx[walked] == i,
+              "drawview: raster order == active-list order");
+        walked++;
+        if (walked > REN_PARTICLE_POOL_RECORDS + 1) break;
+    }
+    CHECK(walked == 5, "drawview: walk covers 5");
+
+    /* NULL raster -> pure count, no callback, still bounded. */
+    CHECK(Ren_ParticleDrawView(&g_pool, &v, NULL, NULL) == 5,
+          "drawview: NULL raster counts visible");
+}
+
+static void test_drawview_gating(void)
+{
+    Ren_View v;
+    float front[3] = {100.0f, 0.0f, 0.0f};
+    float behind[3] = {-50.0f, 0.0f, 0.0f};
+    float side[3]  = {100.0f, 100000.0f, 0.0f};
+
+    make_view(&v);
+    Ren_ParticleInit(&g_pool);
+    Ren_ParticleEmit(&g_pool, 0, front, NULL, 1, 10.0f, 0.0f);   /* visible */
+    Ren_ParticleEmit(&g_pool, 0, behind, NULL, 2, 10.0f, 0.0f);  /* behind -> culled */
+    Ren_ParticleEmit(&g_pool, 0, side, NULL, 3, 10.0f, 0.0f);    /* off-screen -> culled */
+
+    g_sink_count = 0;
+    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == 1,
+          "drawview: only the on-screen front particle drawn");
+    CHECK(g_sink_count == 1, "drawview: gated records not rasterised");
+}
+
+static void test_drawview_no_overflow(void)
+{
+    Ren_View v;
+    float pos[3] = {100.0f, 0.0f, 0.0f};
+    int i;
+
+    make_view(&v);
+    Ren_ParticleInit(&g_pool);
+    /* Fill the whole pool with visible particles; the sink must not be overrun. */
+    for (i = 0; i < REN_PARTICLE_POOL_RECORDS; i++)
+        Ren_ParticleEmit(&g_pool, 0, pos, NULL, i & 0xff, 100.0f, 0.0f);
+
+    g_sink_count = 0;
+    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == REN_PARTICLE_POOL_RECORDS,
+          "drawview overflow guard: all 2048 visible");
+    CHECK(g_sink_count == REN_PARTICLE_POOL_RECORDS,
+          "drawview overflow guard: callback count == active count (no overrun)");
+}
+
+/* ------------------------------------------------------------------ */
 /* Defensive both-lists-empty branch (F3)                               */
 /* ------------------------------------------------------------------ */
 static void test_emit_both_empty(void)
@@ -726,6 +980,17 @@ int main(void)
     test_thinker_array_exhaustion();
     test_render_seam();
     test_render_class();
+    test_project_centre();
+    test_project_offaxis();
+    test_project_depth_gate();
+    test_project_half_clamp();
+    test_project_size_classes();
+    test_project_reject();
+    test_project_null();
+    test_drawview_empty();
+    test_drawview_order_and_bound();
+    test_drawview_gating();
+    test_drawview_no_overflow();
     test_emit_both_empty();
     test_activepulse_bit();
     test_activepulse_reset_all_clear();
