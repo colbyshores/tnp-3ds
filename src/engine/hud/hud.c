@@ -65,6 +65,21 @@ static Hud_Style g_style = {
     HUD_PANEL_FILL_PLACEHOLDER
 };
 
+/* Installed icon drawer (see hud.h "Icon-drawer seam"). NULL until a consumer
+ * installs one; the platform-free compositor never links the pcode/SEQ lane that
+ * produces the frames, so the drawer is injected. */
+static Hud_IconDrawer g_iconDrawer = NULL;
+
+void Hud_InstallIconDrawer(Hud_IconDrawer drawer)
+{
+    g_iconDrawer = drawer;
+}
+
+Hud_IconDrawer Hud_GetIconDrawer(void)
+{
+    return g_iconDrawer;
+}
+
 void Hud_SetStyle(const Hud_Style *style)
 {
     if (style == NULL) {
@@ -271,6 +286,17 @@ void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st)
                    hud_sx(HUD_PANEL_RIGHT_X, w), hud_sy(HUD_PANEL_RIGHT_Y, h),
                    hud_sx(HUD_PANEL_RIGHT_W, w), hud_sy(HUD_PANEL_RIGHT_H, h),
                    g_style.panelBorder, g_style.panelFill);
+
+    /*
+     * Weapon/item/armor icon frames at the pinned overlay origins. The drawer is
+     * injected (hud.h "Icon-drawer seam"): it resolves each icon through the
+     * pcode/SEQ lane and blits the `.sfd` frame, falling back to the disclosed
+     * placeholder box where a frame cannot be produced. No-op until installed, so
+     * the compositor's output is unchanged for callers that do not wire it.
+     */
+    if (g_iconDrawer != NULL) {
+        (void)g_iconDrawer(fb, w, h, st);
+    }
 
     /* Numeric fields, "%03d" each (pinned format), positions PORT DECISION. */
     Hud_DrawDigits(fb, w, h, hud_sx(HUD_AMMO_X, w),   hud_sy(HUD_AMMO_Y, h),

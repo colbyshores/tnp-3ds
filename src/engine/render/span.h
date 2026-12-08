@@ -22,7 +22,7 @@
  *     maxima are PRECOMPUTED per face (DAT_006afc3c / DAT_006afc44), so this
  *     API takes them as texture state, exactly like the original.
  *   - The Z buffer is 16-bit (§0.2, §10) and the Z-tested fills write where
- *     `z < zbuf` — strict less-than, constant z per span (§7, FUN_0048d670 /
+ *     `zbuf < z` (retail reverse-Z; the port zTest stage is disabled/inert and its internal orientation differs) — constant z per span (§7, FUN_0048d670 /
  *     FUN_0048d6c0). Opaque world spans do NOT depth-test (BSP order does that;
  *     §10 "the Z buffer is not used for opaque BSP ordering"), so the Z stage
  *     is opt-in: zbuf == NULL means no test and no update.
@@ -42,7 +42,7 @@
  *     (dim-1)*0x10000 + 0xFFFF; the pinned mip formula is available via
  *     Ren_MipClampMax() for munged surfaces.
  *   - Far Z clear value 0xFFFF (the note pins that Z is cleared per frame and
- *     that the test is z < zbuf, not the clear constant).
+ *     that the retail test is zbuf < z (reverse-Z), not the clear constant).
  *
  * DELIBERATE HOOKS (not implemented, clearly marked in span.c):
  *   - translucency (transtbl.lmp blend, FUN_0048d6c0) — needs the transtbl
@@ -101,7 +101,7 @@ int32_t Ren_MipClampMax(int dim, int scale);
  * Per-draw target state: framebuffer + clip rectangle (inclusive bounds,
  * mirroring the original's clipped span bounds) + optional 16-bit Z stage.
  * zbuf == NULL disables the Z stage entirely (the opaque world path).
- * When enabled, a pixel is written iff `z < zbuf` (strict, pinned by
+ * When enabled, a pixel is written iff `zbuf < z` in retail (strict reverse-Z; the port zTest stage is disabled and currently uses the opposite orientation for its z convention, pinned by
  * FUN_0048d670/FUN_0048d6c0), and z is stored wherever a pixel is written
  * when zWrite is set.
  */

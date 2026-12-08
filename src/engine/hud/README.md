@@ -301,6 +301,71 @@ text reaches `Text_Draw`.
   offsets; and `Hud_DrawTextAtPinnedOrigins` — the (70,0)/(76,12)/(69,10) origins,
   the chat/ALT mode exclusivity, the no-font no-op, and 2x mapping at 640x400.
 
+### 6.5 Icon glyph wiring — `hud_glyphs.c` + the `Hud_Draw` drawer seam (this slice)
+
+This slice turns the resolved icon-frame descriptors into drawn glyphs at the
+pinned statbar icon origins, without breaking the platform-free compositor.
+
+**Traced callbacks (read-only, `tnp_decompiled.c`).** Each single-icon callback is
+the draw func of one overlay, and `OVL_DrawList` calls a draw func with that
+overlay's screen position (the `(param_1,param_2)` the callback receives):
+
+| Callback | Overlay (SB_Init) | Origin at default mode | Selection key | Frame path |
+|---|---|---|---|---|
+| `FUN_0041ce50` weapon | `weapcur` `DAT_005257b8` | `(0,0)` (`OVL_SetPos` 25554) | `weaponList[currentWeaponIndex]` (guard `+0x79 != -1`) | `TranslateWeaponToInvAnim` -> SEQ -> `DR_DrawResource` |
+| `FUN_0041d290` item | `itemcur` `DAT_00525760` | `(260,0)` = `0x140 - 0x3c` (25560) | `itemList[currentItemIndex]` (guard `+0xdc != -1`) | `TranslateItemToInvAnim` |
+| `FUN_0041ff20` armor | `pddmid` `DAT_005256d8` | `(64,0)` = `0x40` (25588, modes 0-3) | rotating slot over the six `DAT_004ee908` entries (mod 6) | `TranslateArmorToPDDAnim` |
+
+The origins are **derived** from the pinned `OVL_SetContentSize` values
+(pddmid `0xCCx0x87`, pddleft `0x40x0x84`, itemcur `0x3cx0x23` - 25417-25425) and
+the pinned `SB_LayoutOverlays` arithmetic - **not** read off a reference frame.
+`SEQ_FrameResources` (0x475820) returns the frame's `(sfd resid, frame index)`,
+not a position; the blit position is the overlay origin, and `DR_DrawResource`
+(0x434a10) clips to the screen rect and offsets by the `.sfd` frame's own
+`originX/originY` anchor. The six-row weapon list (`FUN_0041d090`) is **not**
+drawn: its per-row positions come from the `DAT_004ef088` table, whose values are
+not in the exports (stays a seam).
+
+**PINNED:** the three overlay origins (`HUD_ICON_WEAPON_X/Y`, `HUD_ICON_ITEM_X/Y`,
+`HUD_ICON_ARMOR_X/Y` in `hud.h`), the selection (weapon bit / armor rotation /
+item bit), the index-0-transparent blit, and the clip-to-buffer guarantee.
+
+**SEAM (disclosed, not invented):**
+- The `.sfd` frame's per-frame `originX/originY` anchor is not applied - `Hud_Glyph`
+  carries no anchor field, so the glyph's top-left is placed at the overlay origin.
+- The engine installs the drawer after the SCRIPTS.RPC bind: `Hud_Draw` calls an injected
+  `Hud_IconDrawer` (hud.h "Icon-drawer seam") that is NULL by default, so the
+  compositor's output is unchanged until a consumer wires it. The wiring call is
+  `Hud_Icons_Connect(scripts, Hud_DefaultGlyphProvider, NULL, stat)` - the engine
+  owns the loaded `SCRIPTS.RPC` (`g_scripts_rpc`, `engine_subsystems.c`) and the
+  live `NetStatState`, both outside this lane, so the coordinator drops that call
+  in once at HUD init.
+- The item icon needs the `NetStatState` (no item field on `Hud_State`); with no
+  connected stat record the item icon is skipped, not invented.
+
+**Files added/changed (this lane only):**
+- `hud.h` / `hud.c` - the `Hud_IconDrawer` seam (`Hud_InstallIconDrawer` /
+  `Hud_GetIconDrawer`), the pinned `HUD_ICON_*_X/Y` origins, and the `Hud_Draw`
+  call (after the panels, before the digits - the retail icon-then-digits order).
+- `hud_frames.c` / `hud_frames.h` - `Hud_DrawIcons` (the drawer: resolve + provide +
+  blit per icon at the pinned origins, placeholder fallback), `Hud_Icons_Connect` /
+  `Hud_Icons_Disconnect`.
+- `hud_glyphs.c` / `hud_glyphs.h` - `Hud_DefaultGlyphProvider` (the default provider:
+  `Sprite_LoadSFD("sprites\<sfd>.sfd")` + `Sprite_GetFrame`, with a bounded sheet
+  cache so borrowed pixels stay alive) and `Hud_GlyphFromSprite` (the frame->glyph
+  mapping, testable with a blob-loaded sheet). Engine-only: it links the sprite lane
+  and is reached only through the provider seam, so `hud.c`/`hud_icons.c` stay free
+  of the renderer.
+- `hud_icons.h` - `HUD_ICON_PLACEHOLDER_INK`.
+
+**Tests:** `hud_selftest` +10 (the drawer seam: default no-op, install/uninstall,
+argument pass-through, buffer guard) -> 65 checks; `hud_frames_test` +12 guard
+(`Hud_DrawIcons` positions/selection/clipping/NULL, connect/disconnect) and +1 real
+(resolved weapon glyph blits at `(0,0)`) -> 20 guard / 39 real; new `hud_glyphs_test`
+11 checks (frame->glyph mapping on a blob sheet, provider-unavailable paths). All
+HUD suites green; `make -C src/engine boundary` passes; `./tnp_engine --frames 3`
+exits 0.
+
 `hud_effects` (144 checks) is owned by the §7-effects lane: the centreprint ring
 now carries the pinned expiry tick (countdown, compaction order, the
 exact-equality free-slot quirk, the negative-trailing-slot quirk, the idle-ring

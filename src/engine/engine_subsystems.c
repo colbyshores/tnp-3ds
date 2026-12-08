@@ -115,6 +115,8 @@
 #include "net/net_effects.h"
 #include "audio/net_effects_audio.h"
 #include "hud/hud_effects.h"
+#include "hud/hud_frames.h"
+#include "hud/hud_glyphs.h"
 #include "net/stat_live.h"
 
 #include "pal.h"
@@ -697,6 +699,10 @@ int PC_Init(void)
     PcodeVm_FaultProbe = pc_fault_observer;
     if (g_world_up)
         World_SetObject(&g_world, g_scripts_rpc);
+    /* Statbar icons: descriptors resolve through the live script object; the
+     * provider lazily loads the sfd frames. Harmless before a player exists. */
+    Hud_Icons_Connect(g_scripts_rpc, Hud_DefaultGlyphProvider, NULL,
+                      Engine_StatState());
 
     sub_line(&l);
     sub_put(&l, "PC: SCRIPTS.RPC bound to the world tick driver (");
@@ -707,6 +713,7 @@ int PC_Init(void)
 }
 void PC_Shutdown(void)
 {
+    Hud_Icons_Connect(NULL, NULL, NULL, NULL);   /* drop the script pointer first */
     PcodePrims_SetUnregisteredObserver(NULL);
     PcodeVm_FaultProbe = NULL;
     pc_unregistered_reset();

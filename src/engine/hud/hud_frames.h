@@ -51,7 +51,8 @@
 
 #include <stdint.h>
 
-#include "hud.h"   /* Hud_Glyph */
+#include "hud.h"        /* Hud_Glyph, Hud_State */
+#include "net/stat.h"   /* NetStatState (struct only — no net function is called) */
 
 #ifdef __cplusplus
 extern "C" {
@@ -96,7 +97,7 @@ int Hud_ResolveArmorFrame(const struct PcodeObject *scripts, int armor_bit, Hud_
 /*
  * Turn a resolved frame into drawable pixels. The compositor implements this with
  * Sprite_LoadSFD(frame->sfd) + Sprite_GetFrame(sprite, frame->sfdFrameIndex, ...)
- * and fills out->pixels/width/height (index-8, 0 transparent; the pixels are
+ * and fills out->pixels/width/height (index-0, 0 transparent; the pixels are
  * borrowed and must outlive the draw). Return 0 on success, nonzero if the frame
  * cannot be produced (then the caller falls back to the placeholder).
  */
@@ -113,6 +114,35 @@ int Hud_DrawResolvedIcon(uint8_t *fb, int w, int h, int x, int y,
                          const struct PcodeObject *scripts, const char *service,
                          int key, Hud_IconGlyphProvider provide, void *user,
                          uint8_t placeholderInk);
+
+/*
+ * The icon drawer installed into Hud_Draw (hud.h "Icon-drawer seam"). Draws the
+ * current weapon / item / armor at the pinned overlay origins (HUD_ICON_*_X/Y in
+ * hud.h), each resolved through its Translate* service and blitted via the
+ * connected glyph provider, falling back to the disclosed placeholder box where a
+ * frame cannot be produced. An icon is drawn only when its selection is valid
+ * (a current weapon / an owned armor bit / a current item); retail draws nothing
+ * for an absent selection, and the six-row weapon list (FUN_0041d090) is not
+ * reproduced here (its per-row positions come from the unpinned DAT_004ef088
+ * table). Returns pixels written; never writes outside [0,w) x [0,h).
+ */
+int Hud_DrawIcons(uint8_t *fb, int w, int h, const Hud_State *st);
+
+/*
+ * Wire the icon drawer. `scripts` is the loaded SCRIPTS.RPC (borrowed), `provider`
+ * turns a resolved frame into pixels (e.g. Hud_DefaultGlyphProvider), `user` is
+ * passed through, and `stat` is the live NetStatState (borrowed) used for the item
+ * selection and the pinned armor rotation — pass NULL to select armor from
+ * Hud_State.armorMask and skip the item icon. Installs Hud_DrawIcons as Hud_Draw's
+ * icon drawer and resets the armor rotation cursor. The engine calls this once at
+ * HUD init; the HUD lane never loads the scripts/SEQ/sprite itself.
+ */
+void Hud_Icons_Connect(const struct PcodeObject *scripts,
+                       Hud_IconGlyphProvider provider, void *user,
+                       const NetStatState *stat);
+
+/* Remove the icon drawer and clear the connected context. */
+void Hud_Icons_Disconnect(void);
 
 #ifdef __cplusplus
 }

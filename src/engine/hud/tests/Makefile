@@ -28,6 +28,7 @@ EFFECTS := hud_effects_test
 ICONS   := hud_icons_test
 TEXT    := hud_text_test
 FRAMES  := hud_frames_test
+GLYPHS  := hud_glyphs_test
 
 # Sources every binary that calls Hud_Draw must link (the text composition).
 TEXTLINK := $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c ../../text/text.c text_stubs.c
@@ -43,6 +44,12 @@ SEQC      := ../../seq/seq.c
 FRAMESINC := $(TEXTINC) -I../../pcode -I../../../pal
 RPC ?= ../../../../unpacked/TNP/SCRIPTS.RPC
 SEQDIR ?= ../../../../unpacked/TNP
+
+# hud_glyphs.c is the default glyph provider: it links the real sprite lane
+# (Sprite_LoadSFD/Sprite_GetFrame) over the PAL + Resource stubs in frames_stubs.c.
+# The frame->glyph mapping is tested with a blob-loaded sheet (no pack needed).
+SPRITEC := ../../render/sprite/sprite.c
+GLYPHINC := -I.. -I../.. -I../../render -I../../render/sprite -I../../resource -I../../../pal
 
 .PHONY: all check clean
 
@@ -86,7 +93,14 @@ $(FRAMES): hud_frames_test.c $(HUDDIR)/hud_frames.c $(HUDDIR)/hud_frames.h \
 		$(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c \
 		../../text/text.c frames_stubs.c $(PCODELINK) $(SEQC) -lm -o $@
 
-check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES)
+# hud_glyphs_test links the default provider over the real sprite.c + the PAL/Resource
+# stubs (frames_stubs.c). No pcode/SEQ needed — the mapping is blob-driven.
+$(GLYPHS): hud_glyphs_test.c $(HUDDIR)/hud_glyphs.c $(HUDDIR)/hud_glyphs.h \
+           $(HUDDIR)/hud_frames.h $(HUDDIR)/hud.h $(SPRITEC) frames_stubs.c glyphs_stubs.c
+	$(CC) $(CSTD) $(WARN) $(GLYPHINC) hud_glyphs_test.c $(HUDDIR)/hud_glyphs.c \
+		$(SPRITEC) frames_stubs.c glyphs_stubs.c -lm -o $@
+
+check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS)
 	./$(BIN)
 	@echo
 	@./$(PLAYER)
@@ -98,8 +112,10 @@ check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES)
 	@./$(TEXT)
 	@echo
 	@./$(FRAMES)
+	@echo
+	@./$(GLYPHS)
 	@if [ -f "$(RPC)" ] && [ -f "$(SEQDIR)/ANIMS.SEQ" ]; then echo; ./$(FRAMES) "$(RPC)" "$(SEQDIR)"; \
 	else echo; echo "hud_frames real tier skipped (no SCRIPTS.RPC/ANIMS.SEQ at $(RPC))"; fi
 
 clean:
-	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES)
+	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS)

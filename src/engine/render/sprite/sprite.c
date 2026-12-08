@@ -10,7 +10,7 @@
  *   2. The billboard draw: world corners per spritetype -> near-plane clip ->
  *      project (project.h convention) -> screen-rect clip -> per-row span
  *      fill with the LOCAL sprite scanline filler (per-pixel
- *      `colormap[row*256 + texel]`, strict `z < zbuf`). The filler lives here
+ *      `colormap[row*256 + texel]`, retail strict `zbuf < z` reverse-Z; the port zTest stage is disabled/inert and uses the opposite internal orientation). The filler lives here
  *      because the world span core is deliberately a pure copy (renderer.md
  *      §8) and must not gain a colormap path; the sprite path is the one the
  *      §8 correction says reads the colormap per pixel (0x499fa2/0x499fac).
@@ -274,7 +274,7 @@ const uint8_t *Sprite_Colormap(void) { return g_colormap; }
 #define SPRITE_NEAR_W 0.001f
 
 /* Z encoding: the 16-bit Z stores the view depth (distance along forward),
- * saturated to [0, 65535], rounded. The test is `z16 < zbuf` (strict,
+ * saturated to [0, 65535], rounded. The retail test is `zbuf < z16` (strict reverse-Z; port stage disabled, opposite orientation,
  * pinned), so smaller = nearer and the far clear (REN_Z_FAR 0xFFFF) loses to
  * everything. Port decision — the original's Z encoding is not pinned. */
 static uint16_t spr_z16(float depth)

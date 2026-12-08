@@ -75,6 +75,10 @@ extern "C" {
 #define HUD_ICON_PLACEHOLDER_W 16
 #define HUD_ICON_PLACEHOLDER_H 16
 
+/* Placeholder box ink index (PORT PLACEHOLDER — arbitrary palette index; the real
+ * icon frames carry their own colour, drawn with ink < 0). */
+#define HUD_ICON_PLACEHOLDER_INK 13
+
 typedef struct Hud_WeaponIcon {
     int valid;     /* 1 when a weapon is selected */
     int bit;       /* inventory bit (1<<i) — the TranslateWeaponToInvAnim key */

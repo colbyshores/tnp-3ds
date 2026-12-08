@@ -70,7 +70,9 @@ static int clip_span(const Ren_DrawState *ds, int *x0, int *x1, int y)
     return *x0 <= *x1;
 }
 
-/* Pinned Z semantics: write iff z < zbuf (strict), FUN_0048d670/0048d6c0. */
+/* Retail Z semantics: write iff zbuf < z (strict reverse-Z, FUN_0048d670/6c0).
+ * The port zTest stage is disabled/inert and uses the opposite orientation for
+ * its own z convention; do not enable without reconciling the convention. */
 static int z_pass(const Ren_DrawState *ds, int y, int x)
 {
     if (!ds->zbuf || !ds->zTest)

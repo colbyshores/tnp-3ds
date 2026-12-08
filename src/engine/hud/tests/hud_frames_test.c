@@ -15,6 +15,7 @@
  */
 #include "hud_frames.h"
 
+#include "hud_icons.h"      /* HUD_ICON_PLACEHOLDER_INK */
 #include "pcode/object.h"
 #include "seq/seq.h"
 
@@ -68,6 +69,83 @@ static int provide_fail(void *user, const Hud_IconFrame *frame, Hud_Glyph *out)
 {
     (void)user; (void)frame; (void)out;
     return 1;   /* compositor could not load the .sfd frame */
+}
+
+/* ---- icon drawer (Hud_DrawIcons) over the placeholder/position paths ---- */
+/*
+ * With no scripts connected, Hud_DrawIcons resolves nothing, so every selected
+ * icon falls to the disclosed placeholder box at its pinned overlay origin. This
+ * exercises selection (weapon/armor present vs absent), the pinned positions,
+ * clipping, and the connect/disconnect of the drawer seam — none of which need
+ * game data.
+ */
+static uint8_t px(const uint8_t *fb, int x, int y) { return fb[y * FB_W + x]; }
+
+static void draw_icons_tests(void)
+{
+    Hud_State st;
+    uint8_t *raw;
+    int n;
+
+    printf("hud_frames: icon drawer (positions / selection / clipping)\n");
+
+    /* Connect installs Hud_DrawIcons as Hud_Draw's drawer; disconnect clears it. */
+    Hud_Icons_Connect(NULL, NULL, NULL, NULL);
+    check(Hud_GetIconDrawer() == Hud_DrawIcons, "Hud_Icons_Connect installs the drawer");
+    Hud_Icons_Disconnect();
+    check(Hud_GetIconDrawer() == NULL, "Hud_Icons_Disconnect removes the drawer");
+
+    /* Weapon present (weaponIndex = a bit) -> placeholder at the weapon origin (0,0). */
+    memset(&st, 0, sizeof st);
+    st.weaponIndex = 1; st.armorMask = 0;
+    raw = fb_alloc();
+    n = Hud_DrawIcons(raw, FB_W, FB_H, &st);
+    check(n > 0 && px(raw, 0, 0) == HUD_ICON_PLACEHOLDER_INK,
+          "weapon selected -> placeholder at weapon origin (0,0)");
+    check(px(raw, HUD_ICON_ARMOR_X, HUD_ICON_ARMOR_Y) == 0,
+          "no armor -> nothing at armor origin");
+    check(guard_clean(raw), "weapon-only draw stays in bounds");
+    free(raw);
+
+    /* No weapon, armor owned -> placeholder at the armor origin (64,0). */
+    memset(&st, 0, sizeof st);
+    st.weaponIndex = -1; st.armorMask = 0x02;   /* bit 1 owned */
+    raw = fb_alloc();
+    Hud_DrawIcons(raw, FB_W, FB_H, &st);
+    check(px(raw, 0, 0) == 0, "no weapon -> nothing at weapon origin");
+    check(px(raw, HUD_ICON_ARMOR_X, HUD_ICON_ARMOR_Y) == HUD_ICON_PLACEHOLDER_INK,
+          "armor owned -> placeholder at armor origin (64,0)");
+    free(raw);
+
+    /* Nothing selected -> the drawer writes nothing. */
+    memset(&st, 0, sizeof st);
+    st.weaponIndex = -1; st.armorMask = 0;
+    raw = fb_alloc();
+    n = Hud_DrawIcons(raw, FB_W, FB_H, &st);
+    check(n == 0 && guard_clean(raw), "no weapon/armor/item -> drawer writes nothing");
+    free(raw);
+
+    /* NULL args are safe. */
+    raw = fb_alloc();
+    check(Hud_DrawIcons(NULL, FB_W, FB_H, &st) == 0, "NULL fb -> 0");
+    check(Hud_DrawIcons(raw, FB_W, FB_H, NULL) == 0, "NULL state -> 0");
+    check(guard_clean(raw), "NULL-arg calls write nothing");
+    free(raw);
+
+    /* Clipping: a tiny buffer forces the 16x16 placeholder past the edge. */
+    {
+        uint8_t small[8 * 8 + 32];
+        memset(small, 0, sizeof small);
+        memset(&st, 0, sizeof st);
+        st.weaponIndex = 1; st.armorMask = 0;
+        n = Hud_DrawIcons(small, 8, 8, &st);
+        (void)n;
+        {   /* guard region after the 8x8 buffer must be untouched */
+            int i, clean = 1;
+            for (i = 64; i < (int)sizeof small; i++) if (small[i] != 0) clean = 0;
+            check(clean, "placeholder on an 8x8 buffer clips, guard clean");
+        }
+    }
 }
 
 /* ---- guard tier (no game data) ----------------------------------------- */
@@ -217,6 +295,22 @@ static void real_tests(const char *rpc_path, const char *seq_dir)
     check(n > 0 && n < 16 && guard_clean(raw), "glyph at (-2,-2) clips, guard clean");
     free(raw);
 
+    /* Hud_DrawIcons over real scripts: a resolved weapon frame + provider blits
+     * the glyph at the pinned weapon origin (0,0), not the placeholder. */
+    Hud_Icons_Connect(obj, provide_glyph, NULL, NULL);
+    g_provider_calls = 0;
+    raw = fb_alloc();
+    {
+        Hud_State st;
+        memset(&st, 0, sizeof st);
+        st.weaponIndex = 1; st.armorMask = 0;   /* weapon bit 1 -> Weapon1 frame 16 */
+        n = Hud_DrawIcons(raw, FB_W, FB_H, &st);
+    }
+    check(g_provider_calls == 1 && n == 16 && px(raw, 0, 0) == 7 && guard_clean(raw),
+          "Hud_DrawIcons: resolved weapon glyph (own value 7) at (0,0)");
+    Hud_Icons_Disconnect();
+    free(raw);
+
     Seq_Shutdown();
     Object_Free(obj);
     free(blob);
@@ -225,6 +319,7 @@ static void real_tests(const char *rpc_path, const char *seq_dir)
 int main(int argc, char **argv)
 {
     guard_tests();
+    draw_icons_tests();
     if (argc >= 3) {
         real_tests(argv[1], argv[2]);
     } else {

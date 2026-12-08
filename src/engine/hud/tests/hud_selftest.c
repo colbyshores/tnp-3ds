@@ -424,6 +424,66 @@ static void test_hud_draw_text(void)
     Hud_Effects_Reset();
 }
 
+/* ------------------------------------------------------------------ */
+/* Icon-drawer seam (hud.c calls an installed drawer; no pcode linked)  */
+/* ------------------------------------------------------------------ */
+
+static int g_drawer_calls;
+static int g_drawer_w, g_drawer_h;
+static const Hud_State *g_drawer_st;
+
+/* A synthetic drawer: marks a 2x2 block at (150,100) (clear of the placeholder
+ * panels and digit fields) and records its arguments. */
+static int synthetic_drawer(uint8_t *fb, int w, int h, const Hud_State *st)
+{
+    g_drawer_calls++;
+    g_drawer_w = w; g_drawer_h = h; g_drawer_st = st;
+    fb[100 * w + 150] = 99;
+    fb[100 * w + 151] = 99;
+    fb[101 * w + 150] = 99;
+    fb[101 * w + 151] = 99;
+    return 4;
+}
+
+static void test_icon_drawer_seam(void)
+{
+    Fb f;
+    Hud_State st;
+
+    /* Default: no drawer installed -> Hud_Draw output has no marker. */
+    check(Hud_GetIconDrawer() == NULL, "no icon drawer installed by default");
+    st.health = 50; st.ammo = 10; st.armor = 20; st.armorMask = 0;
+    st.weaponIndex = -1; st.stats[0] = st.stats[1] = st.stats[2] = st.stats[3] = 0;
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(f.fb[100 * FB_W + 150] == 0, "Hud_Draw with no drawer writes no icon marker");
+    fb_free(&f);
+
+    /* Install: Hud_Draw calls the drawer once with the same state + size. */
+    Hud_InstallIconDrawer(synthetic_drawer);
+    check(Hud_GetIconDrawer() == synthetic_drawer, "installed drawer is reported back");
+    g_drawer_calls = 0; g_drawer_st = NULL;
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(g_drawer_calls == 1, "Hud_Draw calls the installed drawer exactly once");
+    check(g_drawer_st == &st, "drawer receives the Hud_Draw state pointer");
+    check(g_drawer_w == FB_W && g_drawer_h == FB_H, "drawer receives the framebuffer size");
+    check(f.fb[100 * FB_W + 150] == 99 && f.fb[101 * FB_W + 151] == 99,
+          "drawer's marker lands in the framebuffer");
+    check(guard_clean(&f), "drawer pass never writes past the buffer");
+    fb_free(&f);
+
+    /* Uninstall: back to the unchanged (no-marker) behaviour. */
+    Hud_InstallIconDrawer(NULL);
+    check(Hud_GetIconDrawer() == NULL, "NULL drawer removes the seam");
+    g_drawer_calls = 0;
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(g_drawer_calls == 0 && f.fb[100 * FB_W + 150] == 0,
+          "after uninstall Hud_Draw does not call the drawer");
+    fb_free(&f);
+}
+
 int main(void)
 {
     printf("hud_selftest:\n");
@@ -438,6 +498,7 @@ int main(void)
     test_glyph_blit();
     test_stat_shorts();
     test_hud_draw_text();
+    test_icon_drawer_seam();
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED",
            failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

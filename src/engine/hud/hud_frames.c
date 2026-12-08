@@ -166,3 +166,114 @@ int Hud_DrawResolvedIcon(uint8_t *fb, int w, int h, int x, int y,
                         (glyph.pixels != NULL && glyph.width > 0 && glyph.height > 0) ? &glyph : NULL,
                         placeholderInk);
 }
+
+/* ------------------------------------------------------------------ */
+/* Icon composition (the drawer Hud_Draw calls)                        */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The icon context. The engine wires this once via Hud_Icons_Connect (it owns the
+ * loaded SCRIPTS.RPC, the sprite glyph provider, and the live NetStatState); the
+ * HUD lane never loads them itself. With no context the drawer still marks the
+ * pinned weapon/armor origins with the disclosed placeholder whenever the state
+ * shows a weapon / armor, which is the "deterministic placeholder where the draw
+ * callback is pinned" branch.
+ */
+static const PcodeObject     *g_icon_scripts;
+static Hud_IconGlyphProvider  g_icon_provider;
+static void                  *g_icon_user;
+static const NetStatState    *g_icon_stat;
+static int                    g_icon_armor_rotation;
+
+/* Map a virtual statbar coordinate to the framebuffer (identity at 320x200), the
+ * same mapping hud.c uses for the digit layout. */
+static int icon_map_x(int v, int w) { return (int)((long)v * w / HUD_VIRT_W); }
+static int icon_map_y(int v, int h) { return (int)((long)v * h / HUD_VIRT_H); }
+
+int Hud_DrawIcons(uint8_t *fb, int w, int h, const Hud_State *st)
+{
+    int written = 0;
+    int weapon_bit, armor_bit = -1, item_bit = -1;
+    int i;
+
+    if (fb == NULL || w <= 0 || h <= 0 || st == NULL)
+        return 0;
+
+    /*
+     * Current weapon (FUN_0041ce50). Hud_State.weaponIndex carries the current
+     * weapon's inventory bit (the TranslateWeaponToInvAnim key); -1 = no weapon,
+     * in which case retail draws no icon (the `+0x79 != -1` guard).
+     */
+    weapon_bit = st->weaponIndex;
+    if (weapon_bit >= 0) {
+        written += Hud_DrawResolvedIcon(fb, w, h,
+                        icon_map_x(HUD_ICON_WEAPON_X, w), icon_map_y(HUD_ICON_WEAPON_Y, h),
+                        g_icon_scripts, HUD_ICON_SVC_WEAPON, weapon_bit,
+                        g_icon_provider, g_icon_user, HUD_ICON_PLACEHOLDER_INK);
+    }
+
+    /*
+     * Armor (FUN_0041ff20). With a live NetStatState use the pinned sticky-slot
+     * rotation; otherwise model the six DAT_004ee908 entries as the six low bits
+     * of the armor mask and take the lowest owned bit (the disclosed assumption in
+     * hud_icons.h). No owned bit -> retail draws "No Armor Information" text, not
+     * an icon, so nothing is drawn here.
+     */
+    if (g_icon_stat != NULL) {
+        Hud_ArmorIcon a = Hud_SelectArmorIcon(g_icon_stat, &g_icon_armor_rotation);
+        if (a.valid)
+            armor_bit = a.bit;
+    } else {
+        int mask = st->armorMask & 0x3f;
+        for (i = 0; i < HUD_ARMOR_SLOTS; i++) {
+            if (mask & (1 << i)) { armor_bit = 1 << i; break; }
+        }
+    }
+    if (armor_bit >= 0) {
+        written += Hud_DrawResolvedIcon(fb, w, h,
+                        icon_map_x(HUD_ICON_ARMOR_X, w), icon_map_y(HUD_ICON_ARMOR_Y, h),
+                        g_icon_scripts, HUD_ICON_SVC_ARMOR, armor_bit,
+                        g_icon_provider, g_icon_user, HUD_ICON_PLACEHOLDER_INK);
+    }
+
+    /*
+     * Current item (FUN_0041d290). The item bit lives only on the NetStatState
+     * (Hud_State carries no item field), so without a connected stat record the
+     * item icon cannot be selected and is skipped (not invented).
+     */
+    if (g_icon_stat != NULL) {
+        Hud_ItemIcon it = Hud_SelectCurrentItemIcon(g_icon_stat);
+        if (it.valid)
+            item_bit = it.bit;
+    }
+    if (item_bit >= 0) {
+        written += Hud_DrawResolvedIcon(fb, w, h,
+                        icon_map_x(HUD_ICON_ITEM_X, w), icon_map_y(HUD_ICON_ITEM_Y, h),
+                        g_icon_scripts, HUD_ICON_SVC_ITEM, item_bit,
+                        g_icon_provider, g_icon_user, HUD_ICON_PLACEHOLDER_INK);
+    }
+
+    return written;
+}
+
+void Hud_Icons_Connect(const struct PcodeObject *scripts,
+                       Hud_IconGlyphProvider provider, void *user,
+                       const NetStatState *stat)
+{
+    g_icon_scripts = scripts;
+    g_icon_provider = provider;
+    g_icon_user = user;
+    g_icon_stat = stat;
+    g_icon_armor_rotation = 0;
+    Hud_InstallIconDrawer(Hud_DrawIcons);
+}
+
+void Hud_Icons_Disconnect(void)
+{
+    Hud_InstallIconDrawer(NULL);
+    g_icon_scripts = NULL;
+    g_icon_provider = NULL;
+    g_icon_user = NULL;
+    g_icon_stat = NULL;
+    g_icon_armor_rotation = 0;
+}

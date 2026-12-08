@@ -106,6 +106,41 @@ extern "C" {
 #define HUD_ARMOR_X  286  /* green, %03d, upper-right panel */
 #define HUD_ARMOR_Y  6
 
+/* ------------------------------------------------------------------ */
+/* Icon-frame origins (VIRTUAL coords) — DERIVED, not invented         */
+/* ------------------------------------------------------------------ */
+/*
+ * The three single-icon statbar callbacks are each the draw func of one overlay,
+ * and OVL_DrawList calls a draw func with that overlay's screen position, which
+ * SB_LayoutOverlays (0x41c940) computes from the per-panel content sizes that
+ * SB_Init pins via OVL_SetContentSize (tnp_decompiled.c:25417-25425). At the
+ * default panel mode (DAT_00525658 == 0) with the statbar visible
+ * (DAT_0052566c != 0) those positions are:
+ *
+ *   weapon  FUN_0041ce50 on the `weapcur` overlay (DAT_005257b8):
+ *           OVL_SetPos(DAT_005257b8, 0, 0)                       -> (0, 0)
+ *   item    FUN_0041d290 on the `itemcur` overlay (DAT_00525760):
+ *           OVL_SetPos(DAT_00525760, 0x140 - width, 0), width = 0x3c -> (260, 0)
+ *   armor   FUN_0041ff20 on the `pddmid` overlay (DAT_005256d8):
+ *           OVL_SetPos(DAT_005256d8, DAT_00525438, 0), pddleft width = 0x40 -> (64, 0)
+ *
+ * These are the overlay origins the retail callbacks receive as (param_1,param_2);
+ * they are derived from the pinned content sizes + the pinned layout arithmetic,
+ * NOT read off a reference frame. The retail blitter (DR_DrawResource 0x434a10)
+ * additionally offsets the sprite by the `.sfd` frame's own originX/originY
+ * anchor; Hud_Glyph carries no anchor field, so the glyph's top-left is placed at
+ * the overlay origin and the per-frame anchor offset is a disclosed residual
+ * (see hud/README.md). The six-row weapon list (FUN_0041d090) is NOT drawn here:
+ * its per-row positions come from the DAT_004ef088 table, whose values are not in
+ * the exports, so it stays a seam.
+ */
+#define HUD_ICON_WEAPON_X 0
+#define HUD_ICON_WEAPON_Y 0
+#define HUD_ICON_ITEM_X   260   /* 0x140 - 0x3c (overlay +0x08 width) */
+#define HUD_ICON_ITEM_Y   0
+#define HUD_ICON_ARMOR_X  64    /* 0x40 (pddleft content width)         */
+#define HUD_ICON_ARMOR_Y  0
+
 /*
  * Placeholder palette indices for the built-in font ink and the placeholder
  * panels. These are ARBITRARY indices, not recovered VAMPIRE.PAL colours — the
@@ -211,6 +246,28 @@ const Hud_Style *Hud_GetStyle(void);
  * outside [0,w) x [0,h). Returns nothing; use Hud_DrawDigits for a pixel count.
  */
 void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st);
+
+/*
+ * Icon-drawer seam. The weapon/item/armor icon frames are resolved through the
+ * pcode/SEQ lane (hud_frames.c), which is NOT platform-free, so hud.c cannot call
+ * it directly (that would drag pcode/SEQ/sprite into the platform-free compositor
+ * and its selftest). Instead hud.c holds a function pointer; Hud_Draw calls it
+ * after the placeholder panels and before the digit fields (the retail order in
+ * each icon callback is icon-then-digits). The consumer installs the drawer with
+ * Hud_InstallIconDrawer — the engine wiring lives in hud_frames.c
+ * (Hud_Icons_Connect), which is outside the platform-free compositor.
+ *
+ * The drawer returns pixels written and must never write outside [0,w) x [0,h).
+ * A NULL drawer (the default) makes Hud_Draw's icon pass a no-op, so the
+ * compositor's output is unchanged until a drawer is installed.
+ */
+typedef int (*Hud_IconDrawer)(uint8_t *fb, int w, int h, const Hud_State *st);
+
+/* Install the icon drawer (NULL removes it). Copies the pointer only. */
+void Hud_InstallIconDrawer(Hud_IconDrawer drawer);
+
+/* The installed drawer (NULL when none). */
+Hud_IconDrawer Hud_GetIconDrawer(void);
 
 /*
  * Hud_DrawDigits — draw one integer as decimal digits at (x,y) in framebuffer

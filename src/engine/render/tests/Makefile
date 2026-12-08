@@ -33,13 +33,18 @@ CPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(PAL)
 # The particle / activepulse selftest is pure computation (no PAL): it pulls
 # clactors.h for the render-record mirror type, so the engine root is on the path.
 FXCPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(ENGINE)
+# The colour / software-box selftest links the span core (span.h -> fb.h -> pal.h), so
+# PAL is on the include path, but it links no fb.o / libpal.a (the Ren_Framebuffer struct
+# is filled directly and span.c calls no PAL function).
+COLORCPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(ENGINE) -I$(PAL)
 
 SELF := render_selftest
 FXSELF := render_fx_selftest
+COLORSELF := render_color_selftest
 
-.PHONY: all check fxcheck clean
+.PHONY: all check fxcheck colorcheck clean
 
-all: $(SELF) $(FXSELF)
+all: $(SELF) $(FXSELF) $(COLORSELF)
 
 fb.o: $(RENDDIR)/fb.c $(RENDDIR)/fb.h
 	$(CC) $(CPPFLAGS) -c $(RENDDIR)/fb.c -o fb.o
@@ -57,9 +62,10 @@ $(SELF): render_selftest.c render.o span.o fb.o video_sink.o $(PAL)/libpal.a
 	$(CC) $(CPPFLAGS) render_selftest.c render.o span.o fb.o video_sink.o \
 		$(PAL)/libpal.a $(LDLIBS) -o $@
 
-check: $(SELF) $(FXSELF)
+check: $(SELF) $(FXSELF) $(COLORSELF)
 	./$(SELF)
 	./$(FXSELF)
+	./$(COLORSELF)
 
 # The particle pool / emit / §7 spawn entry and the ACTIVEPULSE render-record
 # reset are pure byte computation: link particle.c + activepulse.c + clactors.c
@@ -74,5 +80,16 @@ $(FXSELF): render_fx_selftest.c $(RENDDIR)/particle.c $(RENDDIR)/particle.h \
 fxcheck: $(FXSELF)
 	./$(FXSELF)
 
+# The particle colour / software-box selftest is pure computation + the span core: it links
+# particle_color.c + particle.c + span.c against the test only (no PAL link, no fb.o).
+$(COLORSELF): render_color_selftest.c $(RENDDIR)/particle_color.c $(RENDDIR)/particle_color.h \
+              $(RENDDIR)/particle.c $(RENDDIR)/particle.h $(RENDDIR)/r3d.h \
+              $(RENDDIR)/span.c $(RENDDIR)/span.h $(RENDDIR)/fb.h
+	$(CC) $(COLORCPPFLAGS) render_color_selftest.c $(RENDDIR)/particle_color.c \
+		$(RENDDIR)/particle.c $(RENDDIR)/span.c -o $@
+
+colorcheck: $(COLORSELF)
+	./$(COLORSELF)
+
 clean:
-	rm -f $(SELF) $(FXSELF) render.o span.o fb.o video_sink.o
+	rm -f $(SELF) $(FXSELF) $(COLORSELF) render.o span.o fb.o video_sink.o
