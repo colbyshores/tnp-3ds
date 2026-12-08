@@ -1,0 +1,168 @@
+/*
+ * hud_frames.c — run the retail pcode Translate* services and map the returned
+ * SEQ state to a `.sfd` icon frame. See hud_frames.h for the evidence record.
+ *
+ * This unit links the pcode object loader + interpreter and the SEQ reader; it is
+ * deliberately NOT platform-free. It reaches the renderer only through the
+ * injected Hud_IconGlyphProvider, so it never links the sprite/render lane.
+ */
+#include "hud_frames.h"
+
+#include "hud_icons.h"        /* Hud_DrawIcon */
+#include "pcode/object.h"     /* PcodeObject, Object_Find*, Object_CodeAt */
+#include "pcode/vm.h"         /* PcodeVm, PcodeVm_* */
+#include "seq/seq.h"          /* Seq_IsLoaded, Seq_FrameForState, Seq_SfdName */
+
+/* Copy up to cap-1 bytes of src into dst and NUL-terminate. Hand-rolled so this
+ * file adds no libc string dependency of its own (matches the lane style). */
+static void frame_copy_str(char *dst, int cap, const char *src)
+{
+    int i = 0;
+    if (dst == NULL || cap <= 0)
+        return;
+    if (src == NULL) { dst[0] = '\0'; return; }
+    while (i < cap - 1 && src[i] != '\0') { dst[i] = src[i]; i++; }
+    dst[i] = '\0';
+}
+
+static void frame_clear(Hud_IconFrame *out)
+{
+    if (out == NULL) return;
+    out->valid = 0;
+    out->state = -1;
+    out->sfdFrameIndex = -1;
+    out->sfd[0] = '\0';
+}
+
+/*
+ * Run one Translate* service and read the SEQ state it leaves in AMsg. Returns 1
+ * and writes *stateOut on success, 0 on any unavailable/fault condition.
+ */
+static int frame_run_service(const PcodeObject *scripts, const char *service,
+                             int key, int *stateOut)
+{
+    const ObjectEntry *svc;
+    const uint8_t     *code;
+    size_t             avail = 0;
+    int                amsg, entry;
+    PcodeVm            vm;
+    PcodeValue         result;
+    int                state;
+
+    if (scripts == NULL || service == NULL || stateOut == NULL)
+        return 0;
+
+    /* The retail caller (FUN_00459280) scans the Services table by name; a routine
+     * of the same name is an acceptable fallback (the shipped objects carry these
+     * as Services, but DEFAULT.RPC also exposes Inv variants). */
+    svc = Object_FindService(scripts, service);
+    entry = 1;                          /* service header is 1 byte */
+    if (svc == NULL) {
+        svc = Object_FindRoutine(scripts, service);
+        entry = 2;                      /* routine header is 2 bytes (vm.c) */
+    }
+    if (svc == NULL || svc->codeAddr == OBJECT_CODEADDR_NONE)
+        return 0;
+
+    amsg = Object_IndexOfNat(scripts, HUD_ICON_AMSG_NAT);
+    if (amsg < 0 || amsg >= PC_NATS_MAX)
+        return 0;
+
+    code = Object_CodeAt(scripts, svc->codeAddr, &avail);
+    if (code == NULL || avail < 2)
+        return 0;
+
+    /* Fresh VM per call: reentrant, no shared interpreter state between icons. */
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, scripts);
+
+    /* The service reads its key from AMsg with I_EXNI (an integer extract), so the
+     * natural is seeded as an int — matching the observed retail behaviour. */
+    vm.nats[amsg].value.tag = (uint8_t)PCV_INT;
+    vm.nats[amsg].value.v.i = key;
+
+    /* entryPc skips the entry header: services 1 byte, routines 2 bytes. */
+    if (PcodeVm_Execute(&vm, code, avail, entry) != 0)
+        return 0;
+
+    result = vm.nats[amsg].value;
+    if (result.tag == (uint8_t)PCV_INT)
+        state = result.v.i;
+    else if (result.tag == (uint8_t)PCV_FLOAT)
+        state = (int)result.v.f;
+    else
+        return 0;
+
+    *stateOut = state;
+    return 1;
+}
+
+int Hud_ResolveIconFrame(const struct PcodeObject *scripts, const char *service,
+                         int key, Hud_IconFrame *out)
+{
+    int      state = -1;
+    SeqFrame frame;
+    const char *name;
+
+    frame_clear(out);
+    if (out == NULL)
+        return 0;
+
+    if (!frame_run_service((const PcodeObject *)scripts, service, key, &state))
+        return 0;
+    out->state = state;
+
+    if (!Seq_IsLoaded())
+        return 0;
+    if (!Seq_FrameForState(state, &frame))   /* bounds: bad state -> no frame */
+        return 0;
+
+    name = Seq_SfdName(&frame);
+    if (name == NULL || name[0] == '\0')
+        return 0;
+
+    frame_copy_str(out->sfd, (int)sizeof out->sfd, name);
+    out->sfdFrameIndex = frame.sfdFrameIndex;
+    out->valid = 1;
+    return 1;
+}
+
+int Hud_ResolveWeaponFrame(const struct PcodeObject *scripts, int weapon_bit, Hud_IconFrame *out)
+{
+    return Hud_ResolveIconFrame(scripts, HUD_ICON_SVC_WEAPON, weapon_bit, out);
+}
+
+int Hud_ResolveItemFrame(const struct PcodeObject *scripts, int item_bit, Hud_IconFrame *out)
+{
+    return Hud_ResolveIconFrame(scripts, HUD_ICON_SVC_ITEM, item_bit, out);
+}
+
+int Hud_ResolveArmorFrame(const struct PcodeObject *scripts, int armor_bit, Hud_IconFrame *out)
+{
+    return Hud_ResolveIconFrame(scripts, HUD_ICON_SVC_ARMOR, armor_bit, out);
+}
+
+int Hud_DrawResolvedIcon(uint8_t *fb, int w, int h, int x, int y,
+                         const struct PcodeObject *scripts, const char *service,
+                         int key, Hud_IconGlyphProvider provide, void *user,
+                         uint8_t placeholderInk)
+{
+    Hud_IconFrame frame;
+    Hud_Glyph     glyph;
+
+    glyph.pixels = NULL;
+    glyph.width = 0;
+    glyph.height = 0;
+
+    if (Hud_ResolveIconFrame(scripts, service, key, &frame) && provide != NULL)
+        if (provide(user, &frame, &glyph) != 0) {
+            glyph.pixels = NULL;
+            glyph.width = 0;
+            glyph.height = 0;
+        }
+
+    /* Hud_DrawIcon blits glyph pixels when present, else the placeholder box. */
+    return Hud_DrawIcon(fb, w, h, x, y,
+                        (glyph.pixels != NULL && glyph.width > 0 && glyph.height > 0) ? &glyph : NULL,
+                        placeholderInk);
+}

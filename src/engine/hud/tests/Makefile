@@ -27,9 +27,22 @@ PLAYER  := hud_player_test
 EFFECTS := hud_effects_test
 ICONS   := hud_icons_test
 TEXT    := hud_text_test
+FRAMES  := hud_frames_test
 
 # Sources every binary that calls Hud_Draw must link (the text composition).
 TEXTLINK := $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c ../../text/text.c text_stubs.c
+
+# hud_frames.c runs the pcode Translate* services and maps the SEQ state, so it
+# links the pcode loader/interpreter and the SEQ reader. frames_stubs.c supplies
+# the PAL + Resource stubs those need (and replaces text_stubs.c here, since it
+# also provides Resource_LoadFile/Free for text.c). Real data is optional: the
+# guard tier runs with no assets; the real tier reads the shipped RPC/SEQ.
+PCODELINK := ../../pcode/object.c ../../pcode/vm.c ../../pcode/values.c \
+             ../../pcode/opcodes.c ../../pcode/prims.c
+SEQC      := ../../seq/seq.c
+FRAMESINC := $(TEXTINC) -I../../pcode -I../../../pal
+RPC ?= ../../../../unpacked/TNP/SCRIPTS.RPC
+SEQDIR ?= ../../../../unpacked/TNP
 
 .PHONY: all check clean
 
@@ -63,7 +76,17 @@ $(ICONS): hud_icons_test.c $(HUDDIR)/hud_icons.c $(HUDDIR)/hud_icons.h $(HUDDIR)
 $(TEXT): hud_text_test.c $(HUDDIR)/hud_text.c $(HUDDIR)/hud_text.h $(HUDDIR)/hud_effects.c ../../text/text.c text_stubs.c
 	$(CC) $(CSTD) $(WARN) $(TEXTINC) hud_text_test.c $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c ../../text/text.c text_stubs.c -o $@
 
-check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT)
+# hud_frames_test links hud_frames.c (pcode + SEQ) over the hud icon/draw path.
+# frames_stubs.c provides PAL_Mem/PAL_Log + Resource (so text.c links without
+# text_stubs.c). Guard tier needs no assets; the real tier reads $(RPC)/$(SEQDIR).
+$(FRAMES): hud_frames_test.c $(HUDDIR)/hud_frames.c $(HUDDIR)/hud_frames.h \
+           $(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c frames_stubs.c \
+           $(PCODELINK) $(SEQC)
+	$(CC) $(CSTD) $(WARN) $(FRAMESINC) hud_frames_test.c $(HUDDIR)/hud_frames.c \
+		$(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c \
+		../../text/text.c frames_stubs.c $(PCODELINK) $(SEQC) -lm -o $@
+
+check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES)
 	./$(BIN)
 	@echo
 	@./$(PLAYER)
@@ -73,6 +96,10 @@ check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT)
 	@./$(ICONS)
 	@echo
 	@./$(TEXT)
+	@echo
+	@./$(FRAMES)
+	@if [ -f "$(RPC)" ] && [ -f "$(SEQDIR)/ANIMS.SEQ" ]; then echo; ./$(FRAMES) "$(RPC)" "$(SEQDIR)"; \
+	else echo; echo "hud_frames real tier skipped (no SCRIPTS.RPC/ANIMS.SEQ at $(RPC))"; fi
 
 clean:
-	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT)
+	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES)

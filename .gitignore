@@ -125,4 +125,5 @@ src/engine/net/tests/net_effects_test
 src/engine/hud/tests/hud_effects_test
 src/engine/hud/tests/hud_icons_test
 src/engine/hud/tests/hud_text_test
+src/engine/hud/tests/hud_frames_test
 src/engine/render/tests/render_fx_selftest
