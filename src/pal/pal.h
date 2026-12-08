@@ -744,6 +744,100 @@ void       PAL_Net_Shutdown(void);
 const pal_transport_t *PAL_Net_Transport(void);
 
 /* ------------------------------------------------------------------ */
+/* 8b. Raw UDP datagram seam (BSD sockets, POSIX/Linux desktop backend) */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A minimal, caller-owned UDP datagram primitive that sits BELOW the 18-slot
+ * transport vtable. The vtable drivers (netcode.md §4) are built on top of these
+ * calls; the engine core never names a socket, an address, or <sys/socket.h> —
+ * it only ever sees pal_udp_socket / pal_udp_addr and these entry points, so the
+ * PAL-only rule (PROJECT-SPEC §3.4) holds for a real socket transport too.
+ *
+ * This is a DISCLOSED PORT SEAM. The original reached the wire through
+ * DirectPlay service providers (netcode.md §4.2: "there is no separate IPX code
+ * path to port; a 3DS transport is one new vtable"); DirectPlay is unavailable
+ * on the Linux target, so a plain BSD-socket UDP driver replaces it. These
+ * primitives are the platform half of that driver and nothing more: no session
+ * model, no player table, no reliability — those live above the seam.
+ *
+ * Contract (all POSIX/Linux):
+ *   - caller-owned storage: the caller declares pal_udp_socket / pal_udp_addr
+ *     (stack or its own heap). The PAL keeps NO global socket, so several
+ *     independent endpoints can live in one process (the two-endpoint test).
+ *   - non-blocking: Open sets O_NONBLOCK; Recv reports "nothing ready" as 0
+ *     rather than blocking, so a single-threaded frame loop never stalls.
+ *   - max datagram PAL_UDP_MAX_DATAGRAM (1024) bytes, matching the DirectPlay
+ *     max-message clamp (netcode.md §4 slot 6, §9.2). Send rejects anything
+ *     larger instead of fragmenting (the current code does not fragment).
+ *   - no platform header leaks: pal_udp_addr is opaque fixed storage sized and
+ *     aligned for the backend's sockaddr_in; pal.h includes no platform header.
+ */
+
+#define PAL_UDP_MAX_DATAGRAM 1024
+
+/* Opaque IPv4 peer address. Fixed size + 8-byte alignment so a caller can own
+ * one without <netinet/in.h>; the desktop backend reinterprets `storage` as a
+ * sockaddr_in (16 bytes on POSIX). */
+typedef struct pal_udp_addr {
+    uint64_t storage[2];
+} pal_udp_addr;
+
+/* Caller-owned socket handle. `fd` is -1 when closed; `bound` records a
+ * successful bind. The PAL never allocates or retains this struct. */
+typedef struct pal_udp_socket {
+    int fd;
+    int bound;
+} pal_udp_socket;
+
+/*
+ * PAL_UDP_Open — create a non-blocking UDP socket into caller-owned `sock`.
+ * Returns PAL_OK, or PAL_ERROR if the socket could not be created (the caller
+ * then skips, e.g. a sandbox with no socket permission).
+ */
+pal_result PAL_UDP_Open(pal_udp_socket *sock);
+
+/*
+ * PAL_UDP_Bind — bind `sock` to `port` (0 = ephemeral). On success *outPort (if
+ * non-NULL) receives the actual bound port, which is how a caller learns the
+ * port the OS picked for an ephemeral bind. Returns PAL_OK or PAL_ERROR.
+ */
+pal_result PAL_UDP_Bind(pal_udp_socket *sock, int port, int *outPort);
+
+/* PAL_UDP_Close — close the socket and mark it closed (idempotent). */
+void PAL_UDP_Close(pal_udp_socket *sock);
+
+/*
+ * PAL_UDP_Send — send one datagram of `len` bytes to `to`. Returns the number
+ * of bytes handed to the kernel (>0), 0 if the socket would block, or PAL_ERROR
+ * on a bad argument / len outside [1, PAL_UDP_MAX_DATAGRAM] / a real error.
+ */
+int PAL_UDP_Send(pal_udp_socket *sock, const void *data, int len,
+                 const pal_udp_addr *to);
+
+/*
+ * PAL_UDP_Recv — receive one datagram non-blocking into `data` (capacity `cap`)
+ * and record the source in `from` (if non-NULL). Returns the byte count (>0),
+ * 0 when no datagram is ready (EWOULDBLOCK/EAGAIN), or PAL_ERROR on a real
+ * error. A datagram larger than `cap` is truncated by the kernel (UDP is
+ * atomic); callers size `cap` at PAL_UDP_MAX_DATAGRAM so this never happens.
+ */
+int PAL_UDP_Recv(pal_udp_socket *sock, void *data, int cap, pal_udp_addr *from);
+
+/*
+ * PAL_UDP_SetAddr — fill `addr` from a dotted-quad `host` string and `port`.
+ * Returns PAL_OK, or PAL_ERROR if `host` is not a valid IPv4 literal.
+ */
+pal_result PAL_UDP_SetAddr(pal_udp_addr *addr, const char *host, int port);
+
+/* PAL_UDP_AddrPort — the UDP port of `addr` (host byte order), or -1. Used to
+ * key a received source address to a player id (the port->player mapping). */
+int PAL_UDP_AddrPort(const pal_udp_addr *addr);
+
+/* PAL_UDP_AddrEqual — 1 if two addresses are the same IPv4 host:port. */
+int PAL_UDP_AddrEqual(const pal_udp_addr *a, const pal_udp_addr *b);
+
+/* ------------------------------------------------------------------ */
 /* 9. AVI cutscene playback (AVIFIL32 / MSVFW32)                       */
 /* ------------------------------------------------------------------ */
 

@@ -35,6 +35,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0047abb0` | `SV_WriteEntityDelta` | entity mask/wire order, angle16/I8/Frac8/F16 | `net/entity_delta.c` | `net-entity-delta.md` PASS |
 | `FUN_0041b8d0` | `CL_ReadEntityDelta` | flag bytes → record +0x28; camera entity pitch/yaw → CLACTORS +0x10/+0x0c | `net/entity_delta.c`; `clactors_entity.c` | `net-entity-delta.md`; `camera-escalation.md` |
 | `FUN_00476a50` | `SND_StopInstanceByChannel` | stop by emitter/sound; -1 stops all channels | `audio/engine_audio.c` | `audio-net-effects.md` |
+| DirectPlay replacement | UDP peer transport (port) | PAL UDP seam + 18-slot driver, class frames verbatim, no retransmit; port decision | `net/udp_transport.c`, `pal/desktop/pal_udp.c` | `udp-transport.md` PASS |
 | `FUN_004493d0` (receive gap) | receive-side reliable policy | port dedupe/in-order + class-2 ack; retail receive walk unpinned | `net/net_recv.c`, `net_peer.c` | `net-recv-ack.md` PASS WITH FINDINGS |
 | `FUN_004493d0` | network tick | retransmit, 33×33 seq, 25-retry drop/purge | `net/reliable.c` `Net_Tick` | `net-reliable.md` PASS |
 | `FUN_00419f80` | `CL_HandleMsgs` | type dispatch + leftover arm | `net/dispatch.c` | `net-dispatch.md`, `net-dispatch-handlers.md` |

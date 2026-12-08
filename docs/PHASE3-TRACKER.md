@@ -42,6 +42,7 @@
 | Net effects: sound consumer | complete | `audio-net-effects.md`; 0x28/0x29 -> EngineAudio_PlaySoundAt (wire pos spawn, refresh entity origin), other §7 events consumed with NULL callbacks (not applied) |
 | Engine net stat loop (local loopback) | complete | `engine-net-loop.md`; STATINFO delta -> NetLive class-1 -> dispatch -> HUD stat, one pump/frame; no DirectPlay peer; effects remain events |
 | Camera path prims | complete | `camera-prims.md`; ten prims registered (copy/angle/dot/cross/findActor/spawn/visibility seams); cameraCode has no writer; service still not executed |
+| UDP peer transport | complete (port decision) | `udp-transport.md`; PAL non-blocking UDP seam + 18-slot driver, class frames verbatim, no fragmentation/retransmit; not engine-wired |
 | Net receive/ack policy | complete (port decision) | `net-recv-ack.md`; class-1 dedupe/in-order gate, class-2 ack port frame, Net_Ack retirement, two-endpoint harness; retail receive walk unpinned |
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
@@ -58,7 +59,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera service still not executed (prims registered; cameraCode has no writer; synthesized source retained); HUD icon pixel/position wiring (descriptor resolver done), chat scroll/ALT caret/per-player team; particle RNG cases/thinker/render consumer (in progress); DirectPlay/peer transport (local loopback + port ack only); presentation SDL flip/hardware auto-detect branch.
+Known open items: camera service still not executed (prims registered; cameraCode has no writer; synthesized source retained); HUD icon pixel/position wiring (descriptor resolver done), chat scroll/ALT caret/per-player team (in progress); particle RNG bodies/draw consumer; DirectPlay unavailable (UDP peer driver exists, not engine-wired); presentation SDL flip/hardware auto-detect branch.
 
 ---
 
