@@ -458,6 +458,56 @@ typedef int (*PcodePrimSpawnFn)(void *user, int spawnerIndex, float levelClock);
 void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user);
 
 /*
+ * The `spawnXYZ` prim (PC_Prim_spawnXYZ @ 0x44e410) is `spawn` with an explicit
+ * destination instead of the spawner's own origin: it resolves the spawner index
+ * (arg0, float truncated to int, else int) and three coordinate floats (arg1..arg3),
+ * then calls Actor_Create(x, y, z, spawner.yaw(+0xa4), 0, 0) — the new entity takes
+ * the SPANNER's yaw but the ARGUMENT's position — stamps +0x24 = spawner index and
+ * +0x64 = the level clock, and pushes the new index (tag int) or -1 on failure. The
+ * camera service uses it (0x11c67) to make a throwaway actor at the desired follow
+ * point so `angleToActor` can read the yaw to it. Creating an entity is the entity
+ * lane's job, so the effect runs through this host callback — the same injection
+ * pattern as the spawn provider, but with the coordinates supplied by the script
+ * rather than read from the spawner. `spawnerIndex` supplies the yaw; `x`/`y`/`z`
+ * are the resolved coordinate arguments; `levelClock` is read from the level-clock
+ * seam (PcodePrims_SetLevelClockProvider). The provider reads the spawner's yaw
+ * (+0xa4) from its pool, calls Entity_Spawn(pool, x, y, z, yaw, 0, 0), stamps
+ * +0x24/+0x64, and returns the new pool index (>= 0) or a negative code on failure.
+ * The prim pushes the returned index, or -1 when it is negative (retail's
+ * Actor_Create-fails value). Passing fn = NULL clears the provider, after which
+ * `spawnXYZ` pushes -1 (the "could not create" result) rather than faulting.
+ */
+typedef int (*PcodePrimSpawnXYZFn)(void *user, int spawnerIndex, float x, float y,
+                                   float z, float levelClock);
+void PcodePrims_SetSpawnXYZProvider(PcodePrimSpawnXYZFn fn, void *user);
+
+/*
+ * The `findNonThinkingVisible` prim (PC_Prim_findNonThinkingVisible @ 0x46b4d0) is
+ * the camera service's "camera stuck in geometry" trace (0x11582): it walks the
+ * runtime actor grid around the self entity, keeps actors whose next-think field
+ * (+0x64) is the -1.0f "not thinking" sentinel and whose type words (+0x54/+0x58)
+ * match the two mask arguments, tests each against a horizontal/vertical view cone
+ * centred on the self entity's yaw (+0xa4) and the pitch argument, and pushes the
+ * NUMBER of visible actors it found (capped at the max-count argument) as an int.
+ * The grid (Grid_CellRangeForSphere + the cell lists) and the view-cone visibility
+ * test are the actor-grid/render lanes' job and are NOT pinned in this lane
+ * (camera-pcode.md §6.4 leaves the geometry and member meanings uncharacterised),
+ * so the trace runs through this host callback — the same injection pattern as the
+ * other subsystem seams. The prim owns only the PINNED argument resolution and the
+ * int-count return shape; the provider performs the grid walk + cone test and
+ * returns the count. `selfIndex` is the resolved self entity; `maskA`/`maskB` the
+ * two type masks; `minDist`/`maxDist` the distance band; `maxCount` the cap;
+ * `hCone`/`vCone` the horizontal/vertical cone half-angles (radians); `pitchRef` the
+ * pitch reference. Passing fn = NULL clears the provider, after which the prim
+ * reports 0 visible actors (retail's "nothing found" count) rather than faulting, so
+ * it is safe to register before the actor grid is wired.
+ */
+typedef int (*PcodePrimVisibleFn)(void *user, int selfIndex, int maskA, int maskB,
+                                  float minDist, float maxDist, int maxCount,
+                                  float hCone, float vCone, float pitchRef);
+void PcodePrims_SetVisibleProvider(PcodePrimVisibleFn fn, void *user);
+
+/*
  * runService self/service seam. The prim resolves arg0 as the self index and
  * passes arg1's resolved string; the host runs the named service in the bound
  * object with that self (a nested VM run in world_script.c, preserving the

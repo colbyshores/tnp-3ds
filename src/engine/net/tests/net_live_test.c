@@ -119,6 +119,26 @@ int main(void)
     check(nl.shortFrames == 1 && nl.dispatched == 0,
           "class-1 oversized len counted as short frame");
 
+    /* ---- zero-length class-1 body is rejected before the gate ---- */
+    NetLive_Reset(&nl);
+    frame[0] = 1;
+    frame[1] = 5; frame[2] = 0; frame[3] = 0; frame[4] = 0;   /* seq = 5 */
+    frame[5] = 0; frame[6] = 0;                               /* len = 0 */
+    raw_send(frame, 7);
+    NetLive_Pump(&nl, 0);
+    check(nl.malformed >= 1 && nl.dispatched == 0 &&
+          nl.recv_state.peer[0].active == 0,
+          "zero-length class-1 body is rejected without advancing the gate");
+
+    /* ---- oversized class-2 ack is malformed, not an ack ---- */
+    NetLive_Reset(&nl);
+    frame[0] = 2; frame[1] = 7; frame[2] = 0; frame[3] = 0; frame[4] = 0;
+    frame[5] = 0xAA;                                          /* trailing */
+    raw_send(frame, 6);
+    NetLive_Pump(&nl, 0);
+    check(nl.acks == 0 && nl.malformed == 1 && nl.overlongFrames == 1,
+          "oversized class-2 ack is rejected");
+
     /* ---- class 1 overlong: valid frame plus trailing bytes ---- */
     NetLive_Reset(&nl);
     {

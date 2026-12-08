@@ -15,8 +15,11 @@
  *    slot order (retail's tree order is not pinned and does not change which
  *    entries are due).
  *  - The receive/ack side (dedupe by seq, clear the entry) is not in §5 and is
- *    not implemented here; entries therefore expire by the 25-retry cap until
- *    the message layer adds acknowledgement.
+ *    not implemented in NET_SendMsg/Net_Tick themselves; entries age to the
+ *    25-retry cap unless a receive layer calls Net_Ack. The receive-side dedupe
+ *    and the class-2 ack live in net/net_recv.h + net/net_live.c, and the sender
+ *    retires entries via Net_Ack below. That ack/clear walk is a disclosed port
+ *    decision, not a recovered §5 behaviour.
  */
 #ifndef TNP_RELIABLE_H
 #define TNP_RELIABLE_H
@@ -62,6 +65,17 @@ int  Net_SendMsg(NetReliable *r, int from, int to, SizeBuf *sb, int reliable,
 /* Network tick: retransmit due entries, drop a peer after 25 retries and purge
  * its queue. Returns the number of retransmissions performed. */
 int  Net_Tick(NetReliable *r, uint64_t now_ms);
+
+/*
+ * Acknowledge receipt: free every pending entry sent from `from` to `to` whose
+ * sequence is <= `ack_seq` (wrap-safe). This is the sender-side half of the
+ * receive acknowledgement (see net_recv.h / NetLive_FlushAcks): the receiver
+ * emits a class-2 {2, ack_seq} frame and the sender calls this to retire the
+ * matching resend entries instead of letting them age to the 25-retry cap.
+ * Returns the number of entries freed. PORT DECISION: the retail ack/clear walk
+ * is not pinned in §5; this is the smallest clear that matches the class-2 form.
+ */
+int  Net_Ack(NetReliable *r, int from, int to, uint32_t ack_seq);
 
 int  Net_PlayerDropped(const NetReliable *r, int player);
 

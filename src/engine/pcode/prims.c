@@ -118,6 +118,21 @@
  *       owned SEQ sound table rather than the audio mixer, so they stay unregistered.
  *   Each is cited in the probe's frequency table (tests/prims_probe.c).
  *
+ *   CAMERA-PATH PRIMS (this lane): the ten prims the shipping `CameraUpdatePosition`
+ *   service calls but the port had left unregistered (camera-pcode-service.md F2) are
+ *   now registered with their PINNED retail bodies — copyFloatToInt (0x45a330, raw-slot
+ *   bit cast / int->float bits), copyIntToFloat (0x45a370, bit cast to float / float-round),
+ *   cameraAngleAdjust (0x46ce90, wrap [-90,270) deg), cameraAngleAdjust2 (0x46cf20,
+ *   wrap [-180,180) deg), angleToActor (0x46cc60, 2D yaw [0,2pi), zero-length -> 0),
+ *   dotProduct (0x45c080, single float), crossProduct (0x45c110, MULTI, pushes z,y,x),
+ *   findActor (0x44efc0, MULTI, pool scan by type mask + count, cap 126). The two that
+ *   reach subsystems this lane cannot touch run through host seams: spawnXYZ (0x44e410,
+ *   spawn-with-coordinates seam) and findNonThinkingVisible (0x46b4d0, actor-grid
+ *   visibility seam; its grid trace + view cone are NOT pinned, only its argument
+ *   resolution and int-count return are). Registering them closes the prim-fault gap
+ *   that made the camera service abort before its angle state machine; the service is
+ *   still NOT executed in this lane (see camera-pcode-service.md).
+ *
  *   Deliberately NOT implemented: `rand`. The ledger lists it among the eight
  *   prims the shipped objects DECLARE but the engine never REGISTERS
  *   (scripting.md §7), so a port that registered `rand` would diverge from the
@@ -360,6 +375,26 @@ void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user)
 {
     g_spawn_fn   = fn;
     g_spawn_user = user;
+}
+
+/* Spawn-with-coordinates seam for spawnXYZ (see prims.h). NULL until set. */
+static PcodePrimSpawnXYZFn g_spawnxyz_fn;
+static void               *g_spawnxyz_user;
+
+void PcodePrims_SetSpawnXYZProvider(PcodePrimSpawnXYZFn fn, void *user)
+{
+    g_spawnxyz_fn   = fn;
+    g_spawnxyz_user = user;
+}
+
+/* Actor-grid visibility seam for findNonThinkingVisible (see prims.h). NULL until set. */
+static PcodePrimVisibleFn g_visible_fn;
+static void              *g_visible_user;
+
+void PcodePrims_SetVisibleProvider(PcodePrimVisibleFn fn, void *user)
+{
+    g_visible_fn   = fn;
+    g_visible_user = user;
 }
 
 /* Find-all-matching-key seam for manyKeyValuesFor (see prims.h). NULL until set. */
@@ -606,7 +641,7 @@ static int arg_as_index(const PcodeValue *a, int *out)
             *out = -1;
             return -1;
         }
-        *out = (int)f;
+        *out = (int)lrintf(f);          /* retail FUN_0043e510 rounds */
         return 0;
     }
     *out = -1;
@@ -2168,6 +2203,392 @@ static int prim_move_actor(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /* ------------------------------------------------------------------ */
+/* Camera-path prims (copy / angle-wrap / vector / actor-scan)         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * copyFloatToInt(x) — PINNED name+arity+semantics (PC_Prim_copyFloatToInt @
+ * 0x45a330). Reinterprets the argument's raw 4-byte slot as an INT and pushes it
+ * (FUN_00455940 = push-int, tag 1). Retail: `if (tag==2) push_int(raw_float_bits)
+ * else push_int((int)(float)raw_int)`. Because the port's PcodeValue stores the
+ * value in a union, both branches reduce to "copy the raw slot bits into an int":
+ *   - float input -> the float's bit pattern tagged int (a bit cast, NOT a numeric
+ *     conversion — this is the path the camera uses to read its int state word out
+ *     of a float natural, e.g. copyFloatToInt(nat[1]) at 0x11617);
+ *   - int input   -> the same int (retail's int->float->int round trip is identity
+ *     for representable ints);
+ *   - any other tag -> the raw slot bits (retail reads the slot unconditionally).
+ * It never faults and always pushes exactly one int.
+ */
+static int prim_copy_float_to_int(PcodeVm *vm, const PcodeValue *args, int argc,
+                                  PcodeValue *ret)
+{
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    ret->tag = (uint8_t)PCV_INT;
+    if (args[0].tag == (uint8_t)PCV_INT) {
+        union { float f; int32_t i; } u;
+        u.f = (float)args[0].v.i;   /* retail fildl/fstps: int -> float bits */
+        ret->v.i = u.i;
+    } else {
+        ret->v.i = args[0].v.i;     /* raw slot bits reinterpreted as int */
+    }
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * copyIntToFloat(x) — PINNED name+arity+semantics (PC_Prim_copyIntToFloat @
+ * 0x45a370). The inverse tag change: pushes the value as a FLOAT (FUN_00455900 =
+ * push-float, tag 2). Retail: `if (tag==2) push_float((int)CRT_FloatToInteger())
+ * else push_float(raw_bits)`. So:
+ *   - int input   -> the int's bit pattern tagged float (a bit cast — the camera's
+ *     round trip: copyIntToFloat(state_int) at 0x11645/0x11cd1 stores the int state
+ *     word into a float natural losslessly);
+ *   - float input -> the float ROUNDED to int (retail fistpll), then those int
+ *     bits reinterpreted as a float (NOT a bit cast — the fractional value is lost);
+ *   - any other tag -> the raw slot bits tagged float.
+ * The float->int round reproduces MSVC's fistpll, which yields INT_MIN for
+ * NaN / out-of-int-range inputs (the same guard arg_as_index uses). Never faults.
+ */
+static int prim_copy_int_to_float(PcodeVm *vm, const PcodeValue *args, int argc,
+                                  PcodeValue *ret)
+{
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    ret->tag = (uint8_t)PCV_FLOAT;
+    if (args[0].tag == (uint8_t)PCV_FLOAT) {
+        float f = args[0].v.f;
+        int32_t t;
+        if (isnan(f) || f >= 2147483648.0f || f < -2147483648.0f) {
+            t = (int32_t)0x80000000;   /* fistpll invalid-result sentinel */
+        } else {
+            t = (int32_t)lrintf(f);    /* retail fistpll: round to nearest */
+        }
+        ret->v.i = t;                  /* rounded int bits reinterpreted as float */
+    } else {
+        ret->v.i = args[0].v.i;        /* raw slot bits reinterpreted as float */
+    }
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * cameraAngleAdjust(x) — PINNED name+arity+semantics (PC_Prim_cameraAngleAdjust @
+ * 0x46ce90). Reads the argument as a float (float used, int widened), then wraps it
+ * into [-90 deg, 270 deg) = [-pi/2, 3pi/2) radians by the retail loop form:
+ *   while (x < -pi/2) x += 2pi;   while (x >= 3pi/2) x -= 2pi;
+ * and pushes the result as a float. The retail literals (-1.5707964f, 4.712389f,
+ * 6.2831855f) are used verbatim so the wrap is bit-for-bit aligned with the original.
+ * The camera uses it to wrap the target yaw (0x11b1d).
+ */
+static int prim_camera_angle_adjust(PcodeVm *vm, const PcodeValue *args, int argc,
+                                    PcodeValue *ret)
+{
+    float x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1 || arg_as_float(&args[0], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    while (x < -1.5707964f) { x += 6.2831855f; }
+    while (x >=  4.712389f) { x -= 6.2831855f; }
+    ret->tag = (uint8_t)PCV_FLOAT;
+    ret->v.f = x;
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * cameraAngleAdjust2(x) — PINNED name+arity+semantics (PC_Prim_cameraAngleAdjust2 @
+ * 0x46cf20). Identical structure to cameraAngleAdjust but wraps into [-180 deg,
+ * 180 deg) = [-pi, pi):
+ *   while (x < -pi) x += 2pi;   while (x >= pi) x -= 2pi;
+ * (the same range as normalizeAngle, but WITHOUT its 1e15 guard or 30*pi atan2
+ * pre-reduction — a pure loop, exactly as retail). The camera uses it on the level
+ * branch (0x11b6a).
+ */
+static int prim_camera_angle_adjust2(PcodeVm *vm, const PcodeValue *args, int argc,
+                                     PcodeValue *ret)
+{
+    float x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1 || arg_as_float(&args[0], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    while (x < -3.1415927f) { x += 6.2831855f; }
+    while (x >=  3.1415927f) { x -= 6.2831855f; }
+    ret->tag = (uint8_t)PCV_FLOAT;
+    ret->v.f = x;
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * angleToActor(a, b) — PINNED name+arity+semantics (PC_Prim_angleToActor @
+ * 0x46cc60). Resolves two entity indices (each float truncated to int, else int),
+ * reads each entity's origin (+0x68 x, +0x6c y), and pushes the 2D yaw from A to B
+ * in [0, 2pi) as a float. Retail: dx = B.x-A.x, dy = B.y-A.y (dz = 0); len =
+ * VectorLength(dx,dy,0); if len >= 0.001 then angle = acos(dx/len) (in [0,pi]) else
+ * angle = 0; if dy < 0 then angle = 2pi - angle. That is atan2(dy,dx) folded into
+ * [0,2pi), with a zero-length (len < 0.001) result of 0. The camera uses it on the
+ * throwaway spawnXYZ actor (0x11c71) to get the yaw to the desired follow point.
+ * PORT DECISION PD-P22: an unresolvable entity index (non-numeric arg, no pool, or
+ * index outside 0..selfPoolCount-1) yields 0.0f — the same "no direction" value as
+ * the zero-length case — rather than reproducing retail's unchecked EntityFromIndex
+ * read of a garbage slot (the PD-P11 convention). The port uses acosf where retail
+ * uses the CRT double acos; the value is the same function to float precision.
+ */
+static int prim_angle_to_actor(PcodeVm *vm, const PcodeValue *args, int argc,
+                               PcodeValue *ret)
+{
+    int   ia = -1, ib = -1;
+    float ax = 0.0f, ay = 0.0f, bx = 0.0f, by = 0.0f;
+    float dx, dy, len, ang;
+    uint8_t *base;
+
+    ret_void(ret);
+    ret->tag = (uint8_t)PCV_FLOAT;
+    ret->v.f = 0.0f;
+    if (argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    if (vm == NULL || vm->entityPoolBase == NULL ||
+        arg_as_index(&args[0], &ia) != 0 || ia < 0 || ia >= vm->selfPoolCount ||
+        arg_as_index(&args[1], &ib) != 0 || ib < 0 || ib >= vm->selfPoolCount) {
+        return PCODE_PRIM_OK;                 /* PD-P22: unresolvable -> 0.0f */
+    }
+    base = (uint8_t *)vm->entityPoolBase;
+    memcpy(&ax, base + (size_t)ia * PC_ENTITY_SIZE_BYTES + 0x68u, sizeof ax);
+    memcpy(&ay, base + (size_t)ia * PC_ENTITY_SIZE_BYTES + 0x6cu, sizeof ay);
+    memcpy(&bx, base + (size_t)ib * PC_ENTITY_SIZE_BYTES + 0x68u, sizeof bx);
+    memcpy(&by, base + (size_t)ib * PC_ENTITY_SIZE_BYTES + 0x6cu, sizeof by);
+    dx  = bx - ax;
+    dy  = by - ay;
+    len = sqrtf(dx * dx + dy * dy);
+    if (len >= 0.001f) {
+        float c = dx / len;
+        if (c >  1.0f) { c =  1.0f; }
+        if (c < -1.0f) { c = -1.0f; }
+        ang = acosf(c);                        /* [0, pi] */
+    } else {
+        ang = 0.0f;                            /* PINNED: zero-length -> 0 */
+    }
+    if (dy < 0.0f) {
+        ang = 6.2831855f - ang;               /* fold into [0, 2pi) */
+    }
+    ret->v.f = ang;
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * dotProduct(ax,ay,az,bx,by,bz) — PINNED name+arity+semantics (PC_Prim_dotProduct @
+ * 0x45c080). Six arguments, each read as a float (float used, int widened). Pushes
+ * ONE float: the dot product of the two 3-vectors. Retail computes
+ * `arg3*arg0 + arg5*arg2 + arg4*arg1` = ax*bx + ay*by + az*bz. Never faults.
+ */
+static int prim_dot_product(PcodeVm *vm, const PcodeValue *args, int argc,
+                            PcodeValue *ret)
+{
+    float a[6];
+    int   i;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 6) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    for (i = 0; i < 6; i++) {
+        if (arg_as_float(&args[i], &a[i]) != 0) {
+            return PCODE_PRIM_ERR_ARG;
+        }
+    }
+    ret->tag = (uint8_t)PCV_FLOAT;
+    ret->v.f = a[0] * a[3] + a[1] * a[4] + a[2] * a[5];
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * crossProduct(ax,ay,az,bx,by,bz) — PINNED name+arity+semantics
+ * (PC_Prim_crossProduct @ 0x45c110). MULTI-VALUE: six float arguments (as for
+ * dotProduct), pushes THREE floats — the cross product of the two 3-vectors. The
+ * retail push order is (z, y, x) of u x v (u = arg0..2, v = arg3..5):
+ *   push1 = az*by - ay*bx   (z)
+ *   push2 = ay*bz - az*by?  -> see below
+ * Reproduced verbatim from the retail body (FUN_00455900 called three times):
+ *   push1 = f4*a0 - f3*a1 = ax*by - ay*bx
+ *   push2 = f3*a2 - f5*a0 = az*bx - bz*ax
+ *   push3 = f5*a1 - f4*a2 = bz*ay - by*az
+ * so the stack (top-first) reads x, y, z in pop order — the standard u x v. Each push
+ * is bounds-checked; a stack overflow faults (PcodeVm_Push).
+ */
+static int prim_cross_product(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    float a[6];
+    int   i;
+    PcodeValue v;
+
+    if (vm == NULL || argc != 6) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    for (i = 0; i < 6; i++) {
+        if (arg_as_float(&args[i], &a[i]) != 0) {
+            return PCODE_PRIM_ERR_ARG;
+        }
+    }
+    v.tag = (uint8_t)PCV_FLOAT;
+    v.v.f = a[4] * a[0] - a[3] * a[1];   /* push1 = ax*by - ay*bx (z) */
+    if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    v.v.f = a[3] * a[2] - a[5] * a[0];   /* push2 = az*bx - bz*ax (x) */
+    if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    v.v.f = a[5] * a[1] - a[4] * a[2];   /* push3 = bz*ay - by*az (y) */
+    if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * findActor(maskA, maskB) — PINNED name+arity+semantics (PC_Prim_findActor @
+ * 0x44efc0). MULTI-VALUE: two type-mask arguments (each float truncated to int, else
+ * int). Scans the entity pool and pushes every live entity whose two type words
+ * match — `(entity+0x11c & 0x80000000) && (entity+0x54 & maskA) && (entity+0x58 &
+ * maskB)` — each as PCV_ENTITY (tag 5), then the count as an int (tag 1). Retail
+ * caps the result at 126 (0x7e) matches and pushes 126 as the count when it hits the
+ * cap. Unlike findActorNamed it does NOT exclude self. PORT DECISION PD-P23: the
+ * port scans the VM's borrowed pool (0..selfPoolCount-1) rather than retail's fixed
+ * 512-slot DAT_005245d0 array — the same pool-length approximation findActorsInRange
+ * makes — so the SET matches for the entities the port actually has bound.
+ */
+static int prim_find_actor(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    int       maskA = 0, maskB = 0, count = 0, i;
+    uint8_t  *base;
+
+    if (argc != 2) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    (void)arg_as_index(&args[0], &maskA);
+    (void)arg_as_index(&args[1], &maskB);
+    if (vm != NULL && vm->entityPoolBase != NULL) {
+        base = (uint8_t *)vm->entityPoolBase;
+        for (i = 0; i < vm->selfPoolCount; i++) {
+            uint8_t    *e = base + (size_t)i * PC_ENTITY_SIZE_BYTES;
+            uint32_t    flags, cls, typ;
+            PcodeValue  v;
+            memcpy(&flags, e + 0x11cu, sizeof flags);
+            if ((flags & 0x80000000u) == 0u) { continue; }
+            memcpy(&cls, e + 0x54u, sizeof cls);
+            memcpy(&typ, e + 0x58u, sizeof typ);
+            if ((maskA & (int)cls) == 0 || (maskB & (int)typ) == 0) { continue; }
+            v.tag = (uint8_t)PCV_ENTITY;
+            v.v.i = i;
+            if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+            count++;
+            if (count == 0x7e) { break; }   /* PINNED: retail caps at 126 */
+        }
+    }
+    {
+        PcodeValue v;
+        v.tag = (uint8_t)PCV_INT;
+        v.v.i = count;
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    }
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * spawnXYZ(spawnerIndex, x, y, z) — PINNED name+arity+semantics (PC_Prim_spawnXYZ @
+ * 0x44e410). Resolves the spawner index (arg0, float truncated to int, else int) and
+ * three coordinate floats (arg1..arg3), creates an entity at (x,y,z) with the
+ * SPANNER's yaw (+0xa4) and pitch/roll 0, stamps +0x24 = spawner index and +0x64 =
+ * the level clock, and pushes the new index (tag int) or -1 on failure. This is
+ * `spawn` with an explicit destination; the camera uses it (0x11c67) to place a
+ * throwaway actor at the desired follow point. Creation runs through the host
+ * spawnXYZ seam (PcodePrims_SetSpawnXYZProvider) and the clock through the level-clock
+ * seam. PORT DECISION PD-P24: with no spawnXYZ provider the prim pushes -1 (the
+ * "could not create" result) rather than inventing an entity; a non-numeric arg0
+ * (PD-P12) also yields -1; a non-numeric coordinate is read as 0.0 (PD-P10); with no
+ * clock provider the clock passed to the provider is 0.0f. The pushed value is always
+ * an int (retail forces tag 1).
+ */
+static int prim_spawn_xyz(PcodeVm *vm, const PcodeValue *args, int argc,
+                          PcodeValue *ret)
+{
+    int   spawnerIndex = -1;
+    int   newIndex     = -1;
+    float x = 0.0f, y = 0.0f, z = 0.0f, clock = 0.0f;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 4) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    (void)arg_as_float(&args[1], &x);   /* PD-P10: non-numeric coordinate -> 0.0 */
+    (void)arg_as_float(&args[2], &y);
+    (void)arg_as_float(&args[3], &z);
+    if (arg_as_index(&args[0], &spawnerIndex) == 0 && spawnerIndex >= 0 &&
+        g_spawnxyz_fn != NULL) {
+        if (g_clock_fn != NULL) {
+            clock = g_clock_fn(g_clock_user);
+        }
+        newIndex = g_spawnxyz_fn(g_spawnxyz_user, spawnerIndex, x, y, z, clock);
+    }
+    ret->tag = (uint8_t)PCV_INT;        /* PINNED: retail pushes the index with tag 1 */
+    ret->v.i = (newIndex >= 0) ? newIndex : -1;
+    return PCODE_PRIM_OK;
+}
+
+/*
+ * findNonThinkingVisible(self, maskA, maskB, minDist, maxDist, maxCount, hCone,
+ * vCone, pitchRef) — PINNED name+arity+argument-resolution (PC_Prim_findNonThinkingVisible
+ * @ 0x46b4d0). The camera service's obstruction trace (0x11582). Argument resolution
+ * is PINNED from the retail prologue: arg0 = self entity index (float truncated to
+ * int, else int); arg1/arg2 = the two type masks (same int convention); arg3/arg4 =
+ * min/max distance (float); arg5 = max count (int); arg6/arg7/arg8 = horizontal cone,
+ * vertical cone, pitch reference (float). It pushes ONE int: the number of visible
+ * actors found (FUN_00455940 = push-int). The actor-grid walk and the view-cone
+ * visibility test are NOT pinned in this lane (camera-pcode.md §6.4), so the trace
+ * runs through the host visibility seam (PcodePrims_SetVisibleProvider). PORT
+ * DECISION PD-P25: with no provider the prim reports 0 visible actors (retail's
+ * "nothing found" count) rather than faulting; a non-numeric index/mask/count is read
+ * as -1/0 (the PD-P12 convention) and a non-numeric float as 0.0 (PD-P10). The pushed
+ * value is always an int (retail tag 1).
+ */
+static int prim_find_non_thinking_visible(PcodeVm *vm, const PcodeValue *args,
+                                          int argc, PcodeValue *ret)
+{
+    int   self = -1, maskA = 0, maskB = 0, maxCount = 0, count = 0;
+    float minDist = 0.0f, maxDist = 0.0f, hCone = 0.0f, vCone = 0.0f, pitchRef = 0.0f;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 9) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    (void)arg_as_index(&args[0], &self);
+    (void)arg_as_index(&args[1], &maskA);
+    (void)arg_as_index(&args[2], &maskB);
+    (void)arg_as_float(&args[3], &minDist);
+    (void)arg_as_float(&args[4], &maxDist);
+    (void)arg_as_index(&args[5], &maxCount);
+    (void)arg_as_float(&args[6], &hCone);
+    (void)arg_as_float(&args[7], &vCone);
+    (void)arg_as_float(&args[8], &pitchRef);
+    if (g_visible_fn != NULL && self >= 0) {
+        count = g_visible_fn(g_visible_user, self, maskA, maskB, minDist, maxDist,
+                             maxCount, hCone, vCone, pitchRef);
+        if (count < 0) { count = 0; }
+    }
+    ret->tag = (uint8_t)PCV_INT;        /* PINNED: retail pushes the count with tag 1 */
+    ret->v.i = count;
+    return PCODE_PRIM_OK;
+}
+
+/* ------------------------------------------------------------------ */
 /* Built-in table                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -2217,6 +2638,14 @@ static const struct {
     { "angleSubactor",       2, prim_angle_subactor           },
     { "findActorNamed",      1, prim_find_actor_named         },
     { "moveActor",           4, prim_move_actor               },
+    { "copyFloatToInt",      1, prim_copy_float_to_int        },
+    { "copyIntToFloat",      1, prim_copy_int_to_float        },
+    { "cameraAngleAdjust",   1, prim_camera_angle_adjust      },
+    { "cameraAngleAdjust2",  1, prim_camera_angle_adjust2     },
+    { "angleToActor",        2, prim_angle_to_actor           },
+    { "dotProduct",          6, prim_dot_product              },
+    { "spawnXYZ",            4, prim_spawn_xyz                },
+    { "findNonThinkingVisible", 9, prim_find_non_thinking_visible },
 };
 
 /*
@@ -2235,6 +2664,8 @@ static const struct {
     { "findActorsInRangeNoGrid", 6, prim_find_actors_in_range},
     { "manyKeyStringsFor", 2, prim_many_key_strings_for},
     { "findAllActorsNamed", 1, prim_find_all_actors_named},
+    { "crossProduct",      6, prim_cross_product       },
+    { "findActor",         2, prim_find_actor          },
 };
 
 void PcodePrims_Init(void)

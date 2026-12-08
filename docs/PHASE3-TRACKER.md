@@ -41,6 +41,8 @@
 | Net effects: text/transition/newlevel | complete (pinned subset) | `hud-effects.md`; center/chat rings with pinned caps/channels, transition/newlevel store-only, ALT seam; particle/score/welcome/playerinfo still NULL |
 | Net effects: sound consumer | complete | `audio-net-effects.md`; 0x28/0x29 -> EngineAudio_PlaySoundAt (wire pos spawn, refresh entity origin), other §7 events consumed with NULL callbacks (not applied) |
 | Engine net stat loop (local loopback) | complete | `engine-net-loop.md`; STATINFO delta -> NetLive class-1 -> dispatch -> HUD stat, one pump/frame; no DirectPlay peer; effects remain events |
+| Camera path prims | complete | `camera-prims.md`; ten prims registered (copy/angle/dot/cross/findActor/spawn/visibility seams); cameraCode has no writer; service still not executed |
+| Net receive/ack policy | complete (port decision) | `net-recv-ack.md`; class-1 dedupe/in-order gate, class-2 ack port frame, Net_Ack retirement, two-endpoint harness; retail receive walk unpinned |
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |
 | Netcode: entity delta codec | complete | `net-entity-delta.md`; mask/wire order, angle16/I8/Frac8/F16, selective baseline, 0x8000 rejected, 47/0; reader yaw-discard/owner-index deferred |
 | Camera pcode position follow (standalone) | complete | `camera-pcode.md`/`camera-position.md`; XY=target XY (no behind offset), heights/floor/slew/springs, velocity-only + snap writes; 46/0; view-angle bridge unresolved (not wired) |
@@ -55,7 +57,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera pcode angle source (unpinned cameraCode + ten prims); HUD icon frames via pcode/SEQ, chat scroll/ALT caret, per-player team source; particle RNG cases/thinker/render consumer; DirectPlay/peer transport and class-1 ack/dedupe; presentation SDL flip path/auto-detect hardware branch. Closed: HUD panel origins/expiry/team score, screen-size letterbox presentation, auto-detect software value, particle pool/case 0, activepulse reset.
+Known open items: camera service still not executed (prims registered, but cameraCode has no writer and the service mutates world state; synthesized source retained); HUD icon frames via pcode/SEQ (in progress); chat scroll/ALT caret/per-player team; particle RNG cases/thinker/render consumer; DirectPlay/peer transport (local loopback + port ack only); presentation SDL flip/hardware auto-detect branch.
 
 ---
 

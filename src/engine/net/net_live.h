@@ -11,21 +11,37 @@
  * Message framing on the wire (the class byte is owned by this layer, §5):
  *   class 0 (ordinary):     {0, type, payload...}
  *   class 1 (app-reliable): {1, long seq, short len, payload...}
+ *   class 2 (ack, PORT):    {2, long ack_seq}
  * The class-1 header is 7 bytes (class + u32 seq + u16 len) and matches the
  * frame built by net/reliable.c build_frame(). The payload of a class-1 frame
  * is the message body (type byte first), exactly like a class-0 message after
- * its class byte is stripped.
+ * its class byte is stripped. Class 2 is a port-defined acknowledgement frame
+ * (see net_recv.h); it is not a §5 layout.
  *
  * NetLive_Send takes the message BODY (type byte first, no class byte) and
  * adds the framing itself: reliable=0 emits class 0, reliable=1 emits the
  * class-1 app-reliable frame with a per-NetLive outgoing sequence counter.
  *
+ * RECEIVE-SIDE RELIABILITY (net/net_recv.h). Pump runs every class-1 DATA frame
+ * through a bounded per-(from,to) dedupe/in-order state machine (NetRecv): a
+ * frame is dispatched only when its seq is the next expected one (or on first
+ * contact), so duplicates, stale, gap, and out-of-window sequences are
+ * suppressed and never re-dispatched. Each processed class-1 frame marks an
+ * acknowledgement pending; the caller emits them with NetLive_FlushAcks, which
+ * writes class-2 {2, ack_seq} frames back to the sender. The class-1 input
+ * stream may therefore carry a payload (class 1) or an acknowledgement (class
+ * 2); a class-2 frame is counted (acks/lastAckSeq/ackFrom/ackTo) and NOT
+ * dispatched. The class-0 path is unchanged: dispatched directly, no dedupe, no
+ * ack.
+ *
  * DISCLOSED / NOT PINNED (residuals):
  *  - §5 pins the SEND side of reliability only. The receive-side dedupe and
  *    acknowledgement (the seq matrix walk in the network tick FUN_004493d0) are
- *    not pinned in §5, so a class-1 frame is dispatched EXACTLY ONCE here and
- *    no duplicate suppression or ack is generated. A repeated seq is therefore
- *    re-dispatched.
+ *    not pinned in §5; the policy implemented here (in-order delivery with
+ *    resend-filled gaps, contiguous-run dedupe, class-2 ack) is a DISCLOSED PORT
+ *    DECISION documented in net_recv.h. Ack emission is EXPLICIT (FlushAcks),
+ *    not a side effect of Pump, so a caller that never calls it sees the pre-ack
+ *    behaviour and no extra frames on the wire.
  *  - The §5 driver-reliable shortcut (send with driver reliable=1 when
  *    can_send() is true, bypassing app framing) is NOT modelled: reliable=1
  *    always produces a class-1 frame, so the class-1 path is exercised even on
@@ -45,6 +61,7 @@
 
 #include "entity/entity.h"
 #include "net/dispatch.h"
+#include "net/net_recv.h"
 #include "net/sizebuf.h"
 #include "net/transport.h"
 
@@ -82,10 +99,22 @@ typedef struct NetLive {
     int           shortReads;                 /* NET_DISPATCH_SHORTREAD count */
     int           malformed;                  /* NET_DISPATCH_MALFORMED count */
     int           unimplemented;              /* NET_DISPATCH_UNIMPLEMENTED count */
-    int           badClass;                   /* class byte not 0/1 */
+    int           badClass;                   /* class byte not 0/1/2 */
     int           shortFrames;                /* class-1 frame truncated */
     int           overlongFrames;             /* class-1 frame had trailing bytes */
     int           transportErrors;            /* transport receive() < 0 */
+
+    /* Receive-side reliable state (dedupe + pending acks). See net_recv.h. */
+    NetRecv       recv_state;
+    int           suppressed;                 /* class-1 frames suppressed by dedupe */
+
+    /* Ack frames received (class 2). lastAckSeq is the ack_seq of the most recent
+     * one; ackFrom/ackTo are the transport endpoints it arrived on. A sender wires
+     * these to Net_Ack to clear its resend entries (see net_peer.c). */
+    int           acks;
+    int           lastAckSeq;
+    int           ackFrom;
+    int           ackTo;
 } NetLive;
 
 /* Wire the transport to a dispatcher. pool/baselines are caller-owned and passed
@@ -104,8 +133,17 @@ int NetLive_SendBytes(NetLive *nl, const void *body, int len, int reliable);
 int NetLive_Send(NetLive *nl, SizeBuf *sb, int reliable);
 
 /* Drain up to maxMessages from the transport (all if maxMessages <= 0), strip
- * the class byte, unwrap class-1 frames within bounds, and dispatch each body
- * exactly once. Returns the number of messages processed. */
+ * the class byte, unwrap class-1 frames within bounds, run each class-1 DATA
+ * frame through the receive-side dedupe (net_recv.h), and dispatch only the
+ * frames that survive it (in order, not a duplicate/stale/gap/out-of-window).
+ * A class-2 frame is counted as an ack and not dispatched. Returns the number of
+ * messages processed. */
 int NetLive_Pump(NetLive *nl, int maxMessages);
+
+/* Emit any pending class-2 acknowledgements (one per peer with a pending ack)
+ * back over the transport, from nl->from to the acked peer. Returns the number
+ * of ack frames sent. Explicit side effect: Pump only records pending acks, it
+ * never sends them, so a caller that does not want ack traffic simply omits this. */
+int NetLive_FlushAcks(NetLive *nl);
 
 #endif /* TNP_NET_LIVE_H */

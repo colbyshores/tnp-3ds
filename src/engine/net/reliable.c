@@ -142,6 +142,23 @@ int Net_Tick(NetReliable *r, uint64_t now_ms)
     return resends;
 }
 
+int Net_Ack(NetReliable *r, int from, int to, uint32_t ack_seq)
+{
+    int i, freed = 0;
+
+    if (r == NULL || !valid_player(from) || !valid_player(to))
+        return 0;
+    for (i = 0; i < r->queue_cap; i++) {
+        NetPending *p = &r->queue[i];
+        if (p->used && p->from == from && p->to == to &&
+            (int32_t)(p->seq - ack_seq) <= 0) {   /* seq <= ack_seq, wrap-safe */
+            p->used = 0;
+            freed++;
+        }
+    }
+    return freed;
+}
+
 int Net_PlayerDropped(const NetReliable *r, int player)
 {
     return r != NULL && valid_player(player) && r->dropped[player];

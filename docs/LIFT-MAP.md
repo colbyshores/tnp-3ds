@@ -35,6 +35,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0047abb0` | `SV_WriteEntityDelta` | entity mask/wire order, angle16/I8/Frac8/F16 | `net/entity_delta.c` | `net-entity-delta.md` PASS |
 | `FUN_0041b8d0` | `CL_ReadEntityDelta` | flag bytes → record +0x28; camera entity pitch/yaw → CLACTORS +0x10/+0x0c | `net/entity_delta.c`; `clactors_entity.c` | `net-entity-delta.md`; `camera-escalation.md` |
 | `FUN_00476a50` | `SND_StopInstanceByChannel` | stop by emitter/sound; -1 stops all channels | `audio/engine_audio.c` | `audio-net-effects.md` |
+| `FUN_004493d0` (receive gap) | receive-side reliable policy | port dedupe/in-order + class-2 ack; retail receive walk unpinned | `net/net_recv.c`, `net_peer.c` | `net-recv-ack.md` PASS WITH FINDINGS |
 | `FUN_004493d0` | network tick | retransmit, 33×33 seq, 25-retry drop/purge | `net/reliable.c` `Net_Tick` | `net-reliable.md` PASS |
 | `FUN_00419f80` | `CL_HandleMsgs` | type dispatch + leftover arm | `net/dispatch.c` | `net-dispatch.md`, `net-dispatch-handlers.md` |
 | `FUN_00487860` | particle classifier | type-classified trailing block (3×RS / 3×RF / none) | `net/dispatch.c` | `net-live.md` PASS |
@@ -45,6 +46,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0041b6b0` | `CL_ActivePulse` | raw 0x48-byte block + LSB-first bit test; render reset unapplied | `hud/hud_effects.c` | `hud-effects-more.md` |
 | `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
 | `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store + default audio provider (PLAY/STOP; -1 all, negative restart) | `net/dispatch.c`, `audio/net_effects_audio.c` | `audio-net-effects.md` PASS |
+| `FUN_0045a330`…`FUN_0046b4d0` (ten) | camera-path prim set | copy/angle/dot/cross/findActor/spawn/visibility prims registered with pinned semantics; spawn/visibility host seams | `pcode/prims.c` | `camera-prims.md` PASS |
 | `FUN_00415330` | `CAM_UpdatePosition` | native camera service call/frame order; pcode CameraUpdatePosition not executable (ten unregistered prims + unpinned cameraCode) | `engine_frame.c` follow step | `camera-wiring.md`, `camera-pcode-service.md` |
 | `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | COPY_ONLY view pitch/yaw; port spawns a camera entity and reads its dedicated present|camera CLACTORS record | `engine_frame.c` `phase_render` | `camera-actor-record.md` |
 | `FUN_0046f1b0` | entity angle slew | constant-rate camera-actor angle slew; source still synthesized | `camera/camera.c` `Camera_AngleSlewAxis` | `camera-angle-v2.md`, `camera-transport.md` |

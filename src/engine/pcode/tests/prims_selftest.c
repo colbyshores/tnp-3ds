@@ -208,7 +208,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 47, "Init registers exactly 47 built-ins");
+    CHECK(PcodePrims_Count() == 57, "Init registers exactly 57 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -266,7 +266,30 @@ static void test_registry_basics(void)
     /* Names the engine never registers must be NULL (scripting.md §7). */
     CHECK(PcodePrims_FindByName("rand") == NULL, "rand is not registered");
     CHECK(PcodePrims_FindByName("setFaceFlags") == NULL, "setFaceFlags is not registered");
-    CHECK(PcodePrims_FindByName("angleToActor") == NULL, "entity prim not registered");
+    CHECK(PcodePrims_FindByName("distToActor") == NULL, "distToActor not registered");
+    /* The ten camera-path prims are now registered (camera-pcode-service.md F2). */
+    p = PcodePrims_FindByName("copyFloatToInt");
+    CHECK(p && p->arity == 1 && p->fn != NULL, "copyFloatToInt arity 1");
+    p = PcodePrims_FindByName("copyIntToFloat");
+    CHECK(p && p->arity == 1 && p->fn != NULL, "copyIntToFloat arity 1");
+    p = PcodePrims_FindByName("cameraAngleAdjust");
+    CHECK(p && p->arity == 1 && p->fn != NULL, "cameraAngleAdjust arity 1");
+    p = PcodePrims_FindByName("cameraAngleAdjust2");
+    CHECK(p && p->arity == 1 && p->fn != NULL, "cameraAngleAdjust2 arity 1");
+    p = PcodePrims_FindByName("angleToActor");
+    CHECK(p && p->arity == 2 && p->fn != NULL, "angleToActor arity 2");
+    p = PcodePrims_FindByName("dotProduct");
+    CHECK(p && p->arity == 6 && p->fn != NULL, "dotProduct arity 6");
+    p = PcodePrims_FindByName("crossProduct");
+    CHECK(p && p->arity == 6 && p->multifn != NULL && p->fn == NULL,
+          "crossProduct arity 6, multi");
+    p = PcodePrims_FindByName("findActor");
+    CHECK(p && p->arity == 2 && p->multifn != NULL && p->fn == NULL,
+          "findActor arity 2, multi");
+    p = PcodePrims_FindByName("spawnXYZ");
+    CHECK(p && p->arity == 4 && p->fn != NULL, "spawnXYZ arity 4");
+    p = PcodePrims_FindByName("findNonThinkingVisible");
+    CHECK(p && p->arity == 9 && p->fn != NULL, "findNonThinkingVisible arity 9");
     /* Service dispatch + lighting are now self-contained prims. */
     p = PcodePrims_FindByName("runService");
     CHECK(p && p->arity == 2 && p->fn != NULL, "runService registered (arity 2)");
@@ -279,7 +302,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 47, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 57, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -1774,11 +1797,11 @@ static void test_subactors(void)
     CHECK(g_sub_dx == 0.0f && g_sub_dy == 0.0f && g_sub_dz == 0.0f,
           "linkSubactor passes zero offsets");
 
-    /* float actor index truncated to int (PD-P12 convention). */
+    /* float actor index rounds (retail FUN_0043e510). */
     g_sub_calls = 0;
     args[0] = vf(7.9f); args[1] = vi(1);
     rc = PcodePrim_Call(plink, NULL, args, 2, &ret);
-    CHECK(rc == PCODE_PRIM_OK && g_sub_actor == 7, "linkSubactor truncates float index");
+    CHECK(rc == PCODE_PRIM_OK && g_sub_actor == 8, "linkSubactor rounds float index");
 
     /* offsetSubactor provider: actor + three offset floats, subactor 0. */
     g_sub_calls = 0; g_sub_actor = -999; g_sub_sub = -999;
@@ -2171,6 +2194,349 @@ static void test_find_and_particle(void)
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* Camera-path prims (copy / angle-wrap / vector / actor-scan)         */
+/* ------------------------------------------------------------------ */
+
+/* Reinterpret a float's bits as an int32 (matches the prim's union bit cast). */
+static int32_t f_as_i32(float f)
+{
+    union { float f; int32_t i; } u;
+    u.f = f;
+    return u.i;
+}
+
+/* Independent retail-formula reference for the two angle wraps. */
+static float ref_wrap(float x, float lo, float hi)
+{
+    while (x < lo) { x += 6.2831855f; }
+    while (x >= hi) { x -= 6.2831855f; }
+    return x;
+}
+
+/* spawnXYZ seam stub: records args, stamps the new entity, returns a fixed index. */
+static int           g_sxyz_calls;
+static int           g_sxyz_return = 1;
+static int           g_sxyz_last_spawner;
+static float         g_sxyz_last_x, g_sxyz_last_y, g_sxyz_last_z, g_sxyz_last_clock;
+static unsigned char *g_sxyz_pool;
+
+static int test_spawnxyz_provider(void *user, int spawnerIndex, float x, float y,
+                                  float z, float levelClock)
+{
+    unsigned char *sp, *nw;
+    float yaw = 0.0f;
+    (void)user;
+    g_sxyz_calls++;
+    g_sxyz_last_spawner = spawnerIndex;
+    g_sxyz_last_x = x; g_sxyz_last_y = y; g_sxyz_last_z = z;
+    g_sxyz_last_clock = levelClock;
+    if (g_sxyz_return < 0) { return g_sxyz_return; }
+    if (g_sxyz_pool == NULL || spawnerIndex < 0) { return -1; }
+    sp = g_sxyz_pool + (size_t)spawnerIndex * PC_ENTITY_SIZE_BYTES;
+    yaw = get_f32(sp, 0xa4);
+    nw = g_sxyz_pool + (size_t)g_sxyz_return * PC_ENTITY_SIZE_BYTES;
+    put_f32(nw, 0x68, x); put_f32(nw, 0x6c, y); put_f32(nw, 0x70, z);
+    put_f32(nw, 0xa4, yaw);
+    put_i32(nw, 0x24, spawnerIndex);
+    put_f32(nw, 0x64, levelClock);
+    return g_sxyz_return;
+}
+
+/* findNonThinkingVisible seam stub: records args, returns a fixed count. */
+static int   g_vis_calls;
+static int   g_vis_return = 3;
+static int   g_vis_last_self, g_vis_last_maskA, g_vis_last_maskB, g_vis_last_maxCount;
+static float g_vis_last_minD, g_vis_last_maxD, g_vis_last_hCone, g_vis_last_vCone,
+             g_vis_last_pitch;
+
+static int test_visible_provider(void *user, int selfIndex, int maskA, int maskB,
+                                 float minDist, float maxDist, int maxCount,
+                                 float hCone, float vCone, float pitchRef)
+{
+    (void)user;
+    g_vis_calls++;
+    g_vis_last_self = selfIndex; g_vis_last_maskA = maskA; g_vis_last_maskB = maskB;
+    g_vis_last_maxCount = maxCount;
+    g_vis_last_minD = minDist; g_vis_last_maxD = maxDist;
+    g_vis_last_hCone = hCone; g_vis_last_vCone = vCone; g_vis_last_pitch = pitchRef;
+    return g_vis_return;
+}
+
+static void test_camera_prims(void)
+{
+    PcodePrim  *p;
+    PcodeValue  args[9];
+    PcodeValue  ret;
+    PcodeVm     vm;
+
+    PcodePrims_Reset();
+    PcodePrims_Init();
+
+    /* ---- copyFloatToInt: float bits / int->float bits ---- */
+    p = PcodePrims_FindByName("copyFloatToInt");
+    if (p) {
+        args[0] = vf(706.0f);
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_INT && ret.v.i == f_as_i32(706.0f),
+              "copyFloatToInt(float) bit-casts float bits to int");
+        args[0] = vi(706);
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_INT && ret.v.i == f_as_i32(706.0f),
+              "copyFloatToInt(int) stores (float)x bits");
+        CHECK(PcodePrim_Call(p, NULL, args, 0, &ret) == PCODE_PRIM_ERR_ARG,
+              "copyFloatToInt argc!=1 faults");
+    }
+
+    /* ---- copyIntToFloat: int bits / float round ---- */
+    p = PcodePrims_FindByName("copyIntToFloat");
+    if (p) {
+        args[0] = vi(706);
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_FLOAT && ret.v.i == 706,
+              "copyIntToFloat(int) bit-casts int bits to float");
+        args[0] = vf(3.7f);
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_FLOAT && ret.v.i == 4,
+              "copyIntToFloat(float) rounds (fistpll) then reinterprets");
+        /* Lossless round trip on an int state word (the camera's usage). */
+        args[0] = vi(706);
+        PcodePrim_Call(p, NULL, args, 1, &ret);          /* int -> float(bits 706) */
+        {
+            PcodePrim *q = PcodePrims_FindByName("copyFloatToInt");
+            PcodeValue  r2;
+            PcodePrim_Call(q, NULL, &ret, 1, &r2);        /* float -> int */
+            CHECK(r2.tag == PCV_INT && r2.v.i == 706, "copy round-trip preserves int");
+        }
+    }
+
+    /* ---- cameraAngleAdjust: wrap [-90,270) deg = [-pi/2, 3pi/2) ---- */
+    p = PcodePrims_FindByName("cameraAngleAdjust");
+    if (p) {
+        float in[] = { 0.0f, 3.1415927f, -1.5707964f, 4.712389f, 6.2831855f,
+                       -3.1415927f, 1.0f, -2.0f };
+        size_t k;
+        for (k = 0; k < sizeof in / sizeof in[0]; k++) {
+            float want = ref_wrap(in[k], -1.5707964f, 4.712389f);
+            args[0] = vf(in[k]);
+            CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+                  ret.tag == PCV_FLOAT && float_eq(ret.v.f, want),
+                  "cameraAngleAdjust matches retail wrap");
+        }
+        /* Boundary: 270 deg (3pi/2) is the exclusive upper bound -> -pi/2. */
+        args[0] = vf(4.712389f);
+        PcodePrim_Call(p, NULL, args, 1, &ret);
+        CHECK(float_eq(ret.v.f, -1.5707964f), "cameraAngleAdjust 270deg -> -90deg");
+        /* int argument widened to float. */
+        args[0] = vi(0);
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+              float_eq(ret.v.f, 0.0f), "cameraAngleAdjust int arg widened");
+    }
+
+    /* ---- cameraAngleAdjust2: wrap [-180,180) deg = [-pi, pi) ---- */
+    p = PcodePrims_FindByName("cameraAngleAdjust2");
+    if (p) {
+        float in[] = { 0.0f, 3.1415927f, -3.1415927f, 4.712389f, 6.2831855f,
+                       -4.0f, 2.0f };
+        size_t k;
+        for (k = 0; k < sizeof in / sizeof in[0]; k++) {
+            float want = ref_wrap(in[k], -3.1415927f, 3.1415927f);
+            args[0] = vf(in[k]);
+            CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+                  ret.tag == PCV_FLOAT && float_eq(ret.v.f, want),
+                  "cameraAngleAdjust2 matches retail wrap");
+        }
+        /* pi (180 deg) is the exclusive upper bound -> -pi. */
+        args[0] = vf(3.1415927f);
+        PcodePrim_Call(p, NULL, args, 1, &ret);
+        CHECK(float_eq(ret.v.f, -3.1415927f), "cameraAngleAdjust2 180deg -> -180deg");
+    }
+
+    /* ---- angleToActor: 2D yaw [0,2pi), zero-length -> 0 ---- */
+    {
+        unsigned char pool[2 * PC_ENTITY_SIZE_BYTES];
+        memset(pool, 0, sizeof pool);
+        memset(&vm, 0, sizeof vm);
+        vm.entityPoolBase = pool;
+        vm.selfPoolCount = 2;
+        /* A at origin (0,0); B varies. */
+        p = PcodePrims_FindByName("angleToActor");
+        CHECK(p && p->arity == 2 && p->fn != NULL, "angleToActor registered");
+        if (p) {
+            args[0] = vi(0); args[1] = vi(1);
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x68, 1.0f);   /* B = (+1,0) */
+            PcodePrim_Call(p, &vm, args, 2, &ret);
+            CHECK(ret.tag == PCV_FLOAT && float_eq(ret.v.f, 0.0f), "angleToActor +x -> 0");
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x68, 0.0f);
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x6c, 1.0f);   /* B = (0,+1) */
+            PcodePrim_Call(p, &vm, args, 2, &ret);
+            CHECK(float_eq(ret.v.f, 1.5707963f), "angleToActor +y -> pi/2");
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x6c, -1.0f);  /* B = (0,-1) */
+            PcodePrim_Call(p, &vm, args, 2, &ret);
+            CHECK(float_eq(ret.v.f, 4.7123890f), "angleToActor -y -> 3pi/2");
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x6c, 0.0f);
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x68, -1.0f);  /* B = (-1,0) */
+            PcodePrim_Call(p, &vm, args, 2, &ret);
+            CHECK(float_eq(ret.v.f, 3.1415927f), "angleToActor -x -> pi");
+            /* Zero-length: B == A -> 0. */
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x68, 0.0f);
+            args[0] = vi(0); args[1] = vi(0);
+            PcodePrim_Call(p, &vm, args, 2, &ret);
+            CHECK(float_eq(ret.v.f, 0.0f), "angleToActor zero-length -> 0");
+            /* Diagonal matches atan2 folded to [0,2pi). */
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x68, 1.0f);
+            put_f32(pool + PC_ENTITY_SIZE_BYTES, 0x6c, 1.0f);   /* B = (1,1) */
+            args[0] = vi(0); args[1] = vi(1);
+            PcodePrim_Call(p, &vm, args, 2, &ret);
+            CHECK(float_eq(ret.v.f, atan2f(1.0f, 1.0f)), "angleToActor (1,1) -> atan2");
+            /* Unresolvable index -> 0.0 (PD-P22). */
+            args[0] = vi(0); args[1] = vi(99);
+            CHECK(PcodePrim_Call(p, &vm, args, 2, &ret) == PCODE_PRIM_OK &&
+                  float_eq(ret.v.f, 0.0f), "angleToActor bad index -> 0");
+        }
+    }
+
+    /* ---- dotProduct: single float ---- */
+    p = PcodePrims_FindByName("dotProduct");
+    if (p) {
+        args[0]=vf(1); args[1]=vf(2); args[2]=vf(3);
+        args[3]=vf(4); args[4]=vf(5); args[5]=vf(6);
+        CHECK(PcodePrim_Call(p, NULL, args, 6, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_FLOAT && float_eq(ret.v.f, 32.0f),
+              "dotProduct (1,2,3).(4,5,6)=32");
+        args[0]=vi(1); args[1]=vi(0); args[2]=vi(0);
+        args[3]=vi(0); args[4]=vi(1); args[5]=vi(0);
+        CHECK(PcodePrim_Call(p, NULL, args, 6, &ret) == PCODE_PRIM_OK &&
+              float_eq(ret.v.f, 0.0f), "dotProduct orthogonal int args = 0");
+        CHECK(PcodePrim_Call(p, NULL, args, 5, &ret) == PCODE_PRIM_ERR_ARG,
+              "dotProduct argc!=6 faults");
+    }
+
+    /* ---- crossProduct: MULTI, pushes z,y,x of u x v ---- */
+    p = PcodePrims_FindByName("crossProduct");
+    if (p) {
+        vm.sp = 0;
+        args[0]=vf(1); args[1]=vf(0); args[2]=vf(0);   /* u = x-hat */
+        args[3]=vf(0); args[4]=vf(1); args[5]=vf(0);   /* v = y-hat */
+        CHECK(PcodePrim_MultiCall(p, &vm, args, 6) == PCODE_PRIM_OK && vm.sp == 3,
+              "crossProduct pushes 3 floats");
+        /* x-hat x y-hat = z-hat = (0,0,1); push order z,y,x = (1,0,0). */
+        CHECK(vm.stack[0].tag == PCV_FLOAT && float_eq(vm.stack[0].v.f, 1.0f),
+              "crossProduct push1 = z = 1");
+        CHECK(float_eq(vm.stack[1].v.f, 0.0f) && float_eq(vm.stack[2].v.f, 0.0f),
+              "crossProduct push2/3 = y,x = 0");
+        /* y-hat x z-hat = x-hat: push order z,y,x = (0,0,1). */
+        vm.sp = 0;
+        args[0]=vf(0); args[1]=vf(1); args[2]=vf(0);
+        args[3]=vf(0); args[4]=vf(0); args[5]=vf(1);
+        PcodePrim_MultiCall(p, &vm, args, 6);
+        CHECK(float_eq(vm.stack[0].v.f, 0.0f) && float_eq(vm.stack[1].v.f, 0.0f) &&
+              float_eq(vm.stack[2].v.f, 1.0f), "crossProduct y x z = x");
+    }
+
+    /* ---- findActor: MULTI, pool scan by type mask + count ---- */
+    {
+        unsigned char pool[3 * PC_ENTITY_SIZE_BYTES];
+        uint32_t live = 0x80000000u;
+        memset(pool, 0, sizeof pool);
+        memset(&vm, 0, sizeof vm);
+        vm.entityPoolBase = pool;
+        vm.selfPoolCount = 3;
+        /* entity 0: live, cls=2 typ=4 (matches mask 2/4). entity 1: live, cls=8 (no match).
+           entity 2: dead (no match). */
+        put_i32(pool + 0 * PC_ENTITY_SIZE_BYTES, 0x11c, (int32_t)live);
+        put_i32(pool + 0 * PC_ENTITY_SIZE_BYTES, 0x54, 2);
+        put_i32(pool + 0 * PC_ENTITY_SIZE_BYTES, 0x58, 4);
+        put_i32(pool + 1 * PC_ENTITY_SIZE_BYTES, 0x11c, (int32_t)live);
+        put_i32(pool + 1 * PC_ENTITY_SIZE_BYTES, 0x54, 8);
+        put_i32(pool + 1 * PC_ENTITY_SIZE_BYTES, 0x58, 4);
+        /* entity 2 left dead (flags 0). */
+        p = PcodePrims_FindByName("findActor");
+        CHECK(p && p->arity == 2 && p->multifn != NULL, "findActor registered multi");
+        if (p) {
+            vm.sp = 0;
+            args[0] = vi(2); args[1] = vi(4);
+            CHECK(PcodePrim_MultiCall(p, &vm, args, 2) == PCODE_PRIM_OK && vm.sp == 2,
+                  "findActor pushes one entity + count");
+            CHECK(vm.stack[0].tag == PCV_ENTITY && vm.stack[0].v.i == 0,
+                  "findActor matched entity 0");
+            CHECK(vm.stack[1].tag == PCV_INT && vm.stack[1].v.i == 1,
+                  "findActor count 1");
+            vm.sp = 0;
+            args[0] = vi(0); args[1] = vi(0);   /* zero masks match nothing */
+            CHECK(PcodePrim_MultiCall(p, &vm, args, 2) == PCODE_PRIM_OK &&
+                  vm.sp == 1 && vm.stack[0].v.i == 0, "findActor no match -> count 0");
+        }
+    }
+
+    /* ---- spawnXYZ: seam with explicit coords ---- */
+    {
+        static unsigned char pool[2 * PC_ENTITY_SIZE_BYTES];
+        memset(pool, 0, sizeof pool);
+        put_f32(pool, 0xa4, 1.5f);   /* spawner yaw */
+        g_sxyz_pool = pool;
+        p = PcodePrims_FindByName("spawnXYZ");
+        CHECK(p && p->arity == 4 && p->fn != NULL, "spawnXYZ registered arity 4");
+        if (p) {
+            PcodePrims_SetSpawnXYZProvider(NULL, NULL);
+            args[0]=vi(0); args[1]=vf(5); args[2]=vf(6); args[3]=vf(7);
+            CHECK(PcodePrim_Call(p, NULL, args, 4, &ret) == PCODE_PRIM_OK &&
+                  ret.tag == PCV_INT && ret.v.i == -1, "spawnXYZ no provider -> -1");
+            g_sxyz_calls = 0; g_sxyz_return = 1; g_clock_value = 9.5f;
+            PcodePrims_SetSpawnXYZProvider(test_spawnxyz_provider, NULL);
+            PcodePrims_SetLevelClockProvider(test_clock_provider, NULL);
+            args[0]=vi(0); args[1]=vf(5); args[2]=vf(6); args[3]=vf(7);
+            CHECK(PcodePrim_Call(p, NULL, args, 4, &ret) == PCODE_PRIM_OK &&
+                  ret.tag == PCV_INT && ret.v.i == 1, "spawnXYZ pushes new index");
+            CHECK(g_sxyz_calls == 1 && g_sxyz_last_spawner == 0 &&
+                  float_eq(g_sxyz_last_x, 5.0f) && float_eq(g_sxyz_last_y, 6.0f) &&
+                  float_eq(g_sxyz_last_z, 7.0f) && float_eq(g_sxyz_last_clock, 9.5f),
+                  "spawnXYZ passed coords + clock");
+            {
+                unsigned char *nw = pool + PC_ENTITY_SIZE_BYTES;
+                CHECK(float_eq(get_f32(nw, 0x68), 5.0f) && float_eq(get_f32(nw, 0x6c), 6.0f) &&
+                      float_eq(get_f32(nw, 0x70), 7.0f), "spawnXYZ new entity coords");
+                CHECK(float_eq(get_f32(nw, 0xa4), 1.5f), "spawnXYZ new entity yaw = spawner yaw");
+                CHECK(get_i32(nw, 0x24) == 0, "spawnXYZ stamped +0x24 = spawner");
+                CHECK(float_eq(get_f32(nw, 0x64), 9.5f), "spawnXYZ stamped +0x64 = clock");
+            }
+            g_sxyz_return = -2;
+            CHECK(PcodePrim_Call(p, NULL, args, 4, &ret) == PCODE_PRIM_OK &&
+                  ret.v.i == -1, "spawnXYZ provider failure -> -1");
+            CHECK(PcodePrim_Call(p, NULL, args, 3, &ret) == PCODE_PRIM_ERR_ARG,
+                  "spawnXYZ argc!=4 faults");
+            PcodePrims_SetSpawnXYZProvider(NULL, NULL);
+            PcodePrims_SetLevelClockProvider(NULL, NULL);
+            g_sxyz_pool = NULL;
+        }
+    }
+
+    /* ---- findNonThinkingVisible: seam, returns int count ---- */
+    p = PcodePrims_FindByName("findNonThinkingVisible");
+    CHECK(p && p->arity == 9 && p->fn != NULL, "findNonThinkingVisible arity 9");
+    if (p) {
+        PcodePrims_SetVisibleProvider(NULL, NULL);
+        args[0]=vi(0); args[1]=vi(2); args[2]=vi(4); args[3]=vf(10); args[4]=vf(850);
+        args[5]=vi(1); args[6]=vf(0.5f); args[7]=vf(0.5f); args[8]=vf(0.0f);
+        CHECK(PcodePrim_Call(p, NULL, args, 9, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_INT && ret.v.i == 0, "findNonThinkingVisible no provider -> 0");
+        g_vis_calls = 0; g_vis_return = 5;
+        PcodePrims_SetVisibleProvider(test_visible_provider, NULL);
+        args[0]=vi(3); args[1]=vi(2); args[2]=vi(4); args[3]=vf(10); args[4]=vf(850);
+        args[5]=vi(1); args[6]=vf(0.7f); args[7]=vf(0.6f); args[8]=vf(0.3f);
+        CHECK(PcodePrim_Call(p, NULL, args, 9, &ret) == PCODE_PRIM_OK &&
+              ret.tag == PCV_INT && ret.v.i == 5, "findNonThinkingVisible pushes provider count");
+        CHECK(g_vis_calls == 1 && g_vis_last_self == 3 && g_vis_last_maskA == 2 &&
+              g_vis_last_maskB == 4 && g_vis_last_maxCount == 1 &&
+              float_eq(g_vis_last_minD, 10.0f) && float_eq(g_vis_last_maxD, 850.0f) &&
+              float_eq(g_vis_last_hCone, 0.7f) && float_eq(g_vis_last_vCone, 0.6f) &&
+              float_eq(g_vis_last_pitch, 0.3f), "findNonThinkingVisible arg resolution");
+        CHECK(PcodePrim_Call(p, NULL, args, 8, &ret) == PCODE_PRIM_ERR_ARG,
+              "findNonThinkingVisible argc!=9 faults");
+        PcodePrims_SetVisibleProvider(NULL, NULL);
+    }
+}
+
 int main(void)
 {
     test_registry_basics();
@@ -2197,6 +2563,7 @@ int main(void)
     test_many_key_values_for();
     test_service_and_intensity();
     test_find_and_particle();
+    test_camera_prims();
 
     printf("prims_selftest: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;
