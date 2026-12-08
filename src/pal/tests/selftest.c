@@ -64,4 +64,17 @@ int main(void){
     printf("fs write wrote=%zu readback=%zu %s\n", w, rsz, ok?"OK":"FAIL");
     PAL_FS_FreeFile(rd); remove(p);
     if (!ok) return 1; }
+  { /* UDP seam smoke (pal.h §8b): proves PAL_UDP_* links from libpal.a and a
+       caller-owned socket can be opened/bound/closed with no global state.
+       Skips (not fails) if the platform denies sockets. */
+    pal_udp_socket s; int port=0;
+    if (PAL_UDP_Open(&s)!=PAL_OK){printf("udp seam SKIP (no sockets)\n");}
+    else {
+      int ok = (PAL_UDP_Bind(&s,0,&port)==PAL_OK && port>0);
+      pal_udp_addr a; ok = ok && PAL_UDP_SetAddr(&a,"127.0.0.1",port)==PAL_OK;
+      ok = ok && PAL_UDP_AddrPort(&a)==port;
+      PAL_UDP_Close(&s);
+      printf("udp seam open/bind(%d)/close %s\n", port, ok?"OK":"FAIL");
+      if (!ok) return 1;
+    } }
   printf("PAL link OK\n"); return 0; }

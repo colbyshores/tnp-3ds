@@ -128,3 +128,5 @@ src/engine/hud/tests/hud_text_test
 src/engine/hud/tests/hud_frames_test
 src/engine/render/tests/render_fx_selftest
 src/engine/net/tests/udp_transport_test
+src/engine/net/tests/net_peer_test
+src/engine/net/tests/net_recv_test
