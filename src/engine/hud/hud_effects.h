@@ -44,10 +44,23 @@
  * (the uVar4 < 0x640 guard at 28634), it does NOT wrap the ring. Consequence,
  * reproduced verbatim: once the write cursor passes 50 the mod-based condition
  * leaves the read cursor stuck at 31, so the auto window shows slots 31..49 and
- * newer lines only appear via the scroll keys (decomp 26819-26850, not ported —
- * console input state). Hud_Effects_ChatReadCursor / ChatWindowCount /
- * ChatWindowLine expose this window; slots never written read as empty (retail
- * init bytes draw nothing).
+ * newer lines only appear via the scroll keys. Hud_Effects_ChatReadCursor /
+ * ChatWindowCount / ChatWindowLine expose this window; slots never written read
+ * as empty (retail init bytes draw nothing).
+ *
+ * CHAT SCROLL KEYS — STATE PINNED, BINDING SEAM. The retail scroll keys live in
+ * the statbar key responder (OVL_KeyResponder case 6, decomp 26819-26850) and
+ * move the read cursor DAT_005258bc with a fixed set of transitions. That cursor
+ * math is pinned and is reproduced by Hud_Effects_ChatScroll(vk) below (the same
+ * DAT_005258bc the auto-maintenance writes). What is NOT pinned and stays a seam:
+ * the physical-key binding to the game's internal scroll codes (0xad/0xaf,
+ * 0xc7, 0xc9, 0xcf, 0xd1; these are not standard VK codes, and the numpad
+ * 0xad/0xae/0xaf have no distinct PAL_KEY), and the input-owner routing that
+ * decides when the chat panel owns the keyboard (Hud_Text_PanelMode exists, but
+ * the key-to-panel owner does not), and the
+ * retail key-click sound (SND_Play DAT_006e8b18) on the PageDown/PageUp tails.
+ * A coordinator that builds the chat-read panel maps its physical keys to these
+ * VKs and calls Hud_Effects_ChatScroll when the panel owns input.
  *
  * ALT (channel 2's FUN_0041f400, decomp 27331-27391) — CHUNKED RING, PINNED.
  * FUN_0041f400 splits a message across a 50-slot x 31-byte ring (base
@@ -64,8 +77,16 @@
  * (Hud_Effects_PushAlt / AltWindowCount / AltWindowLine). What remains unpinned
  * and is NOT ported: the console-edit overlay that types into the write slot
  * (DAT_0052580c edit column, Enter -> CL_SendConsoleCommand, decomp 26858-26928)
- * and the blink caret (FUN_004aeb1a phase > 0.5 draws '_' at the edit column,
- * 28730-28737). Hud_Effects_AltCount / LastAltText / LastAltFlags still record
+ * and the blink caret. The caret DISPLAY math is pinned (SB_DrawChat 28730-28737:
+ * when the blink phase > 0.5 and the slot being drawn equals the write cursor
+ * DAT_00525864, draw glyph 0x5f '_' at x = origin_x + 5 + edit_column * 6), but
+ * its three inputs are seams: (a) the edit column DAT_0052580c is only driven by
+ * the console-edit overlay (typing / backspace / caret-move keys, case 7), which
+ * the port has no input owner for; (b) the blink phase comes from FUN_004aeb1a,
+ * a CRT helper stub (__cintrindisp2) whose rate is not an engine constant; (c) the
+ * caret only shows while the pddmid panel is in ALT mode (panel-visibility seam).
+ * So the caret is not drawn (Hud_DrawAlt draws the ring only) and no edit-column
+ * state is invented. Hud_Effects_AltCount / LastAltText / LastAltFlags still record
  * the raw request (count + last text/flags) for the §7 seam consumers.
  *
  * TRANSITION (0x2f) / NEWLEVEL (0x30) — STORED, NOT LOADED. Retail TRANSITION
@@ -118,10 +139,20 @@
  * exactly `iVar5 < 4` teams behind the same teamplay gate. The flag itself is
  * DAT_006c1760, which the server sets as the THIRD RL of NEWLEVEL (24167) — the
  * seam's NetNewLevelEvent.args[2] — so fx_newlevel records it (Hud_Effects_Teamplay).
- * What is NOT delivered by any seam is the per-player team (retail player+0x34):
- * the port has no player record and no message carries it, so Hud_Effects_SetPlayerTeam
- * is the explicit injection point and has NO caller today (disclosed, not
- * invented). A player with no known team contributes nothing to a team total.
+ * The per-player team (retail player+0x34) IS carried by the wire: the client
+ * writes it from the THIRD RL of each per-player record in WELCOME (0x22, decomp
+ * 24013) and PLAYERINFO (0x31, decomp 24206) — record layout {RL id, RL score,
+ * RL team, RL +0xa4, RSTR name} — and CL_Score reads it back at +0x34 (24598).
+ * The port's NetDispatch parses those records into welcomeB[] / playerInfoB[]
+ * (the 3rd RL), so the value is available on the dispatch — but the NetEffects
+ * provider seam hands the HUD only (header,count) for WELCOME and (count,n2) for
+ * PLAYERINFO (net_effects.h), NOT the per-player arrays, and the drain that owns
+ * the NetDispatch lives in engine_subsystems.c, outside this lane. So no seam path
+ * reaches Hud_Effects_SetPlayerTeam, which stays the explicit injection point with
+ * NO caller (disclosed, not invented). Closing it needs either the seam to deliver
+ * the per-player team arrays (or a team event) or the engine_subsystems.c drain to
+ * read welcomeB/playerInfoB and call SetPlayerTeam. A player with no known team
+ * contributes nothing to a team total.
  * Retail differs in one respect: CL_Score creates a missing player slot with
  * P_SetPlayerNameSlot(id,0,0) before the team branch (24589-24594), so a first
  * score for an unknown id can land on whatever team that leaves in +0x34. The
@@ -278,6 +309,36 @@ const Hud_ChatLine  *Hud_Effects_ChatLine(int index);
 int                       Hud_Effects_ChatReadCursor(void);
 int                       Hud_Effects_ChatWindowCount(void);
 const Hud_ChatLine       *Hud_Effects_ChatWindowLine(int index);
+
+/*
+ * Chat read-cursor scroll keys (OVL_KeyResponder case 6, decomp 26819-26850).
+ * The enum values ARE the retail virtual-key codes the statbar responder switches
+ * on, so the VK -> action mapping is the pinned half; the physical-key binding and
+ * the input-owner / panel-mode gate that decides when the chat panel owns the
+ * keyboard are the disclosed seam (see the file header). Each action moves the read
+ * cursor DAT_005258bc exactly as retail does, bounded to [0, 49]:
+ *   UP 0xad: read-- (min 0)
+ *   DOWN 0xaf: read++ (max 49)
+ *   HOME 0xc7: read = 0
+ *   PAGEUP 0xc9: if read != 0, read = (read < 20 ? 0 : read - 19)
+ *   PAGEDOWN 0xcf: read = 31 (the auto-cursor park position)
+ *   END 0xd1: if read < 49, read = min(read + 19, 49)
+ * Returns 1 when vk is one of these keys (the cursor may have moved), 0 otherwise.
+ * The retail key-click sound on the PageUp/PageDown tails is not ported.
+ */
+typedef enum {
+    HUD_CHAT_SCROLL_UP       = 0xad,  /* VK_SUBTRACT */
+    HUD_CHAT_SCROLL_DOWN     = 0xaf,  /* VK_DIVIDE   */
+    HUD_CHAT_SCROLL_HOME     = 0xc7,  /* VK_HOME     */
+    HUD_CHAT_SCROLL_PAGEUP   = 0xc9,  /* VK_PRIOR    */
+    HUD_CHAT_SCROLL_PAGEDOWN = 0xcf,  /* VK_NEXT     */
+    HUD_CHAT_SCROLL_END      = 0xd1   /* VK_END      */
+} HudChatScrollAction;
+
+/* Returns 0 for both recognized and unrecognized codes, matching retail case 6
+ * (a nonzero return would make VP_KeyResponder swallow the key instead of
+ * falling through to the bind dispatch). The caller invokes this only when the
+ * chat panel owns input. */
 
 /*
  * ALT chunked ring (pinned, FUN_0041f400 27331-27391). PushAlt reproduces the

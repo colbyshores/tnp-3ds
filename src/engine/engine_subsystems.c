@@ -975,6 +975,25 @@ void Engine_UpdateStatState(void)
                 g_net_prev = next;      /* commit only after a successful send */
             (void)NetLive_Pump(&g_net_live, 0);
             (void)NetEffects_Drain(&g_net_effects, &g_net_live.dispatch);
+            /* WELCOME/PLAYERINFO carry the per-player team as the 3rd RL (B).
+             * Feed the HUD team table here; the net seam delivers notification
+             * only, so the owning drain supplies the arrays. */
+            if (g_net_live.dispatch.welcomeSeen) {
+                int i, n = g_net_live.dispatch.welcomeCount;
+                if (n > NET_DISPATCH_MAX_PLAYERS) n = NET_DISPATCH_MAX_PLAYERS;
+                for (i = 0; i < n; i++)
+                    (void)Hud_Effects_SetPlayerTeam(
+                        g_net_live.dispatch.welcomeId[i],
+                        (int)g_net_live.dispatch.welcomeB[i]);
+            }
+            if (g_net_live.dispatch.playerInfoSeen) {
+                int i, n = g_net_live.dispatch.playerInfoCount;
+                if (n > NET_DISPATCH_MAX_PLAYERS) n = NET_DISPATCH_MAX_PLAYERS;
+                for (i = 0; i < n; i++)
+                    (void)Hud_Effects_SetPlayerTeam(
+                        g_net_live.dispatch.playerInfoId[i],
+                        (int)g_net_live.dispatch.playerInfoB[i]);
+            }
             g_stat_state = g_net_live.dispatch.stat;
             g_stat_populated = 1;
         } else {

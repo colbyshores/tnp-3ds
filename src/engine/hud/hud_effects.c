@@ -199,6 +199,52 @@ const Hud_ChatLine *Hud_Effects_ChatWindowLine(int index)
     return &g_chat[slot];
 }
 
+/*
+ * Chat read-cursor scroll keys (OVL_KeyResponder case 6, decomp 26819-26850).
+ * Reproduces the retail transitions on DAT_005258bc verbatim, bounded to
+ * [0, HUD_CHAT_SLOTS-1]. The enum values are the retail VK codes; the physical-key
+ * binding and the input-owner / panel-mode gate are the disclosed seam (header).
+ * The retail key-click sound (SND_Play DAT_006e8b18) on the PageUp/PageDown tails
+ * is not ported. A later PushChat re-applies the auto keep-newest-18 maintenance,
+ * exactly as retail does after a scroll.
+ */
+int Hud_Effects_ChatScroll(int vk)
+{
+    switch (vk) {
+    case HUD_CHAT_SCROLL_UP:                       /* 0xad: read-- (min 0) */
+        if (g_chat_read != 0)
+            g_chat_read--;
+        return 0;
+    case HUD_CHAT_SCROLL_DOWN:                     /* 0xaf: read++ (max 49) */
+        if (g_chat_read < HUD_CHAT_SLOTS - 1)      /* 0x31 */
+            g_chat_read++;
+        return 0;
+    case HUD_CHAT_SCROLL_HOME:                     /* 0xc7: read = 0 */
+        g_chat_read = 0;
+        return 0;
+    case HUD_CHAT_SCROLL_PAGEUP:                   /* 0xc9 */
+        if (g_chat_read != 0) {
+            if (g_chat_read < 0x14)                /* 20 */
+                g_chat_read = 0;
+            else
+                g_chat_read -= 0x13;              /* 19 */
+        }
+        return 0;
+    case HUD_CHAT_SCROLL_PAGEDOWN:                 /* 0xcf: read = 31 (auto park) */
+        g_chat_read = 0x1f;
+        return 0;
+    case HUD_CHAT_SCROLL_END:                      /* 0xd1: read = min(read+19, 49) */
+        if (g_chat_read < HUD_CHAT_SLOTS - 1) {    /* 0x31 */
+            g_chat_read += 0x13;                   /* 19 */
+            if (g_chat_read > HUD_CHAT_SLOTS - 2)  /* 0x30 = 48 */
+                g_chat_read = HUD_CHAT_SLOTS - 1;  /* 0x31 = 49 */
+        }
+        return 0;
+    default:
+        return 0;
+    }
+}
+
 /* ---- alt chunked ring (channel 2's FUN_0041f400, decomp 27331-27391) ----- */
 /*
  * Reproduces the retail talkbuffer: 50 slots x 31 bytes, a message split into

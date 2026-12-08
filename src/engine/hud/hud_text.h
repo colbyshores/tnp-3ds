@@ -28,8 +28,11 @@
  *     cursor WITH wrap (slot = (read+i) % 50, 28715), each slot as 31 bytes +
  *     NUL, advancing y by 6 px (28738), at panel origin +5/+10 (28706/28726).
  *     Hud_DrawAlt draws this window via Hud_Effects_AltWindow*. The console-edit
- *     caret (blink phase, edit column DAT_0052580c, 28730-28737) is NOT ported —
- *     console input state, disclosed.
+ *     caret (28730-28737) is NOT drawn: its display math is pinned (blink phase
+ *     > 0.5 and drawn slot == write cursor => glyph 0x5f '_' at x = origin_x + 5
+ *     + edit column * 6) but its inputs are seams — the edit column DAT_0052580c
+ *     (driven only by the console-edit overlay), the blink rate (FUN_004aeb1a, a
+ *     CRT stub), and the ALT panel-mode owner. Disclosed, not invented.
  *
  * PINNED PANEL ORIGINS (320x200 virtual space). The retail text draws receive
  * their (x,y) from the overlay layout, and both overlays used here are pinned:
@@ -69,9 +72,13 @@
  *     ring draw. The replacement panel text/centering is not invented.
  *   - Chat per-line color. Retail derives the line color from its flags byte;
  *     the port draws with one uniform ink.
- *   - Chat scroll / ALT caret. The scroll keys live in the statbar key responder
- *     (OVL_KeyResponder case 6, 26815-26850) and the caret in the ALT display
- *     (28730-28737); both need input-owner state the port does not have.
+ *   - Chat scroll / ALT caret. The chat read-cursor scroll math (OVL_KeyResponder
+ *     case 6, 26819-26850) is pinned and lives in Hud_Effects_ChatScroll; the
+ *     physical-key -> VK binding and the input-owner / panel-mode gate that decides
+ *     when the chat panel owns the keyboard are the seam (the port has no input-owner
+ *     state and PAL has no numpad VK). The ALT caret (28730-28737) needs the
+ *     console-edit overlay's edit column, the CRT blink rate, and the ALT panel-mode
+ *     owner — none exist, so the caret is not drawn.
  */
 #ifndef TNP_HUD_TEXT_H
 #define TNP_HUD_TEXT_H

@@ -143,11 +143,19 @@ field tables, which are a different set of values.
    + free, but no frame-loop caller exists (`engine_frame.c` is outside this lane).
    **To close:** call it once per frame with the clamped frame delta (retail
    `DAT_006bc684`, clamped to [0.001, 0.1] at 115344-115349).
-9. **Per-player team.** The team table and the delta rule are pinned, but no
-   message in the seam carries a player's team (retail player `+0x34`), so
-   `Hud_Effects_SetPlayerTeam` has no caller. **To pin:** find where the server
-   writes `player+0x34` (PNAME/PLAYERINFO payload or a pcode side effect) and
-   extend the seam with it.
+9. **Per-player team.** The team table and the delta rule are pinned. The retail
+   client reads a player's team from record `+0x34`, which it writes from the
+   **third RL of each per-player record in WELCOME (0x22, decomp 24013) and
+   PLAYERINFO (0x31, decomp 24206)** — record layout `{RL id, RL score, RL team,
+   RL +0xa4, RSTR name}` — and `CL_Score` reads it back at `+0x34` (24598). The
+   port's `NetDispatch` parses those records into `welcomeB[]` / `playerInfoB[]`
+   (the 3rd RL), so the value is on the dispatch — but the `NetEffects` provider
+   seam hands the HUD only `(header,count)` / `(count,n2)`, not the per-player
+   arrays, and the drain that owns the `NetDispatch` lives in `engine_subsystems.c`
+   (outside this lane). So `Hud_Effects_SetPlayerTeam` still has **no caller**.
+   **To close:** either extend the seam to deliver the per-player team arrays (or a
+   team event), or have the `engine_subsystems.c` drain read `welcomeB`/`playerInfoB`
+   and call `SetPlayerTeam`. Not invented here.
 
 ---
 
@@ -250,8 +258,8 @@ workspace: `FUN_0041f340` = `CL_ReadFixedStringMsg`, `FUN_0041f400` =
 | Ring | Pinned | Seam (disclosed, not invented) |
 |---|---|---|
 | centerprint | 5 slots, 23-char cap (`FUN_00421150`); **expiry tick now pinned** (`FUN_004211f0` 29126-29146): every slot's time -= frame dt, then a single-pass compaction (s=1..4) copies slot s into an expired slot s-1 and zeroes s's time/total; pusher free test is `time == 0.0` exactly (29048); display draws `time > 0` at +5, 8 px advance | the tick has no frame-loop caller yet (README §3 item 8); the display's remaining-time alpha ramp (29152-29167) is not ported → uniform ink |
-| chat | 50 slots, 30-char cap, drop-oldest (`FUN_0041f340`); **read cursor + window now pinned** (`CL_ReadFixedStringMsg` 27311-27317 + display `FUN_00420b50` 28629-28650): keep-newest-18 cursor `(read+0x12)%50 < w → read=(w+0x20)%50`, display draws 19 slots (0x13) from the cursor **linearly** (no wrap, slots ≥ 50 skipped), 6 px per line, panel origin +0xc/+0xc | the retail **scroll keys** (26819-26850) are console-input state, not ported; the reproduced mod-based keep test leaves the auto cursor stuck at slot 31 after the ring wraps (retail quirk, verbatim) |
-| ALT | channel-2 routing + **chunked 50×31 ring now pinned** (`CL_ReadStringMsg` 27331-27391 + display `SB_DrawChat` 28668-28746): ≤31-byte chunks into slot `write%50` after the slot's old bytes shift one slot forward, free-running write cursor, read pushed to `(write+0x20)%50` once `read+0x12 < write`; display draws 19 slots from the read cursor **with wrap**, 31 bytes + NUL per line, 6 px per line, panel origin +5/+10 | the console-edit overlay (type-into-write-slot, Enter→`CL_SendConsoleCommand`, blink caret `28730-28737`) is console-input state, not ported |
+| chat | 50 slots, 30-char cap, drop-oldest (`FUN_0041f340`); **read cursor + window now pinned** (`CL_ReadFixedStringMsg` 27311-27317 + display `FUN_00420b50` 28629-28650): keep-newest-18 cursor `(read+0x12)%50 < w → read=(w+0x20)%50`, display draws 19 slots (0x13) from the cursor **linearly** (no wrap, slots ≥ 50 skipped), 6 px per line, panel origin +0xc/+0xc; **scroll-key cursor math pinned** (`OVL_KeyResponder` case 6, 26819-26850) via `Hud_Effects_ChatScroll(vk)` (UP/DOWN/HOME/PAGEUP/PAGEDOWN/END, bounded [0,49], PAGEDOWN→31) | the **physical-key → VK binding** and the **input-owner / panel-mode gate** that decides when the chat panel owns the keyboard (retail keys are VK_SUBTRACT 0xad / VK_DIVIDE 0xaf / VK_HOME 0xc7 / VK_PRIOR 0xc9 / VK_NEXT 0xcf / VK_END 0xd1; PAL has no numpad VK, no input-owner state), and the key-click sound on the PageUp/PageDown tails; the reproduced mod-based keep test leaves the auto cursor stuck at slot 31 after the ring wraps (retail quirk, verbatim) |
+| ALT | channel-2 routing + **chunked 50×31 ring now pinned** (`CL_ReadStringMsg` 27331-27391 + display `SB_DrawChat` 28668-28746): ≤31-byte chunks into slot `write%50` after the slot's old bytes shift one slot forward, free-running write cursor, read pushed to `(write+0x20)%50` once `read+0x12 < write`; display draws 19 slots from the read cursor **with wrap**, 31 bytes + NUL per line, 6 px per line, panel origin +5/+10 | the console-edit overlay (type-into-write-slot, Enter→`CL_SendConsoleCommand`, case 7 26858-26928) and the blink caret: caret display math is pinned (28730-28737: blink>0.5 && drawn slot==write ⇒ glyph 0x5f at x=origin+5+editcol*6) but its inputs are seams — edit column `DAT_0052580c` (no driver), blink rate (`FUN_004aeb1a` = CRT stub `__cintrindisp2`), ALT panel-mode owner |
 
 `Hud_Effects_ChatReadCursor/ChatWindowCount/ChatWindowLine` and
 `Hud_Effects_PushAlt/AltWindowCount/AltWindowLine` expose the pinned read side;
@@ -293,11 +301,13 @@ text reaches `Text_Draw`.
   offsets; and `Hud_DrawTextAtPinnedOrigins` — the (70,0)/(76,12)/(69,10) origins,
   the chat/ALT mode exclusivity, the no-font no-op, and 2x mapping at 640x400.
 
-`hud_effects` (124 checks) is owned by the §7-effects lane: the centreprint ring
+`hud_effects` (144 checks) is owned by the §7-effects lane: the centreprint ring
 now carries the pinned expiry tick (countdown, compaction order, the
 exact-equality free-slot quirk, the negative-trailing-slot quirk, the idle-ring
-migration) and the team-score store (four pinned names/colour, the delta rule,
-the teamplay gate, `newlevel` args[2], reset). The router's raw-request record is
+migration), the chat read-cursor scroll keys (`Hud_Effects_ChatScroll`: each
+retail VK transition + the [0,49] bounds + the linear-window effect), and the
+team-score store (four pinned names/colour, the delta rule, the teamplay gate,
+`newlevel` args[2], reset). The router's raw-request record is
 kept. `make -C src/engine boundary` passes (the new `Hud_*` / `Text_*` symbols
 are allowlisted); `./tnp_engine --frames 3` and the `--vpk … --map …` run both
 exit 0.

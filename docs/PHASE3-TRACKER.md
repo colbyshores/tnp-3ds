@@ -50,6 +50,7 @@
 | Camera actor record | complete | `camera-actor-record.md`; real camera entity + dedicated present|camera CLACTORS record, player record untouched, trace shows slot/flags; angle source synthesized |
 | Camera view-angle transport | partial | `camera-transport.md`; camera angles mirrored into the console-player CLACTORS record (+0x10/+0x0c) and read back COPY_ONLY (loopback collapse); angle source synthesized; camera-actor index route unported; default -65 |
 | Physics PD-P1 ellipsoid support | complete | `pd-p1-cylinder.md`, `physics-broadphase.md`; support = sqrt((nx r)^2+(ny r)^2+(nz h/2)^2); broadphase is the pinned swept AABB (port omits retail slop; floor vs nearest rounding, completeness proved); physics 69/69 |
+| HUD chat scroll/team | complete (pinned) | `hud-seams.md`; chat scroll transitions pinned (return 0, binding/owner seam), WELCOME/PLAYERINFO team 3rd RL wired to HUD |
 | HUD panels/expiry/team score | complete | `hud-panels.md`; pinned panel origins + text draw wiring, centerprint expiry quirks, 4-team score delta; chat scroll/ALT caret/per-player team seams |
 | HUD icon frame resolver | complete (descriptor) | `hud-frames.md`; Translate* services via VM -> SEQ sfd/frame; glyph pixel/position seam remains |
 | HUD icons/text (pinned state) | partial | `hud-icons-text.md`; weapon/item/armor selection, six-row window, stat shorts, center/chat/ALT draw; icon frames pcode/SEQ, scroll-pin and engine draw wiring are seams |
@@ -59,7 +60,7 @@
 | CLACTORS ↔ entity spawn/destroy + audio flag provider | complete | `clactors-entity.md`; slot identity pinned (netcode §6.2/camera §3), present+model handle produced, pool observers, provider wired; cap6 producer pinned via CL_ReadEntityDelta (+0x11c -> +0x28) in `clactors-cap6-producer.md`; camera record pose still unpinned |
 | Remaining menu sub-screens (Save/Load/Credits, netgame) | open | data/runtime-populated |
 
-Known open items: camera service still not executed (prims registered; cameraCode has no writer; synthesized source retained); HUD icon pixel/position wiring (descriptor resolver done), chat scroll/ALT caret/per-player team (in progress); particle RNG bodies/draw consumer; DirectPlay unavailable (UDP peer driver exists, not engine-wired); presentation SDL flip/hardware auto-detect branch.
+Known open items: camera service still not executed (prims registered; cameraCode has no writer; synthesized source retained); HUD icon pixel/position wiring, chat scroll key binding/input-owner, ALT caret/console-edit; particle RNG bodies/draw consumer (in progress); DirectPlay unavailable (UDP driver exists, not engine-wired); presentation SDL flip/hardware auto-detect branch.
 
 ---
 

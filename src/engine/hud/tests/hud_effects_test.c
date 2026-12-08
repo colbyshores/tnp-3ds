@@ -248,6 +248,94 @@ static void test_centerprint_expiry(void)
           "reset restores a fully free ring");
 }
 
+/* ---- chat read-cursor scroll keys (OVL_KeyResponder case 6) -------------- */
+
+/* Drive the read cursor to a target in [0,49] using only the pinned keys:
+ * HOME resets to 0, DOWN is +1 bounded at 49. */
+static void set_chat_read(int target)
+{
+    int i;
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_HOME);
+    for (i = 0; i < target; i++)
+        Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_DOWN);
+}
+
+static void test_chat_scroll(void)
+{
+    Hud_Effects_Reset();
+    check(HUD_CHAT_SCROLL_UP == 0xad && HUD_CHAT_SCROLL_DOWN == 0xaf &&
+          HUD_CHAT_SCROLL_HOME == 0xc7 && HUD_CHAT_SCROLL_PAGEUP == 0xc9 &&
+          HUD_CHAT_SCROLL_PAGEDOWN == 0xcf && HUD_CHAT_SCROLL_END == 0xd1,
+          "scroll enum values are the retail VK codes (26819-26850)");
+    check(Hud_Effects_ChatReadCursor() == 0, "chat read cursor starts at 0");
+
+    /* UP / DOWN with bounds. */
+    check(Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_UP) == 0 &&
+          Hud_Effects_ChatReadCursor() == 0, "UP at 0 is clamped to 0");
+    set_chat_read(3);
+    check(Hud_Effects_ChatReadCursor() == 3, "DOWN advances the cursor");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_UP);
+    check(Hud_Effects_ChatReadCursor() == 2, "UP decrements the cursor");
+    set_chat_read(49);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_DOWN);
+    check(Hud_Effects_ChatReadCursor() == 49, "DOWN at 49 is clamped to 49");
+
+    /* HOME resets to 0. */
+    set_chat_read(20);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_HOME);
+    check(Hud_Effects_ChatReadCursor() == 0, "HOME resets to 0");
+
+    /* PAGEDOWN jumps to the auto park position 31 (0x1f). */
+    set_chat_read(5);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEDOWN);
+    check(Hud_Effects_ChatReadCursor() == 31, "PAGEDOWN sets the cursor to 31");
+
+    /* END: read = min(read+19, 49), only when read < 49. */
+    set_chat_read(31);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_END);
+    check(Hud_Effects_ChatReadCursor() == 49, "END from 31 clamps to 49");
+    set_chat_read(29);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_END);
+    check(Hud_Effects_ChatReadCursor() == 48, "END from 29 lands on 48 (29+19)");
+    set_chat_read(49);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_END);
+    check(Hud_Effects_ChatReadCursor() == 49, "END at 49 stays 49");
+
+    /* PAGEUP: if != 0, read = (read < 20 ? 0 : read - 19). */
+    set_chat_read(49);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
+    check(Hud_Effects_ChatReadCursor() == 30, "PAGEUP from 49 subtracts 19");
+    set_chat_read(10);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
+    check(Hud_Effects_ChatReadCursor() == 0, "PAGEUP from 10 (<20) floors to 0");
+    set_chat_read(20);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
+    check(Hud_Effects_ChatReadCursor() == 1, "PAGEUP from 20 subtracts 19");
+    set_chat_read(0);
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
+    check(Hud_Effects_ChatReadCursor() == 0, "PAGEUP at 0 stays 0");
+
+    /* An unrecognized key is not consumed and does not move the cursor. */
+    set_chat_read(7);
+    check(Hud_Effects_ChatScroll(0x00) == 0 &&
+          Hud_Effects_ChatReadCursor() == 7, "unknown vk returns 0, cursor unchanged");
+
+    /* The scroll moves the linear display window: min(19, 50 - read). */
+    set_chat_read(40);
+    check(Hud_Effects_ChatWindowCount() == 10, "window at read 40 shows 10 slots");
+    set_chat_read(31);
+    check(Hud_Effects_ChatWindowCount() == 19, "window at read 31 shows 19 slots");
+    set_chat_read(49);
+    check(Hud_Effects_ChatWindowCount() == 1, "window at read 49 shows 1 slot");
+
+    /* A push whose keep-test does not fire leaves a scrolled cursor untouched. */
+    Hud_Effects_Reset();
+    set_chat_read(10);
+    Hud_Effects_PushChat("after-scroll", 0);
+    check(Hud_Effects_ChatReadCursor() == 10,
+          "a push that does not trip the keep test leaves the scrolled cursor");
+}
+
 /* ---- team score (CL_Score team branch) ---------------------------------- */
 
 static void test_team_score(void)
@@ -603,6 +691,7 @@ int main(void)
     test_channel_routing();
     test_caps();
     test_order();
+    test_chat_scroll();
     test_centerprint_expiry();
     test_transition_newlevel();
     test_provider_layout();
