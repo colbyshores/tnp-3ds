@@ -43,6 +43,7 @@
 | Net effects: sound consumer | complete | `audio-net-effects.md`; 0x28/0x29 -> EngineAudio_PlaySoundAt (wire pos spawn, refresh entity origin), other §7 events consumed with NULL callbacks (not applied) |
 | Engine net stat loop (local loopback) | complete | `engine-net-loop.md`; STATINFO delta -> NetLive class-1 -> dispatch -> HUD stat, one pump/frame; no DirectPlay peer; effects remain events |
 | Camera path prims | complete | `camera-prims.md`; ten prims registered (copy/angle/dot/cross/findActor/spawn/visibility seams); cameraCode has no writer; service still not executed |
+| UDP engine selection | complete (port decision) | `engine-udp.md`; --netudp swap, loopback fallback, no-peer stat snapshot; DirectPlay absent |
 | UDP peer transport | complete (port decision) | `udp-transport.md`; PAL non-blocking UDP seam + 18-slot driver, class frames verbatim, no fragmentation/retransmit; not engine-wired |
 | Net receive/ack policy | complete (port decision) | `net-recv-ack.md`; class-1 dedupe/in-order gate, class-2 ack port frame, Net_Ack retirement, two-endpoint harness; retail receive walk unpinned |
 | Netcode: app-reliable send + retransmit tick | complete | `net-reliable.md`; 33x33 seq, class-1 framing, 25-retry drop/purge, 37/0; ack/receive deferred |

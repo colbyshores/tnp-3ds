@@ -19,6 +19,7 @@
 struct World;
 struct EntityPool;
 struct NetStatState;
+struct Ren_ParticlePool;
 
 /* 1. Resource / VPK layer — DISK_Load 0x433660, VPK_LookupFile FUN_00470370,
  *    RES_Init (boot position inside VP_Init 0x4812e0, cited as FUN_00470c00 in
@@ -148,5 +149,34 @@ int Engine_PlayerSlot(void);
  * Hud_FromPlayer. Include net/stat.h to read the fields. */
 void Engine_UpdateStatState(void);
 const struct NetStatState *Engine_StatState(void);
+
+/* The live particle pool (render lane Ren_Particle*), or NULL when the entity
+ * subsystem is not up. Borrowed; the engine owns the storage (static, ~90 KB).
+ * The §7 net drain spawns deterministic cases into it; the render phase thinks
+ * and draws it. Include render/particle.h to call the Ren_Particle* entry points
+ * on it. */
+struct Ren_ParticlePool *Engine_Particles(void);
+
+/* ------------------------------------------------------------------ */
+/* Transport selection (PORT DECISION: DirectPlay -> UDP)              */
+/*                                                                     */
+/* The engine boots on the local loopback transport (single-player stat */
+/* /effect round-trip). Engine_NetUseUdp swaps the live NetLive over   */
+/* to a real UDP peer driver (net/udp_transport.c) so the engine can   */
+/* talk to an off-process peer. It is called once after subsystems     */
+/* init and before the frame loop.                                     */
+/*                                                                     */
+/* Open a caller-owned NetUdp bound to localPort (0 = ephemeral),       */
+/* re-point NetLive at its transport (preserving the NetDispatch /      */
+/* NetEffects state and buffers; only the transport pointer, the       */
+/* endpoints, and the transport-specific sequence/ack counters change), */
+/* register peerHost:peerPort as the outbound peer when peerHost is     */
+/* non-empty, and close the old loopback transport. Returns 1 on        */
+/* success. On any failure (bad args, no socket permission, bad peer)   */
+/* it returns 0 and leaves the loopback path fully intact — the engine  */
+/* still boots and frames-exit 0 with no peer and no packets arriving.  */
+/* The UDP socket is closed by Engine_ShutdownSubsystems.               */
+/* ------------------------------------------------------------------ */
+int Engine_NetUseUdp(int localPort, const char *peerHost, int peerPort);
 
 #endif /* TNP_ENGINE_SUBSYSTEMS_H */

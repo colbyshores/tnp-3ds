@@ -112,6 +112,7 @@
 #include "seq/seq.h"
 #include "net/stat.h"
 #include "net/net_live.h"
+#include "net/udp_transport.h"
 #include "net/stat_write.h"
 #include "net/net_effects.h"
 #include "audio/net_effects_audio.h"
@@ -549,10 +550,22 @@ static NetLoopback       g_net_loop;
 static NetLive           g_net_live;
 static NetEntityBaseline g_net_baselines[ENTITY_MAX_SLOTS];
 static NetStatState      g_net_prev;
+static int               g_net_stat_seen = 0;
 static NetEffects        g_net_effects;
 static NetEffectsProvider g_fx_provider;   /* audio sound slots + HUD text/transition/newlevel */
 static int               g_net_up = 0;
 static uint8_t           g_net_send_buf[NET_LIVE_MAX_MESSAGE];
+
+/* Optional UDP peer transport (PORT DECISION: DirectPlay -> BSD UDP, see
+ * net/udp_transport.h). NULL transport means the loopback path is live; when
+ * Engine_NetUseUdp succeeds it owns a bound socket and NetLive is re-pointed at
+ * it. g_net_udp_up gates the shutdown close so a never-selected UDP path frees
+ * nothing. NET_UDP_PEER_SLOT is the player id the configured peer is registered
+ * at, so NetLive_Send(to=NET_UDP_PEER_SLOT) reaches it; the local endpoint keeps
+ * NetUdp's default local player id (1), matching the loopback's from=1. */
+static NetUdp            g_net_udp;
+static int               g_net_udp_up = 0;
+#define NET_UDP_PEER_SLOT 0
 
 /* ---- Particle pool (render lane Ren_Particle*, engine-owned storage) --------
  * The single live particle pool the §7 PARTICLE net events spawn into and the
@@ -607,6 +620,7 @@ int ENT_Init(void)
         NetLive_Init(&g_net_live, &g_net_loop.transport, &g_entity_pool,
                      g_net_baselines)) {
         NetStat_Init(&g_net_prev);
+        g_net_stat_seen = 0;
         g_net_up = 1;
     }
     EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
@@ -640,6 +654,11 @@ void ENT_Shutdown(void)
     PcodePrims_SetDestroyProvider(NULL, NULL);
     EngineAudio_SetRenderFlagsProvider(NULL, NULL);
     EntityPool_SetEventCallbacks(&g_entity_pool, NULL, NULL, NULL);
+    /* Close the UDP socket if --netudp brought it up (loopback needs no free). */
+    if (g_net_udp_up) {
+        NetUdp_Destroy(&g_net_udp);
+        g_net_udp_up = 0;
+    }
     g_net_up = 0;
     g_world_up = 0;
     g_particles_up = 0;
@@ -1022,6 +1041,8 @@ void Engine_UpdateStatState(void)
                 NetLive_Send(&g_net_live, &sb, 1) > 0)
                 g_net_prev = next;      /* commit only after a successful send */
             (void)NetLive_Pump(&g_net_live, 0);
+            if (g_net_live.dispatch.lastType == 0x27)
+                g_net_stat_seen = 1;
             (void)NetEffects_Drain(&g_net_effects, &g_net_live.dispatch);
             /* WELCOME/PLAYERINFO carry the per-player team as the 3rd RL (B).
              * Feed the HUD team table here; the net seam delivers notification
@@ -1042,7 +1063,13 @@ void Engine_UpdateStatState(void)
                         g_net_live.dispatch.playerInfoId[i],
                         (int)g_net_live.dispatch.playerInfoB[i]);
             }
-            g_stat_state = g_net_live.dispatch.stat;
+            if (g_net_stat_seen) {
+                g_stat_state = g_net_live.dispatch.stat;
+            } else {
+                /* UDP with no returning peer: the loopback stat self-delivery is
+                 * absent, so use the direct snapshot until a STATINFO arrives. */
+                NetStat_SnapshotFromPlayer(&g_stat_state, pool, slot);
+            }
             g_stat_populated = 1;
         } else {
             NetStat_SnapshotFromPlayer(&g_stat_state, pool, slot);
@@ -1130,6 +1157,100 @@ int Engine_SpawnWorldEntities(void)
 /* ---- 9. Netcode (MSG_RA/MSG_WA 0x42b6e0-0x42c100) ----------------------- */
 int  NET_Init(void)     { return ENGINE_OK; }
 void NET_Shutdown(void) { }
+
+/*
+ * Engine_NetUseUdp — swap the live NetLive from the local loopback driver onto a
+ * real UDP peer driver (net/udp_transport.c). This is the engine-side answer to
+ * the retail netdriver swap behind the 18-slot transport vtable (netcode.md §4):
+ * the original picked DirectPlay / VCR / loopback drivers at DAT_0052b34c; the
+ * port has loopback (default) and UDP (this), and DirectPlay is unavailable on
+ * Linux (disclosed port decision, udp_transport.h).
+ *
+ * It is called once from Engine_Main after Engine_InitSubsystems (so ENT_Init has
+ * already wired NetLive to the loopback and AUD_Init has installed the NetEffects
+ * provider) and before the frame loop.
+ *
+ * State handling ("preserve where possible"): the NetDispatch (welcome/stat/
+ * entity state the HUD and NetEffects read) and the NetLive send/recv buffers are
+ * left untouched — only the transport pointer and the endpoints change, then
+ * NetLive_Reset clears the transport-specific sequence/ack counters (a new
+ * transport is a new sequence space). Because this runs before any frame, that
+ * state is empty anyway; the reset makes the swap safe if it is ever called after
+ * traffic. NetEffects is untouched: it reads g_net_live.dispatch, which survives.
+ *
+ * Failure is non-destructive: if the socket cannot be opened/bound or the peer
+ * string is rejected, the loopback transport stays wired and the function returns
+ * 0 — the engine boots and frames-exit 0 exactly as without --netudp.
+ */
+int Engine_NetUseUdp(int localPort, const char *peerHost, int peerPort)
+{
+    NetTransport *t;
+    sub_line_t    l;
+    int           have_peer;
+
+    if (!g_net_up) {
+        PAL_Log("NET: live net path not up; --netudp ignored (loopback unavailable)");
+        return 0;
+    }
+    if (g_net_udp_up) {
+        PAL_Log("NET: --netudp already applied; ignoring repeat");
+        return 1;
+    }
+    if (localPort < 0 || localPort > 65535) {
+        PAL_Log("NET: --netudp local port out of range; keeping loopback");
+        return 0;
+    }
+
+    t = NetUdp_Init(&g_net_udp, localPort);
+    if (t == NULL) {
+        sub_line(&l);
+        sub_put(&l, "NET: UDP socket could not be opened/bound on port ");
+        sub_put_long(&l, (long)localPort);
+        sub_put(&l, "; keeping loopback");
+        sub_emit(&l);
+        return 0;
+    }
+
+    /* Register the peer (if any) so NetLive_Send(to=NET_UDP_PEER_SLOT) reaches
+     * it. An empty/absent peer is allowed: the socket is up, sends to the empty
+     * slot fail harmlessly, and receives stay empty — the no-peer boot case. */
+    have_peer = (peerHost != NULL && peerHost[0] != '\0' &&
+                 peerPort > 0 && peerPort <= 65535);
+    if (have_peer &&
+        NetUdp_AddPeer(&g_net_udp, NET_UDP_PEER_SLOT, peerHost, peerPort) < 0) {
+        sub_line(&l);
+        sub_put(&l, "NET: UDP peer '");
+        sub_put(&l, peerHost);
+        sub_put(&l, "' rejected; keeping loopback");
+        sub_emit(&l);
+        NetUdp_Destroy(&g_net_udp);
+        return 0;
+    }
+
+    /* Re-point NetLive at the UDP transport, preserving dispatch + buffers. */
+    g_net_live.transport = t;
+    g_net_live.from = NetUdp_LocalPlayer(&g_net_udp);   /* local id (1) */
+    g_net_live.to   = NET_UDP_PEER_SLOT;                /* outbound peer slot */
+    NetLive_Reset(&g_net_live);                         /* fresh seq/ack space */
+    g_net_udp_up = 1;
+
+    /* Nothing references the loopback now; close it. */
+    NetLoopback_Destroy(&g_net_loop);
+
+    sub_line(&l);
+    sub_put(&l, "NET: UDP transport active, local port ");
+    sub_put_long(&l, (long)NetUdp_LocalPort(&g_net_udp));
+    if (have_peer) {
+        sub_put(&l, " peer ");
+        sub_put(&l, peerHost);
+        sub_put(&l, ":");
+        sub_put_long(&l, (long)peerPort);
+    } else {
+        sub_put(&l, " (no peer; sends idle until a peer is reachable)");
+    }
+    sub_emit(&l);
+    return 1;
+}
 
 /* ---- 10. Audio (DS_Init 0x4a5700, MID_Init 0x4a7b30, CD_Init 0x4a19a0) -- */
 /*

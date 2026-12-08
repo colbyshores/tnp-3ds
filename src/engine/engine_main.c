@@ -438,6 +438,35 @@ static int eng_parse_pair(const char *s, float *a, float *b)
     return eng_parse_float(p + 1, b);
 }
 
+/* Split "host:port" on the LAST colon into host (copied into hostbuf, NUL-
+ * terminated) and port. The PAL UDP seam takes an IPv4 dotted-quad host, so a
+ * single colon separates host from port; splitting on the last colon keeps that
+ * true and is defensive. Port must be a plain decimal in [0,65535]. Returns 1 on
+ * success. Used by --netudp's peer argument. */
+static int eng_parse_hostport(const char *s, char *hostbuf, int hostcap, int *port)
+{
+    const char *colon = NULL, *c;
+    int   n = 0;
+    long  p;
+
+    if (!s || !*s || hostbuf == NULL || hostcap <= 0)
+        return 0;
+    for (c = s; *c; c++)
+        if (*c == ':')
+            colon = c;                       /* keep the last colon */
+    if (colon == NULL || colon == s)
+        return 0;
+    n = (int)(colon - s);
+    if (n >= hostcap)
+        return 0;
+    memcpy(hostbuf, s, (size_t)n);
+    hostbuf[n] = '\0';
+    if (!eng_parse_long(colon + 1, &p) || p < 0 || p > 65535)
+        return 0;
+    *port = (int)p;
+    return 1;
+}
+
 /* --actor-sprite entries (Phase 3 C11): runtime sprite actors — the player/enemy
  * billboard path — composited after the world/prop pass. Up to 8. */
 #define ENG_MAX_ACTORS 8
@@ -452,6 +481,11 @@ static void eng_usage(const char *prog)
     PAL_Log("  --menu       boot with the main menu open over the loaded world");
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
+    PAL_Log("  --netudp <local-port> <peer-host:peer-port>");
+    PAL_Log("                 drive the net layer over a UDP peer instead of the local");
+    PAL_Log("                 loopback: bind local-port (0 = ephemeral) and send to the");
+    PAL_Log("                 peer. No peer is required to boot — with no packets the");
+    PAL_Log("                 engine still runs its frames and exits 0.");
     PAL_Log("  --dump-frame <out.ppm> render one 320x200 world view of --map to a PPM and exit (needs --vpk + --map)");
     PAL_Log("  --hud        overlay the (prototype) status bar on the dumped frame");
     PAL_Log("  --camera x y z yaw pitch [roll]");
@@ -513,6 +547,15 @@ int Engine_Main(int argc, char **argv)
     Scene_ActorSprite actors[ENG_MAX_ACTORS];
     int               actorCount = 0;
 
+    /* --netudp <local-port> <peer-host:peer-port>: select the UDP peer transport
+     * over the default loopback. Parsed here, applied after subsystems init. The
+     * peer is stored split so Engine_NetUseUdp gets host + port directly. */
+    int   netudp_requested = 0;
+    int   netudp_local_port = 0;
+    int   netudp_peer_port = 0;
+    char  netudp_peer_host[64];
+    netudp_peer_host[0] = '\0';
+
     /* Sys_InitCommandLine 0x4812c0 analogue: hand the command line to the
      * engine. The two inputs the subsystems need (--vpk, --zone-mb) are parsed
      * by the config layer, which must therefore run before any subsystem Init;
@@ -530,6 +573,21 @@ int Engine_Main(int argc, char **argv)
                 return 2;
             }
             i++;
+        } else if (eng_streq(argv[i], "--netudp")) {
+            /* --netudp <local-port> <peer-host:peer-port>: select the UDP peer
+             * transport. local-port 0 = ephemeral bind; the peer is host:port.
+             * Applied after subsystems init (see below). */
+            long lp;
+            if (i + 2 >= argc ||
+                !eng_parse_long(argv[i + 1], &lp) || lp < 0 || lp > 65535 ||
+                !eng_parse_hostport(argv[i + 2], netudp_peer_host,
+                                    (int)sizeof(netudp_peer_host), &netudp_peer_port)) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            netudp_local_port = (int)lp;
+            netudp_requested = 1;
+            i += 2;
         } else if (eng_streq(argv[i], "--anim-time")) {
             float v;
             if (i + 1 >= argc || !eng_parse_float(argv[i + 1], &v)) {
@@ -717,6 +775,26 @@ int Engine_Main(int argc, char **argv)
         PAL_Log("engine: subsystem init failed");
         PAL_Shutdown();
         return 1;
+    }
+
+    /* --netudp: swap the live net transport from loopback to a UDP peer, now that
+     * the subsystems (ENT net-live path, AUD net-effects provider) are up and
+     * before any frame runs. A failure keeps the loopback and is not fatal — the
+     * engine boots and frames-exit 0 regardless of whether a peer answers. */
+    if (netudp_requested) {
+        char m[192];
+        int  p = 0;
+        int  ok = Engine_NetUseUdp(netudp_local_port, netudp_peer_host, netudp_peer_port);
+        p = eng_put_str(m, p, "net: --netudp local ", 32);
+        p = eng_put_int(m, p, (long)netudp_local_port);
+        p = eng_put_str(m, p, " peer ", 32);
+        p = eng_put_str(m, p, netudp_peer_host, 64);
+        p = eng_put_str(m, p, ":", 8);
+        p = eng_put_int(m, p, (long)netudp_peer_port);
+        p = eng_put_str(m, p, ok ? " -> UDP transport selected"
+                                 : " -> not selected, loopback retained", 64);
+        m[p] = '\0';
+        PAL_Log(m);
     }
 
     /* --dump-actors: enumerate the map's spawn points and their key/value pairs

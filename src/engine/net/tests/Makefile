@@ -4,7 +4,7 @@ WARN    := -Wall -Wextra -Wno-unused-parameter
 ENGINE  := ../..
 CPPFLAGS := $(CSTD) $(WARN) -I$(ENGINE)
 LDLIBS   := -lm
-BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test stat_live_test stat_write_test dispatch_test net_effects_test net_live_test net_recv_test net_peer_test udp_transport_test
+BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test stat_live_test stat_write_test dispatch_test net_effects_test net_live_test net_recv_test net_peer_test udp_transport_test net_udp_swap_test
 .PHONY: all test clean
 all: $(BINS)
 huffman_test: huffman_test.c ../huffman.c ../huffman.h
@@ -37,6 +37,10 @@ net_peer_test: net_peer_test.c ../net_peer.c ../net_peer.h ../net_recv.c ../net_
 # directly, so it needs the PAL include path but not libpal.a / SDL.
 udp_transport_test: udp_transport_test.c ../udp_transport.c ../udp_transport.h ../../../pal/desktop/pal_udp.c ../../../pal/pal.h
 	$(CC) $(CPPFLAGS) -I../../../pal udp_transport_test.c ../udp_transport.c ../../../pal/desktop/pal_udp.c $(LDLIBS) -o $@
+# Swap-contract test: NetLive + NetUdp + NetLoopback, so it needs the live/dispatch
+# link set plus the UDP driver and the PAL UDP seam (pal_udp.c).
+net_udp_swap_test: net_udp_swap_test.c ../net_live.c ../net_live.h ../net_recv.c ../dispatch.c ../dispatch.h ../stat.c ../entity_delta.c ../sizebuf.c ../transport.c ../udp_transport.c ../udp_transport.h ../../entity/entity.c ../../../pal/desktop/pal_udp.c ../../../pal/pal.h
+	$(CC) $(CPPFLAGS) -I../../../pal -I../../entity -I../../zone -I../../map net_udp_swap_test.c ../net_live.c ../net_recv.c ../dispatch.c ../stat.c ../entity_delta.c ../sizebuf.c ../transport.c ../udp_transport.c ../../entity/entity.c ../../../pal/desktop/pal_udp.c $(LDLIBS) -o $@
 test: $(BINS)
 	@./huffman_test
 	@echo
@@ -65,5 +69,7 @@ test: $(BINS)
 	@./net_peer_test
 	@echo
 	@./udp_transport_test
+	@echo
+	@./net_udp_swap_test
 clean:
 	rm -f $(BINS)
