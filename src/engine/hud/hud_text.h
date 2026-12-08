@@ -73,10 +73,15 @@
  *   - Chat per-line color. Retail derives the line color from its flags byte;
  *     the port draws with one uniform ink.
  *   - Chat scroll / ALT caret. The chat read-cursor scroll math (OVL_KeyResponder
- *     case 6, 26819-26850) is pinned and lives in Hud_Effects_ChatScroll; the
- *     physical-key -> VK binding and the input-owner / panel-mode gate that decides
- *     when the chat panel owns the keyboard are the seam (the port has no input-owner
- *     state and PAL has no numpad VK). The ALT caret (28730-28737) needs the
+ *     case 6, 26819-26850) is pinned and lives in Hud_Effects_ChatScroll. The
+ *     physical-key mapping is now pinned too, from the retail key-name table in
+ *     tnp.exe (.data VA 0x4f0760): 0xad UPARROW / 0xaf DOWNARROW / 0xc7 HOME /
+ *     0xc9 PGUP / 0xcf END / 0xd1 PGDN, all exposed by PAL (Input_ChatScrollCode
+ *     maps them). The remaining seam is the input-owner / panel-mode gate that
+ *     decides when the chat panel owns the keyboard: the port models the
+ *     discriminant DAT_00525658 as Hud_Text_PanelMode() but nothing sets it to
+ *     chat (the N-key -> mode 6 transition at 26600-26608 is not ported), so the
+ *     scroll keys are never routed. The ALT caret (28730-28737) needs the
  *     console-edit overlay's edit column, the CRT blink rate, and the ALT panel-mode
  *     owner — none exist, so the caret is not drawn.
  */

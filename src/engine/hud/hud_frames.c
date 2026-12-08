@@ -189,6 +189,28 @@ static void                  *g_icon_user;
 static const NetStatState    *g_icon_stat;
 static int                    g_icon_armor_rotation;
 
+/* Persistent weapon-list scroll cursor (retail DAT_005258d4). Read and written
+ * back by Hud_DrawWeaponList each frame it draws, so the window keeps the current
+ * weapon in view across frames. Reset on connect/disconnect. */
+static int                    g_icon_scroll_top;
+
+/*
+ * The weapon-list drawer installed into Hud_Draw (hud.h "Weapon-list draw seam").
+ * Hud_Draw calls it with the pinned overlay origin (virtual coords) only when the
+ * list is visible; it forwards to Hud_DrawWeaponList with the connected context.
+ * The ammo digits use the built-in font at the disclosed green ink (retail
+ * wepnfnt2); a real digit sheet can be threaded through here once the coordinator
+ * supplies it. With no connected stat record Hud_DrawWeaponList draws nothing.
+ */
+static int weaplist_drawer(uint8_t *fb, int w, int h, int overlay_x, int overlay_y)
+{
+    return Hud_DrawWeaponList(fb, w, h, overlay_x, overlay_y,
+                              g_icon_stat, g_icon_scripts,
+                              g_icon_provider, g_icon_user,
+                              &g_icon_scroll_top,
+                              NULL, HUD_INK_AMMO_PLACEHOLDER);
+}
+
 /* Map a virtual statbar coordinate to the framebuffer (identity at 320x200), the
  * same mapping hud.c uses for the digit layout. */
 static int icon_map_x(int v, int w) { return (int)((long)v * w / HUD_VIRT_W); }
@@ -322,6 +344,11 @@ int Hud_DrawWeaponList(uint8_t *fb, int w, int h,
     return written;
 }
 
+void Hud_Icons_SetStat(const NetStatState *stat)
+{
+    g_icon_stat = stat;
+}
+
 void Hud_Icons_Connect(const struct PcodeObject *scripts,
                        Hud_IconGlyphProvider provider, void *user,
                        const NetStatState *stat)
@@ -331,15 +358,19 @@ void Hud_Icons_Connect(const struct PcodeObject *scripts,
     g_icon_user = user;
     g_icon_stat = stat;
     g_icon_armor_rotation = 0;
+    g_icon_scroll_top = 0;
     Hud_InstallIconDrawer(Hud_DrawIcons);
+    Hud_InstallWeaplistDrawer(weaplist_drawer);
 }
 
 void Hud_Icons_Disconnect(void)
 {
     Hud_InstallIconDrawer(NULL);
+    Hud_InstallWeaplistDrawer(NULL);
     g_icon_scripts = NULL;
     g_icon_provider = NULL;
     g_icon_user = NULL;
     g_icon_stat = NULL;
     g_icon_armor_rotation = 0;
+    g_icon_scroll_top = 0;
 }

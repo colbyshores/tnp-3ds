@@ -264,9 +264,9 @@ static void test_chat_scroll(void)
 {
     Hud_Effects_Reset();
     check(HUD_CHAT_SCROLL_UP == 0xad && HUD_CHAT_SCROLL_DOWN == 0xaf &&
-          HUD_CHAT_SCROLL_HOME == 0xc7 && HUD_CHAT_SCROLL_PAGEUP == 0xc9 &&
-          HUD_CHAT_SCROLL_PAGEDOWN == 0xcf && HUD_CHAT_SCROLL_END == 0xd1,
-          "scroll enum values are the retail VK codes (26819-26850)");
+          HUD_CHAT_SCROLL_HOME == 0xc7 && HUD_CHAT_SCROLL_PGUP == 0xc9 &&
+          HUD_CHAT_SCROLL_END == 0xcf && HUD_CHAT_SCROLL_PGDN == 0xd1,
+          "scroll enum values are the retail responder key codes (26819-26850)");
     check(Hud_Effects_ChatReadCursor() == 0, "chat read cursor starts at 0");
 
     /* UP / DOWN with bounds. */
@@ -285,35 +285,35 @@ static void test_chat_scroll(void)
     Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_HOME);
     check(Hud_Effects_ChatReadCursor() == 0, "HOME resets to 0");
 
-    /* PAGEDOWN jumps to the auto park position 31 (0x1f). */
+    /* END (0xcf) jumps to the auto park position 31 (0x1f). */
     set_chat_read(5);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEDOWN);
-    check(Hud_Effects_ChatReadCursor() == 31, "PAGEDOWN sets the cursor to 31");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_END);
+    check(Hud_Effects_ChatReadCursor() == 31, "END sets the cursor to 31");
 
-    /* END: read = min(read+19, 49), only when read < 49. */
+    /* PGDN (0xd1): read = min(read+19, 49), only when read < 49. */
     set_chat_read(31);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_END);
-    check(Hud_Effects_ChatReadCursor() == 49, "END from 31 clamps to 49");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PGDN);
+    check(Hud_Effects_ChatReadCursor() == 49, "PGDN from 31 clamps to 49");
     set_chat_read(29);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_END);
-    check(Hud_Effects_ChatReadCursor() == 48, "END from 29 lands on 48 (29+19)");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PGDN);
+    check(Hud_Effects_ChatReadCursor() == 48, "PGDN from 29 lands on 48 (29+19)");
     set_chat_read(49);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_END);
-    check(Hud_Effects_ChatReadCursor() == 49, "END at 49 stays 49");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PGDN);
+    check(Hud_Effects_ChatReadCursor() == 49, "PGDN at 49 stays 49");
 
-    /* PAGEUP: if != 0, read = (read < 20 ? 0 : read - 19). */
+    /* PGUP (0xc9): if != 0, read = (read < 20 ? 0 : read - 19). */
     set_chat_read(49);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
-    check(Hud_Effects_ChatReadCursor() == 30, "PAGEUP from 49 subtracts 19");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PGUP);
+    check(Hud_Effects_ChatReadCursor() == 30, "PGUP from 49 subtracts 19");
     set_chat_read(10);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
-    check(Hud_Effects_ChatReadCursor() == 0, "PAGEUP from 10 (<20) floors to 0");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PGUP);
+    check(Hud_Effects_ChatReadCursor() == 0, "PGUP from 10 (<20) floors to 0");
     set_chat_read(20);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
-    check(Hud_Effects_ChatReadCursor() == 1, "PAGEUP from 20 subtracts 19");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PGUP);
+    check(Hud_Effects_ChatReadCursor() == 1, "PGUP from 20 subtracts 19");
     set_chat_read(0);
-    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PAGEUP);
-    check(Hud_Effects_ChatReadCursor() == 0, "PAGEUP at 0 stays 0");
+    Hud_Effects_ChatScroll(HUD_CHAT_SCROLL_PGUP);
+    check(Hud_Effects_ChatReadCursor() == 0, "PGUP at 0 stays 0");
 
     /* An unrecognized key is not consumed and does not move the cursor. */
     set_chat_read(7);

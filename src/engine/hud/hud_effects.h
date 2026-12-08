@@ -312,33 +312,60 @@ const Hud_ChatLine       *Hud_Effects_ChatWindowLine(int index);
 
 /*
  * Chat read-cursor scroll keys (OVL_KeyResponder case 6, decomp 26819-26850).
- * The enum values ARE the retail virtual-key codes the statbar responder switches
- * on, so the VK -> action mapping is the pinned half; the physical-key binding and
- * the input-owner / panel-mode gate that decides when the chat panel owns the
- * keyboard are the disclosed seam (see the file header). Each action moves the read
- * cursor DAT_005258bc exactly as retail does, bounded to [0, 49]:
- *   UP 0xad: read-- (min 0)
- *   DOWN 0xaf: read++ (max 49)
- *   HOME 0xc7: read = 0
- *   PAGEUP 0xc9: if read != 0, read = (read < 20 ? 0 : read - 19)
- *   PAGEDOWN 0xcf: read = 31 (the auto-cursor park position)
- *   END 0xd1: if read < 49, read = min(read + 19, 49)
- * Returns 1 when vk is one of these keys (the cursor may have moved), 0 otherwise.
- * The retail key-click sound on the PageUp/PageDown tails is not ported.
+ * The enum values are the retail RESPONDER key codes the statbar switch tests
+ * (param_1 through VP_KeyResponder's 0..0xff range). They are NOT Windows VK
+ * values. The retail key-name table in tnp.exe (.data VA 0x4f0760, entries
+ * {char *name; int code}) pins each code to its physical key name:
+ *   0xad UPARROW  0xaf DOWNARROW  0xc7 HOME  0xc9 PGUP  0xcf END  0xd1 PGDN
+ * (same-table sanity anchors: TAB=0x09 ENTER=0x0d SPACE=0x20 BACKSPACE=0x7f
+ * LEFTARROW=0xac RIGHTARROW=0xae). PAL exposes all six physical keys
+ * (PAL_KEY_UP/DOWN/HOME/PAGEUP/END/PAGEDOWN); Input_ChatScrollCode maps a PAL key
+ * to the code below.
+ *
+ * Each action moves the read cursor DAT_005258bc exactly as retail does, bounded
+ * to [0, 49]:
+ *   UP    0xad: read-- (min 0)
+ *   DOWN  0xaf: read++ (max 49)
+ *   HOME  0xc7: read = 0
+ *   PGUP  0xc9: if read != 0, read = (read < 20 ? 0 : read - 19)
+ *   END   0xcf: read = 31 (the auto-park slot the cursor sticks at after wrap)
+ *   PGDN  0xd1: if read < 49, read = min(read + 19, 49)
+ *
+ * NOTE the retail names: 0xcf is END (jumps to the fixed park slot 31) and 0xd1
+ * is PGDN (pages by 19). An earlier draft mislabelled these as PAGEDOWN/END; the
+ * numeric behaviour was always correct, only the two names were swapped.
+ *
+ * The input-owner / panel-mode gate that decides when the chat panel owns the
+ * keyboard is the disclosed seam (see the file header): the retail switch is
+ * reached only when DAT_00525658 == 6 (chat) AND no higher responder consumed the
+ * key. The port models the discriminant as Hud_Text_PanelMode() but nothing sets
+ * it to chat (the N-key -> mode 6 transition at decomp 26600-26608 is not ported),
+ * so the scroll keys are never routed in the running engine.
+ *
+ * Returns 0 for both recognized and unrecognized codes, matching retail case 6
+ * (every arm of case 6 returns 0, and VP_KeyResponder treats a nonzero return as
+ * "consumed" and would stop the key falling through to the bind dispatch). The
+ * caller invokes this only when the chat panel owns input. The retail key-click
+ * sound on the PGUP/PGDN tails is not ported.
  */
 typedef enum {
-    HUD_CHAT_SCROLL_UP       = 0xad,  /* VK_SUBTRACT */
-    HUD_CHAT_SCROLL_DOWN     = 0xaf,  /* VK_DIVIDE   */
-    HUD_CHAT_SCROLL_HOME     = 0xc7,  /* VK_HOME     */
-    HUD_CHAT_SCROLL_PAGEUP   = 0xc9,  /* VK_PRIOR    */
-    HUD_CHAT_SCROLL_PAGEDOWN = 0xcf,  /* VK_NEXT     */
-    HUD_CHAT_SCROLL_END      = 0xd1   /* VK_END      */
+    HUD_CHAT_SCROLL_UP   = 0xad,  /* retail UPARROW   */
+    HUD_CHAT_SCROLL_DOWN = 0xaf,  /* retail DOWNARROW */
+    HUD_CHAT_SCROLL_HOME = 0xc7,  /* retail HOME      */
+    HUD_CHAT_SCROLL_PGUP = 0xc9,  /* retail PGUP      */
+    HUD_CHAT_SCROLL_END  = 0xcf,  /* retail END  (park slot 31) */
+    HUD_CHAT_SCROLL_PGDN = 0xd1   /* retail PGDN (+19)          */
 } HudChatScrollAction;
 
-/* Returns 0 for both recognized and unrecognized codes, matching retail case 6
- * (a nonzero return would make VP_KeyResponder swallow the key instead of
- * falling through to the bind dispatch). The caller invokes this only when the
- * chat panel owns input. */
+/*
+ * Apply one chat read-cursor scroll action (OVL_KeyResponder case 6). `vk` is a
+ * HUD_CHAT_SCROLL_* responder code (or any other value, which is ignored). Moves
+ * the read cursor exactly as retail does, bounded to [0, 49], and returns 0 for
+ * both recognized and unrecognized codes (retail case 6 returns 0 on every arm).
+ * The caller invokes this only when the chat panel owns input — see the seam note
+ * above. Declared here so callers (and the test) are type-checked, not implicit.
+ */
+int Hud_Effects_ChatScroll(int vk);
 
 /*
  * ALT chunked ring (pinned, FUN_0041f400 27331-27391). PushAlt reproduces the

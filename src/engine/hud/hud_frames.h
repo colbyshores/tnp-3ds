@@ -154,7 +154,10 @@ int Hud_DrawIcons(uint8_t *fb, int w, int h, const Hud_State *st);
  *   ammoFont,ammoInk  the digit font + ink for the "%03d" ammo (retail wepnfnt2).
  *
  * Returns pixels written. The current-row highlight is a pinned 60x17 box at
- * palette index 0xe9. Weaplist visibility has no pinned engine caller yet.
+ * palette index 0xe9. Visibility is pinned to the console `sb_toggle1`
+ * (FUN_0041d9b0); the port drives this through the Hud_WeaplistDrawer seam
+ * (hud.h), installed by Hud_Icons_Connect and called by Hud_Draw when the
+ * Hud_WeaplistVisible flag is set.
  */
 int Hud_DrawWeaponList(uint8_t *fb, int w, int h,
                        int overlay_x, int overlay_y,
@@ -173,6 +176,11 @@ int Hud_DrawWeaponList(uint8_t *fb, int w, int h,
  * icon drawer and resets the armor rotation cursor. The engine calls this once at
  * HUD init; the HUD lane never loads the scripts/SEQ/sprite itself.
  */
+/* Refresh the stat pointer without reinstalling the scripts/provider. The
+ * engine calls this once the live NetStatState becomes populated (the drawer
+ * is installed at SCRIPTS.RPC bind, before a player exists). */
+void Hud_Icons_SetStat(const NetStatState *stat);
+
 void Hud_Icons_Connect(const struct PcodeObject *scripts,
                        Hud_IconGlyphProvider provider, void *user,
                        const NetStatState *stat);

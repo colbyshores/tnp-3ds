@@ -386,6 +386,25 @@ static void weapon_list_tests(void)
     check(px(raw, 30, 8) == HUD_ICON_PLACEHOLDER_INK, "pinned window row0 icon at (30,8)");
     free(raw);
 
+    /* Late stat attachment: connect before a stat exists, then SetStat; the
+     * weaplist drawer must see the later pointer and draw at the pinned origin. */
+    {
+        Hud_State hs;
+        build_stat_weapons(&s, 6, 0);
+        Hud_Icons_Connect(NULL, NULL, NULL, NULL);
+        Hud_Icons_SetStat(&s);
+        Hud_SetWeaplistVisible(1);
+        memset(&hs, 0, sizeof hs);
+        hs.weaponIndex = 0; hs.armorMask = 0;
+        raw = fb_alloc();
+        (void)Hud_Draw(raw, FB_W, FB_H, &hs);
+        check(px(raw, 30, HUD_WEAPLIST_Y + 26) == HUD_ICON_PLACEHOLDER_INK,
+              "weaplist uses the late-attached stat (row1 icon)");
+        free(raw);
+        Hud_SetWeaplistVisible(0);
+        Hud_Icons_Disconnect();
+    }
+
     /* NULL stat / NULL fb are safe. */
     raw = fb_alloc();
     check(Hud_DrawWeaponList(raw, FB_W, FB_H, 0, 0, NULL, NULL, NULL, NULL, &top,

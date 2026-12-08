@@ -35,6 +35,18 @@ static void testcmd(int argc, char **argv)
     snprintf(cmd_a2, sizeof(cmd_a2), "%s", argc > 2 ? argv[2] : "");
 }
 
+/* Mirrors the retail `sb_toggle1` (FUN_0041d9b0) toggle command: a no-arg command
+ * whose callback flips a flag. The engine binds this exact name to
+ * Hud_ToggleWeaplist (engine_subsystems CON_Init); here the callback flips a local
+ * flag so the test locks the named-command dispatch contract that binding relies
+ * on, without linking the HUD lane. */
+static int sb_toggle_state;
+static void sb_toggle1_cb(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    sb_toggle_state = sb_toggle_state ? 0 : 1;
+}
+
 static float last_cb = -1.0f;
 static void on_speed(ConsoleCvar *v, void *user)
 {
@@ -89,6 +101,16 @@ int main(void)
     check(Console_Execute("testcmd hello \"two words\"", 0) == 0, "execute testcmd");
     check(cmd_argc == 3 && strcmp(cmd_a1, "hello") == 0 &&
           strcmp(cmd_a2, "two words") == 0, "quote-aware argument split");
+
+    /* sb_toggle1 (retail FUN_0041d9b0, registered by the engine to Hud_ToggleWeaplist):
+     * a bare no-arg command dispatches to its callback, which flips state. */
+    check(Console_AddCommand("sb_toggle1", sb_toggle1_cb, 0), "add sb_toggle1 command");
+    check(Console_FindCommand("sb_toggle1") >= 0, "sb_toggle1 is registered");
+    sb_toggle_state = 0;
+    check(Console_Execute("sb_toggle1", 0) == 0 && sb_toggle_state == 1,
+          "sb_toggle1 dispatch flips the toggle on");
+    check(Console_Execute("sb_toggle1", 0) == 0 && sb_toggle_state == 0,
+          "sb_toggle1 dispatch flips the toggle back off");
 
     reset_out();
     Console_Execute("echo a b", 0);

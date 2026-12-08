@@ -53,6 +53,30 @@ void Input_HandleKey(pal_key key, int down);
 InputMenuAction Input_TakeMenuAction(void);   /* one queued edge per call */
 void Input_ClearMenuActions(void);
 
+/* Chat read-cursor scroll: map a PAL physical key to the retail chat-scroll
+ * responder code (OVL_KeyResponder case 6), or 0 when the key is not a scroll
+ * key. The mapping is pinned by the retail key-name table in tnp.exe (.data VA
+ * 0x4f0760, entries {char *name; int code}); the returned codes are the same
+ * values as HUD_CHAT_SCROLL_* in hud/hud_effects.h:
+ *   PAL_KEY_UP       -> 0xad (retail UPARROW)
+ *   PAL_KEY_DOWN     -> 0xaf (retail DOWNARROW)
+ *   PAL_KEY_HOME     -> 0xc7 (retail HOME)
+ *   PAL_KEY_PAGEUP   -> 0xc9 (retail PGUP)
+ *   PAL_KEY_END      -> 0xcf (retail END, jumps to the auto-park slot)
+ *   PAL_KEY_PAGEDOWN -> 0xd1 (retail PGDN, pages by 19)
+ * These are the game's internal responder codes, not Windows VK values.
+ *
+ * This is only the pinned mapping. Routing a scroll requires the chat panel to
+ * own input, which the port does not model: the PDD panel mode (DAT_00525658 /
+ * Hud_Text_PanelMode) is never set to chat (the N-key -> mode 6 transition at
+ * decomp 26600-26608 is not ported), so no caller invokes this in the running
+ * engine. A coordinator who ports the panel-mode owner gates the call on
+ * `Hud_Text_PanelMode() == HUD_PANEL_MODE_CHAT && !ConsoleUI_IsOpen() &&
+ * !Menu_IsOpen()` (retail reaches OVL_KeyResponder case 6 only after the console
+ * and menu responders decline the key) and feeds the result to
+ * Hud_Effects_ChatScroll. */
+int Input_ChatScrollCode(pal_key key);
+
 /* Gamepad menu navigation — a DISCLOSED PORT EXTENSION, not a pinned path.
  *
  * The record pins the menu only inside the key-dispatcher chain (menu-ui.md §5);

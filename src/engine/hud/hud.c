@@ -80,6 +80,44 @@ Hud_IconDrawer Hud_GetIconDrawer(void)
     return g_iconDrawer;
 }
 
+/* ------------------------------------------------------------------ */
+/* Weapon-list visibility + draw seam                                  */
+/* ------------------------------------------------------------------ */
+
+/* The `weaplist` overlay visibility flag (retail DAT_00525668). Retail defaults
+ * it to 0 in SB_Init; the console `sb_toggle1` (FUN_0041d9b0) flips it. */
+static int g_weaplistVisible = 0;
+
+/* Installed weapon-list drawer (see hud.h "Weapon-list draw seam"). NULL until a
+ * consumer installs one; the platform-free compositor cannot link the pcode/SEQ
+ * lane that produces the rows, so the drawer is injected. */
+static Hud_WeaplistDrawer g_weaplistDrawer = NULL;
+
+int Hud_WeaplistVisible(void)
+{
+    return g_weaplistVisible ? 1 : 0;
+}
+
+void Hud_SetWeaplistVisible(int visible)
+{
+    g_weaplistVisible = visible ? 1 : 0;
+}
+
+void Hud_ToggleWeaplist(void)
+{
+    g_weaplistVisible = g_weaplistVisible ? 0 : 1;
+}
+
+void Hud_InstallWeaplistDrawer(Hud_WeaplistDrawer drawer)
+{
+    g_weaplistDrawer = drawer;
+}
+
+Hud_WeaplistDrawer Hud_GetWeaplistDrawer(void)
+{
+    return g_weaplistDrawer;
+}
+
 void Hud_SetStyle(const Hud_Style *style)
 {
     if (style == NULL) {
@@ -305,6 +343,19 @@ void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st)
      */
     if (g_iconDrawer != NULL) {
         (void)g_iconDrawer(fb, w, h, st);
+    }
+
+    /*
+     * The six-row weapon list, drawn only when the `weaplist` overlay is visible
+     * (retail DAT_00525668, flipped by the console `sb_toggle1`). The drawer is
+     * injected (hud.h "Weapon-list draw seam"): it resolves each row through the
+     * pcode/SEQ lane and blits at the pinned overlay origin (HUD_WEAPLIST_X/Y),
+     * falling back to the disclosed placeholder box where a frame cannot be
+     * produced. No-op while hidden or until a drawer is installed, so the
+     * compositor's output is unchanged for callers that do not wire it.
+     */
+    if (g_weaplistVisible && g_weaplistDrawer != NULL) {
+        (void)g_weaplistDrawer(fb, w, h, HUD_WEAPLIST_X, HUD_WEAPLIST_Y);
     }
 
     /* Numeric fields, "%03d" each (pinned format), positions PORT DECISION. */

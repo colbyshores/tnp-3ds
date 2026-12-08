@@ -202,9 +202,10 @@ const Hud_ChatLine *Hud_Effects_ChatWindowLine(int index)
 /*
  * Chat read-cursor scroll keys (OVL_KeyResponder case 6, decomp 26819-26850).
  * Reproduces the retail transitions on DAT_005258bc verbatim, bounded to
- * [0, HUD_CHAT_SLOTS-1]. The enum values are the retail VK codes; the physical-key
- * binding and the input-owner / panel-mode gate are the disclosed seam (header).
- * The retail key-click sound (SND_Play DAT_006e8b18) on the PageUp/PageDown tails
+ * [0, HUD_CHAT_SLOTS-1]. The enum values are the retail responder key codes (see
+ * the header for the PE-pinned key-name table); the physical-key binding and the
+ * input-owner / panel-mode gate are the disclosed seam (header).
+ * The retail key-click sound (SND_Play DAT_006e8b18) on the PGUP/PGDN tails
  * is not ported. A later PushChat re-applies the auto keep-newest-18 maintenance,
  * exactly as retail does after a scroll.
  */
@@ -222,7 +223,7 @@ int Hud_Effects_ChatScroll(int vk)
     case HUD_CHAT_SCROLL_HOME:                     /* 0xc7: read = 0 */
         g_chat_read = 0;
         return 0;
-    case HUD_CHAT_SCROLL_PAGEUP:                   /* 0xc9 */
+    case HUD_CHAT_SCROLL_PGUP:                     /* 0xc9: retail PGUP */
         if (g_chat_read != 0) {
             if (g_chat_read < 0x14)                /* 20 */
                 g_chat_read = 0;
@@ -230,10 +231,10 @@ int Hud_Effects_ChatScroll(int vk)
                 g_chat_read -= 0x13;              /* 19 */
         }
         return 0;
-    case HUD_CHAT_SCROLL_PAGEDOWN:                 /* 0xcf: read = 31 (auto park) */
+    case HUD_CHAT_SCROLL_END:                      /* 0xcf: retail END, read = 31 (auto park) */
         g_chat_read = 0x1f;
         return 0;
-    case HUD_CHAT_SCROLL_END:                      /* 0xd1: read = min(read+19, 49) */
+    case HUD_CHAT_SCROLL_PGDN:                     /* 0xd1: retail PGDN, read = min(read+19, 49) */
         if (g_chat_read < HUD_CHAT_SLOTS - 1) {    /* 0x31 */
             g_chat_read += 0x13;                   /* 19 */
             if (g_chat_read > HUD_CHAT_SLOTS - 2)  /* 0x30 = 48 */

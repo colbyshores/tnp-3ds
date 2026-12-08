@@ -1071,13 +1071,16 @@ void Engine_UpdateStatState(void)
                 NetStat_SnapshotFromPlayer(&g_stat_state, pool, slot);
             }
             g_stat_populated = 1;
+            Hud_Icons_SetStat(&g_stat_state);   /* refresh the drawer's latched ptr */
         } else {
             NetStat_SnapshotFromPlayer(&g_stat_state, pool, slot);
             g_stat_populated = 1;
+            Hud_Icons_SetStat(&g_stat_state);
         }
     } else {
         NetStat_Init(&g_stat_state);
         g_stat_populated = 0;
+        Hud_Icons_SetStat(NULL);
     }
 }
 
@@ -1438,6 +1441,17 @@ static void con_cmd_menu(int argc, char **argv)
         Menu_Open();
 }
 
+/* Retail registers `sb_toggle1` -> FUN_0041d9b0 in SB_LoadGraphics
+ * (tnp_decompiled.c:25288); it flips the weaplist visibility (DAT_00525668) and
+ * OVL_MoveTo's the overlay on/off. The port has no statbar OVL system, so the
+ * command drives the HUD lane's modelled visibility flag (Hud_ToggleWeaplist),
+ * which Hud_Draw consults via the Hud_WeaplistDrawer seam. */
+static void con_cmd_sb_toggle1(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    Hud_ToggleWeaplist();
+}
+
 int CON_Init(void)
 {
     const TnpConfig *c = Config_Get();
@@ -1454,6 +1468,8 @@ int CON_Init(void)
     (void)Console_AddCommand("quit", con_cmd_quit, 0);
     (void)Console_AddCommand("menu", con_cmd_menu, 0);
     (void)Console_AddCommand("exec", Console_Exec, 0);
+    /* Retail: CON_AddCommand("sb_toggle1", FUN_0041d9b0, 0) in SB_LoadGraphics. */
+    (void)Console_AddCommand("sb_toggle1", con_cmd_sb_toggle1, 0);
     Console_SetExecReader(engine_exec_reader, NULL);
 
     cv_snd_active = Console_AddVariable("snd_active", 1.0f, 0.0f, 1.0f,

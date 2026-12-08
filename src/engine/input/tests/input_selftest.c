@@ -90,6 +90,23 @@ int main(void)
 
     Input_Init();
 
+    /* Chat read-cursor scroll mapping: PAL physical key -> retail responder code
+     * (OVL_KeyResponder case 6). Pinned by the retail key-name table in tnp.exe
+     * (.data VA 0x4f0760): 0xad UPARROW 0xaf DOWNARROW 0xc7 HOME 0xc9 PGUP
+     * 0xcf END 0xd1 PGDN. These literals must equal HUD_CHAT_SCROLL_* in
+     * hud/hud_effects.h (pinned to the same numbers in hud_effects_test.c). */
+    check(Input_ChatScrollCode(PAL_KEY_UP)       == 0xad, "PAL UP -> 0xad (retail UPARROW)");
+    check(Input_ChatScrollCode(PAL_KEY_DOWN)     == 0xaf, "PAL DOWN -> 0xaf (retail DOWNARROW)");
+    check(Input_ChatScrollCode(PAL_KEY_HOME)     == 0xc7, "PAL HOME -> 0xc7 (retail HOME)");
+    check(Input_ChatScrollCode(PAL_KEY_PAGEUP)   == 0xc9, "PAL PAGEUP -> 0xc9 (retail PGUP)");
+    check(Input_ChatScrollCode(PAL_KEY_END)      == 0xcf, "PAL END -> 0xcf (retail END)");
+    check(Input_ChatScrollCode(PAL_KEY_PAGEDOWN) == 0xd1, "PAL PAGEDOWN -> 0xd1 (retail PGDN)");
+    /* Non-scroll keys map to 0 (LEFT/RIGHT are menu/gameplay, not chat scroll). */
+    check(Input_ChatScrollCode(PAL_KEY_LEFT)  == 0, "PAL LEFT is not a chat-scroll key");
+    check(Input_ChatScrollCode(PAL_KEY_RIGHT) == 0, "PAL RIGHT is not a chat-scroll key");
+    check(Input_ChatScrollCode(PAL_KEY_A)     == 0, "PAL A is not a chat-scroll key");
+    check(Input_ChatScrollCode(PAL_KEY_ENTER) == 0, "PAL ENTER is not a chat-scroll key");
+
     EntityPool_Init(&pool);
     /* Entity angle fields are radians (entity lane): -90 deg = -pi/2. */
     slot = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, -1.5707963268f, 0.0f, 0.0f);

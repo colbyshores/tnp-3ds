@@ -74,7 +74,9 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0041b6b0` | `CL_ActivePulse` | clear-bit record reset (LSB-first) | `render/activepulse.c` | `render-fx.md` |
 | `FUN_00459280` (Translate*) | weapon/item/armor animation services | run service with AMsg key -> SEQ state -> sfd/frame descriptor; pixel provider seam | `hud/hud_frames.c` | `hud-frames.md` PASS |
 | `FUN_0041d090` | six-row weapon list | recovered icon/text/hl tables, scroll-pin rows 1..4, 60x17 0xe9 highlight | `hud/hud_icons.c`, `hud_frames.c` | `hud-weapon-list.md` PASS |
+| `FUN_0041d9b0` | `sb_toggle1` weaplist toggle | visibility flag + console command; Hud_Draw draws the list at (0,38) when visible | `hud/hud.c`, `engine_subsystems.c` | `weaplist-toggle.md` PASS |
 | `FUN_0041f340` (scroll/team) | chat scroll + per-player team | pinned cursor transitions; WELCOME/PLAYERINFO 3rd RL team fed to HUD | `hud/hud_effects.c`, `engine_subsystems.c` | `hud-seams.md` PASS |
+| `FUN_0041f340` (scroll keys) | chat scroll key table | PE key-name table 0x4f0760 -> Input_ChatScrollCode; responder owner still unported | `input/input.c` | `input-chat-keys.md` PASS |
 | `FUN_0041f340` / `FUN_0041f400` | `CL_ReadFixedStringMsg` / `CL_ReadStringMsg` | chat 50x30 read cursor/window (stuck-31 quirk) and ALT 50x31 shift-ring/19-wrap; per-line color/seams disclosed | `hud/hud_effects.c`, `hud/hud_text.c` | `hud-text-window.md` PASS WITH FINDINGS |
 | `FUN_0041ce50` / `FUN_0041d290` / `FUN_0041ff20` | statbar icon draw | pinned overlay origins (0/260/64), default SFD glyph provider, drawer seam wired to Hud_Draw/scripts/stat | `hud/hud_glyphs.c`, `hud_frames.c` | `hud-glyphs.md` PASS |
 | `FUN_0048cfc0` / `FUN_00482920` / `FUN_0048d230` | particle colour/box fill | colour-kind classification, palette lookup, software box fill; RNG colours/blend/seams | `render/particle_color.c` | `particle-color.md` PASS |

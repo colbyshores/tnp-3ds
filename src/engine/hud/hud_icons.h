@@ -131,9 +131,20 @@ int Hud_VisibleWeaponWindow(const NetStatState *s, int scrollTop,
  * is drawn at its anchor and the frame's own originX/originY is applied by the
  * blitter (see Hud_DrawGlyph), exactly as retail DR_Blit subtracts it.
  *
- * The highlight is a pinned 60x17 box filled with palette index 0xe9 at that
- * origin (retail 0x41d13d-0x41d152); Hud_DrawWeaponList paints it for the current
- * row. Visibility of the weaplist overlay is not pinned, so no engine caller yet.
+   * The highlight is a pinned 60x17 box filled with palette index 0xe9 at that
+   * origin (retail 0x41d13d-0x41d152); Hud_DrawWeaponList paints it for the current
+   * row. The `weaplist` overlay is DAT_00525608 (weaplist.sfd, OVL_Create 25403,
+   * draw func TranslateWeaponToInvAnim2 25429). Its visibility toggle is PINNED:
+   * FUN_0041d9b0 flips DAT_00525668 and OVL_MoveTo's the overlay on/off, and
+   * SB_LoadGraphics registers it as the console command `sb_toggle1`
+   * (CON_AddCommand, decomp 25288). Only the show/hide primitives FUN_0041d950 /
+   * FUN_0041d980 are callerless. The W key (0x57) only selects the weapon PDD panel
+   * mode 0 (single weapon icon, TranslateWeaponToPDDAnim), not this six-row list.
+   * The port models the pinned toggle with Hud_WeaplistVisible + the `sb_toggle1`
+   * console command (engine_subsystems) and drives the draw through the
+   * Hud_WeaplistDrawer seam (hud.h), installed by Hud_Icons_Connect. What is still
+   * absent is the retail statbar OVL system the command flips (overlay move/clip),
+   * so the drawer is only live once a consumer installs it.
  */
 typedef struct Hud_WeaponRow {
     int iconX, iconY;   /* icon anchor offset from the overlay origin (DAT_004ee700) */

@@ -528,6 +528,103 @@ static void test_icon_drawer_seam(void)
     fb_free(&f);
 }
 
+/* ------------------------------------------------------------------ */
+/* Weapon-list visibility + draw seam (hud.c flag; no pcode linked)     */
+/* ------------------------------------------------------------------ */
+
+static int g_wl_calls;
+static int g_wl_w, g_wl_h, g_wl_ox, g_wl_oy;
+
+/* A synthetic weapon-list drawer: records its arguments and marks one pixel well
+ * clear of the panels/digits so a call is observable. */
+static int synthetic_weaplist_drawer(uint8_t *fb, int w, int h, int ox, int oy)
+{
+    g_wl_calls++;
+    g_wl_w = w; g_wl_h = h; g_wl_ox = ox; g_wl_oy = oy;
+    fb[150 * w + 200] = 77;
+    return 1;
+}
+
+static void test_weaplist_toggle(void)
+{
+    /* Retail defaults the flag to 0 (SB_Init); the port matches. */
+    Hud_SetWeaplistVisible(0);
+    check(Hud_WeaplistVisible() == 0, "weaplist hidden by default");
+
+    Hud_SetWeaplistVisible(1);
+    check(Hud_WeaplistVisible() == 1, "SetWeaplistVisible(1) shows the list");
+    Hud_SetWeaplistVisible(5);
+    check(Hud_WeaplistVisible() == 1, "nonzero SetWeaplistVisible normalises to 1");
+    Hud_SetWeaplistVisible(0);
+    check(Hud_WeaplistVisible() == 0, "SetWeaplistVisible(0) hides the list");
+
+    /* Toggle is the sb_toggle1 (FUN_0041d9b0) semantics: flip both ways. */
+    Hud_SetWeaplistVisible(0);
+    Hud_ToggleWeaplist();
+    check(Hud_WeaplistVisible() == 1, "toggle hidden -> shown");
+    Hud_ToggleWeaplist();
+    check(Hud_WeaplistVisible() == 0, "toggle shown -> hidden");
+    Hud_ToggleWeaplist();
+    Hud_ToggleWeaplist();
+    check(Hud_WeaplistVisible() == 0, "two toggles return to hidden");
+
+    Hud_SetWeaplistVisible(0);   /* leave the default for later tests */
+}
+
+static void test_weaplist_draw_seam(void)
+{
+    Fb f;
+    Hud_State st;
+
+    st.health = 50; st.ammo = 10; st.armor = 20; st.armorMask = 0;
+    st.weaponIndex = -1; st.stats[0] = st.stats[1] = st.stats[2] = st.stats[3] = 0;
+
+    /* Default: no drawer installed -> Hud_Draw writes no weapon-list marker. */
+    check(Hud_GetWeaplistDrawer() == NULL, "no weapon-list drawer installed by default");
+    Hud_SetWeaplistVisible(1);
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(f.fb[150 * FB_W + 200] == 0, "Hud_Draw with no drawer writes no weapon-list marker");
+    fb_free(&f);
+
+    /* Install, but hidden: the drawer is not called while the list is hidden. */
+    Hud_InstallWeaplistDrawer(synthetic_weaplist_drawer);
+    check(Hud_GetWeaplistDrawer() == synthetic_weaplist_drawer,
+          "installed weapon-list drawer is reported back");
+    Hud_SetWeaplistVisible(0);
+    g_wl_calls = 0;
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(g_wl_calls == 0 && f.fb[150 * FB_W + 200] == 0,
+          "hidden weaplist: Hud_Draw does not call the drawer");
+    fb_free(&f);
+
+    /* Visible: called exactly once with the pinned origin + framebuffer size. */
+    Hud_SetWeaplistVisible(1);
+    g_wl_calls = 0;
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(g_wl_calls == 1, "visible weaplist: Hud_Draw calls the drawer exactly once");
+    check(g_wl_ox == HUD_WEAPLIST_X && g_wl_oy == HUD_WEAPLIST_Y,
+          "drawer receives the pinned weaplist overlay origin");
+    check(g_wl_w == FB_W && g_wl_h == FB_H, "drawer receives the framebuffer size");
+    check(f.fb[150 * FB_W + 200] == 77, "drawer's marker lands in the framebuffer");
+    check(guard_clean(&f), "weapon-list pass never writes past the buffer");
+    fb_free(&f);
+
+    /* Uninstall: back to the unchanged (no-marker) behaviour even when visible. */
+    Hud_InstallWeaplistDrawer(NULL);
+    check(Hud_GetWeaplistDrawer() == NULL, "NULL drawer removes the weapon-list seam");
+    g_wl_calls = 0;
+    fb_alloc(&f);
+    Hud_Draw(f.fb, FB_W, FB_H, &st);
+    check(g_wl_calls == 0 && f.fb[150 * FB_W + 200] == 0,
+          "after uninstall Hud_Draw does not call the weapon-list drawer");
+    fb_free(&f);
+
+    Hud_SetWeaplistVisible(0);   /* restore default */
+}
+
 int main(void)
 {
     printf("hud_selftest:\n");
@@ -544,6 +641,8 @@ int main(void)
     test_stat_shorts();
     test_hud_draw_text();
     test_icon_drawer_seam();
+    test_weaplist_toggle();
+    test_weaplist_draw_seam();
     printf("%s (%d failure%s)\n", failures ? "FAILED" : "PASSED",
            failures, failures == 1 ? "" : "s");
     return failures ? 1 : 0;

@@ -142,6 +142,24 @@ void Input_ClearMenuActions(void)
     g_pad_dir = 0;   /* a stick held across a menu close may fire one edge on reopen */
 }
 
+/* Pinned PAL physical key -> retail chat-scroll responder code (see input.h).
+ * The literals are the retail key-name-table codes and MUST equal the
+ * HUD_CHAT_SCROLL_* values in hud/hud_effects.h; input_selftest.c pins both sides
+ * to the same numbers so they cannot drift. input.c does not include the HUD
+ * header (input is the PAL-key owner; HUD stays PAL-free). */
+int Input_ChatScrollCode(pal_key key)
+{
+    switch (key) {
+    case PAL_KEY_UP:       return 0xad;   /* retail UPARROW   */
+    case PAL_KEY_DOWN:     return 0xaf;   /* retail DOWNARROW */
+    case PAL_KEY_HOME:     return 0xc7;   /* retail HOME      */
+    case PAL_KEY_PAGEUP:   return 0xc9;   /* retail PGUP      */
+    case PAL_KEY_END:      return 0xcf;   /* retail END       */
+    case PAL_KEY_PAGEDOWN: return 0xd1;   /* retail PGDN      */
+    default:               return 0;
+    }
+}
+
 void Input_ResetMouse(void)
 {
     g_mouse_dx = 0;

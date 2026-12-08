@@ -417,15 +417,74 @@ static void test_pinned_origins(void)
     Hud_Effects_Reset();
 }
 
+/*
+ * ALT console-edit caret + panel-mode owner seam (SB_DrawChat 28730-28737).
+ *
+ * The caret DISPLAY math is pinned: glyph 0x5f '_' at x = panel_origin + 5 +
+ * edit_col*6, drawn only when blink phase (FUN_004aeb1a -> __cintrindisp2) > 0.5
+ * AND the slot being drawn == the ALT write cursor (DAT_00525864). Its three
+ * inputs are all seams and none exist in the port:
+ *   - edit column DAT_0052580c: driven only by the ALT console-edit overlay
+ *     (OVL_KeyResponder case 7 typing, 26890-26891) — not ported;
+ *   - blink phase FUN_004aeb1a: a CRT cursor-blink stub — no port equivalent;
+ *   - ALT panel owner: DAT_00525658 == 7, modelled as Hud_Text_PanelMode() but
+ *     never set to ALT (the T-key -> mode 7 transition is not ported).
+ * So the caret is never drawn. This locks the ALT composition: with the ALT panel
+ * forced on (the owner the port never sets in production), the draw is exactly the
+ * ring with no caret glyph (a caret would add a pixel beyond the ring). The
+ * default-owner claim (weapon panel, owner absent) is checked in main() before any
+ * setter runs — asserting it here after a SetPanelMode call would only re-test the
+ * setter.
+ */
+static void test_caret_edit_seam(void)
+{
+    uint8_t *raw, *fb;
+    int written;
+
+    /* Precondition: weapon panel (no chat/ALT owner). Not asserted as the default
+     * (that is checked in main()); set here so the seam test is self-contained. */
+    Hud_Text_SetPanelMode(0);
+
+    /* ALT mode with a ring line: the draw is exactly the ring (2 px), i.e. no
+     * caret glyph is emitted (the caret inputs are seams). */
+    Hud_Effects_Reset();
+    Hud_Text_SetFont(&g_font, 1);
+    Hud_Text_SetMultiplayer(1);
+    Hud_Text_SetPanelMode(HUD_PANEL_MODE_ALT);
+    Hud_Effects_PushAlt("al");                 /* 2 px ring line, 1x1 glyphs */
+    fb = raw = fb_alloc();
+    written = Hud_DrawAlt(fb, FB_W, FB_H, HUD_ALT_TEXT_X, HUD_ALT_TEXT_Y, &g_font, 1);
+    check(written == 2, "ALT ring draws 2 px and no caret glyph (caret seam)");
+    check(guard_clean(raw), "ALT caret-seam draw stays in bounds");
+    free(raw);
+
+    Hud_Text_SetFont(NULL, 0);
+    Hud_Text_SetPanelMode(0);
+    Hud_Text_SetMultiplayer(0);
+    Hud_Effects_Reset();
+}
+
 int main(void)
 {
     printf("hud_text_test:\n");
+
+    /* The module default (zero-init) is the weapon panel: no chat/ALT owner, so
+     * neither the scroll keys nor the ALT caret are reachable. Checked here, at
+     * the very start, before any test calls Hud_Text_SetPanelMode — otherwise it
+     * would only re-test the setter (the seam test below). */
+    check(Hud_Text_PanelMode() == HUD_PANEL_MODE_WEAPON,
+          "panel mode default (zero-init) is the weapon panel");
+    check(Hud_Text_PanelMode() != HUD_PANEL_MODE_CHAT &&
+          Hud_Text_PanelMode() != HUD_PANEL_MODE_ALT,
+          "default owner is neither chat nor ALT");
+
     make_font();
     test_centerprint_draw();
     test_chat_draw();
     test_alt_draw();
     test_draw_text();
     test_pinned_origins();
+    test_caret_edit_seam();
     printf("\nhud_text: %d checks, %d failures — %s\n",
            checks, failures, failures ? "FAIL" : "PASS");
     return failures ? 1 : 0;

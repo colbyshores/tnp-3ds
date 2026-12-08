@@ -126,8 +126,12 @@ extern "C" {
  * additionally offsets the sprite by the `.sfd` frame's own originX/originY
  * anchor; Hud_Glyph carries those fields and Hud_DrawGlyph subtracts them. The
  * six-row weapon list (FUN_0041d090) is drawn by Hud_DrawWeaponList with the
- * recovered DAT_004ee700/ef088/ef1f0 tables; weaplist visibility has no pinned
- * engine caller yet.
+ * recovered DAT_004ee700/ef088/ef1f0 tables. Its visibility is pinned to the
+ * console command `sb_toggle1` (FUN_0041d9b0); the port models that with the
+ * Hud_WeaplistVisible flag + Hud_WeaplistDrawer seam below, which Hud_Draw drives
+ * at the pinned origin. What is still absent is the retail statbar OVL system the
+ * command flips (the overlay move/clip), so the drawer is only live once a
+ * consumer installs it (Hud_Icons_Connect).
  */
 #define HUD_ICON_WEAPON_X 0
 #define HUD_ICON_WEAPON_Y 0
@@ -135,6 +139,31 @@ extern "C" {
 #define HUD_ICON_ITEM_Y   0
 #define HUD_ICON_ARMOR_X  64    /* 0x40 (pddleft content width)         */
 #define HUD_ICON_ARMOR_Y  0
+
+/*
+ * The six-row weapon list (the `weaplist` overlay DAT_00525608, draw func
+ * TranslateWeaponToInvAnim2 = FUN_0041d090) is positioned by SB_LayoutOverlays
+ * (0x41c940, tnp_decompiled.c:25554-25559):
+ *
+ *   OVL_SetPos(DAT_00525608, 0, iVar1)
+ *     iVar1 = DAT_005257c4            when the list is visible (DAT_00525668 != 0)
+ *     iVar1 = DAT_005257c4 - DAT_00525614  when hidden (moved off the top)
+ *
+ * The X origin is the literal 0 in that call — PINNED. The Y origin is
+ * DAT_005257c4 = the `weapcur` overlay (DAT_005257b8) height field (+0x0c), which
+ * OVL_Create fills from the loaded `statbar\weapcur.sfd` frame-0 height. That
+ * exact pixel value is not in the exports, so — exactly as the single-icon origins
+ * above are derived from the pinned content sizes rather than read off a frame —
+ * the Y is the `weapcur` frame-0 height (67x38), i.e. the list sits directly
+ * under the 38-px weapon icon: (0, 38). The 0x40x0x24 OVL_SetContentSize is the
+ * clip height used by the overlay, not this origin. This is a disclosed
+ * derivation at the same tier as HUD_ICON_*, not an invented pixel. The console `sb_toggle1` (FUN_0041d9b0) flips
+ * DAT_00525668 and OVL_MoveTo's the overlay on/off; the port models that with
+ * Hud_ToggleWeaplist + the Hud_WeaplistDrawer seam below.
+ */
+#define HUD_WEAPLIST_X 0    /* pinned literal (SB_LayoutOverlays OVL_SetPos x) */
+#define HUD_WEAPLIST_Y 38   /* weapcur 67x38 frame height (retail OVL layout)  */
+_Static_assert(HUD_WEAPLIST_Y == 38, "weaplist origin below the 38-px weapcur");
 
 /*
  * Placeholder palette indices for the built-in font ink and the placeholder
@@ -273,6 +302,52 @@ void Hud_InstallIconDrawer(Hud_IconDrawer drawer);
 
 /* The installed drawer (NULL when none). */
 Hud_IconDrawer Hud_GetIconDrawer(void);
+
+/* ------------------------------------------------------------------ */
+/* Weapon-list visibility + draw seam                                  */
+/* ------------------------------------------------------------------ */
+
+/*
+ * The `weaplist` overlay visibility flag — the port's analogue of retail
+ * DAT_00525668. Retail defaults it to 0 in SB_Init (tnp_decompiled.c:25345) and
+ * the console command `sb_toggle1` (FUN_0041d9b0, registered by SB_LoadGraphics
+ * at 25288) flips it and OVL_MoveTo's the overlay on/off screen. The port has no
+ * statbar OVL system, so the flag is modelled directly and Hud_Draw consults it:
+ * when set, the installed Hud_WeaplistDrawer is called at the pinned origin.
+ *
+ *   Hud_WeaplistVisible()   -> 1 when shown, 0 when hidden (default 0).
+ *   Hud_SetWeaplistVisible(v) -> set explicitly (nonzero = shown).
+ *   Hud_ToggleWeaplist()    -> flip (the sb_toggle1 semantics: shown<->hidden).
+ */
+int  Hud_WeaplistVisible(void);
+void Hud_SetWeaplistVisible(int visible);
+void Hud_ToggleWeaplist(void);
+
+/*
+ * Weapon-list draw seam. The six-row list (Hud_DrawWeaponList, hud_frames.h) is
+ * NOT platform-free — it resolves each row's icon through the pcode/SEQ lane — so
+ * hud.c cannot call it directly (that would drag pcode/SEQ/sprite into the
+ * platform-free compositor and its selftest), exactly the reason for the
+ * Hud_IconDrawer seam above. hud.c holds a function pointer instead; Hud_Draw
+ * calls it with the pinned overlay origin (HUD_WEAPLIST_X/Y, virtual coords) only
+ * when the list is visible. The consumer installs the drawer with
+ * Hud_InstallWeaplistDrawer — the engine wiring lives in hud_frames.c
+ * (Hud_Icons_Connect), which is outside the platform-free compositor.
+ *
+ * The drawer receives the overlay origin in the 320x200 virtual space (it maps to
+ * (w,h) itself, as Hud_DrawIcons does) and returns pixels written; it must never
+ * write outside [0,w) x [0,h). A NULL drawer (the default) makes Hud_Draw's
+ * weapon-list pass a no-op, so the compositor's output is unchanged until one is
+ * installed.
+ */
+typedef int (*Hud_WeaplistDrawer)(uint8_t *fb, int w, int h,
+                                  int overlay_x, int overlay_y);
+
+/* Install the weapon-list drawer (NULL removes it). Copies the pointer only. */
+void Hud_InstallWeaplistDrawer(Hud_WeaplistDrawer drawer);
+
+/* The installed drawer (NULL when none). */
+Hud_WeaplistDrawer Hud_GetWeaplistDrawer(void);
 
 /*
  * Hud_DrawDigits — draw one integer as decimal digits at (x,y) in framebuffer
