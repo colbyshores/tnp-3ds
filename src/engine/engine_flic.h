@@ -62,6 +62,9 @@ int  Engine_FlicFrame(double step);
 /* 1 from `queuestart` until the last movie before a command is over. */
 int  Engine_FlicBusy(void);
 
+/* The colours of the movie on the screen (768 bytes), NULL while there is none. */
+const uint8_t *Engine_FlicPalette(void);
+
 /* After the update, with the frame time: a recording or a picture is on screen, and the menu
  * and the console over it. 1 = the frame is drawn, but not shown. */
 int  Engine_FlicAttract(float dt);

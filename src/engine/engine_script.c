@@ -2,6 +2,8 @@
  * Provenance: original. */
 #include "engine_script.h"
 
+#include "engine_flic.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -313,7 +315,11 @@ void EngineScript_Present(int frame)
             uint8_t *px; int stride, h, x, y; pal_file f; char hdr[32];
             static uint8_t pal[768];
             static uint8_t row[3 * 1024];
-            if (!Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f), Console_GetFloat("CONTRAST", 0.5f), pal) || PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || px == NULL || stride <= 0 || stride > 1024 || h <= 0 ||
+            if (Engine_FlicPalette() != NULL)
+                memcpy(pal, Engine_FlicPalette(), sizeof pal);
+            else if (!Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f), Console_GetFloat("CONTRAST", 0.5f), pal))
+                continue;
+            if (PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || px == NULL || stride <= 0 || stride > 1024 || h <= 0 ||
                 PAL_FS_OpenMode(g_line[i].arg, &f, NULL, PAL_FS_WRITE) != PAL_OK) continue;
             snprintf(hdr, sizeof hdr, "P6\n%d %d\n255\n", stride, h);
             PAL_FS_Write(f, hdr, strlen(hdr));

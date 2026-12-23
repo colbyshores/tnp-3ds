@@ -51,6 +51,7 @@ static struct {
     double   work, worst;               /* seconds to read, decode and show pictures */
     pal_avi_info info;
     char     name[TEXT_MAX_];
+    uint8_t  palette[768];              /* the movie's, as last sent to the screen */
 } Q;
 
 static struct { int flics, noIntro, introDone; char media[CONFIG_PATH_CAP]; } O;
@@ -139,7 +140,7 @@ static int find_movie(const char *name, char *out, size_t cap)
 static void draw(const pal_avi_frame *f)
 {
     const int left = Q.info.frames - 1 - f->index;
-    uint8_t  *fb, rgb[768];
+    uint8_t  *fb, *rgb = Q.palette;
     const int w = SCREEN_W;
     int       stride, h, high, top, x, y, i;
     float     bright = 1.0f;
@@ -363,6 +364,8 @@ static int queue_run(void)
     }
     return 0;
 }
+
+const uint8_t *Engine_FlicPalette(void) { return Q.open ? Q.palette : NULL; }
 
 int Engine_FlicBusy(void)
 {
