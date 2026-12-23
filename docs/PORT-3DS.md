@@ -136,9 +136,16 @@ All 23 maps stay below 33.3 ms on average when nothing happens; ZOO is the close
 COMPANY (360 frames) takes 21.5 on average, 46.5 at worst; DEMO1 played back (1140 frames) 22.6 and
 41.7.
 
-> **OPEN — whole game on the emulated 3DS.** The recorded game (`routes/ending_recruit.keys`, 68,078 frames)
-> is being run in the emulator with `--profile`. Result: **[to be filled in]** (reaches the ending or not,
-> script faults, mean and worst frame, largest heap).
+**The whole game on the emulated 3DS.** The recorded game (`tools/playthrough/routes/ending_recruit.keys`, 68,078
+frames, menu to ending, 27 level starts, 17 different levels) was run in Azahar set to Old 3DS, on the code of `ad3479f`,
+without sound or movies. It reaches the ending without a crash, a script fault or a failed allocation, and the
+script counters at the end are those of the desktop run (843,619 routine runs, 400,555 messages).
+
+Mean over all frames: 33.6 ms, of which about 6 ms are the test's own (it searches the 32,000 lines of the key script in
+every frame), so about 28 ms for the game. By level, less those 6 ms: COLOSSUS 20, NUCLEAR 22, MISSION 26, BAMC 27,
+MCC 29, COMPANY 30, GENERATE and PROVING 34, PRISON 40, ZOO 41 (only 540 frames). PROVING spends 14 ms in the movement
+of actors, three times as much as other levels. The longest frames are level loads (up to 5.6 s, emulated card).
+The largest heap was not logged.
 
 **Old 3DS hardware:** no figures. **New 3DS:** not measured.
 
