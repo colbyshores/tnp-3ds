@@ -300,10 +300,20 @@ static struct {
     LightEvent room;                     /* a ready picture has been sent */
     Pace       pace;
     u16       *buffer[3];
+    unsigned   bank;                     /* the system keeps two; it is given the other one each time */
+    int        up;
 } top;
 
 /* The mode gfxPresentFramebuffer uses for a buffer in linear memory without the 3D effect. */
 #define TOP_MODE (GSP_RGB565_OES | BIT(6) | BIT(8))
+
+/* With top.lock held. */
+static void top_send(int i)
+{
+    top.bank ^= 1u;
+    gspPresentBuffer(GSP_SCREEN_TOP, top.bank, top.buffer[i], top.buffer[i],
+                     TOP_H * sizeof (u16), TOP_MODE);
+}
 
 /* In libctru's event thread, at every refresh. */
 static void on_refresh(void *unused)
@@ -312,10 +322,9 @@ static void on_refresh(void *unused)
 
     (void)unused;
     LightLock_Lock(&top.lock);
-    i = pace_refresh(&top.pace, gspIsPresentPending(GSP_SCREEN_TOP));
+    i = top.up ? pace_refresh(&top.pace, gspIsPresentPending(GSP_SCREEN_TOP)) : -1;
     if (i >= 0)
-        gspPresentBuffer(GSP_SCREEN_TOP, (unsigned)i & 1u, top.buffer[i], top.buffer[i],
-                         TOP_H * sizeof (u16), TOP_MODE);
+        top_send(i);
     LightLock_Unlock(&top.lock);
     if (i >= 0)
         LightEvent_Signal(&top.room);
@@ -325,7 +334,6 @@ static void top_open(void)
 {
     LightLock_Init(&top.lock);
     LightEvent_Init(&top.room, RESET_ONESHOT);
-    pace_init(&top.pace, 0u);
     /* libctru's two, and one more */
     top.buffer[0] = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
     gfxScreenSwapBuffers(GFX_TOP, false);
@@ -334,14 +342,39 @@ static void top_open(void)
     if (top.buffer[2] == NULL)
         svcBreak(USERBREAK_PANIC);       /* the first thing taken of 4 MB */
     memset(top.buffer[2], 0, TOP_W * TOP_H * sizeof (u16));
+    GSPGPU_FlushDataCache(top.buffer[2], TOP_W * TOP_H * sizeof (u16));
+}
+
+/* After consoleInit, which swaps the buffers of both screens once more: the second one is on. */
+static void top_start(void)
+{
+    pace_init(&top.pace, 0u, 1);
+    top.bank = 0u;
+    top.up = 1;
     gspSetEventCallback(GSPGPU_EVENT_VBlank0, on_refresh, NULL, false);
 }
 
-static void top_close(void)
+/* No more pictures. A callback may be under way: it finds top.up, or is done before the lock is ours. */
+static void top_stop(void)
 {
     gspSetEventCallback(GSPGPU_EVENT_VBlank0, NULL, NULL, false);
-    linearFree(top.buffer[2]);
-    top.buffer[2] = NULL;
+    LightLock_Lock(&top.lock);
+    top.up = 0;
+    LightLock_Unlock(&top.lock);
+}
+
+/* The HOME menu or sleep is over: both screens are told again what to show. */
+static void top_back(void)
+{
+    int i;
+
+    LightLock_Lock(&top.lock);
+    i = top.up ? pace_back(&top.pace) : -1;
+    if (i >= 0)
+        top_send(i);
+    LightLock_Unlock(&top.lock);
+    if (i >= 0)
+        gfxScreenSwapBuffers(GFX_BOTTOM, false);
 }
 
 void PAL_Video_SetPace(int refreshes)
@@ -395,6 +428,7 @@ pal_result PAL_Init(void)
     gfxInit(GSP_RGB565_OES, GSP_RGB565_OES, false);
     top_open();
     consoleInit(GFX_BOTTOM, &g_bottom);
+    top_start();
     APT_CheckNew3DS(&isNew);
     if (isNew)
         osSetSpeedupEnable(true);        /* 804 MHz + L2 where the hardware has it */
@@ -411,15 +445,18 @@ void PAL_Shutdown(void)
         const Pace *p = &top.pace;
         char        line[128];
 
-        top_close();
+        top_stop();
         snprintf(line, sizeof line,
                  "PAL: pictures that stayed 1/2/3/more refreshes: %u/%u/%u/%u, %u not shown",
                  p->stayed[0], p->stayed[1], p->stayed[2], p->stayed[3], p->lost);
         PAL_Log(line);
     }
     log_close();
-    if (g_up)
+    if (g_up) {
         gfxExit();
+        linearFree(top.buffer[2]);       /* it may have been on the screen until now */
+        top.buffer[2] = NULL;
+    }
     g_up = 0;
 }
 
@@ -726,6 +763,8 @@ static void on_apt(APT_HookType type, void *user)      /* HOME, or the lid */
     (void)user;
     if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP)
         padkeys_suspend();
+    else if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP)
+        top_back();
 }
 
 pal_result PAL_Input_Init(void)     { aptHook(&g_apt, on_apt, NULL); return PAL_Init(); }

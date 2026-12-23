@@ -20,16 +20,32 @@ typedef struct {
     unsigned period, now, last;           /* refreshes; `last` = when a picture was sent */
     int      ready, sent, seen;           /* buffers 0..2, -1 = none */
     int      any;                         /* a picture has been sent */
+    unsigned stuck;                       /* refreshes in a row at which the system had not taken it */
     unsigned stayed[4];                   /* pictures that stayed 1, 2, 3, more refreshes */
     unsigned lost;                        /* taken back */
 } Pace;
 
-static void pace_init(Pace *p, unsigned period)
+enum { PACE_STUCK = 30 };                 /* half a second */
+
+/* `front` is the buffer that is on the screen already, or -1. */
+static void pace_init(Pace *p, unsigned period, int front)
 {
-    static const Pace none = { 0, 0, 0, -1, -1, -1, 0, { 0, 0, 0, 0 }, 0 };
+    static const Pace none = { 0, 0, 0, -1, -1, -1, 0, 0, { 0, 0, 0, 0 }, 0 };
 
     *p = none;
     p->period = period;
+    p->seen = front;
+}
+
+/* The system had the screens and has given them back; what was sent before may be forgotten. Returns
+ * the buffer to send once more, or -1. */
+static int pace_back(Pace *p)
+{
+    if (p->sent >= 0)
+        p->seen = p->sent;
+    p->sent = -1;
+    p->stuck = 0;
+    return p->seen;
 }
 
 /* A buffer to write the next picture into. */
@@ -53,16 +69,20 @@ static void pace_ready(Pace *p, int buffer) { p->ready = buffer; }
 static int pace_full(const Pace *p) { return p->ready >= 0; }
 
 /* A refresh has begun; `pending`: the system has not taken the sent picture yet. Returns the buffer to
- * send now, or -1. */
+ * send now, or -1. A system that never takes it does not hold up the pictures for good. */
 static int pace_refresh(Pace *p, int pending)
 {
     const unsigned stay = ++p->now - p->last;
 
-    if (p->sent >= 0 && !pending) {
+    p->stuck = pending ? p->stuck + 1u : 0u;
+    if (pending && p->stuck < PACE_STUCK)
+        return -1;
+    p->stuck = 0;
+    if (p->sent >= 0) {
         p->seen = p->sent;
         p->sent = -1;
     }
-    if (p->ready < 0 || p->sent >= 0 || (p->any && stay < p->period))
+    if (p->ready < 0 || (p->any && stay < p->period))
         return -1;
     if (p->any)
         p->stayed[stay < 4u ? (stay != 0u ? stay - 1u : 0u) : 3u]++;

@@ -31,8 +31,9 @@ static struct {
 static void begin(unsigned period)
 {
     memset(&S, 0, sizeof S);
-    pace_init(&S.pace, period);
-    S.front = S.sent = -1;
+    pace_init(&S.pace, period, 1);
+    S.front = 1;                          /* as pal_n3ds.c leaves it */
+    S.sent = -1;
 }
 
 static void tick(void)
@@ -165,6 +166,16 @@ int main(void)
     CHECK(pace_refresh(&S.pace, 0) == k);
     k = pace_take(&S.pace);
     CHECK(k != i && k != S.pace.sent && k != S.pace.seen);
+    /* It never takes it: after half a second the pictures go on. */
+    pace_ready(&S.pace, k);
+    for (i = 1; i < 1000 && pace_refresh(&S.pace, 1) < 0; i++) { }
+    CHECK(i == PACE_STUCK);
+    /* The HOME menu was up: the last picture sent is sent again, and its buffer is not written. */
+    CHECK(pace_back(&S.pace) == k && S.pace.sent == -1);
+    i = pace_take(&S.pace);
+    CHECK(i != k);
+    pace_ready(&S.pace, i);
+    CHECK(pace_refresh(&S.pace, 0) == i);
 
     printf("pace_selftest: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails != 0;
