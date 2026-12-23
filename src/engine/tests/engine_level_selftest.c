@@ -276,11 +276,24 @@ static int processes(int *dead)
 }
 
 /* 0x473b00 links what was linked and leaves alone what a script had taken out. */
+/* What the player carries: how many, and how many of those are in the grid. */
+static int carried(int *linked)
+{
+    static const unsigned chain[2] = { 0x140, 0x138 };
+    int                   c, n = 0, s;
+
+    *linked = 0;
+    for (c = 0; c < 2; c++)
+        for (s = gi(Engine_FindPlayerSlot(), chain[c]); s >= 0 && n < 100; s = gi(s, chain[c]), n++)
+            *linked += ((uint32_t)gi(s, 0x11c) & LINKED) != 0u;
+    return n;
+}
+
 static void test_return_grid(void)
 {
     PcodePrim *un = PcodePrims_FindByName("unlinkActor");
     PcodeValue a, ret;
-    int        in = first_actor(is_linked_plain), out, dead = 0;
+    int        in = first_actor(is_linked_plain), out, dead = 0, n, was, now;
 
     si(in, 0x3c, 0x7777);
     out = first_actor(spare_plain) == in ? -1 : first_actor(spare_plain);
@@ -296,9 +309,11 @@ static void test_return_grid(void)
     CHECK(PcodePrim_Call(un, &W->vm, &a, 1, &ret) == 0);
     WorldEffects_Tick(0.0f);
     CHECK(((uint32_t)gi(out, 0x11c) & LINKED) == 0u);
+    n = carried(&was);
     Console_StuffCmd("WARPTO zoo", 0);
     EngineLevel_Frame();
     WorldEffects_Tick(1.0f / 60.0f);
+    CHECK(n > was && carried(&now) == n && now == was);     /* 0x474b10: out stays out */
     CHECK(((uint32_t)gi(Engine_FindPlayerSlot(), 0x11c) & LINKED) != 0u);
 
     {   /* The way back creates nothing: no spawn service runs a second time. */

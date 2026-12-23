@@ -647,9 +647,21 @@ static void test_grid(int s)
     call("unlinkActor", 1, E(s));
     WorldEffects_Tick(0.0f);
     CHECK((ei(s, 0x11c) & 0x4000) == 0, "unlinkActor holds while still");
-    Entity_SetOrigin(Entity_At(&pool, s), 5.0f, 5.0f, 5.0f);
+    call("moveActor", 4, E(s), F(5.0f), F(5.0f), F(5.0f));
     WorldEffects_Tick(0.0f);
     CHECK((ei(s, 0x11c) & 0x4000) != 0, "moving relinks");
+    /* 0x402980 looks at 0x10000 only when it is to link: nothing happens to one that is in. */
+    Entity_OrFlags(Entity_At(&pool, s), 0x10000u);
+    WorldEffects_Tick(0.0f);
+    CHECK((ei(s, 0x11c) & 0x4000) != 0, "blocked later, it stays in while it stands still");
+    call("moveActor", 4, E(s), F(6.0f), F(5.0f), F(5.0f));
+    WorldEffects_Tick(0.0f);
+    CHECK((ei(s, 0x11c) & 0x4000) == 0, "and is out once it has moved");
+    call("linkActor", 1, E(s));
+    Entity_AndFlags(Entity_At(&pool, s), ~0x10000u);
+    WorldEffects_Tick(0.0f);
+    CHECK((ei(s, 0x11c) & 0x4000) == 0, "a link that was refused is not made up for");
+    call("linkActor", 1, E(s));
     call("unlinkActor", 1, E(s));
     Entity_OrFlags(Entity_At(&pool, s), 0x10000u);
     call("linkActor", 1, E(s));

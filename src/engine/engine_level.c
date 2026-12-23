@@ -248,8 +248,7 @@ static SaveLevel *save_take(World *w, EntityPool *pool)
         PAL_Log("LEVEL: out of memory, level not saved");
         return NULL;
     }
-    /* Actors created since the last tick are not in the grid yet; retail links an actor
-     * the moment it exists, and unlinked_restore reads the flag that way. */
+    /* Subactors follow their parents and are out of the grid, as at the end of a frame. */
     WorldEffects_Tick(0.0f);
     copy_name(s->name, Engine_LevelName());
     s->time = w->time;

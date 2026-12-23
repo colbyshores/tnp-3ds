@@ -116,8 +116,6 @@ static struct {
     int8_t           *nodeSide;         /* bspCount, see merge_path */
     float             lastPos[ENTITY_MAX_SLOTS][2];
     uint8_t           wasLive[ENTITY_MAX_SLOTS];
-    uint8_t           scriptUnlinked[ENTITY_MAX_SLOTS];
-    uint32_t          unlinkedAt[ENTITY_MAX_SLOTS];     /* the pool's clock then */
     uint32_t          linkClock;        /* the pool's at the last upkeep */
     WorldEffectsStats stats;
     int               brushesDone;  /* they moved in this frame's World_Tick       */
@@ -194,6 +192,13 @@ static void grid_flag(const PhysGrid *g, Entity *e, int link)
         Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
 }
 
+static void grid_note(int slot, const Entity *e)
+{
+    S.wasLive[slot] = 1u;
+    S.lastPos[slot][0] = getf(e, ENTITY_O_ORIGIN_X);
+    S.lastPos[slot][1] = getf(e, ENTITY_O_ORIGIN_Y);
+}
+
 static void grid_set(int slot, int link)
 {
     const PhysGrid *g = actor_grid();
@@ -201,11 +206,13 @@ static void grid_set(int slot, int link)
 
     if (e == NULL || g == NULL)
         return;
-    if (link && !Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED | ENTITY_FLAG_BLOCK_GRID))
+    if (!link)
+        Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
+    else if (!Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED | ENTITY_FLAG_BLOCK_GRID)) {
         Entity_Linked(S.pool, slot);
-    grid_flag(g, e, link);
-    S.scriptUnlinked[slot] = (uint8_t)!link;
-    S.unlinkedAt[slot] = S.pool->linkClock;
+        grid_flag(g, e, 1);
+    }
+    grid_note(slot, e);
 }
 
 /* 0x401370 ends with linking the new actor: the brushes and actors that move later in the same
@@ -218,14 +225,14 @@ void WorldEffects_OnSpawn(int slot)
     if (e == NULL || g == NULL)
         return;
     grid_flag(g, e, 1);
-    S.scriptUnlinked[slot] = 0u;
-    S.wasLive[slot] = 1u;
-    S.lastPos[slot][0] = getf(e, ENTITY_O_ORIGIN_X);
-    S.lastPos[slot][1] = getf(e, ENTITY_O_ORIGIN_Y);
+    grid_note(slot, e);
 }
 
-/* Retail links every actor when it is created and re-links it on every move, so an
- * unlinkActor() lasts until the actor next moves. Subactors are taken out each frame. */
+/* As in retail the flag is a state: set when an actor is created, linked or has moved, cleared by
+ * unlinkActor and while it moves, and by nothing else, so ENTITY_FLAG_BLOCK_GRID counts from the
+ * next move on. Here only what retail does each frame, or what it has no counterpart for:
+ * subactors are taken out; the actors of a loaded game or a recording are linked, in slot order
+ * as in 0x473b00; and so are linked ones that the port itself has put elsewhere. */
 static void grid_upkeep(void)
 {
     const PhysGrid *g = actor_grid();
@@ -235,27 +242,22 @@ static void grid_upkeep(void)
         return;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         Entity *e = live(slot);
-        float   x, y;
 
         if (e == NULL) {
             S.wasLive[slot] = 0u;
             continue;
         }
-        x = getf(e, ENTITY_O_ORIGIN_X);
-        y = getf(e, ENTITY_O_ORIGIN_Y);
-        if (!S.wasLive[slot] || x != S.lastPos[slot][0] || y != S.lastPos[slot][1]) {
-            S.scriptUnlinked[slot] = 0u;
-            /* Whoever creates or moves an actor has linked it by now. Left are the actors of
-             * a loaded game, in slot order as in 0x473b00, and what the port moves itself. */
+        if (Entity_HasFlag(e, F_SUBACTOR))
+            Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
+        else if (!S.wasLive[slot] ||
+                 (Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED) &&
+                  (getf(e, ENTITY_O_ORIGIN_X) != S.lastPos[slot][0] ||
+                   getf(e, ENTITY_O_ORIGIN_Y) != S.lastPos[slot][1]))) {
             if (S.pool->linkedAt[slot] <= S.linkClock)
                 Entity_Linked(S.pool, slot);
+            grid_flag(g, e, 1);
         }
-        if (S.pool->linkedAt[slot] > S.unlinkedAt[slot])    /* it moved after that, if only down */
-            S.scriptUnlinked[slot] = 0u;
-        S.wasLive[slot] = 1u;
-        S.lastPos[slot][0] = x;
-        S.lastPos[slot][1] = y;
-        grid_flag(g, e, !Entity_HasFlag(e, F_SUBACTOR) && !S.scriptUnlinked[slot]);
+        grid_note(slot, e);
     }
     S.linkClock = S.pool->linkClock;
 }
@@ -1055,7 +1057,6 @@ static int cb_create_like(void *user, int source)
         /* 0x401370 stamps next-think with the clock; dupspawn then overwrites it. */
         setf(Entity_At(S.pool, source), ENTITY_O_NEXT_THINK,
              (S.world != NULL) ? World_Time(S.world) : 0.0f);
-        S.wasLive[source] = 0u;
     }
     return source;
 }
@@ -1474,7 +1475,8 @@ static void brushes_hook(World *world, float dt)
     if (S.pool == NULL || world != S.world)
         return;
     brushes_move(dt);
-    S.brushesDone = dt > 0.0f;
+    if (dt > 0.0f)
+        S.brushesDone = 1;
 }
 
 void WorldEffects_Tick(float dt)
