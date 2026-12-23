@@ -17,9 +17,9 @@
  *                state's, which is what distinguishes this path from STATE.
  *   STATE        +0x04 state set, +0x08 outside the frame table (a stale or
  *                non-frame value). Falls back to the state's start frame.
- *   STATE/poly   same state and a VALID frame index in +0x08, but +0x11c bit 15
- *                set, which makes +0x08 the polyobj index. The pass must refuse
- *                to read it as a frame and land on the state's start frame.
+ *   polyobj      same state and a VALID frame index in +0x08, but +0x11c bit 15
+ *                set, which makes +0x08 the polyobj index: a brush, not a sprite.
+ *                0x4907a0 gives it no quad, so it is counted and never drawn.
  *   TYPEKV       no state, +0x134 -> world actor whose `type` is a .SEQ name.
  *   ACTORTYPEKV  no state, +0x134 -> world actor with no `type`, resolved by
  *                `actortype`.
@@ -76,14 +76,14 @@ static int checks;
 #define FB_W 320
 #define FB_H 200
 
-/* Eye pose for the harness. yaw 0 / pitch 0 puts the view axis along +X, so an
- * entity at x=0 seen from x=-600 is dead ahead, and its screen column is set by
- * its own y. At that depth the scene's default vertical FOV puts the frame edge
- * at roughly |y| = 450 world units, so the nine test entities are spread over
- * y = -400..+400 in TEST_Y_STEP increments, all inside the frustum. */
-#define EYE_X (-600.0f)
-#define TEST_Y_STEP 100.0f
-#define TEST_Y_COUNT 9
+/* The harness looks at its entities the way the game does: through the follow rig, from
+ * above, in COMPANY's start room. Two things make that the right place. The entities keep
+ * spritetype 0 ("full"), whose quad lies FLAT for zero angles, so a level eye sees every
+ * one of them edge-on and no pixel is written; and the pass depth-tests against the world,
+ * so they have to stand in open space. They sit side by side on the player's spot,
+ * TEST_STEP apart, overlapping: at equal height the later one still writes. */
+#define TEST_STEP  24.0f
+#define TEST_COUNT 9
 
 /* COMPANY world-actor indices used for the key-value fallbacks, each verified
  * against --dump-actors output: actor 97 is def_sprite with type=c_office_chair2
@@ -116,15 +116,16 @@ static const Scene_EntityDraw *find_record(const Scene_EntityStats *s, int slot)
     return NULL;
 }
 
-/* Spawn one entity at the harness's depth with the given animation fields. The
+/* Spawn one entity `dx` beside the start position with the given animation fields. The
  * pass reads +0x04 (state), +0x08 (frame cursor / polyobj arm), +0x128 (vscale)
  * and +0x134 (world-actor index), so those are the only fields set beyond the
  * pinned Entity_Init reset. */
-static int spawn_at(const Map *map, float y, int state, int cursor, int kvIndex,
+static int spawn_at(const Map *map, float dx, int state, int cursor, int kvIndex,
                     float vscale, int polyobj)
 {
     Entity *e;
-    int     slot = Entity_Spawn(&g_pool, 0.0f, y, 0.0f, 0.0f, 0.0f, 0.0f);
+    int     slot = Entity_Spawn(&g_pool, SCENE_SPAWN_X + dx, SCENE_SPAWN_Y, SCENE_SPAWN_Z,
+                                0.0f, 0.0f, 0.0f);
 
     if (slot < 0) {
         printf("FAIL Entity_Spawn: %s\n", Entity_StatusText((entity_result) slot));
@@ -163,7 +164,8 @@ int main(int argc, char **argv)
     const char   *cursorSfd;
     char          stateSfdBuf[32];
     char          cursorSfdBuf[32];
-    int           yIndex = 0;
+    int           index = 0;
+    Scene_FollowRig rig;
     uint8_t      *fb;
 
     PAL_Init();
@@ -225,31 +227,31 @@ int main(int argc, char **argv)
           "distinguish the FRAME path from the STATE path", stateSfd);
 
     /* --- one entity per source path ------------------------------------- */
-    slotFrame     = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), TEST_STATE,
+    slotFrame     = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), TEST_STATE,
                              TEST_CURSOR_FRAME, -1, 1.0f, 0);
-    slotState     = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), TEST_STATE,
+    slotState     = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), TEST_STATE,
                              999999, -1, 1.0f, 0);
-    slotPoly      = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), TEST_STATE,
+    slotPoly      = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), TEST_STATE,
                              TEST_CURSOR_FRAME, -1, 1.0f, 1);
-    slotType      = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), 0, 0,
+    slotType      = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), 0, 0,
                              KV_ACTOR_TYPE, 1.0f, 0);
-    slotActortype = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), 0, 0,
+    slotActortype = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), 0, 0,
                              KV_ACTOR_ACTORTYPE, 1.0f, 0);
-    slotNone      = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), 0, 0, -1, 1.0f, 0);
-    slotBadKv     = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), 0, 0, 999999, 1.0f, 0);
-    slotScale1    = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), TEST_STATE,
+    slotNone      = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), 0, 0, -1, 1.0f, 0);
+    slotBadKv     = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), 0, 0, 999999, 1.0f, 0);
+    slotScale1    = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), TEST_STATE,
                              TEST_CURSOR_FRAME, -1, 1.0f, 0);
-    slotScale2    = spawn_at(map, TEST_Y_STEP * (float) (yIndex++ - (TEST_Y_COUNT / 2)), TEST_STATE,
+    slotScale2    = spawn_at(map, TEST_STEP * (float) (index++ - (TEST_COUNT / 2)), TEST_STATE,
                              TEST_CURSOR_FRAME, -1, 2.0f, 0);
 
-    memset(&cam, 0, sizeof cam);
-    cam.origin[0] = EYE_X;
-    cam.origin[1] = 0.0f;
-    cam.origin[2] = 0.0f;
-    cam.yawDeg    = 0.0f;
-    cam.pitchDeg  = 0.0f;
-    cam.rollDeg   = 0.0f;
-    cam.fovDeg    = 0.0f;               /* scene default FOV */
+    memset(&rig, 0, sizeof rig);
+    rig.playerOrigin[0] = SCENE_SPAWN_X;
+    rig.playerOrigin[1] = SCENE_SPAWN_Y;
+    rig.playerOrigin[2] = SCENE_SPAWN_Z;
+    rig.playerYawDeg    = SCENE_SPAWN_YAW_DEG;
+    rig.boom            = SCENE_FOLLOW_BOOM_DEFAULT;
+    rig.height          = SCENE_FOLLOW_HEIGHT_DEFAULT;
+    Scene_FollowCamera(&cam, &rig);
 
     fb = (uint8_t *) PAL_Mem_Alloc(sizeof g_fb);
     if (fb == NULL) {
@@ -320,21 +322,10 @@ int main(int argc, char **argv)
                   "cursor is not being honoured", d->sfd);
     }
 
-    /* --- polyobj arm: +0x08 is a polyobj index, never a frame index ------ */
-    d = find_record(&g_stats, slotPoly);
-    CHECK(d != NULL, "polyobj entity (slot %d) was not drawn", slotPoly);
-    if (d != NULL) {
-        CHECK(d->polyobj == 1, "polyobj entity did not report +0x11c bit 15");
-        CHECK(d->source == SCENE_ENTSRC_STATE,
-              "polyobj entity read +0x08 as a frame index (source=%d)", d->source);
-        CHECK(d->cursor == TEST_CURSOR_FRAME,
-              "polyobj entity census cursor=%d, expected the raw %d",
-              d->cursor, TEST_CURSOR_FRAME);
-        CHECK(strcmp(d->sfd, stateSfd) == 0,
-              "polyobj entity resolved %s, expected the state's sheet %s",
-              d->sfd, stateSfd);
-    }
-    CHECK(g_stats.polyobjUnion >= 1, "polyobjUnion=%d, expected >= 1",
+    /* --- polyobj arm: a brush gets no sprite, whatever +0x08 looks like --- */
+    CHECK(find_record(&g_stats, slotPoly) == NULL,
+          "polyobj entity (slot %d) was drawn as a sprite", slotPoly);
+    CHECK(g_stats.polyobjUnion == 1, "polyobjUnion=%d, expected 1",
           g_stats.polyobjUnion);
 
     /* --- TYPEKV: `type` key value of the world actor ---------------------- */

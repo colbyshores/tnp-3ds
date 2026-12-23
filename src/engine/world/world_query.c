@@ -39,6 +39,7 @@
  */
 #include "world_query.h"
 
+#include "../engine_prof.h"
 #include "../pcode/prims.h"
 #include "../physics/physics.h"
 
@@ -1164,8 +1165,8 @@ static void wq_sort(uint32_t *a, int n)
     }
 }
 
-static int wq_gather(void *user, int self, const float center[3], float radius,
-                     uint32_t maskA, uint32_t maskB, int *outSlots, int cap)
+static int wq_gather_now(void *user, int self, const float center[3], float radius,
+                         uint32_t maskA, uint32_t maskB, int *outSlots, int cap)
 {
     uint32_t   key[ENTITY_MAX_SLOTS];
     PhysGrids *g = wq_grids();
@@ -1210,6 +1211,16 @@ static int wq_gather(void *user, int self, const float center[3], float radius,
     return n;
 }
 
+static int wq_gather(void *user, int self, const float center[3], float radius,
+                     uint32_t maskA, uint32_t maskB, int *outSlots, int cap)
+{
+    int was = Prof_Enter(PROF_QUERY);
+    int n = wq_gather_now(user, self, center, radius, maskA, maskB, outSlots, cap);
+
+    Prof_Leave(was);
+    return n;
+}
+
 /* ------------------------------------------------------------------ */
 /* Provider                                                            */
 /* ------------------------------------------------------------------ */
@@ -1217,14 +1228,24 @@ static int wq_gather(void *user, int self, const float center[3], float radius,
 static int wq_trace_cb(void *user, const float from[3], const float to[3],
                        uint32_t mask, int self, PcodeQueryTrace *out)
 {
+    int was, r;
+
     (void)user;
-    return WorldQuery_Trace(from, to, mask, self, out);
+    was = Prof_Enter(PROF_QUERY);
+    r = WorldQuery_Trace(from, to, mask, self, out);
+    Prof_Leave(was);
+    return r;
 }
 
 static int wq_blocked_cb(void *user, int index, const float pos[3])
 {
+    int was, r;
+
     (void)user;
-    return WorldQuery_Blocked(index, pos);
+    was = Prof_Enter(PROF_QUERY);
+    r = WorldQuery_Blocked(index, pos);
+    Prof_Leave(was);
+    return r;
 }
 
 /* The core table's count-only seam for findNonThinkingVisible (0x46b4d0). */
@@ -1245,8 +1266,13 @@ static int wq_visible_cb(void *user, int selfIndex, int maskA, int maskB, float 
 
 static int wq_motion_cb(void *user, int mover, int target)
 {
+    int was, r;
+
     (void)user;
-    return WorldQuery_ClearMotion(mover, target);
+    was = Prof_Enter(PROF_QUERY);
+    r = WorldQuery_ClearMotion(mover, target);
+    Prof_Leave(was);
+    return r;
 }
 
 static int wq_swing_cb(void *user, int door, const float pos[3])

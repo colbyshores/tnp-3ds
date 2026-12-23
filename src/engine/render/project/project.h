@@ -148,6 +148,10 @@ const Ren_Vec3 *Proj_CameraOrigin(void);
  */
 int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut);
 
+/* Proj_Face without the texture coordinates (u = v = 0): the same outline and depths, for
+ * visibility and depth passes. */
+int Proj_FaceShape(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut);
+
 /* Open pixel intervals per row; see Proj_CoverInit in project.c. */
 #define PROJ_COVER_ROWS  480
 #define PROJ_COVER_SPANS 48
@@ -155,6 +159,8 @@ typedef struct { int16_t a, b; } ProjInterval;
 typedef struct ProjCover {
     int          rows, openRows;             /* openRows == 0: the frame is complete */
     uint8_t      n[PROJ_COVER_ROWS];
+    int16_t      first[PROJ_COVER_ROWS];     /* leftmost and rightmost open pixel;     */
+    int16_t      last[PROJ_COVER_ROWS];      /* first > last on a complete row         */
     ProjInterval iv[PROJ_COVER_ROWS][PROJ_COVER_SPANS + 1];
 } ProjCover;
 void Proj_CoverInit(ProjCover *c, int width, int height);
@@ -173,11 +179,11 @@ int  Proj_FaceVisible(const Ren_ScreenVert *verts, int n, const ProjCover *cov);
  * row: `Ren_DrawTexturedSpan` when `tex != NULL`, `Ren_DrawSolidSpan` with
  * PROJ_SOLID_COLOR otherwise.
  *
- * Coverage convention (port decision, Quake-lineage): pixel row/column c is
- * covered when its centre c + 0.5 lies inside the polygon extent on that axis,
- * with the extent half-open [top, bottom) so a shared vertex is counted once.
- * The texture coordinate sampled for pixel c is the affine interpolation at
- * c + 0.5, i.e. the pixel centre.
+ * Coverage convention: the transform maps the view axis to centre - 0.5 and the
+ * visible range to [-0.5, dim - 0.5], so pixel row/column c sits AT coordinate c. It
+ * is covered when c lies inside the polygon extent on that axis, with the extent
+ * half-open [top, bottom) so a shared vertex is counted once; texture coordinates
+ * are sampled at c. (Sampling at c + 0.5 lost the last row and column.)
  *
  * Per row the leftmost and rightmost edge crossings give the span; u/v are
  * interpolated affinely between those two crossings and stepped per pixel as

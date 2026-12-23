@@ -36,6 +36,7 @@ typedef struct EngineProf {
     int      phase;
     unsigned enters[PROF_COUNT];
     double   sec[PROF_COUNT];
+    unsigned bakes, reloads;    /* surfaces baked; textures the zone had purged */
 } EngineProf;
 
 __attribute__((weak)) EngineProf g_prof;

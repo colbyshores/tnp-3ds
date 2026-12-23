@@ -14,11 +14,9 @@
  *
  * The lightmap is stored 7-bit RLE (bit7 is the run flag), so the value the
  * loader's encoder writes is `raw >> 1` (types/vbm.md LightmapBlob). Map_LightmapDecode
- * hands back that stored, halved value. The bake reconstructs the full-range
- * light with `light = stored << 1` before applying the row law — see README for
- * the measured evidence (COMPANY.VBM raw source spans 88..255, stored 44..127)
- * that the halved value alone would pin every face to the dark half of the
- * colormap (rows 32..63) and could never brighten.
+ * hands back that stored value and the bake uses it AS IS, like MungeTexture (decomp
+ * 124910): `light` above is the stored sample. The brightness comes back in the gamma
+ * table (0.8). Checked against the retail capture, see README.
  *
  * GEOMETRY (renderer.md §8): the munged surface is `(0x10>>mip) * lightWidth`
  * by `(0x10>>mip) * lightHeight`; at mip0 that is 16*su x 16*sv, i.e. the
@@ -27,14 +25,15 @@
  * and each surface texel is shaded by the lightmap texel that covers it.
  *
  * PORT DECISIONS (documented in munge/README.md, not silently invented):
- *   - MINLIGHT (DAT_006b61d0) is taken as 0: no ambient floor, so fullbright
- *     texels (light 0xff) reach colormap row 0 and nothing is force-lifted.
+ *   - MINLIGHT (DAT_006b61d0) is its compiled default 0x20 (vp_ambientlight,
+ *     decomp:114918); the console variable that can change it is not wired.
  *   - The lightmap->texture spatial alignment uses the 16x upscale with the mip0
  *     wrapped modulo its own size. The exact lightmap/texture basis is unpinned
  *     (types/vbm.md open question 3: the texSys six-float meaning), so this is
  *     the faithful-to-geometry approximation, not a recovered mapping.
- *   - Oversized faces (surface over MUNGE_MAX_SURFACE_TEXELS) are rejected so the
- *     caller falls back to raw mip0 rather than allocating unbounded memory.
+ *   - A texture over MUNGE_STAGING_LIMIT is refused, as in retail (a Sys_Error there);
+ *     the caller falls back to raw mip0. The SURFACE has no texel limit of its own, only
+ *     the sanity bound of 256 light samples per axis.
  *
  * Platform surface: none. Pure integer arithmetic over caller memory, portable
  * C11, no libc. The caller owns every buffer.
@@ -49,17 +48,17 @@
 extern "C" {
 #endif
 
-/* Minimum light clamp (DAT_006b61d0). Port decision: 0 — see README. */
+/* Minimum light clamp (DAT_006b61d0). */
 #define MUNGE_MINLIGHT 0x20   /* vp_ambientlight default, DAT_006b61d0 (decomp:114918) */
 
 /* Lightmap texel covers MUNGE_SURFACE_SCALE^2 surface texels (0x10 >> mip at
  * mip 0). */
 #define MUNGE_SURFACE_SCALE 16
 
-/* Per-face surface cap in texels. The retail errors with "MungeTexture: Invalid
- * texture size" when w*(w+h) > 0x16900 (renderer.md §9); the port uses the same
- * 0x16900 budget as a flat texel cap and falls back to raw mip0 above it. */
-#define MUNGE_MAX_SURFACE_TEXELS 0x16900u
+/* Largest SOURCE texture: retail errors with "MungeTexture: Invalid texture size" when
+ * its staging copy, the texture plus 16 wrapped columns, exceeds this many bytes:
+ * height * (width + 16) > 0x16900. It says nothing about the baked surface. */
+#define MUNGE_STAGING_LIMIT 0x16900u
 
 /* Colormap geometry the bake indexes (tex.h TEX_COLORMAP_*). */
 #define MUNGE_COLORMAP_ROWS 64
@@ -74,29 +73,31 @@ int Munge_LightToRow(int light);
 
 /*
  * Surface dimensions a face's lightmap bakes to: outW = 16*su, outH = 16*sv.
- * Returns 1 and fills outW/outH when the lightmap is non-degenerate and the
- * surface fits MUNGE_MAX_SURFACE_TEXELS; returns 0 otherwise (caller falls back
- * to raw mip0).
+ * Returns 1 and fills outW/outH for 1..256 light samples per axis; returns 0
+ * otherwise (caller falls back to raw mip0).
  */
 int Munge_SurfaceDims(int su, int sv, int *outW, int *outH);
 
-/* Stored 7-bit lightmap sample -> 0..255 light. */
+/* Stored 7-bit lightmap sample -> light: the sample itself, bounded to 0..255. */
 int Munge_StoredToLight(int stored);
 
 /*
  * Bake one face's shaded surface.
  *
  *   decoded  su*sv stored (halved) lightmap texels, i.e. Map_LightmapDecode's
- *            output. The bake reconstructs light = decoded[i] << 1.
+ *            output, used as the light without doubling.
  *   su, sv   lightmap dimensions (MapFace.lightWidth / lightHeight).
  *   mip0     texW*texH raw palette indices (row-major, stride texW).
  *   colormap TEX_COLORMAP_BYTES (64*256) shared colour table.
  *   out      outW*outH destination (row-major, stride outW), outW/outH from
  *            Munge_SurfaceDims.
  *
- * out[sy*outW + sx] = colormap[row*256 + mip0[(sy % texH)*texW + (sx % texW)]]
- * with row from lightmap texel (sy/16, sx/16). Returns 1 on success, 0 on a bad
- * argument (NULL, zero dimension, or out smaller than outW*outH).
+ *   offU/V   where the surface starts in the texture, in texels.
+ *
+ * out[sy*outW + sx] = colormap[row*256 + mip0[((sy+offV) % texH)*texW + (sx+offU) % texW]]
+ * with row interpolated between the light samples on the corners of the 16-texel cell.
+ * Returns 1 on success, 0 on a bad argument (NULL, zero dimension) or a texture over
+ * MUNGE_STAGING_LIMIT.
  */
 int Munge_Bake(const uint8_t *decoded, int su, int sv,
                const uint8_t *mip0, int texW, int texH,

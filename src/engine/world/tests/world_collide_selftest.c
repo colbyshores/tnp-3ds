@@ -983,6 +983,131 @@ static void pushing(void)
     ok(is_msg(msg(bs, 0x11, NULL), 0.0f, (float)as, -1.0f, -1.0f), "0x11 again");
 }
 
+/* ---- who can be in the way ----------------------------------------------- */
+
+static int RND(int m)
+{
+    static uint32_t r = 1u;
+
+    r = r * 1664525u + 1013904223u;
+    return (int)(r >> 8) % m;
+}
+
+/* The interval test against the floor it replaces: random points and rectangles, points on
+ * and right beside cell borders, denormals, signed zeros, infinities and NaN. */
+static void cell_test(void)
+{
+    static const float odd[] = { 0.0f, -0.0f, 1e-45f, -1e-45f, 1e-38f, -1e-38f, 1e30f, -1e30f,
+                                 INFINITY, -INFINITY, NAN };
+    PhysGrid g;
+    long     n = 0, wrong = 0, yes = 0;
+    int      i, k;
+
+    memset(&g, 0, sizeof g);
+    for (i = 0; i < 400000; i++) {
+        float v[2];
+        int   c[4];
+
+        if (i % 1000 == 0) {
+            g.cols = 1u + (uint32_t)RND(40);
+            g.rows = 1u + (uint32_t)RND(40);
+            g.originX = (float)(RND(16000) - 8000) + ((i % 3000) ? 0.0f : 0.37f);
+            g.originY = (float)(RND(16000) - 8000);
+        }
+        for (k = 0; k < 2; k++) {
+            const float    o = k ? g.originY : g.originX;
+            const uint32_t cells = k ? g.rows : g.cols;
+            const int      a = RND((int)cells), b = RND((int)cells);
+
+            c[k * 2] = a < b ? a : b;
+            c[k * 2 + 1] = a < b ? b : a;
+            switch (RND(4)) {
+            case 0:  v[k] = o + (float)RND(1000000) * 0.0137f - 1000.0f;                 break;
+            case 1:  v[k] = o + 256.0f * (float)(RND((int)cells + 6) - 3);               break;
+            case 2:  v[k] = nextafterf(o + 256.0f * (float)(RND((int)cells + 6) - 3),
+                                       RND(2) ? 1e9f : -1e9f);                           break;
+            default: v[k] = o + odd[RND((int)(sizeof odd / sizeof odd[0]))];             break;
+            }
+        }
+        k = WorldCollide_CellTest(v, c, &g, 1);
+        yes += k;
+        wrong += k != WorldCollide_CellTest(v, c, &g, 0);
+        n++;
+    }
+    printf("  %ld points, %ld in reach\n", n, yes);
+    ok(wrong == 0 && yes > n / 100 && yes < n, "the interval test agrees with the floor");
+}
+
+static int late_slot, late_at;
+
+static void make_solid(World *w, Entity *e, int slot)
+{
+    (void)e;
+    if (slot == late_at)
+        Entity_OrFlags(Entity_At(w->pool, late_slot), WC_F_SOLID);
+}
+
+/* `first` moves before the obstacle at x = 40 is solid and so makes the pass look at the
+ * pool; `second` moves after. */
+static void lists(void)
+{
+    const float lo[3] = { -100, 150, 0 }, hi[3] = { -20, 250, 60 }, by[3] = { 6, 0, 0 };
+    Entity     *first, *second, *late, *rider;
+    int         fs, ss, ls, bs, rs;
+
+    printf("who can be in the way\n");
+    cell_test();
+    reset();
+    (void)floor_at(-400, -400, 400, 400, -0.25f, 0);
+    brush(0, lo, hi, 0);
+    start();
+    late = actor(&ls, 40, 0, 0, 0);
+    first = actor(&fs, 0, -100, 0, WC_F_SOLID);
+    second = actor(&ss, 0, 0, 0, WC_F_SOLID);
+    (void)brush_actor(&bs, 0, 0);
+    late_slot = ls;
+    late_at = ss;
+    Entity_SetVelocity(first, 900, 0, 0);
+    Entity_SetVelocity(second, 900, 0, 0);
+    World_SetPreMotion(&T.world, make_solid);
+    step(1);
+    World_SetPreMotion(&T.world, NULL);
+    ok(pos(first, 0) > 25.0f, "the first mover has the way free");
+    ok(pos(second, 0) < 20.0f, "an actor that turns solid in mid-pass stops the next one");
+
+    /* Same pass conditions, no hook: a spawn between two movers. */
+    Entity_SetOrigin(first, 0, -100, 0);
+    Entity_SetOrigin(second, 0, 0, 0);
+    Entity_SetOrigin(late, 40, 0, 300);
+    Entity_SetVelocity(first, 900, 0, 0);
+    Entity_SetVelocity(second, 900, 0, 0);
+    T.world.motionFn(&T.world, first, fs, DT);
+    (void)actor(NULL, 40, 0, 0, WC_F_SOLID);
+    T.world.motionFn(&T.world, second, ss, DT);
+    ok(pos(second, 0) < 20.0f, "so does one spawned between two movers");
+
+    /* A brush pushes after the pass, as WorldEffects_Tick does; meanwhile the pool was
+     * edited behind the mover's back: one actor became solid, another was put elsewhere. */
+    step(1);
+    rider = actor(&rs, -9, 200, 0, 0);
+    step(1);
+    Entity_OrFlags(rider, WC_F_SOLID);
+    Entity_SetOrigin(late, -9, 160, 0);
+    near_(WorldCollide_PushLinear(&T.world, bs, by, DT), 1.0f, 0.0f, "a push outside the pass");
+    near_(pos(rider, 0), -9.0f + 6.0f * 0.99f, 1e-2f, "shoves the actor that has just turned solid");
+    near_(pos(late, 0), -9.0f + 6.0f * 0.99f, 1e-2f, "and the one that was just put there");
+
+    /* Two movers in one pass, the first coming from three cells away: the second must meet
+     * it where it is now. */
+    Entity_SetOrigin(late, 0, -300, 0);
+    Entity_SetVelocity(late, 0, 9900, 0);
+    Entity_SetOrigin(second, -40, 40, 0);
+    Entity_SetVelocity(second, 900, 0, 0);
+    Entity_SetOrigin(first, 300, 300, 0);
+    step(1);
+    ok(pos(late, 1) > 20.0f && pos(second, 0) < -14.0f, "a mover is met at its new place");
+}
+
 int main(void)
 {
     Zone *zone;
@@ -1007,6 +1132,7 @@ int main(void)
     turning();
     hooks();
     pushing();
+    lists();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     Zone_Destroy(zone);

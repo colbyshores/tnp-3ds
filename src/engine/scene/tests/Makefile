@@ -66,7 +66,7 @@ MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
 MAPNAME ?= MAPS\COMPANY.VBM
 
-.PHONY: all realtest asan animtest animtest-asan sinktest clean
+.PHONY: demotest all realtest asan animtest animtest-asan sinktest clean
 
 all: $(BIN) $(ANIMBIN)
 
@@ -108,6 +108,16 @@ sinktest: $(SINKBIN)
 
 $(SINKBIN): $(SINK_SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(SINK_SRCS) $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
+# A minute of a recording: no opaque face may be drawn without its texture. The zone purges
+# texture pixels all the time in play; scene.c has to bring them back.
+DEMO ?= ../../../../TC/DEMO1.DEM
+demotest:
+	@SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(ENGINE)/tnp_engine --vpk "$(TNP)" \
+	    --vpk "$(MAPS)" --playdemo "$(DEMO)" --frames 1800 2>&1 | \
+	  sed -n 's/.*scene: .*fallback=\([0-9]*\).*/\1/p' | \
+	  awk '{ n++; bad += $$1 } END { printf "demotest: %d frames, %d untextured faces\n", n, bad; \
+	         exit !(n > 1000 && bad == 0) }'
 
 clean:
 	rm -f $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)

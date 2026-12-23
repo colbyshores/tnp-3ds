@@ -129,4 +129,24 @@ float WorldCollide_PushTurn(World *w, int slot, const float turn[3], float dt);
 void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const float to[3],
                              const float point[3], float out[3]);
 
+/*
+ * The mover keeps lists of the solid actors and the brushes (see `lists_build`). On its own
+ * it makes them anew for every call. The driver may carry them from one mover to the next:
+ * Keep(1) before a move, Moved for the slot that moved, Keep(0) after it, and Drop as soon as
+ * anything else may have touched the pool. A call that comes in between, outside
+ * Keep(1)..Keep(0), makes its own and leaves none behind.
+ */
+void WorldCollide_ListsKeep(int keep);
+void WorldCollide_ListsDrop(void);
+void WorldCollide_ListsMoved(const World *w, int slot);
+
+/* Forget everything remembered about the map and the pool: a level was loaded or freed, or
+ * a saved one put back. World_SetMotion and World_DisableMotion call it. */
+void WorldCollide_Reset(void);
+
+/* For the selftest: is the point in one of the cells {c0, c1, r0, r1} or next to them? By
+ * the interval test the mover uses (byFloor 0), or by the floor of the grid coordinate. */
+int WorldCollide_CellTest(const float v[2], const int cells[4], const struct PhysGrid *g,
+                          int byFloor);
+
 #endif /* TNP_WORLD_COLLIDE_H */

@@ -242,7 +242,7 @@ static void fly_through(const World *w, Entity *e, const float total[3], int car
     }
 }
 
-static void world_motion_apply(World *world, Entity *e, int slot, float dt)
+static void motion_step(World *world, Entity *e, int slot, float dt)
 {
     static WorldMove m;             /* large; moves do not nest through the driver */
     float            v[3], total[3];
@@ -256,6 +256,7 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
         return;
     if (world->preMotion != NULL) {
         world->preMotion(world, e, slot);
+        WorldCollide_ListsDrop();
         /* Port hook, arbitrary code: the slot may now be empty or hold something else.
          * Everything below reads the entity afresh, so a new ordinary actor is fine. */
         if (!Entity_IsLive(world->pool, slot) ||
@@ -298,12 +299,36 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
     relink(world, e);
 }
 
+/*
+ * One slot of the motion pass. World_Tick calls this for the live slots in ascending order
+ * and does nothing in between, so the mover's lists hold from one call to the next. A slot
+ * that does not follow the last one, another tick, clock, world or pool: a new pass.
+ */
+static void world_motion_apply(World *world, Entity *e, int slot, float dt)
+{
+    static struct { const World *world; const EntityPool *pool; uint32_t ticks; float time; int slot; } last;
+
+    if (last.world != world || last.pool != world->pool || last.ticks != world->stats.ticks ||
+        last.time != world->time || slot <= last.slot)
+        WorldCollide_ListsDrop();
+    last.world = world;
+    last.pool = world->pool;
+    last.ticks = world->stats.ticks;
+    last.time = world->time;
+    last.slot = slot;
+    WorldCollide_ListsKeep(1);
+    motion_step(world, e, slot, dt);
+    WorldCollide_ListsMoved(world, slot);
+    WorldCollide_ListsKeep(0);
+}
+
 int World_SetMotion(World *world, const Map *map, const PhysParams *params)
 {
     if (world == NULL || map == NULL) {
         return WORLD_ERR_ARG;
     }
 
+    WorldCollide_Reset();
     world->map = map;
     if (params != NULL) {
         world->params = *params;
@@ -336,6 +361,7 @@ void World_SetPreMotion(World *world, WorldPreMotionFn fn)
 
 void World_DisableMotion(World *world)
 {
+    WorldCollide_Reset();
     if (world == NULL) {
         return;
     }

@@ -1234,9 +1234,10 @@ static void phase_after_blit(void) { }
 /* --- profile (--profile) ------------------------------------------------- */
 
 static double   prof_total[PROF_COUNT];
-static unsigned prof_frames, prof_calls[PROF_COUNT];
+static unsigned prof_frames, prof_calls[PROF_COUNT], prof_bakes, prof_reloads;
 
-static void profile_line(const char *what, const double *sec, const unsigned *calls, unsigned n)
+static void profile_line(const char *what, const double *sec, const unsigned *calls,
+                         unsigned bakes, unsigned reloads, unsigned n)
 {
     static const char *const name[PROF_COUNT] = {
         "other", "input", "scripts", "motion", "effects", "query", "walk", "faces",
@@ -1257,8 +1258,8 @@ static void profile_line(const char *what, const double *sec, const unsigned *ca
         at += (size_t)snprintf(line + at, sizeof line - at, " %s=%.2f", name[i],
                                sec[i] * 1000.0 / n);
     if (at < sizeof line)
-        (void)snprintf(line + at, sizeof line - at, " queries=%.1f",
-                       (double)calls[PROF_QUERY] / n);
+        (void)snprintf(line + at, sizeof line - at, " queries=%.1f bakes=%u reloads=%u",
+                       (double)calls[PROF_QUERY] / n, bakes, reloads);
     PAL_Log(line);
 }
 
@@ -1274,7 +1275,7 @@ void Engine_ProfileStart(void)
 static void profile_frame(void)
 {
     static double   sec[PROF_COUNT];
-    static unsigned calls[PROF_COUNT], n;
+    static unsigned calls[PROF_COUNT], n, bakes, reloads;
     char            what[24];
     int             i;
 
@@ -1291,21 +1292,27 @@ static void profile_frame(void)
         g_prof.sec[i] = 0.0;
         g_prof.enters[i] = 0u;
     }
-    if (fr.frame_count > 60)
+    bakes += g_prof.bakes;
+    reloads += g_prof.reloads;
+    if (fr.frame_count > 60) {
         prof_frames++;
+        prof_bakes += g_prof.bakes;
+        prof_reloads += g_prof.reloads;
+    }
+    g_prof.bakes = g_prof.reloads = 0u;
     if (++n == 60u) {
         (void)snprintf(what, sizeof what, "f%ld", fr.frame_count);
-        profile_line(what, sec, calls, n);
+        profile_line(what, sec, calls, bakes, reloads, n);
         memset(sec, 0, sizeof sec);
         memset(calls, 0, sizeof calls);
-        n = 0u;
+        n = bakes = reloads = 0u;
     }
 }
 
 void Engine_ProfileReport(void)
 {
     if (g_prof.clock != NULL)
-        profile_line("all>60", prof_total, prof_calls, prof_frames);
+        profile_line("all>60", prof_total, prof_calls, prof_bakes, prof_reloads, prof_frames);
 }
 
 /* --- public ------------------------------------------------------------ */
@@ -1331,8 +1338,10 @@ void Engine_Frame(void)
     fr.frame_count++;
     g_prof.mark = now;                  /* the main loop's sleep is nobody's time */
 
-    if (EngineDemo_Frame((int)fr.frame_count, (float)fr.frame_time))
+    if (EngineDemo_Frame((int)fr.frame_count, (float)fr.frame_time)) {
+        profile_frame();
         return;                       /* a recording was played instead of the game */
+    }
     phase_demo_cmds();
     phase_tic_pump();
     was = Prof_Enter(PROF_INPUT);

@@ -58,7 +58,7 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
     }
     /* PINNED (decomp: `0x16900 < H * (16 + W)`): the staging copy is the texture with
      * 16 wrapped columns. (Reading it as W*(W+H) refused every 256x128 wall.) */
-    if ((size_t) texH * ((size_t) texW + MUNGE_SURFACE_SCALE) > 0x16900u) {
+    if ((size_t) texH * ((size_t) texW + MUNGE_SURFACE_SCALE) > MUNGE_STAGING_LIMIT) {
         return 0;
     }
     offU = ((offU % texW) + texW) % texW;
@@ -88,10 +88,18 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
             d = Munge_LightToRow(Munge_StoredToLight(decoded[ly1 * su + lx1])) << 8;
             left = a + (c - a) * fy / MUNGE_SURFACE_SCALE;
             step = (b + (d - b) * fy / MUNGE_SURFACE_SCALE - left) / MUNGE_SURFACE_SCALE;
-            for (k = 0; k < MUNGE_SURFACE_SCALE && sx + k < outW; k++) {
-                dst[sx + k] = colormap[(size_t) (left >> 8) * MUNGE_COLORMAP_COLS + texRow[tx]];
-                left += step;
-                if (++tx == texW) { tx = 0; }
+            /* rows are 256 entries, so the 8.8 row without its fraction is an offset */
+            k = (outW - sx < MUNGE_SURFACE_SCALE) ? outW - sx : MUNGE_SURFACE_SCALE;
+            while (k > 0) {
+                int            run = (texW - tx < k) ? texW - tx : k;
+                const uint8_t *src = texRow + tx;
+
+                k -= run;
+                tx = (tx + run == texW) ? 0 : tx + run;
+                for (; run > 0; run--) {
+                    *dst++ = colormap[(left & ~0xff) + *src++];
+                    left += step;
+                }
             }
         }
     }

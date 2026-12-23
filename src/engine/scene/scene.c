@@ -90,6 +90,7 @@
  */
 #include "scene.h"
 #include "anim/anim.h"
+#include "engine_prof.h"
 
 #include <math.h>
 #include <stdlib.h>   /* getenv — diagnostic enablement only (TNP_SPRITES_VERBOSE),
@@ -238,6 +239,26 @@ static int scene_build_mip0(const SceneTex *slot, Ren_Texture *out)
     return 1;
 }
 
+/*
+ * The texture's mip0, whatever that takes. The zone purges texture pixels when it needs the
+ * room, at any time, and leaves the handle behind; such a texture is loaded again. One that
+ * would not load in the first place is not tried again.
+ */
+static int scene_mip0(const Map *map, SceneTex *slot, uint16_t textureId, Ren_Texture *out)
+{
+    scene_try_load(map, slot, textureId);
+    if (scene_build_mip0(slot, out))
+        return 1;
+    if (slot->tex == NULL)
+        return 0;
+    Tex_Free(slot->tex);
+    slot->tex = NULL;
+    slot->attempted = 0;
+    g_prof.reloads++;
+    scene_try_load(map, slot, textureId);
+    return scene_build_mip0(slot, out);
+}
+
 /* --- baked-surface cache (live-loop performance) --------------------------
  * Munge_Bake is O(16*su * 16*sv) per face and dominated a live frame when it
  * ran for every face every frame (a callgrind pass on the spawn view put it at
@@ -256,9 +277,8 @@ static int scene_build_mip0(const SceneTex *slot, Ren_Texture *out)
  * Invalidation: the map and colormap are compared by a content signature (not
  * just the pointer), so a reload that reuses the same address with different
  * content flushes the cache. The signatures are recomputed once per render call
- * (~40k integer ops on COMPANY, sub-0.1 ms); the entry array is rebuilt only
- * when a signature actually changes. The map signature covers every face's
- * metadata and the colormap signature covers all 64x256 bytes; a
+ * from the map's addresses, counts, bounds and texture names; the entry array is
+ * rebuilt only when a signature actually changes. A
  * texture whose pixels change while its textureId stays the same would still be
  * stale (no such path exists in the mounted-pack engine, but animated-texture
  * scroll (§9) must add its phase to the key when implemented). The per-frame
@@ -322,6 +342,7 @@ static void scene_munge_cache_free(void)
 static SceneTex  *g_tex_cache;
 static uint32_t   g_tex_cache_count;
 static const Map *g_tex_cache_map;
+static uint32_t   g_tex_cache_sig;     /* scene_map_signature: same address, other level */
 
 static void scene_tex_cache_free(void)
 {
@@ -336,12 +357,14 @@ static void scene_tex_cache_free(void)
     g_tex_cache_map = NULL;
 }
 
+static uint32_t scene_map_signature(const Map *map);
+
 static SceneTex *scene_tex_cache_ensure(const Map *map)
 {
-    uint32_t i;
+    uint32_t i, sig = scene_map_signature(map);
 
     if (g_tex_cache != NULL && g_tex_cache_map == map &&
-        g_tex_cache_count == map->textureCount)
+        g_tex_cache_count == map->textureCount && g_tex_cache_sig == sig)
         return g_tex_cache;
     scene_tex_cache_free();
     if (map->textureCount == 0u)
@@ -356,6 +379,7 @@ static SceneTex *scene_tex_cache_ensure(const Map *map)
     }
     g_tex_cache_count = map->textureCount;
     g_tex_cache_map = map;
+    g_tex_cache_sig = sig;
     return g_tex_cache;
 }
 
@@ -375,6 +399,20 @@ static int scene_offscreen(const Ren_ScreenVert *sv, int n)
     return x0 == x1 || y0 == y1;
 }
 
+/* The frame's collected faces: one list, kept, instead of ~120 KB zeroed per frame. */
+static WorldFace *g_faces;
+static uint32_t   g_faces_cap;
+
+static WorldFace *scene_face_list(uint32_t need)
+{
+    if (need > g_faces_cap) {
+        PAL_Mem_Free(g_faces);
+        g_faces = (WorldFace *) PAL_Mem_Alloc((size_t) need * sizeof *g_faces);
+        g_faces_cap = g_faces != NULL ? need : 0u;
+    }
+    return g_faces;
+}
+
 static void scene_depth_free(void);
 
 void Scene_FlushMungeCache(void)
@@ -383,6 +421,9 @@ void Scene_FlushMungeCache(void)
     scene_munge_cache_free();
     Sprite_FlushCache();
     scene_depth_free();
+    PAL_Mem_Free(g_faces);
+    g_faces = NULL;
+    g_faces_cap = 0u;
 }
 
 static void scene_munge_cache_atexit(void)
@@ -395,28 +436,40 @@ static uint32_t scene_hash_u32(uint32_t h, uint32_t v)
     return (h ^ v) * 16777619u;      /* FNV-1a, 32-bit */
 }
 
-/* Hash the face metadata that the bake depends on. It runs once per render so a
- * same-address reload cannot be missed, and a full pass is cheap; it cannot miss
- * a single changed face the way a sampled hash could. */
+/* Which level the caches belong to. A level change flushes them (MAP_Shutdown), so this only
+ * has to notice a caller that swapped the map behind their back, at a reused address too:
+ * array addresses, counts, bounds and the texture names, a few hundred words per frame.
+ * A face's textureId is not in it (doors change theirs; every entry carries its own). */
 static uint32_t scene_map_signature(const Map *map)
 {
-    uint32_t h = 2166136261u;
-    uint32_t i;
+    uint32_t h = 2166136261u, v;
+    size_t   i, n;
+    int      k;
 
     if (map == NULL)
         return 0;
-    h = scene_hash_u32(h, (uint32_t)map->faceCount);
-    h = scene_hash_u32(h, (uint32_t)map->bspCount);
-    h = scene_hash_u32(h, (uint32_t)map->worldActorCount);
-    for (i = 0; i < map->faceCount; i++) {
-        const MapFace *f = &map->faces[i];
-        h = scene_hash_u32(h, f->textureId);
-        h = scene_hash_u32(h, ((uint32_t)f->lightWidth << 16) | f->lightHeight);
-        h = scene_hash_u32(h, (uint32_t)(uintptr_t)f->lightmap);
+    h = scene_hash_u32(h, (uint32_t)(uintptr_t)map->faces);
+    h = scene_hash_u32(h, (uint32_t)(uintptr_t)map->vertices);
+    h = scene_hash_u32(h, map->faceCount);
+    h = scene_hash_u32(h, map->vertexCount);
+    h = scene_hash_u32(h, map->bspCount);
+    h = scene_hash_u32(h, map->worldActorCount);
+    h = scene_hash_u32(h, map->textureCount);
+    for (k = 0; k < 3; k++) {
+        memcpy(&v, &map->worldMins[k], sizeof v);
+        h = scene_hash_u32(h, v);
+        memcpy(&v, &map->worldMaxs[k], sizeof v);
+        h = scene_hash_u32(h, v);
+    }
+    n = map->textureNames != NULL ? (size_t)map->textureCount * MAP_TEXTURENAME_LEN : 0u;
+    for (i = 0; i + sizeof v <= n; i += sizeof v) {
+        memcpy(&v, map->textureNames + i, sizeof v);
+        h = scene_hash_u32(h, v);
     }
     return h;
 }
 
+/* The tables are loaded once (TEX_Shutdown flushes): a sample is enough to tell two apart. */
 static uint32_t scene_cmap_signature(const uint8_t *colormap)
 {
     uint32_t h = 2166136261u;
@@ -424,7 +477,7 @@ static uint32_t scene_cmap_signature(const uint8_t *colormap)
 
     if (colormap == NULL || n == 0)
         return 0;
-    for (i = 0; i < n; i++)             /* all 64x256 colormap bytes */
+    for (i = 0; i < n; i += 61u)
         h = scene_hash_u32(h, colormap[i]);
     return h;
 }
@@ -524,14 +577,33 @@ static int scene_tex_offset(float origin, int size)
  * Decodes the face's stored (halved) lightmap, reconstructs the full-range light
  * and remaps the raw mip0 through the colormap row the light selects (munge.h).
  * The surface is 16*su x 16*sv (renderer.md §8 mip-0 geometry); the raw mip0 is
- * wrapped into it. On any failure — no lightmap, no colormap, an oversized face
- * over MUNGE_MAX_SURFACE_TEXELS, or an allocation refusal — returns 0 and the
+ * wrapped into it. On any failure — no lightmap, no colormap, a texture over
+ * MUNGE_STAGING_LIMIT, or an allocation refusal — returns 0 and the
  * caller draws the raw mip0 instead, so a face that cannot be lit still renders.
  *
  * On success returns 2 when the surface is owned by the cache (the caller must
  * NOT free it) or 1 when it is a transient PAL_Mem_Alloc buffer the caller frees
  * after the draw. Returns 0 when the face cannot be lit (raw mip0 fallback).
  */
+static int scene_cached_surface(const Map *map, const MapFace *face,
+                                uint8_t **outSurface, int *outW, int *outH)
+{
+    uint32_t idx;
+
+    if (s_munge_entries == NULL || Tex_Colormap() == NULL || face->lightmap == NULL ||
+        face < map->faces || face >= map->faces + map->faceCount)
+        return 0;
+    idx = (uint32_t)(face - map->faces);
+    if (idx >= s_munge_count || s_munge_entries[idx].surface == NULL ||
+        s_munge_entries[idx].textureId != face->textureId)
+        return 0;
+    s_munge_entries[idx].stamp = ++s_munge_stamp;
+    *outSurface = s_munge_entries[idx].surface;
+    *outW = s_munge_entries[idx].w;
+    *outH = s_munge_entries[idx].h;
+    return 1;
+}
+
 static int scene_try_munge(const Map *map, const MapFace *face,
                            const Ren_Texture *mip0,
                            uint8_t **outSurface, int *outW, int *outH)
@@ -554,16 +626,11 @@ static int scene_try_munge(const Map *map, const MapFace *face,
     if (map != NULL && s_munge_entries != NULL &&
         face >= map->faces && face < map->faces + map->faceCount) {
         idx = (uint32_t)(face - map->faces);
-        if (s_munge_entries[idx].surface != NULL &&
-            s_munge_entries[idx].textureId == face->textureId) {
-            s_munge_entries[idx].stamp = ++s_munge_stamp;
-            *outSurface = s_munge_entries[idx].surface;
-            *outW = s_munge_entries[idx].w;
-            *outH = s_munge_entries[idx].h;
+        if (scene_cached_surface(map, face, outSurface, outW, outH))
             return 2;
-        }
         cacheable = 1;
     }
+    g_prof.bakes++;
 
     decoded = (uint8_t *) PAL_Mem_Alloc(need);
     if (decoded == NULL)
@@ -974,37 +1041,292 @@ static void scene_log_diag(uint32_t idx, const char *type, int status,
 /* What sprites need from the world: depth and floor light             */
 /* ------------------------------------------------------------------ */
 
-static uint16_t *g_depth;
-static size_t    g_depth_cap;             /* pixels */
+/*
+ * Give the sprite passes a Z buffer. Retail's world spans write one as they draw
+ * (0x490160 / 0x499780). Here scene_render hands every opaque outline to
+ * scene_depth_face as well, hidden ones included: the buffer holds the NEAREST depth of
+ * all faces at a pixel, whatever order they come in. Faces arrive near to far, so almost
+ * all of them fail against the largest depth still present under them and cost no pixel
+ * work. That maximum is kept per tile of 32 pixels in one row, and per block of 16 rows of
+ * tiles. A maximum may lag behind the pixels (too far, never too near): a tile that lags is
+ * marked and looked at again when it matters, which it cannot before its last empty pixel is
+ * filled; a block is recomputed when it fails to reject.
+ */
+#define SCENE_ZTILE 32
+#define SCENE_ZROWS 16
+static struct {
+    uint16_t *z;                 /* w * h pixels; the arrays below follow in the block */
+    uint16_t *tile;              /* h * tiles     */
+    uint16_t *block;             /* blocks * tiles */
+    uint8_t  *lag;               /* h * tiles: the maximum above may be too far  */
+    uint8_t  *open;              /* h * tiles: pixels no face has reached yet     */
+    size_t    cap;               /* bytes         */
+    int       w, h, tiles;
+    int       ready;             /* filled for the frame being drawn */
+} g_depth;
 
 static void scene_depth_free(void)
 {
-    PAL_Mem_Free(g_depth);
-    g_depth = NULL;
-    g_depth_cap = 0;
+    PAL_Mem_Free(g_depth.z);
+    memset(&g_depth, 0, sizeof g_depth);
 }
 
-/* Nearest-depth fill of one projected face; 1/w is linear across the screen. */
-static void scene_depth_face(uint16_t *z, int w, int h, const Ren_ScreenVert *v, int n)
+/* An empty (all far) buffer for a w x h frame. Without memory sprites draw untested. */
+static int scene_depth_clear(int w, int h)
 {
-    float ymin = v[0].y, ymax = v[0].y;
-    int   i, y;
+    const size_t tiles = (size_t) (w + SCENE_ZTILE - 1) / SCENE_ZTILE;
+    const size_t blocks = (size_t) (h + SCENE_ZROWS - 1) / SCENE_ZROWS;
+    const size_t px = (size_t) w * (size_t) h, nt = tiles * (size_t) h, nb = tiles * blocks;
+    const size_t need = (px + nt + nb) * sizeof (uint16_t) + 2u * nt;
+    int          y;
+
+    g_depth.ready = 0;
+    if (need > g_depth.cap) {
+        scene_depth_free();
+        g_depth.z = (uint16_t *) PAL_Mem_Alloc(need);
+        if (g_depth.z == NULL)
+            return 0;
+        g_depth.cap = need;
+    }
+    g_depth.tile  = g_depth.z + px;
+    g_depth.block = g_depth.tile + nt;
+    g_depth.lag   = (uint8_t *) (g_depth.block + nb);
+    g_depth.w = w;
+    g_depth.h = h;
+    g_depth.tiles = (int) tiles;
+    g_depth.open  = g_depth.lag + nt;
+    memset(g_depth.z, 0xff, need - 2u * nt);
+    memset(g_depth.lag, 0, nt);
+    memset(g_depth.open, SCENE_ZTILE, nt);
+    for (y = 0; y < h && w % SCENE_ZTILE != 0; y++)
+        g_depth.open[(size_t) (y + 1) * tiles - 1u] = (uint8_t) (w % SCENE_ZTILE);
+    g_depth.ready = 1;
+    return 1;
+}
+
+/* Sprite_Z16, spelled out for the pixel loop: retail's scale and offset, then the clamp. */
+#define SCENE_ZSCALE 85943240704.0f
+static inline float scene_zf(float invDepth)
+{
+    return (invDepth * SCENE_ZSCALE - 2686504.25f) * (1.0f / 65536.0f);
+}
+static inline uint16_t scene_z16(float invDepth)
+{
+    const float z = scene_zf(invDepth);
+
+    if (!(z > 0.0f))
+        return 0xFFFFu;
+    return z < 65535.0f ? (uint16_t) (65535 - (int) z) : 0;
+}
+
+/* Lower bound of the depth of anything interpolated from 1/w values up to `r`. */
+static uint16_t scene_z16_bound(float r) { return scene_z16(r * 1.00001f); }
+
+/* ceil() of a screen coordinate. */
+static inline int scene_ceil(float x)
+{
+    int i = (int) x;
+
+    return (float) i < x ? i + 1 : i;
+}
+
+/* 1 when everything in tile t of row y is at least as near as `lo`. */
+static inline int scene_tile_nearer(int y, int t, uint16_t lo)
+{
+    const int at = y * g_depth.tiles + t;
+
+    if (lo >= g_depth.tile[at])
+        return 1;
+    if (g_depth.lag[at] && g_depth.open[at] == 0) {
+        const uint16_t *z = g_depth.z + (size_t) y * (size_t) g_depth.w + t * SCENE_ZTILE;
+        const uint16_t *end = g_depth.z + (size_t) y * (size_t) g_depth.w +
+                              (t + 1 < g_depth.tiles ? (t + 1) * SCENE_ZTILE : g_depth.w);
+        uint16_t        far = 0;
+
+        for (; z < end; z++)
+            if (*z > far)
+                far = *z;
+        g_depth.lag[at] = 0;
+        g_depth.tile[at] = far;
+        return lo >= far;
+    }
+    return 0;
+}
+
+/* The same for rows y0..y1 of tiles t0..t1. */
+static int scene_rect_nearer(int t0, int t1, int y0, int y1, uint16_t lo)
+{
+    int b, t, y;
+
+    for (b = y0 / SCENE_ZROWS; b <= y1 / SCENE_ZROWS; b++) {
+        const int top = b * SCENE_ZROWS;
+        const int from = top > y0 ? top : y0;
+        const int end = top + SCENE_ZROWS - 1 < y1 ? top + SCENE_ZROWS - 1 : y1;
+
+        for (t = t0; t <= t1; t++) {
+            uint16_t *block = &g_depth.block[b * g_depth.tiles + t], far = 0;
+
+            if (lo >= *block)
+                continue;
+            for (y = from; y <= end; y++)
+                if (!scene_tile_nearer(y, t, lo))
+                    return 0;
+            /* It should have been turned away above: bring the block up to date. */
+            for (y = top; y < top + SCENE_ZROWS && y < g_depth.h; y++)
+                if (g_depth.tile[y * g_depth.tiles + t] > far)
+                    far = g_depth.tile[y * g_depth.tiles + t];
+            *block = far;
+        }
+    }
+    return 1;
+}
+
+/* Pixels x..x1 of row y, 1/w = zl at xl and `step` per pixel. `lo`: no pixel is nearer.
+ * The depth of a pixel is defined by the float expression DEPTH_AT. Along a row it only
+ * rises or only falls, so equal depths at both ends of a stretch hold for all of it; and
+ * elsewhere it is stepped in 16.16, falling back to the expression whenever the stepped
+ * value comes within `slack` of a whole number, i.e. whenever rounding could decide.
+ * Slack: a handful of float roundings (6e-8 each, relative to a depth of `top`), the
+ * subpixel rounding of x - xl, and half a unit of 2^-16 per step over at most 32 steps. */
+#define DEPTH_AT(x)   scene_z16(zl + ((float) (x) - xl) * step)
+#define STEP_SURE(q)  (((q) & 0xffffu) - eps < 0x10000u - 2u * eps)
+#define STEP_DEPTH(q) ((uint16_t) (65535u - ((q) >> 16)))
+static void scene_depth_span(int y, int x, int x1, float xl, float zl, float step,
+                             uint16_t lo)
+{
+    uint16_t   *z = g_depth.z + (size_t) y * (size_t) g_depth.w;
+    const float slope = step * (SCENE_ZSCALE / 65536.0f);              /* depths per pixel */
+    const float top = (float) (65535 - (int) lo) + 1.0f;
+    const float slack = 0.001f + 2.0e-6f * top + 1.0e-4f * fabsf(slope);
+    const int   steps = slack < 0.2f && top < 65000.0f && fabsf(slope) < 1000.0f;
+    const uint32_t dq = steps ? (uint32_t) (int32_t) (slope * 65536.0f) : 0u;
+    const uint32_t eps = steps ? (uint32_t) (slack * 65536.0f) : 0u;
+
+    while (x <= x1) {
+        const int t = x / SCENE_ZTILE, end = (t + 1) * SCENE_ZTILE - 1;
+        const int stop = x1 < end ? x1 : end, start = x;
+        const int at = y * g_depth.tiles + t;
+        const int whole = x == t * SCENE_ZTILE && (stop == end || stop == g_depth.w - 1);
+        int       open = g_depth.open[at], wrote = 0;
+        uint16_t  far = 0, d0, d1;
+        uint32_t  q = 0;
+        int       stepped = 0;
+        float     z0;
+
+        x = end + 1;
+        if (scene_tile_nearer(y, t, lo))
+            continue;
+        d0 = DEPTH_AT(start);
+        d1 = DEPTH_AT(stop);
+        z0 = scene_zf(zl + ((float) start - xl) * step);
+        if (steps && z0 > 1.0f && scene_zf(zl + ((float) stop - xl) * step) > 1.0f) {
+            q = (uint32_t) (z0 * 65536.0f);                   /* top < 65000: fits */
+            stepped = 1;
+        }
+        if (open == (end < g_depth.w ? SCENE_ZTILE : g_depth.w - t * SCENE_ZTILE)) {
+            uint16_t *p = z + start;                          /* nothing here yet */
+            int       n = stop - start + 1;
+
+            open -= n;
+            if (d0 == d1) {
+                for (; n > 1; n -= 2, p += 2)
+                    p[0] = p[1] = d0;
+                if (n > 0)
+                    p[0] = d0;
+            } else {
+                for (x = start; x <= stop; x++, q += dq)
+                    *p++ = stepped && STEP_SURE(q) ? STEP_DEPTH(q) : DEPTH_AT(x);
+            }
+            far = d0 > d1 ? d0 : d1;
+            wrote = 1;
+        } else {
+            uint16_t *p = z + start;                          /* something is */
+
+            if (d0 == d1) {
+                for (x = start; x <= stop; x++, p++) {
+                    const unsigned was = *p;
+
+                    if (d0 < was) {
+                        *p = d0;
+                        wrote = 1;
+                        open -= was == 0xFFFFu;
+                    }
+                }
+            } else {
+                for (x = start; x <= stop; x++, p++, q += dq) {
+                    const unsigned was = *p;
+                    const unsigned d = stepped && STEP_SURE(q) ? STEP_DEPTH(q) : DEPTH_AT(x);
+
+                    if (d < was) {
+                        *p = (uint16_t) d;
+                        wrote = 1;
+                        open -= was == 0xFFFFu;
+                    }
+                }
+            }
+            for (p = z + start, x = start; whole && x <= stop; x++, p++)
+                if (*p > far)
+                    far = *p;
+        }
+        x = end + 1;
+        g_depth.open[at] = (uint8_t) open;
+        if (whole) {
+            g_depth.tile[at] = far;                           /* every pixel seen */
+            g_depth.lag[at] = 0;
+        } else if (wrote) {
+            g_depth.lag[at] = 1;
+        }
+    }
+}
+
+/* Nearest-depth fill of one projected face; 1/w is linear across the screen. Pixels sit at
+ * integer coordinates, as in project.c. */
+static void scene_depth_face(const Ren_ScreenVert *v, int n)
+{
+    const int w = g_depth.w;
+    float     xmin = v[0].x, xmax = v[0].x, ymin = v[0].y, ymax = v[0].y, near = v[0].w;
+    int       first[PROJ_MAX_SCREEN_VERTS], past[PROJ_MAX_SCREEN_VERTS];
+    uint16_t  lo;
+    int       i, y, y1, t0, t1;
 
     for (i = 1; i < n; i++) {
+        if (v[i].x < xmin) xmin = v[i].x;
+        if (v[i].x > xmax) xmax = v[i].x;
         if (v[i].y < ymin) ymin = v[i].y;
         if (v[i].y > ymax) ymax = v[i].y;
+        if (v[i].w > near) near = v[i].w;
     }
-    y = (int) ceilf(ymin - 0.5f);
-    for (y = y < 0 ? 0 : y; y < h && (float) y + 0.5f < ymax; y++) {
-        const float at = (float) y + 0.5f;
-        float       xl = 0.0f, xr = 0.0f, zl = 0.0f, zr = 0.0f, step;
+    lo = scene_z16_bound(near);
+    /* The tiles the outline can reach, a pixel wider than its corners: crossings round. */
+    t0 = xmin > 1.0f ? (int) (xmin - 1.0f) / SCENE_ZTILE : 0;
+    t1 = xmax < (float) (w - 2) ? ((int) xmax + 1) / SCENE_ZTILE : g_depth.tiles - 1;
+    y  = ymin > 0.0f ? scene_ceil(ymin) : 0;
+    y1 = ymax < (float) g_depth.h ? scene_ceil(ymax) - 1 : g_depth.h - 1;
+    if (y > y1 || scene_rect_nearer(t0, t1, y, y1, lo))
+        return;
+    /* Rows each edge crosses: those whose y lies in [upper end, lower end). */
+    for (i = 0; i < n; i++) {
+        const float a = v[i].y, b = v[i + 1 < n ? i + 1 : 0].y;
+
+        first[i] = scene_ceil(a < b ? a : b);
+        past[i]  = scene_ceil(a < b ? b : a);
+    }
+    for (; y <= y1; y++) {
+        const float at = (float) y;
+        float       xl = 0.0f, xr = 0.0f, zl = 0.0f, zr = 0.0f;
         int         crossings = 0, x, x1;
 
+        for (i = t0; i <= t1 && scene_tile_nearer(y, i, lo); i++)
+            ;
+        if (i > t1)
+            continue;                       /* everything under this row is nearer */
         for (i = 0; i < n; i++) {
-            const Ren_ScreenVert *a = &v[i], *b = &v[(i + 1) % n];
+            const Ren_ScreenVert *a, *b;
             float t, cx, cz;
-            if ((a->y <= at) == (b->y <= at))
+            if (y < first[i] || y >= past[i])
                 continue;
+            a = &v[i];
+            b = &v[i + 1 < n ? i + 1 : 0];
             t  = (at - a->y) / (b->y - a->y);
             cx = a->x + t * (b->x - a->x);
             cz = a->w + t * (b->w - a->w);
@@ -1014,63 +1336,72 @@ static void scene_depth_face(uint16_t *z, int w, int h, const Ren_ScreenVert *v,
         }
         if (crossings < 2 || !(xr > xl))
             continue;
-        step = (zr - zl) / (xr - xl);
-        x  = (int) ceilf(xl - 0.5f);
-        x1 = (int) ceilf(xr - 0.5f) - 1;
+        x  = scene_ceil(xl);
+        x1 = scene_ceil(xr) - 1;
         if (x < 0) x = 0;
         if (x1 > w - 1) x1 = w - 1;
-        for (; x <= x1; x++) {
-            uint16_t d = Sprite_Z16(zl + ((float) x + 0.5f - xl) * step);
-            if (d < z[(size_t) y * (size_t) w + (size_t) x])
-                z[(size_t) y * (size_t) w + (size_t) x] = d;
-        }
+        if (x <= x1)
+            scene_depth_span(y, x, x1, xl, zl, (zr - zl) / (xr - xl),
+                             scene_z16_bound(zl > zr ? zl : zr));
     }
 }
 
 /*
- * Give the sprite passes a Z buffer. Retail's world spans write one as they draw
- * (0x490160 / 0x499780); the port's painter pass does not, so the opaque faces are
- * walked again for depth alone. Without it every actor on the level shows through
- * the floors. On an allocation failure the sprites draw untested.
+ * Can nothing inside the box (a World_Subtree's) change the frame any more? Every pixel its
+ * outline can reach must hold a nearer depth and be closed in the coverage buffer. The
+ * outline is that of the box's extent along the view axes, a pixel wider all round.
  */
+static int scene_box_hidden(const Ren_View *v, const float *box, const ProjCover *cover)
+{
+    const float fx = (float) v->width / (v->vpFov > 0.0f ? v->vpFov : 1.5f), fy = fx * v->aspect;
+    const float cx = v->centreX - 0.5f, cy = v->centreY - 0.5f;
+    float       h[3], w, ew, x, ex, y, ey, near, far, l, r, t, b;
+    Ren_Vec3    c;
+    int         x0, x1, y0, y1, k;
+
+    if (!g_depth.ready)
+        return 0;
+    c = Ren_V3Sub(Ren_V3(0.5f * (box[0] + box[3]), 0.5f * (box[1] + box[4]),
+                         0.5f * (box[2] + box[5])), v->origin);
+    for (k = 0; k < 3; k++)
+        h[k] = 0.5f * (box[k + 3] - box[k]) + WORLD_BOX_SLACK;
+    w  = Ren_V3Dot(c, v->forward);
+    ew = fabsf(v->forward.x) * h[0] + fabsf(v->forward.y) * h[1] + fabsf(v->forward.z) * h[2];
+    if (!(w - ew > 1.0f))
+        return 0;                           /* the eye is in it, or next to it */
+    near = 1.0f / (w - ew);
+    far  = 1.0f / (w + ew);
+    x  = Ren_V3Dot(c, v->right);
+    ex = fabsf(v->right.x) * h[0] + fabsf(v->right.y) * h[1] + fabsf(v->right.z) * h[2];
+    y  = Ren_V3Dot(c, v->up);
+    ey = fabsf(v->up.x) * h[0] + fabsf(v->up.y) * h[1] + fabsf(v->up.z) * h[2];
+    l = cx + fx * (x - ex) * (x - ex < 0.0f ? near : far) - 1.0f;
+    r = cx + fx * (x + ex) * (x + ex > 0.0f ? near : far) + 1.0f;
+    t = cy - fy * (y + ey) * (y + ey > 0.0f ? near : far) - 1.0f;
+    b = cy - fy * (y - ey) * (y - ey < 0.0f ? near : far) + 1.0f;
+    x0 = l > 0.0f ? (int) l : 0;
+    y0 = t > 0.0f ? (int) t : 0;
+    x1 = r < (float) (g_depth.w - 1) ? (int) r + 1 : g_depth.w - 1;
+    y1 = b < (float) (g_depth.h - 1) ? (int) b + 1 : g_depth.h - 1;
+    if (l >= (float) g_depth.w || t >= (float) g_depth.h || r < 0.0f || b < 0.0f)
+        return 1;                           /* beside the frame altogether */
+    if (!scene_rect_nearer(x0 / SCENE_ZTILE, x1 / SCENE_ZTILE, y0, y1,
+                           scene_z16_bound(near)))
+        return 0;
+    for (k = y0; cover->openRows > 0 && k <= y1; k++)
+        if (cover->first[k] <= x1 && cover->last[k] >= x0 && Proj_CoverOpen(cover, k, x0, x1))
+            return 0;
+    return 1;
+}
+
+/* Hand the finished buffer to the sprite passes. */
 static void scene_depth_begin(const Map *map, Ren_DrawState *ds, const Ren_View *view)
 {
-    const int    w = view->width, h = view->height;
-    const size_t need = (size_t) w * (size_t) h;
-    WorldFace   *faces;
-    Ren_Vec3     eye = view->origin;
-    int          count, stop = 0, i;
-
-    if (need > g_depth_cap) {
-        scene_depth_free();
-        g_depth = (uint16_t *) PAL_Mem_Alloc(need * sizeof *g_depth);
-        if (g_depth == NULL)
-            return;
-        g_depth_cap = need;
-    }
-    faces = (WorldFace *) PAL_Mem_Alloc((size_t) map->faceCount * sizeof *faces);
-    if (faces == NULL)
+    (void) map;
+    if (!g_depth.ready)
         return;
-    count = World_CollectFaces(view, &eye, map, faces, (int) map->faceCount,
-                               SCENE_FACE_CAP, &stop);
-    if (count >= 0 && g_face_merge != NULL) {
-        float e[3] = { eye.x, eye.y, eye.z };
-        count = g_face_merge(map, e, faces, count, (int) map->faceCount);
-    }
-    for (i = 0; i < (int) need; i++)
-        g_depth[i] = 0xFFFFu;
-    for (i = 0; i < count; i++) {
-        Ren_ScreenVert sv[PROJ_MAX_SCREEN_VERTS];
-        int            n;
-        if (faces[i].translucent || faces[i].face == NULL)
-            continue;
-        n = Proj_Face(view, faces[i].face, sv, PROJ_MAX_SCREEN_VERTS);
-        if (n >= 3 && !scene_offscreen(sv, n))
-            scene_depth_face(g_depth, w, h, sv, n);
-    }
-    PAL_Mem_Free(faces);
-    ds->zbuf    = g_depth;
-    ds->zstride = w;
+    ds->zbuf    = g_depth.z;
+    ds->zstride = view->width;
     ds->zTest   = 1;
     ds->zWrite  = 1;
 }
@@ -1994,7 +2325,8 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     int             stopOut = 0;
     int             spritesDrawn = 0;
     int             actorDrawn = 0;
-    int             i;
+    const World_Subtree *sub;
+    int             i, was, depth, subs, world = 0, skip = 0;
 
     if (facesDrawn)
         *facesDrawn = 0;
@@ -2003,6 +2335,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     if (map->faceCount == 0u || map->bspCount == 0u)
         return 0;                       /* nothing to traverse */
 
+    was = Prof_Enter(PROF_WALK);
     /* Reuse baked surfaces across live frames; flushed on map/colormap change. */
     scene_munge_cache_ensure(map, Tex_Colormap());
 
@@ -2072,21 +2405,24 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
 
     /* --- framebuffer + draw state over the caller's buffer --------------- */
     Ren_FramebufferBind(&framebuf, fb, w, w, h);
-    Ren_Clear(&framebuf, 0);
+    memset(fb, 0, (size_t) w * (size_t) h);
     Ren_DrawStateInit(&ds, &framebuf);
 
     /* --- collect the world faces ----------------------------------------- */
-    collected = (WorldFace *) PAL_Mem_Alloc((size_t)map->faceCount * sizeof(WorldFace));
-    if (collected == NULL)
+    collected = scene_face_list(map->faceCount);
+    if (collected == NULL) {
+        Prof_Leave(was);
         return -1;
+    }
 
     collectedCount = World_CollectFaces(&view, &camPos, map, collected,
                                         (int)map->faceCount, SCENE_FACE_CAP, &stopOut);
     if (collectedCount < 0) {
-        PAL_Mem_Free(collected);
+        Prof_Leave(was);
         return -1;
     }
 
+    subs = World_Subtrees(&sub);
     if (g_face_merge != NULL) {
         float eye[3] = { camPos.x, camPos.y, camPos.z };
         collectedCount = g_face_merge(map, eye, collected, collectedCount,
@@ -2096,69 +2432,97 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     /* --- per-textureId cache, kept across frames ------------------------- */
     cache = scene_tex_cache_ensure(map);
     if (map->textureCount > 0u && cache == NULL) {
-        PAL_Mem_Free(collected);
+        Prof_Leave(was);
         return -1;
     }
 
     /* --- draw opaque faces near-to-far through the coverage buffer: the same picture as
-     * the painter's order, but hidden faces cost neither pixels nor a texture bake ---- */
+     * the painter's order, but hidden faces cost neither pixels nor a texture bake; every
+     * outline also goes into the sprites' depth buffer -------------------------------- */
+    Prof_Leave(was);
+    was = Prof_Enter(PROF_FACES);
     Proj_CoverInit(&cover, w, h);
-    for (i = 0; i < collectedCount && cover.openRows > 0; i++) {
+    depth = scene_depth_clear(w, h);
+    for (i = 0; i < collectedCount && (depth || cover.openRows > 0); i++) {
         const MapFace *face;
         Ren_Texture    tex;
         uint8_t        onePixel;
         int            n;
 
-        if (collected[i].translucent)
-            continue;                   /* opaque only this slice */
         face = collected[i].face;
         if (face == NULL)
             continue;
+        /* Whole subtrees go at once when their box is hidden. A brush merged into the
+         * stretch is not part of the subtree and is looked at as usual. */
+        if (!collected[i].brush) {
+            for (; subs > 0 && sub->first <= world; sub++, subs--)
+                if (skip == 0 && sub->first == world &&
+                    scene_box_hidden(&view, sub->box, &cover))
+                    skip = sub->count;
+            world++;
+            if (skip > 0) {
+                skip--;
+                continue;
+            }
+        }
+        if (collected[i].translucent)
+            continue;                   /* opaque only this slice */
 
+        n = Proj_FaceShape(&view, face, sv, PROJ_MAX_SCREEN_VERTS);
+        if (n < 3 || scene_offscreen(sv, n))
+            continue;                   /* behind near plane / degenerate / off the frame */
+        if (depth)
+            scene_depth_face(sv, n);
+        if (cover.openRows == 0 || !Proj_FaceVisible(sv, n, &cover))
+            continue;                   /* covers no open pixel: skip texture + bake */
         n = Proj_Face(&view, face, sv, PROJ_MAX_SCREEN_VERTS);
         if (n < 3)
-            continue;                   /* behind near plane / degenerate */
-        if (scene_offscreen(sv, n) || !Proj_FaceVisible(sv, n, &cover))
-            continue;                   /* covers no open pixel: skip texture + bake */
+            continue;
 
         if (face->textureId < map->textureCount) {
-            scene_try_load(map, &cache[face->textureId], face->textureId);
-            if (scene_build_mip0(&cache[face->textureId], &tex)) {
-                uint8_t *lit = NULL;
-                int      litW = 0, litH = 0;
+            int      inner = Prof_Enter(PROF_BAKE), munged = 0, litW = 0, litH = 0;
+            uint8_t *lit = NULL;
 
-                /* Lit surface-cache bake when the face has a usable lightmap;
-                 * otherwise the raw mip0 built above. */
-                {
-                    int munged = scene_try_munge(map, face, &tex, &lit, &litW, &litH);
-                    if (munged) {
-                        Ren_Texture litTex;
+            /* Lit surface-cache bake when the face has a usable lightmap; otherwise the
+             * raw mip0. The texture itself is only wanted when there is something to bake
+             * or to draw unlit, so a finished surface does not bring a purged one back. */
+            if (scene_cached_surface(map, face, &lit, &litW, &litH))
+                munged = 2;
+            if (munged != 0 || scene_mip0(map, &cache[face->textureId], face->textureId, &tex)) {
+                if (munged == 0)
+                    munged = scene_try_munge(map, face, &tex, &lit, &litW, &litH);
+                if (munged) {
+                    Ren_Texture litTex;
 
-                        Ren_TextureInit(&litTex, lit, litW, litH, litW);
-                        Proj_DrawFaceCovered(&ds, &litTex, sv, n, &cover);
-                        if (munged == 1)
-                            PAL_Mem_Free(lit);   /* 2 = cache-owned */
-                        litCount++;
-                        textured++;
-                        drawn++;
-                        continue;
-                    }
+                    Ren_TextureInit(&litTex, lit, litW, litH, litW);
+                    (void)Prof_Enter(PROF_SPANS);
+                    Proj_DrawFaceCovered(&ds, &litTex, sv, n, &cover);
+                    if (munged == 1)
+                        PAL_Mem_Free(lit);   /* 2 = cache-owned */
+                    litCount++;
+                    textured++;
+                    drawn++;
+                    Prof_Leave(inner);
+                    continue;
                 }
                 {   /* unlit: the raw texture, so its own offset goes on the vertices */
-                    int32_t du = (int32_t) scene_tex_offset(face->uv[0], tex.width) * 65536;
-                    int32_t dv = (int32_t) scene_tex_offset(face->uv[1], tex.height) * 65536;
+                    const uint32_t du = (uint32_t) scene_tex_offset(face->uv[0], tex.width) << 16;
+                    const uint32_t dv = (uint32_t) scene_tex_offset(face->uv[1], tex.height) << 16;
                     int   k;
                     tex.wrap = 1;
                     for (k = 0; k < n; k++) {
-                        sv[k].u += du;
-                        sv[k].v += dv;
+                        sv[k].u = (int32_t) ((uint32_t) sv[k].u + du);
+                        sv[k].v = (int32_t) ((uint32_t) sv[k].v + dv);
                     }
                 }
+                (void)Prof_Enter(PROF_SPANS);
                 Proj_DrawFaceCovered(&ds, &tex, sv, n, &cover);
                 textured++;
                 drawn++;
+                Prof_Leave(inner);
                 continue;
             }
+            Prof_Leave(inner);
         }
 
         /* Unresolvable texture (or a purge): flat colour so geometry still shows. */
@@ -2169,6 +2533,8 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         drawn++;
     }
 
+    Prof_Leave(was);
+    was = Prof_Enter(PROF_SPRITES);
     /* --- world-actor def_sprite pass (after the opaque world) ------------ */
     spritesDrawn = scene_draw_sprites(map, &ds, &view);
 
@@ -2194,8 +2560,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         scene_entity_stats_reset(stats);
     }
 
-    /* --- release the frame's scratch (textures stay cached) --------------- */
-    PAL_Mem_Free(collected);
+    Prof_Leave(was);
 
     if (facesDrawn)
         *facesDrawn = drawn;

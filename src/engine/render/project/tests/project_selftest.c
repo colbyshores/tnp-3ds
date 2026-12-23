@@ -328,14 +328,14 @@ static void test_project_gates(void)
  * Screen-space quad (2,2)-(6,6) with u = (x-2)*32768, v = (y-2)*32768 over a
  * 2x2 texture {11,22,33,44}: each texel covers exactly 2x2 pixels.
  *
- * Rows: yFirst = ceil(2-0.5) = 2, yLast = ceil(6-0.5)-1 = 5.
- * Row y crosses the left edge (x=2) and right edge (x=6) at sample y+0.5:
- *   v = ((y+0.5)-2)*32768   -> row 2: 16384 (texel 0), row 3: 49152 (0),
- *                               row 4: 81920 (texel 1), row 5: 114688 (1)
- * Columns: x0 = ceil(2-0.5) = 2, x1 = ceil(6-0.5)-1 = 5.
- *   du = (131072-0)/(6-2) = 32768, u0 at pixel centre 2.5 = 16384
- *   x=2 -> 16384 (texel 0)   x=3 -> 49152 (0)
- *   x=4 -> 81920 (texel 1)   x=5 -> 114688 (1)
+ * Rows: yFirst = ceil(2) = 2, yLast = ceil(6)-1 = 5.
+ * Row y crosses the left edge (x=2) and right edge (x=6) at sample y:
+ *   v = (y-2)*32768         -> row 2: 0 (texel 0),     row 3: 32768 (0),
+ *                               row 4: 65536 (texel 1), row 5: 98304 (1)
+ * Columns: x0 = ceil(2) = 2, x1 = ceil(6)-1 = 5.
+ *   du = (131072-0)/(6-2) = 32768, u0 at pixel 2 = 0
+ *   x=2 -> 0 (texel 0)       x=3 -> 32768 (0)
+ *   x=4 -> 65536 (texel 1)   x=5 -> 98304 (1)
  */
 static void test_draw_textured(void)
 {
@@ -409,8 +409,8 @@ static void test_draw_solid(void)
 /*
  * The same quad with clip rect 3..4 in both axes: only four pixels may change,
  * and the texture coordinates must be advanced to the clipped span start
- * (u at pixel centre 3.5 = 1.5*32768 = 49152 -> texel 0; at 4.5 = 81920 -> 1;
- * v at row centre 3.5 = 49152 -> texel row 0, at 4.5 = 81920 -> texel row 1).
+ * (u at pixel 3 = 32768 -> texel 0, at 4 = 65536 -> 1; v at row 3 = 32768 ->
+ * texel row 0, at 4 = 65536 -> texel row 1).
  */
 static void test_draw_clip(void)
 {
@@ -447,11 +447,10 @@ static void test_draw_clip(void)
 /*
  * Non-integral step, to pin the documented rounding (README PD-4).
  * Quad (0,0)-(3,1) with u from 0 to 100000 over a 2x1 texture {AA,BB}:
- *   rows: yFirst = ceil(-0.5) = 0, yLast = ceil(0.5)-1 = 0 -> row 0 only.
- *   x0 = ceil(-0.5) = 0, x1 = ceil(3-0.5)-1 = 2 (x=3 is outside: half-open).
+ *   rows: yFirst = ceil(0) = 0, yLast = ceil(1)-1 = 0 -> row 0 only.
+ *   x0 = ceil(0) = 0, x1 = ceil(3)-1 = 2 (x=3 is outside: half-open).
  *   du_exact = 100000/3 = 33333.333 -> du = 33333 (round half up).
- *   u0 at pixel centre 0.5 = 16666.667 -> chop -> 16666 (texel 0).
- *   x=1 -> 49999 (texel 0); x=2 -> 83332 (texel 1).
+ *   x=0 -> 0; x=1 -> 33333 (texel 0); x=2 -> 66666 (texel 1).
  */
 static void test_draw_noninteger_step(void)
 {
@@ -525,18 +524,18 @@ static int gb_guards_intact(void)
 
 /*
  * Concave arrowhead (0,0) (8,0) (4,4) (8,8) (0,8). Hand-computed right edge at
- * each row centre, and x1 = ceil(xr - 0.5) - 1:
- *   row 0: xr = 7.5 -> 0..6      row 1: xr = 6.5 -> 0..5
- *   row 2: xr = 5.5 -> 0..4      row 3: xr = 4.5 -> 0..3
- *   row 4: xr = 4.5 -> 0..3      row 5: xr = 5.5 -> 0..4
- *   row 6: xr = 6.5 -> 0..5      row 7: xr = 7.5 -> 0..6
+ * each row, and x1 = ceil(xr) - 1:
+ *   row 0: xr = 8 -> 0..7        row 1: xr = 7 -> 0..6
+ *   row 2: xr = 6 -> 0..5        row 3: xr = 5 -> 0..4
+ *   row 4: xr = 4 -> 0..3        row 5: xr = 5 -> 0..4
+ *   row 6: xr = 6 -> 0..5        row 7: xr = 7 -> 0..6
  * The re-entrant vertex at (4,4) makes the polygon concave; the per-row
  * leftmost/rightmost rule fills the row extent, which is the memory-safe
  * behaviour, and nothing leaves the drawable rectangle.
  */
 static void test_guard_concave(void)
 {
-    static const int rowEnd[8] = { 6, 5, 4, 3, 3, 4, 5, 6 };
+    static const int rowEnd[8] = { 7, 6, 5, 4, 3, 4, 5, 6 };
     uint8_t want[GB_STRIDE * GB_ROWS];
     Ren_Framebuffer f;
     Ren_DrawState ds;
@@ -717,6 +716,100 @@ static void test_coverage(void)
     CHECK(hiddenOk, "Proj_FaceVisible agrees with what drawing closes");
 }
 
+/* Pixels sit at integer coordinates over a visible range of [-0.5, dim - 0.5]: a wall that
+ * fills the view must light every pixel of the frame, the last column and row included,
+ * and a frame split into abutting quads must give each pixel to exactly one of them. */
+static void test_full_frame(void)
+{
+    enum { W = 320, H = 200 };
+    static const float cuts[] = { 10.0f, 10.5f, 11.0f, 159.5f, 160.0f, 160.25f, 199.0f };
+    static uint8_t     pix[W * H], sum[W * H];
+    static ProjCover   cov;
+    Ren_Framebuffer f;
+    Ren_DrawState   ds;
+    Ren_ScreenVert  v[PROJ_MAX_SCREEN_VERTS], w[PROJ_MAX_SCREEN_VERTS];
+    Ren_View        view = make_view(W, H, (200.0f / 320.0f) * 1.3333334f);
+    FaceBuilder     b;
+    int             n, m, i, k, axis, ok = 1;
+    unsigned        c;
+
+    fb_init(&b, 4);
+    fb_vert(&b, 0, -50.0f, -50.0f, 5.0f); fb_vert(&b, 1, 50.0f, -50.0f, 5.0f);
+    fb_vert(&b, 2, 50.0f, 50.0f, 5.0f);   fb_vert(&b, 3, -50.0f, 50.0f, 5.0f);
+    n = Proj_Face(&view, &b.face, v, PROJ_MAX_SCREEN_VERTS);
+    CHECK(n >= 4, "a wall across the view projects");
+    m = Proj_FaceShape(&view, &b.face, w, PROJ_MAX_SCREEN_VERTS);
+    for (i = 0; i < n && m == n; i++)
+        ok = ok && v[i].x == w[i].x && v[i].y == w[i].y && v[i].w == w[i].w &&
+             w[i].u == 0 && w[i].v == 0;
+    CHECK(m == n && ok, "Proj_FaceShape is the same outline");
+
+    memset(pix, 0, sizeof pix);
+    Ren_FramebufferBind(&f, pix, W, W, H);
+    Ren_DrawStateInit(&ds, &f);
+    Proj_CoverInit(&cov, W, H);
+    CHECK(Proj_FaceVisible(v, n, &cov), "visible on an open frame");
+    Proj_DrawFaceCovered(&ds, NULL, v, n, NULL);
+    for (i = 0, ok = 1; i < W * H; i++)
+        ok = ok && pix[i] == PROJ_SOLID_COLOR;
+    CHECK(ok, "it lights every pixel, last column and row included");
+    {
+        static const uint8_t one = 7;
+        Ren_Texture          t;
+
+        Ren_TextureInit(&t, &one, 1, 1, 1);
+        Proj_DrawFaceCovered(&ds, &t, v, n, &cov);
+        for (i = 0, ok = 1; i < W * H; i++)
+            ok = ok && pix[i] == one;
+        CHECK(ok && cov.openRows == 0, "and closes the whole coverage buffer in one pass");
+        CHECK(!Proj_FaceVisible(v, n, &cov), "after which nothing is visible");
+    }
+
+    for (axis = 0; axis < 2; axis++) {
+        for (c = 0, ok = 1; c < sizeof cuts / sizeof cuts[0]; c++) {
+            memset(sum, 0, sizeof sum);
+            for (k = 0; k < 2; k++) {
+                float lo = k ? cuts[c] : -0.5f, hi = k ? 1000.0f : cuts[c];
+
+                if (axis == 0)
+                    set_rect(v, lo, -0.5f, hi > W - 0.5f ? W - 0.5f : hi, H - 0.5f);
+                else
+                    set_rect(v, -0.5f, lo, W - 0.5f, hi > H - 0.5f ? H - 0.5f : hi);
+                memset(pix, 0, sizeof pix);
+                Proj_DrawFace(&ds, NULL, v, 4);
+                for (i = 0; i < W * H; i++)
+                    sum[i] = (uint8_t)(sum[i] + (pix[i] != 0));
+            }
+            for (i = 0; i < W * H; i++)
+                ok = ok && sum[i] == 1;
+        }
+        CHECK(ok, axis == 0 ? "quads split at a column share no pixel, miss none"
+                            : "quads split at a row share no pixel, miss none");
+    }
+
+    /* Non-finite outlines are refused, saturated texture coordinates do not overflow. */
+    Proj_CoverInit(&cov, W, H);
+    set_rect(v, 0.0f, 0.0f, 10.0f, 10.0f);
+    v[0].y = NAN;
+    CHECK(!Proj_FaceVisible(v, 4, &cov), "NaN first vertex: not visible");
+    v[0].y = 0.0f; v[2].x = INFINITY;
+    CHECK(!Proj_FaceVisible(v, 4, &cov), "infinite vertex: not visible");
+    {
+        static uint8_t texels[4];
+        Ren_Texture    t;
+
+        Ren_TextureInit(&t, texels, 2, 2, 2);
+        set_rect(v, 3.5f, 0.0f, 40.0f, 10.0f);
+        v[0].u = v[3].u = INT32_MAX; v[1].u = v[2].u = INT32_MIN;
+        v[0].v = v[1].v = INT32_MIN; v[2].v = v[3].v = INT32_MAX;
+        Proj_DrawFace(&ds, &t, v, 4);
+        v[0].u = v[3].u = INT32_MIN; v[1].u = v[2].u = INT32_MAX;
+        t.wrap = 1;
+        Proj_DrawFace(&ds, &t, v, 4);
+        CHECK(1, "saturated texture coordinates (checked by the sanitizer build)");
+    }
+}
+
 int main(void)
 {
     printf("== src/engine/render/project selftest ==\n");
@@ -725,6 +818,7 @@ int main(void)
     test_project_behind();
     test_project_straddle();
     test_coverage();
+    test_full_frame();
     test_project_gates();
     test_draw_textured();
     test_draw_solid();

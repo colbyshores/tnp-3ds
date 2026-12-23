@@ -31,27 +31,28 @@ row 32 ->  77.2   (middle)
 row 63 ->   1.9   (black)
 ```
 
-So the colormap row law `row = (0xff - light) >> 2` (tex.h, textures.md §3.1) maps
-`light` 0..255 across the full 64 rows. The **halved** value (44..127) lands in
-rows **32..52** — the dark half — and can never brighten a surface above the
-middle row. The raw source (88..255) spans rows **0..41**, which includes the
-brightening rows the reference frame clearly uses (lit wallpaper brighter than the
-raw mip0).
+The stored value spans rows **32..52** of the row law `row = (0xff - light) >> 2`; the raw
+source would span rows **0..41**.
 
-**Resolution.** The `>>1` in the loader is **not a bug**: the RLE format uses bit7
-as the run flag, so a stored value is 7-bit by construction and `raw >> 1` is the
-only way to fit a full-range source into it (types/vbm.md LightmapBlob). The fix is
-not in the storage but in the **consumer**: the bake reconstructs the full-range
-light with `light = stored << 1` before applying the row law. map.c is left
-unchanged — its stored value is correct for the format; the bake undoes the halving.
+**Resolution.** Storage and consumer both follow retail. The `>>1` in the loader is what
+the RLE format needs (bit7 is the run flag, types/vbm.md LightmapBlob), and
+`MungeTexture` uses the stored 7-bit sample **as is** (decomp 124910). The brightness
+returns in the palette: the 0.8 gamma table is applied after the bake. An earlier version
+of this lane doubled the sample (`stored << 1`) to compensate for the missing gamma; that
+was wrong and is gone. At the retail capture's own camera, undoubled light plus gamma
+reproduces the floor and wall colours within about 2 levels.
 
 ## 2. The bake (munge.c)
 
 ```
 row = (0xff - clamp(light, MINLIGHT, 0xff)) >> 2      ; 64 rows
-out[sy*outW + sx] = colormap[row*256 + mip0[(sy%texH)*texW + (sx%texW)]]
-light = decoded[ (sy/16)*su + (sx/16) ] << 1
+light = decoded[ly*su + lx]                           ; the stored sample, not doubled
+out[sy*outW + sx] = colormap[row*256 + mip0[((sy+offV)%texH)*texW + (sx+offU)%texW]]
 ```
+
+Light samples sit on the corners of the 16-texel cells: each is turned into a row in 8.8
+first and the row is interpolated along both cell axes; the last sample column and row
+have no neighbour, so the surface's last 16 texels hold them.
 
 Geometry (renderer.md §8): the mip-0 surface is `(0x10>>0) * lightWidth` by
 `(0x10>>0) * lightHeight` = **16·su × 16·sv**, i.e. the lightmap upscaled 16×, which
@@ -63,11 +64,8 @@ directly with the raw last-texel-inclusive clamp.
 
 ## 3. PORT DECISIONS (where the notes are silent or unpinned)
 
-- **MINLIGHT (DAT_006b61d0) = 0.** No ambient floor: fullbright texels (light 0xff)
-  reach row 0 and nothing is force-lifted. The retail clamp value is not pinned.
-- **Light reconstruction `stored << 1`.** Undoes the format-forced halving so the
-  bake spans the full colormap. Measured above; the halved alternative renders
-  *darker than unlit* (see §5) and is rejected.
+- **MINLIGHT (DAT_006b61d0) = 0x20**, its compiled default (`vp_ambientlight`,
+  decomp 114918). The console variable that can change it is not wired.
 - **Surface scale 16× (mip 0).** Pinned by renderer.md §8 (`0x10 >> mip`).
 - **Lightmap→texture spatial alignment.** The exact basis is **unpinned**
   (types/vbm.md open question 3: the texSys six-float meaning is not recovered).
@@ -75,56 +73,22 @@ directly with the raw last-texel-inclusive clamp.
   its own size. This is an approximation of the mapping, not a recovered one; it is
   correct wherever the lightmap aligns to the texture grid and approximate
   otherwise.
-- **Oversized faces.** A surface over `MUNGE_MAX_SURFACE_TEXELS` (0x16900, the
-  retail `w*(w+h)` budget, renderer.md §9) is rejected and the face falls back to
-  raw mip0, so a large face never forces an unbounded allocation.
-- **Transient allocation.** The surface is `PAL_Mem_Alloc`'d per face and freed
-  immediately after the draw (valgrind-clean); it is not cached across frames.
+- **Oversized textures.** `texH * (texW + 16) > 0x16900` (`MUNGE_STAGING_LIMIT`) is the
+  size of retail's staging copy of the TEXTURE; retail stops with an error, the port falls
+  back to the raw mip0. It is not a limit on the baked surface, which only has the sanity
+  bound of 256 light samples per axis (4096 x 4096 texels at most, one allocation that may
+  be refused).
+- **Allocation.** The bake itself allocates nothing; `scene.c` keeps the surfaces in an
+  LRU cache with a platform-set byte budget.
 
 ## 4. Synthetic exact-byte test
 
 `tests/munge_selftest.c` (asset-less) pins the row law at the band edges and the
-measured COMPANY values, the 16× surface dims and the over-cap rejection, and exact
+measured COMPANY values, the 16× surface dims and the sanity bound, and exact
 output bytes for 1×1 and 2×2 lightmaps over a known colormap (mip0 wrap + per-texel
 row). `make check` in `tests/`.
 
-## 5. Rendered result (follow rig, `MAPS\COMPANY.VBM`)
-
-```
-./src/engine/tnp_engine --vpk TC/TNP.VPK --vpk TC/MAPS.VPK \
-    --map 'MAPS\COMPANY.VBM' --dump-frame /tmp/kilo/lit.ppm
-scene: ... drawn=4176 textured=4176 lit=3671 fallback=0
-```
-
-3671 of 4176 drawn faces carry a usable lightmap; the rest fall back to raw mip0.
-
-| variant | S_grad | S_density | S_lum | composite | mean luma |
-|--:|--:|--:|--:|--:|--:|
-| unlit | -0.001 | -0.004 | 0.360 | 0.118 | 36.2 |
-| **lit (full-range)** | -0.066 | -0.175 | **0.450** | 0.070 | **52.2** |
-| lit (halved, rejected) | -0.045 | -0.112 | 0.235 | 0.026 | 30.5 |
-| reference `cam_baseline.png` | — | — | — | — | 48.7 |
-
-**What lighting did.** The luminance channel `S_lum` improved 0.360 → 0.450 and the
-mean brightness moved from 36.2 (too dark) to 52.2, bracketing the reference's 48.7.
-That is the channel lighting is supposed to move, and it moved the right way.
-
-**What lighting did not do.** The composite did **not** improve (0.118 → 0.070),
-because `S_grad`/`S_density` went negative. This is the view mismatch, not the
-lighting: `tools/renderdiff/README.md` established that the reference frame is an
-overhead view of the spawn office while the follow rig renders eye-level, and that
-**no** camera pose produces a structural match (the spawn pose scored 0.066 even
-unlit). Per-face light steps add edges that do not align with the overhead
-reference's edges, so the gradient channels degrade while the luminance channel
-improves. Lighting cannot fix a camera that is looking the wrong way; the open
-entity yaw/pitch/roll axis assignment (renderdiff README §5.1) is the blocker for
-the composite, and it is outside this lane.
-
-The full-range bake is kept because it is the correct lighting on the evidence
-(brightness matches the reference, best `S_lum`); the halved alternative is strictly
-worse on every axis (darker than unlit, lower `S_lum`).
-
-## 6. Files
+## 5. Files
 
 - `munge.h` / `munge.c` — the bake (`Munge_LightToRow`, `Munge_SurfaceDims`,
   `Munge_Bake`). No libc, no allocation.

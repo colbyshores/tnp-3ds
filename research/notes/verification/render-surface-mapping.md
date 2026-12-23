@@ -144,7 +144,7 @@ quote without qualification:
 
 | Finding | Outcome |
 |---|---|
-| F1 (HIGH, last row and column never drawn) | Holds: the retail capture draws them, the port left index 0. Cause: pixel centres are at integer coordinates, the port sampled at +0.5. Fix in progress |
-| F2, F3, F4, F7, F8, F9 | Handed to the same change; see its commit |
+| F1 (HIGH, last row and column never drawn) | Holds: the retail capture draws them, the port left index 0. Cause: pixel centres are at integer coordinates, the port sampled at +0.5. Fixed for the world; sprites follow |
+| F2, F3, F4, F7, F8, F9 | Fixed or corrected in the same change (F3: capacity documented for convex faces) |
 | F5 | The guard for the two garbage origins is a port decision, documented in `scene.c` |
 | F6 (palette rounded twice) | Refuted: 0x482350 adds 0.5 and then rounds in 0x43e510 as well, and 154 of the port's 157 colours occur exactly in the retail capture |

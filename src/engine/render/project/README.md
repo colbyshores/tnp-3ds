@@ -91,7 +91,7 @@ crossings give `(uL,vL)` at `xLeft` and `(uR,vR)` at `xRight`, and
 
 ```
 du = round((uR - uL) / (xRight - xLeft))      (nearest integer 16.16 step)
-u0 = chop(uL + (x0 + 0.5 - xLeft) * du_exact) (span start at the first pixel centre)
+u0 = chop(uL + (x0 - xLeft) * du_exact)       (span start at the first pixel)
 ```
 
 The original was perspective: per span it computed
@@ -114,12 +114,13 @@ and a live frame inside `PAL_FpuBeginRender` (24-bit/chop, §3).
 
 ## Span emission
 
-Scanline coverage is half-open `[top, bottom)` sampled at pixel centres
-(`y + 0.5`), so a vertex shared by two edges is counted once:
+Scanline coverage is half-open `[top, bottom)`, sampled at INTEGER coordinates: the
+transform puts the view axis at `centre - 0.5` and clips to `[-0.5, dim - 0.5]`, so pixel
+`c` sits at `c`. A vertex shared by two edges is counted once:
 
 ```
-yFirst = ceil(yMin - 0.5)          x0 = ceil(xLeft  - 0.5)
-yLast  = ceil(yMax - 0.5) - 1      x1 = ceil(xRight - 0.5) - 1
+yFirst = ceil(yMin)                x0 = ceil(xLeft)
+yLast  = ceil(yMax) - 1            x1 = ceil(xRight) - 1
 ```
 
 Each row walks every edge, keeps the leftmost and rightmost crossings, clamps
@@ -156,7 +157,7 @@ bounds — the memory-safe generalisation, asserted by the guard tests.
 | PD-2 | uv→vertex mapping (above): basis from `texSys`, origin from `f->uv[0]/uv[1]`. | §6 pins the basis; `types/vbm.md` marks the meaning of `uv[0..3]` open and there are no per-vertex texture coords in the record. |
 | PD-3 | Near-plane clip against `w >= PROJ_NEAR_W` (0.001), Sutherland–Hodgman, interpolating x/y/u/v; a straddling face is **clipped to ≥3 vertices** rather than rejected; a fully-behind face returns `PROJ_REJECT`. | §6 is silent on the near plane and §14.5 leaves the clipped rasteriser unresolved. The epsilon only keeps `1/w` away from zero; the real near plane is the view lane's `Ren_View.frustum[4]` (§5 `DAT_006b8128`), and replacing this constant with that plane is the intended follow-up. |
 | PD-4 | Affine-only u/v with an integer-rounded per-pixel step; perspective deferred. | Task constraint + §7's per-16-pixel machinery is unpinned in detail. Drift is bounded and documented above. |
-| PD-5 | Pixel-centre sampling: row/column `c` is covered iff `c + 0.5` is inside, and the texel is sampled at `c + 0.5`. | The note pins neither. Quake-lineage edge walkers sample scanlines at `y + 0.5`; the half-open rule keeps shared vertices counted once. Fully pinned by the exact tests. |
+| PD-5 | Row/column `c` is covered iff `c` itself is inside, and the texel is sampled at `c`. | Follows from the pinned transform (`centre - 0.5`, clamp to `[-0.5, dim - 0.5]`): with `c + 0.5` the last row and column could never be lit, and retail lights them. The half-open rule keeps shared vertices counted once. Pinned by the exact tests. |
 | PD-6 | `Proj_SetCameraOrigin` carries the eye point. | `Ren_View` has a basis and screen metrics but **no origin**. §5 pins that the original kept the camera position in globals (`DAT_006b8270..78`) written once per frame, so a per-frame setter mirrors the original rather than inventing a new channel. Flagged to the view lane / coordinator: if `origin` is added to `Ren_View` in `r3d.h`, this becomes a one-line change. |
 | PD-7 | `PROJ_SOLID_COLOR = 0xFF` for the `tex == NULL` path. | The original's flat colour came from the surface-style selector `FUN_0048cfc0` (§7), which is another lane. |
 | PD-8 | Concave input fills the per-row min/max extent; non-finite input rejects the polygon; finite-but-absurd coordinates are clamped to the clip rectangle **in double before any integer cast** (an out-of-range float→int conversion is UB, and `proj_finite` admits up to 1e18); `maxOut` too small returns `PROJ_ERR_SMALL` rather than truncating. | The note's polygons are convex; the alternatives all risk either an out-of-bounds write, UB, or a silently wrong shape. Guard tests pin all three (1e6, 1e17 and NaN/inf cases), and the suite is clean under `-fsanitize=address,undefined`, which includes `float-cast-overflow`. |

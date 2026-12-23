@@ -101,6 +101,23 @@ void Ren_DrawSolidSpan(Ren_DrawState *ds, int x0, int x1, int y, uint8_t color)
     }
 }
 
+/* n texels along (u, v) += (du, dv) in 16.16, all known to lie inside the texture. */
+static void span_copy(uint8_t *dst, int n, const uint8_t *src, uint32_t stride,
+                      uint32_t u, uint32_t v, uint32_t du, uint32_t dv)
+{
+    for (; n >= 4; n -= 4, dst += 4) {
+        dst[0] = src[(v >> 16) * stride + (u >> 16)]; u += du; v += dv;
+        dst[1] = src[(v >> 16) * stride + (u >> 16)]; u += du; v += dv;
+        dst[2] = src[(v >> 16) * stride + (u >> 16)]; u += du; v += dv;
+        dst[3] = src[(v >> 16) * stride + (u >> 16)]; u += du; v += dv;
+    }
+    for (; n > 0; n--) {
+        *dst++ = src[(v >> 16) * stride + (u >> 16)];
+        u += du;
+        v += dv;
+    }
+}
+
 void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
                           const Ren_Texture *tex,
                           int32_t u0, int32_t v0, int32_t du, int32_t dv)
@@ -108,7 +125,7 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
     int64_t u, v;               /* 64-bit accumulators: u0+du*len must not overflow int32 */
     int64_t uMax, vMax, uLast, vLast;
     int origX0 = x0;
-    int x;
+    int x, noZ;
 
     if (!clip_span(ds, &x0, &x1, y))
         return;
@@ -134,12 +151,43 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
     u = (int64_t)u0 + ((int64_t)x0 - (int64_t)origX0) * (int64_t)du;
     v = (int64_t)v0 + ((int64_t)x0 - (int64_t)origX0) * (int64_t)dv;
 
+    /* The common case: no Z stage and both ends inside the clamp range, hence every pixel
+     * between them too, so nothing below would ever clamp. */
+    noZ = ds->zbuf == 0 || (!ds->zTest && !ds->zWrite);
+    if (noZ && !tex->wrap && uMax <= INT32_MAX && vMax <= INT32_MAX) {
+        int     n = x1 - x0 + 1;
+        int64_t ue = u + (int64_t)du * (n - 1), ve = v + (int64_t)dv * (n - 1);
+
+        if (u >= 0 && u <= uMax && ue >= 0 && ue <= uMax &&
+            v >= 0 && v <= vMax && ve >= 0 && ve <= vMax) {
+            span_copy(&ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x0], n,
+                      tex->pixels, (uint32_t)tex->stride, (uint32_t)u, (uint32_t)v,
+                      (uint32_t)du, (uint32_t)dv);
+            return;
+        }
+    }
+
     if (tex->wrap) {
         const int64_t uSize = (int64_t)tex->width * REN_FIXED_ONE;
         const int64_t vSize = (int64_t)tex->height * REN_FIXED_ONE;
 
-        u %= uSize; if (u < 0) u += uSize;
-        v %= vSize; if (v < 0) v += vSize;
+        if (u < 0 || u >= uSize) { u %= uSize; if (u < 0) u += uSize; }
+        if (v < 0 || v >= vSize) { v %= vSize; if (v < 0) v += vSize; }
+        if (noZ && uSize < 0x40000000 && vSize < 0x40000000 &&
+            du > -uSize && du < uSize && dv > -vSize && dv < vSize) {
+            /* same steps in 32 bits: one wrap per step is enough */
+            const uint8_t *src = tex->pixels;
+            uint8_t       *dst = &ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride];
+            const int32_t  us = (int32_t)uSize, vs = (int32_t)vSize, stride = tex->stride;
+            int32_t        a = (int32_t)u, b = (int32_t)v;
+
+            for (x = x0; x <= x1; x++) {
+                dst[x] = src[(b >> 16) * stride + (a >> 16)];
+                a += du; if (a >= us) a -= us; else if (a < 0) a += us;
+                b += dv; if (b >= vs) b -= vs; else if (b < 0) b += vs;
+            }
+            return;
+        }
         for (x = x0; x <= x1; x++) {
             if (z_pass(ds, y, x)) {
                 ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x] =

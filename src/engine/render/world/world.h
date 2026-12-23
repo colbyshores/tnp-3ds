@@ -163,7 +163,8 @@ extern "C" {
 typedef struct WorldFace {
     const MapFace *face;
     float          dist;
-    int            translucent;
+    uint8_t        translucent;
+    uint8_t        brush;       /* merged in from a polyobj, not from the BSP walk */
 } WorldFace;
 
 /* ------------------------------------------------------------------ */
@@ -229,9 +230,33 @@ typedef struct World_Stats {
 int World_CollectFaces(const Ren_View *v, const Ren_Vec3 *camPos, const Map *map,
                        WorldFace *out, int max, int faceCap, int *stopOut);
 
+/*
+ * The subtrees behind the last World_CollectFaces list: the faces [first, first + count) all
+ * lie in `box` (mins then maxs), give or take WORLD_BOX_SLACK, so a renderer that finds the
+ * box hidden can pass over them in one go. Sorted by `first`, a parent before what it
+ * contains; only stretches of WORLD_MIN_SUBTREE faces and more, and at most
+ * WORLD_MAX_SUBTREES of them. Returns the count; valid until the next collection.
+ */
+#define WORLD_MIN_SUBTREE  4
+#define WORLD_MAX_SUBTREES 2048
+#define WORLD_BOX_SLACK    2.25f    /* measured worst overhang on the 23 maps: 1.99 */
+typedef struct World_Subtree {
+    const float *box;
+    int          first, count;
+} World_Subtree;
+int World_Subtrees(const World_Subtree **out);
+
 /* Counters for the most recent World_CollectFaces on this translation unit.
  * Never NULL; zeroed at entry of every call. Single-threaded, like the engine. */
 const World_Stats *World_LastStats(void);
+
+/*
+ * World_BoxVisible — 0 when the box lies wholly beyond a screen edge of the view the last
+ * World_CollectFaces was given, else 1. Also 1 when that view had another eye, or none:
+ * the answer is only ever used to skip work. For the polyobj brushes, which are in no BSP
+ * leaf.
+ */
+int World_BoxVisible(const Ren_Vec3 *eye, const float mins[3], const float maxs[3]);
 
 /*
  * World_FaceDistance — the `dist` this module records: Euclidean distance from

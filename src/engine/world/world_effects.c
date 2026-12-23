@@ -27,6 +27,7 @@
 #include "world_collide.h"
 #include "world_msg.h"
 
+#include "engine_prof.h"
 #include "entity/entity.h"
 #include "map/map.h"
 #include "pal.h"
@@ -98,6 +99,8 @@ typedef struct Poly {
     int         filed;          /* cells[] says where the physics grid has it */
     int         outside;        /* filed, but in no cell */
     PhysCellRange cells;
+    float       leafAt[3];      /* box centre the leaf below was found for */
+    int         leaf;           /* BSP node * 2 + back, -1 = not looked up */
 } Poly;
 
 static struct {
@@ -107,8 +110,9 @@ static struct {
     Ren_ParticlePool *particles;
     Poly             *polys;            /* map->polyobjCount */
     WorldFace        *faceScratch;      /* map->faceCount    */
-    int32_t          *leafHead;         /* bspCount * 2: polys per BSP leaf */
-    int32_t          *leafNext;         /* polyobjCount */
+    int32_t          *nodeParent;       /* bspCount: -1 at the root */
+    int32_t          *faceNode;         /* faceCount: BSP node that lists the face, or -1 */
+    int8_t           *nodeSide;         /* bspCount, see merge_path */
     EntityGrid        grid;
     int32_t          *gridHeads;
     float             lastPos[ENTITY_MAX_SLOTS][2];
@@ -477,6 +481,7 @@ static int poly_prepare(uint32_t pi, uint32_t wa)
     p->vertexCount = (int)nv;
     p->owner = -1;
     p->texture = -1;
+    p->leaf = -1;
     memcpy(p->mins0, &S.map->polyobjMins[pi * 3u], sizeof p->mins0);
     memcpy(p->maxs0, &S.map->polyobjMaxs[pi * 3u], sizeof p->maxs0);
 
@@ -887,7 +892,7 @@ static int event_message(int sprType)
 /* SEQ_AdvanceAnimation 0x475c70 (decomp 103761). While the deadline has passed: post the
  * EXPIRING frame's event and sound, step to the next frame, apply that frame's flag
  * bits and extend the deadline. A chain end posts 7 and parks the actor (deadline -1). */
-int WorldEffects_AdvanceAnimation(int slot, float now)
+static int advance_animation(int slot, float now)
 {
     Entity *e = live(slot);
     int     entered = 0;
@@ -938,6 +943,15 @@ int WorldEffects_AdvanceAnimation(int slot, float now)
             return entered;
     }
     return entered;
+}
+
+int WorldEffects_AdvanceAnimation(int slot, float now)
+{
+    int was = Prof_Enter(PROF_EFFECTS);
+    int n = advance_animation(slot, now);
+
+    Prof_Leave(was);
+    return n;
 }
 
 /* ---- prim callbacks ----------------------------------------------------- */
@@ -1107,21 +1121,141 @@ static void cb_particle(void *user, const PcodeParticleRequest *r)
 
 /* ---- drawing ------------------------------------------------------------ */
 
-typedef struct Merge {
-    const float *eye;
-    const WorldFace *in;
-    int   inCount, inPos;
-    int   outCount, max;
-} Merge;
+/*
+ * Where a brush goes in the collected list. The list is a subsequence of the BSP emission
+ * order (world_walk, render/world/world.c): at every node the child on the eye's side, the
+ * node's own faces, the other child; with the eye within WORLD_SIDE_EPS of the plane, or no
+ * plane, the back child comes first. A brush is drawn when the walk reaches the leaf that
+ * holds the centre of its box. That leaf's place in the list is found by bisection, since a
+ * listed face can be ordered against the leaf by climbing from the node that lists it to the
+ * first node on the leaf's own path.
+ */
+typedef struct MergePoly {
+    uint32_t pi;
+    int      slot, node, back;      /* the leaf: child slot `back` of `node` */
+    int      at;                    /* faces of the list that come before it */
+} MergePoly;
 
-/* Visible faces of one brush, nearest first, appended to the scratch list. */
-static void merge_poly(Merge *m, uint32_t pi)
+static int eye_front_first(const Map *map, int node, const float eye[3])
+{
+    int pn = map->bspNodes[node].planeNum;
+
+    return pn >= 0 && (uint32_t)pn < map->planeCount &&
+           dot3(map->planes[pn].normal, eye) - map->planes[pn].dist > WORLD_SIDE_EPS;
+}
+
+/* The next node on the way down to point `c`; *back says which child that is. */
+static int merge_step(const Map *map, int node, const float c[3], int *back)
+{
+    const MapBspNode *n = &map->bspNodes[node];
+
+    *back = n->planeNum >= 0 && (uint32_t)n->planeNum < map->planeCount &&
+            dot3(map->planes[n->planeNum].normal, c) < map->planes[n->planeNum].dist;
+    return *back ? n->childBack : n->childFront;
+}
+
+static void merge_centre(uint32_t pi, float c[3])
+{
+    const float *lo = &S.map->polyobjMins[pi * 3u], *hi = &S.map->polyobjMaxs[pi * 3u];
+    int          k;
+
+    for (k = 0; k < 3; k++)
+        c[k] = 0.5f * (lo[k] + hi[k]);
+}
+
+/* The leaf that holds the centre of brush `pi`, as node * 2 + back. The tree is a hundred
+ * levels deep in places and most brushes stand still, so the answer is kept. */
+static int merge_leaf(const Map *map, uint32_t pi)
+{
+    Poly *p = &S.polys[pi];
+    float c[3];
+    int   depth, node = 0, back = 0;
+
+    merge_centre(pi, c);
+    if (p->leaf >= 0 && c[0] == p->leafAt[0] && c[1] == p->leafAt[1] && c[2] == p->leafAt[2])
+        return p->leaf;
+    for (depth = 0; depth < WORLD_MAX_DEPTH; depth++) {
+        int child = merge_step(map, node, c, &back);
+
+        if (child < 0 || (uint32_t)child >= map->bspCount)
+            break;
+        node = child;
+    }
+    memcpy(p->leafAt, c, sizeof c);
+    p->leaf = node * 2 + back;
+    return p->leaf;
+}
+
+/* Climb from the leaf to the root. With `mark`, nodeSide[] of every node passed becomes 1
+ * (front) or 2 (back) for the child on the path; with `mark` 0 it is cleared again. */
+static void merge_path(const Map *map, const MergePoly *m, int mark)
+{
+    int node = m->node, side = m->back, up;
+
+    for (;; node = up) {
+        S.nodeSide[node] = (int8_t)(mark ? 1 + side : 0);
+        up = S.nodeParent[node];
+        if (up < 0)
+            break;
+        side = map->bspNodes[up].childFront != node;
+    }
+}
+
+/* Does the walk list face `f` before it reaches the leaf whose path is marked? */
+static int merge_before(const Map *map, const MapFace *f, const float eye[3])
+{
+    ptrdiff_t fi = f - map->faces;
+    int       node, from = -1, side, front;
+
+    if (fi < 0 || (size_t)fi >= map->faceCount || (node = S.faceNode[fi]) < 0)
+        return 0;
+    while (S.nodeSide[node] == 0) {
+        from = node;
+        node = S.nodeParent[node];
+        if (node < 0)
+            return 0;                       /* not under the root: listed by nobody */
+    }
+    side  = S.nodeSide[node] - 1;           /* the leaf is under child `side` */
+    front = eye_front_first(map, node, eye);
+    if (from >= 0)                          /* the face is under the other child */
+        return (map->bspNodes[node].childFront == from) == front;
+    return side == front;                   /* the node's own list: first child < it < second */
+}
+
+/* Is leaf a reached before leaf b? In one leaf the higher slot comes first. */
+static int merge_first(const Map *map, const MergePoly *a, const MergePoly *b,
+                       const float eye[3])
+{
+    float ca[3], cb[3];
+    int   node = 0, depth;
+
+    if (a->at != b->at)
+        return a->at < b->at;
+    if (a->node == b->node && a->back == b->back)
+        return a->slot > b->slot;
+    merge_centre(a->pi, ca);
+    merge_centre(b->pi, cb);
+    for (depth = 0; depth < WORLD_MAX_DEPTH; depth++) {
+        int ba, bb, child = merge_step(map, node, ca, &ba);
+
+        (void)merge_step(map, node, cb, &bb);
+        if (ba != bb)
+            return (ba == 0) == eye_front_first(map, node, eye);
+        if (child < 0 || (uint32_t)child >= map->bspCount)
+            break;
+        node = child;
+    }
+    return a->slot > b->slot;
+}
+
+/* Visible faces of one brush, nearest first, written to `out` (room for `max`). */
+static int merge_poly(uint32_t pi, const float eye[3], WorldFace *out, int max)
 {
     const MapPolyobj *po = &S.map->polyobjs[pi];
-    const Ren_Vec3    cam = { m->eye[0], m->eye[1], m->eye[2] };
-    int               i, first = m->outCount;
+    const Ren_Vec3    cam = { eye[0], eye[1], eye[2] };
+    int               i, n = 0;
 
-    for (i = 0; i < po->faceCount && m->outCount < m->max; i++) {
+    for (i = 0; i < po->faceCount && n < max; i++) {
         const MapFace *f = &S.map->faces[po->startFace + i];
         WorldFace      w;
         float          side;
@@ -1130,130 +1264,84 @@ static void merge_poly(Merge *m, uint32_t pi)
         if ((f->flags & WORLD_EMIT_SKIP_MASK) != 0u || f->textureId == WORLD_NO_TEXTURE ||
             f->vertexCount < 3u || (int)f->vertexCount > WORLD_MAX_FACE_VERTICES)
             continue;
-        side = dot3(f->plane->normal, m->eye) - f->plane->dist;
+        side = dot3(f->plane->normal, eye) - f->plane->dist;
         if ((f->flags & MAP_FF_DISAGREE) != 0u)
             side = -side;
         if (side <= 0.0f)
             continue;                                   /* facing away */
         memset(&w, 0, sizeof w);
         w.face = f;
+        w.brush = 1u;
         w.dist = World_FaceDistance(&cam, f);
         w.translucent = (f->flags & WORLD_EMIT_TRANS_MASK) != 0u &&
                         (f->flags & WORLD_FF_FLATSHADE) == 0u;
-        for (k = m->outCount++; k > first && S.faceScratch[k - 1].dist > w.dist; k--)
-            S.faceScratch[k] = S.faceScratch[k - 1];
-        S.faceScratch[k] = w;
+        for (k = n++; k > 0 && out[k - 1].dist > w.dist; k--)
+            out[k] = out[k - 1];
+        out[k] = w;
     }
-}
-
-static void merge_list(Merge *m, int first, int num)
-{
-    const MapFace *lo = &S.map->faces[first < 0 ? 0 : first];
-
-    /* The collected list is a subsequence of the BSP emission order. */
-    while (num > 0 && m->inPos < m->inCount && m->outCount < m->max &&
-           m->in[m->inPos].face >= lo && m->in[m->inPos].face < lo + num)
-        S.faceScratch[m->outCount++] = m->in[m->inPos++];
-}
-
-static void merge_walk(Merge *m, int node, int depth);
-
-static void merge_child(Merge *m, int node, int back, int depth)
-{
-    int     child = back ? S.map->bspNodes[node].childBack : S.map->bspNodes[node].childFront;
-    int32_t pi;
-
-    if (child >= 0) {
-        merge_walk(m, child, depth + 1);
-        return;
-    }
-    for (pi = S.leafHead[node * 2 + back]; pi >= 0; pi = S.leafNext[pi])
-        merge_poly(m, (uint32_t)pi);
-}
-
-/* Same order as world_walk (render/world/world.c). */
-static void merge_walk(Merge *m, int node, int depth)
-{
-    const MapBspNode *n;
-    float             side = 0.0f;
-    int               usable;
-
-    if ((uint32_t)node >= S.map->bspCount || depth >= WORLD_MAX_DEPTH)
-        return;
-    n = &S.map->bspNodes[node];
-    usable = n->planeNum >= 0 && (uint32_t)n->planeNum < S.map->planeCount;
-    if (usable)
-        side = dot3(S.map->planes[n->planeNum].normal, m->eye) -
-               S.map->planes[n->planeNum].dist;
-    if (usable && side > WORLD_SIDE_EPS) {
-        merge_child(m, node, 0, depth);
-        merge_list(m, n->countA, n->countB);
-        merge_child(m, node, 1, depth);
-    } else {
-        merge_child(m, node, 1, depth);
-        if (usable && side < -WORLD_SIDE_EPS)
-            merge_list(m, n->countC, n->countD);
-        merge_child(m, node, 0, depth);
-    }
+    return n;
 }
 
 int WorldEffects_MergePolyFaces(const Map *map, const float eye[3], void *worldFaces,
                                 int count, int max)
 {
+    static MergePoly poly[ENTITY_MAX_SLOTS];
     WorldFace *faces = (WorldFace *)worldFaces;
-    Merge    m;
-    uint32_t i;
-    int      slot, any = 0;
+    int        slot, polys = 0, i, k, in = 0, out;
 
-    if (map == NULL || map != S.map || S.polys == NULL || S.leafHead == NULL ||
+    if (map == NULL || map != S.map || S.polys == NULL || S.nodeSide == NULL ||
         S.pool == NULL || faces == NULL || eye == NULL || count < 0)
         return count;
     if (max > (int)map->faceCount)
         max = (int)map->faceCount;
     if (count > max)
         return count;
-    for (i = 0; i < map->bspCount * 2u; i++)
-        S.leafHead[i] = -1;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
-        const Entity *e = live(slot);
-        const float  *lo, *hi;
-        float         c[3];
-        int           pi, node = 0, back = 0, depth;
+        const Entity  *e = Entity_ConstAt(S.pool, slot);
+        const uint32_t fl = Entity_Flags(e);
+        const Ren_Vec3 cam = { eye[0], eye[1], eye[2] };
+        MergePoly      m;
+        int            pi, lo, hi;
 
-        if (e == NULL || poly_of(e, &pi) == NULL || S.polys[pi].owner != slot ||
-            ((Entity_Flags(e) & F_HIDDEN) != 0u && (Entity_Flags(e) & F_HIDDEN_BUT) == 0u))
+        if ((fl & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) !=
+                (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) ||
+            ((fl & F_HIDDEN) != 0u && (fl & F_HIDDEN_BUT) == 0u) ||
+            poly_of(e, &pi) == NULL || S.polys[pi].owner != slot ||
+            !World_BoxVisible(&cam, &map->polyobjMins[pi * 3], &map->polyobjMaxs[pi * 3]))
             continue;
-        lo = &map->polyobjMins[pi * 3];
-        hi = &map->polyobjMaxs[pi * 3];
-        c[0] = 0.5f * (lo[0] + hi[0]);
-        c[1] = 0.5f * (lo[1] + hi[1]);
-        c[2] = 0.5f * (lo[2] + hi[2]);
-        for (depth = 0; depth < WORLD_MAX_DEPTH; depth++) {
-            const MapBspNode *n = &map->bspNodes[node];
-            int               child;
-            back = n->planeNum >= 0 && (uint32_t)n->planeNum < map->planeCount &&
-                   dot3(map->planes[n->planeNum].normal, c) < map->planes[n->planeNum].dist;
-            child = back ? n->childBack : n->childFront;
-            if (child < 0 || (uint32_t)child >= map->bspCount)
-                break;
-            node = child;
+        m.pi = (uint32_t)pi;
+        m.slot = slot;
+        m.back = merge_leaf(map, m.pi);
+        m.node = m.back / 2;
+        m.back &= 1;
+        merge_path(map, &m, 1);
+        for (lo = 0, hi = count; lo < hi;) {
+            int mid = (lo + hi) / 2;
+
+            if (merge_before(map, faces[mid].face, eye))
+                lo = mid + 1;
+            else
+                hi = mid;
         }
-        S.leafNext[pi] = S.leafHead[node * 2 + back];
-        S.leafHead[node * 2 + back] = pi;
-        any = 1;
+        m.at = lo;
+        merge_path(map, &m, 0);
+        for (k = polys++; k > 0 && merge_first(map, &m, &poly[k - 1], eye); k--)
+            poly[k] = poly[k - 1];
+        poly[k] = m;
     }
-    if (!any)
+    if (polys == 0)
         return count;
-    memset(&m, 0, sizeof m);
-    m.eye = eye;
-    m.in = faces;
-    m.inCount = count;
-    m.max = max;
-    merge_walk(&m, 0, 0);
-    while (m.inPos < m.inCount && m.outCount < m.max)       /* nothing may be lost */
-        S.faceScratch[m.outCount++] = m.in[m.inPos++];
-    memcpy(faces, S.faceScratch, (size_t)m.outCount * sizeof *faces);
-    return m.outCount;
+    in = out = poly[0].at;                  /* everything before the first brush stays */
+    for (i = 0; i < polys; i++) {
+        for (; in < poly[i].at && out < max; in++)
+            S.faceScratch[out++] = faces[in];
+        out += merge_poly(poly[i].pi, eye, &S.faceScratch[out], max - out);
+    }
+    for (; in < count && out < max; in++)
+        S.faceScratch[out++] = faces[in];
+    memcpy(&faces[poly[0].at], &S.faceScratch[poly[0].at],
+           (size_t)(out - poly[0].at) * sizeof *faces);
+    return out;
 }
 
 /* ---- lifecycle ---------------------------------------------------------- */
@@ -1352,10 +1440,35 @@ void WorldEffects_Uninstall(void)
         Entity_AndFlags(&S.pool->slots[slot], ~ENTITY_FLAG_GRID_LINKED);
     PAL_Mem_Free(S.polys);
     PAL_Mem_Free(S.faceScratch);
-    PAL_Mem_Free(S.leafHead);
-    PAL_Mem_Free(S.leafNext);
+    PAL_Mem_Free(S.nodeParent);
+    PAL_Mem_Free(S.faceNode);
+    PAL_Mem_Free(S.nodeSide);
     PAL_Mem_Free(S.gridHeads);
     memset(&S, 0, sizeof S);
+}
+
+/* Who lists each face, and who is above each node (for merge_before). */
+static void merge_index(const Map *map)
+{
+    uint32_t i;
+    int      k, run;
+
+    memset(S.nodeParent, 0xff, (size_t)map->bspCount * sizeof *S.nodeParent);
+    memset(S.faceNode, 0xff, (size_t)map->faceCount * sizeof *S.faceNode);
+    for (i = 0; i < map->bspCount; i++) {
+        const MapBspNode *n = &map->bspNodes[i];
+        const int         first[2] = { n->countA, n->countC };
+        const int         num[2]   = { n->countB, n->countD };
+        const int         child[2] = { n->childFront, n->childBack };
+
+        for (run = 0; run < 2; run++) {
+            for (k = first[run]; k < first[run] + num[run]; k++)
+                if (k >= 0 && (uint32_t)k < map->faceCount)
+                    S.faceNode[k] = (int32_t)i;
+            if (child[run] > 0 && (uint32_t)child[run] < map->bspCount)
+                S.nodeParent[child[run]] = (int32_t)i;
+        }
+    }
 }
 
 static int install_map(Map *map)
@@ -1384,11 +1497,14 @@ static int install_map(Map *map)
             return -1;
     }
     if (map->bspCount != 0u && map->bspNodes != NULL) {
-        S.leafHead = (int32_t *)PAL_Mem_Alloc((size_t)map->bspCount * 2u * sizeof(int32_t));
-        S.leafNext = (int32_t *)PAL_Mem_Alloc((size_t)map->polyobjCount * sizeof(int32_t));
+        S.nodeParent = (int32_t *)PAL_Mem_Alloc((size_t)map->bspCount * sizeof(int32_t));
+        S.faceNode = (int32_t *)PAL_Mem_Alloc((size_t)map->faceCount * sizeof(int32_t));
+        S.nodeSide = (int8_t *)PAL_Mem_Alloc((size_t)map->bspCount);
         S.faceScratch = (WorldFace *)PAL_Mem_Alloc((size_t)map->faceCount * sizeof(WorldFace));
-        if (S.leafHead == NULL || S.leafNext == NULL || S.faceScratch == NULL)
+        if (S.nodeParent == NULL || S.faceNode == NULL || S.nodeSide == NULL ||
+            S.faceScratch == NULL)
             return -1;
+        merge_index(map);
     }
     return 0;
 }

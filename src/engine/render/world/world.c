@@ -17,40 +17,17 @@
  *   plane scratch bits 0x02/0x04      child-skip cull (PD-W4)
  *   R_FrustumRejectFace    0x48f460   per-face frustum reject (projection lane)
  *
- * No libc: <stddef.h> only, and the float square root is local because the
- * engine-object boundary check whitelists no libm symbols.
+ * No libc beyond sqrtf/fabsf, which are single instructions on the target FPUs.
  */
 #include "world.h"
 
 #include <math.h>
+#include <stddef.h>
 
-/* ------------------------------------------------------------------ */
-/* Local float square root                                             */
-/* ------------------------------------------------------------------ */
-
-/*
- * sqrt() without libm. Initial guess from the IEEE-754 bit pattern (the
- * exponent-halving trick, magic constant chosen for a ~2 % starting error),
- * then four Newton-Raphson steps, which is more than float precision needs.
- * Negative and NaN inputs return 0 — the only callers pass a sum of squares.
- */
-static float world_sqrtf(float x)
-{
-    union { float f; unsigned int u; } bits;
-    float g;
-    int i;
-
-    if (!(x > 0.0f)) {
-        return 0.0f;
-    }
-    bits.f = x;
-    bits.u = (bits.u >> 1) + 0x1fbd1df5u;
-    g = bits.f;
-    for (i = 0; i < 4; i++) {
-        g = 0.5f * (g + x / g);
-    }
-    return g;
-}
+/* The culling reads a box as six consecutive floats. */
+_Static_assert(offsetof(MapFace, maxs) == offsetof(MapFace, mins) + 3 * sizeof(float) &&
+               offsetof(MapBspNode, maxs) == offsetof(MapBspNode, mins) + 3 * sizeof(float),
+               "mins and maxs must be adjacent");
 
 /* ------------------------------------------------------------------ */
 /* State                                                               */
@@ -95,9 +72,24 @@ typedef struct {
     int             depth;    /* current recursion depth                    */
     int             count;    /* entries written so far                     */
     int             stopped;
-    int   planes;           /* screen-edge planes in use, 0 = no culling */
-    float plane[5][4];
 } World_Ctx;
+
+/* The screen-edge planes of the last collection. A plane is tested at the corner of a box
+ * that lies furthest inside it: `far` says, per axis, whether that is maxs (3) or mins (0),
+ * as an offset into {mins[3], maxs[3]}. `size` is |n.x| + |n.y| + |n.z|, i.e. how far the
+ * plane moves when a box grows by one unit. */
+typedef struct {
+    int      count;         /* 0 = no culling */
+    Ren_Vec3 eye;
+    float    n[5][4];
+    float    size[5];
+    int      far[5][3];
+} World_Cull;
+static World_Cull g_cull;
+
+/* Which stretch of the last list each node's subtree filled (World_Subtrees). */
+static World_Subtree g_sub[WORLD_MAX_SUBTREES];
+static int           g_subCount;
 
 /* ------------------------------------------------------------------ */
 /* Emission                                                            */
@@ -117,7 +109,7 @@ float World_FaceDistance(const Ren_Vec3 *camPos, const MapFace *face)
     dx = (face->mins[0] + face->maxs[0]) * 0.5f - camPos->x;
     dy = (face->mins[1] + face->maxs[1]) * 0.5f - camPos->y;
     dz = (face->mins[2] + face->maxs[2]) * 0.5f - camPos->z;
-    return world_sqrtf(dx * dx + dy * dy + dz * dz);
+    return sqrtf(dx * dx + dy * dy + dz * dz);
 }
 
 /* The stop flag: R_RenderWorld passes &uStack_4+3 down the whole recursion and
@@ -134,14 +126,13 @@ static void world_stop(World_Ctx *c, int reasonCap)
 
 /* The four planes through the eye and the exact screen edges, plus the eye plane, as
  * inward world-space normals. An unbuilt view (zero basis) culls nothing. */
-#define WORLD_BOX_SLACK 2.25f    /* measured worst overhang on the 23 maps: 1.99 */
 
-static void world_cull_setup(World_Ctx *c, const Ren_View *v)
+static void world_cull_setup(World_Cull *c, const Ren_View *v)
 {
     float fx, fy, cx, cy, e[5][3];
-    int   i;
+    int   i, k;
 
-    c->planes = 0;
+    c->count = 0;
     if (v == NULL || v->width <= 0 || v->height <= 0 ||
         (v->forward.x == 0.0f && v->forward.y == 0.0f && v->forward.z == 0.0f))
         return;
@@ -154,39 +145,65 @@ static void world_cull_setup(World_Ctx *c, const Ren_View *v)
     e[3][0] = 0.0f; e[3][1] =  fy; e[3][2] = (float) v->height - cy;
     e[4][0] = 0.0f; e[4][1] = 0.0f; e[4][2] = 1.0f;
     for (i = 0; i < 5; i++) {
-        float *n = c->plane[i];
+        float *n = c->n[i];
         n[0] = e[i][0] * v->right.x + e[i][1] * v->up.x + e[i][2] * v->forward.x;
         n[1] = e[i][0] * v->right.y + e[i][1] * v->up.y + e[i][2] * v->forward.y;
         n[2] = e[i][0] * v->right.z + e[i][1] * v->up.z + e[i][2] * v->forward.z;
+        c->size[i] = fabsf(n[0]) + fabsf(n[1]) + fabsf(n[2]);
         n[3] = -(n[0] * v->origin.x + n[1] * v->origin.y + n[2] * v->origin.z);
         /* rounding margin: the test must never lose a face that covers a pixel edge */
-        n[3] += 0.01f * (fabsf(n[0]) + fabsf(n[1]) + fabsf(n[2]));
+        n[3] += 0.01f * c->size[i];
+        for (k = 0; k < 3; k++)
+            c->far[i][k] = n[k] >= 0.0f ? 3 : 0;
     }
-    c->planes = 5;
+    c->eye = v->origin;
+    c->count = 5;
 }
 
-static int world_box_outside(const World_Ctx *c, const float mins[3], const float maxs[3],
-                             float slack)
+/*
+ * Is the box (mins then maxs, grown by `slack`) wholly outside one of the planes in *mask?
+ * A plane with the box wholly inside it is taken out of *mask: nothing within the box needs
+ * that plane again. "Inside" asks for a unit to spare, against rounding and the 0.01 the
+ * face test grows by.
+ */
+static int world_box_outside(const World_Cull *c, const float *box, float slack,
+                             unsigned *mask)
 {
     int i;
 
-    for (i = 0; i < c->planes; i++) {
-        const float *n = c->plane[i];
-        float d = n[3];
-        d += n[0] * (n[0] >= 0.0f ? maxs[0] + slack : mins[0] - slack);
-        d += n[1] * (n[1] >= 0.0f ? maxs[1] + slack : mins[1] - slack);
-        d += n[2] * (n[2] >= 0.0f ? maxs[2] + slack : mins[2] - slack);
-        if (d < 0.0f)
+    for (i = 0; i < c->count; i++) {
+        const float *n = c->n[i];
+        const int   *far = c->far[i];
+        float        d;
+
+        if ((*mask & (1u << i)) == 0u)
+            continue;
+        d = n[3] + slack * c->size[i];
+        if (d + n[0] * box[far[0]] + n[1] * box[far[1] + 1] + n[2] * box[far[2] + 2] < 0.0f)
             return 1;
+        d = n[3] - (slack + 1.0f) * c->size[i];
+        if (d + n[0] * box[3 - far[0]] + n[1] * box[4 - far[1]] + n[2] * box[5 - far[2]] > 0.0f)
+            *mask &= ~(1u << i);
     }
     return 0;
+}
+
+int World_BoxVisible(const Ren_Vec3 *eye, const float mins[3], const float maxs[3])
+{
+    const float box[6] = { mins[0], mins[1], mins[2], maxs[0], maxs[1], maxs[2] };
+    unsigned    mask = ~0u;
+
+    if (eye == NULL || g_cull.count == 0 || eye->x != g_cull.eye.x ||
+        eye->y != g_cull.eye.y || eye->z != g_cull.eye.z)
+        return 1;
+    return !world_box_outside(&g_cull, box, 0.01f, &mask);
 }
 
 /*
  * R_EmitFace 0x48d740 + the reject head of R_DrawFace 0x48d890, in the order
  * README PD-W5 records. Returns nothing; a rejected face simply is not added.
  */
-static void world_emit_face(World_Ctx *c, int faceIndex)
+static void world_emit_face(World_Ctx *c, int faceIndex, unsigned mask)
 {
     const Map *map = c->map;
     const MapFace *f;
@@ -202,7 +219,7 @@ static void world_emit_face(World_Ctx *c, int faceIndex)
     g_stats.facesExamined++;
 
     flags = f->flags;
-    if (world_box_outside(c, f->mins, f->maxs, 0.01f)) {
+    if (mask != 0u && world_box_outside(&g_cull, (const float *) ((const char *) f + offsetof(MapFace, mins)), 0.01f, &mask)) {
         g_stats.facesCulled++;
         return;
     }
@@ -238,7 +255,8 @@ static void world_emit_face(World_Ctx *c, int faceIndex)
     slot = &c->out[c->count];
     slot->face = f;
     slot->dist = World_FaceDistance(c->cam, f);
-    slot->translucent = translucent;
+    slot->translucent = (uint8_t) translucent;
+    slot->brush = 0u;
     c->count++;
     g_stats.facesEmitted++;
     if (translucent) {
@@ -263,7 +281,7 @@ static void world_emit_face(World_Ctx *c, int faceIndex)
  * (agree for the front side, disagree for the back side). The original loops
  * `while (i < num)` from `BSPfaces + first * 0x88` and re-checks the stop flag
  * after every face. */
-static void world_emit_list(World_Ctx *c, int first, int num)
+static void world_emit_list(World_Ctx *c, int first, int num, unsigned mask)
 {
     int k;
 
@@ -271,7 +289,7 @@ static void world_emit_list(World_Ctx *c, int first, int num)
         if (c->stopped) {
             return;
         }
-        world_emit_face(c, first + k);
+        world_emit_face(c, first + k, mask);
     }
 }
 
@@ -279,7 +297,30 @@ static void world_emit_list(World_Ctx *c, int first, int num)
 /* Traversal                                                           */
 /* ------------------------------------------------------------------ */
 
-static void world_walk(World_Ctx *c, int index)
+/* `mask`: the screen-edge planes that still cut the enclosing node's box. */
+static void world_walk(World_Ctx *c, int index, unsigned mask);
+
+static void world_visit(World_Ctx *c, int index, unsigned mask)
+{
+    const int first = c->count, sub = g_subCount;
+
+    /* Reserved before the descent, so that the list comes out parents first. */
+    if (index >= 0 && sub < WORLD_MAX_SUBTREES)
+        g_subCount++;
+    world_walk(c, index, mask);
+    if (g_subCount > sub) {
+        if (c->count - first >= WORLD_MIN_SUBTREE) {
+            g_sub[sub].first = first;
+            g_sub[sub].count = c->count - first;
+            g_sub[sub].box   = (const float *) ((const char *) &c->map->bspNodes[index] +
+                                                offsetof(MapBspNode, mins));
+        } else {
+            g_subCount = sub;               /* its descendants are smaller still */
+        }
+    }
+}
+
+static void world_walk(World_Ctx *c, int index, unsigned mask)
 {
     const Map *map = c->map;
     const MapBspNode *n;
@@ -326,7 +367,7 @@ static void world_walk(World_Ctx *c, int index)
 
     /* Subtree reject on the node box (retail R_FrustumRejectFace on +0x14/+0x20). The
      * boxes are shorts, so they are widened by the slack. */
-    if (world_box_outside(c, n->mins, n->maxs, WORLD_BOX_SLACK)) {
+    if (mask != 0u && world_box_outside(&g_cull, (const float *) ((const char *) n + offsetof(MapBspNode, mins)), WORLD_BOX_SLACK, &mask)) {
         g_stats.nodesCulled++;
         c->depth--;
         return;
@@ -337,9 +378,9 @@ static void world_walk(World_Ctx *c, int index)
          * original would read planes[-1]; recursing both children is the safe
          * superset. */
         g_stats.nodesWithoutPlane++;
-        world_walk(c, back);
+        world_visit(c, back, mask);
         if (!c->stopped) {
-            world_walk(c, front);
+            world_visit(c, front, mask);
         }
         c->depth--;
         return;
@@ -357,27 +398,27 @@ static void world_walk(World_Ctx *c, int index)
 
     if (side > WORLD_SIDE_EPS) {
         /* front side (bit 0x08): front child, agree list, back child */
-        world_walk(c, front);
+        world_visit(c, front, mask);
         if (!c->stopped) {
-            world_emit_list(c, n->countA, n->countB);
+            world_emit_list(c, n->countA, n->countB, mask);
         }
         if (!c->stopped) {
-            world_walk(c, back);
+            world_visit(c, back, mask);
         }
     } else if (side < -WORLD_SIDE_EPS) {
         /* back side (bit 0x10): back child, disagree list, front child */
-        world_walk(c, back);
+        world_visit(c, back, mask);
         if (!c->stopped) {
-            world_emit_list(c, n->countC, n->countD);
+            world_emit_list(c, n->countC, n->countD, mask);
         }
         if (!c->stopped) {
-            world_walk(c, front);
+            world_visit(c, front, mask);
         }
     } else {
         /* |d| <= 0.25: both bits clear, so the original emits nothing here. */
-        world_walk(c, back);
+        world_visit(c, back, mask);
         if (!c->stopped) {
-            world_walk(c, front);
+            world_visit(c, front, mask);
         }
     }
     c->depth--;
@@ -392,7 +433,6 @@ int World_CollectFaces(const Ren_View *v, const Ren_Vec3 *camPos, const Map *map
 {
     World_Ctx c;
     int limit = max;
-
 
     if (map == NULL || camPos == NULL || out == NULL || max <= 0) {
         return -1;
@@ -428,14 +468,21 @@ int World_CollectFaces(const Ren_View *v, const Ren_Vec3 *camPos, const Map *map
     c.depth = 0;
     c.count = 0;
     c.stopped = 0;
-    world_cull_setup(&c, v);
+    world_cull_setup(&g_cull, v);
 
-    world_walk(&c, 0);
+    g_subCount = 0;
+    world_visit(&c, 0, g_cull.count != 0 ? (1u << g_cull.count) - 1u : 0u);
 
     if (stopOut != NULL) {
         *stopOut = c.stopped ? 1 : 0;
     }
     return c.count;
+}
+
+int World_Subtrees(const World_Subtree **out)
+{
+    *out = g_sub;
+    return g_subCount;
 }
 
 const World_Stats *World_LastStats(void)
