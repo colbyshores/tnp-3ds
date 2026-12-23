@@ -84,6 +84,6 @@ Evidence looked at: whole diff; `src/engine/world/world_collide.c`, `world_effec
 | F2, F5 | No change: values that nobody reads afterwards. |
 | F3, F4 | Meant: the profile no longer reads the clock for actors with nothing to do. |
 | F6 | Right: the test's faces were wound the wrong way round. |
-| F7 | Not certain from the source alone. Observed on x86-64: the whole recorded game gives the same log line by line. On ARM the logs before and after were not compared. |
+| F7 | Not certain from the source alone. Observed on x86-64: the whole recorded game gives the same log line by line. On ARM (Azahar), too, over all 68,078 frames, apart from times; that log holds faces drawn and script messages, not positions. |
 
 Whole recorded game (68,078 frames) the same before and after, run before the fix of F1; twelve short runs also after it; 49 suites ok, two of them (`world`, `avi-ffmpeg`) only at the second try because the machine was busy.

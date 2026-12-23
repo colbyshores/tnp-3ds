@@ -143,8 +143,9 @@ script counters at the end are those of the desktop run (843,619 routine runs, 4
 
 Mean over all frames: 33.6 ms, of which about 6 ms are the test's own (it searches the 32,000 lines of the key script in
 every frame), so about 28 ms for the game. By level, less those 6 ms: COLOSSUS 20, NUCLEAR 22, MISSION 26, BAMC 27,
-MCC 29, COMPANY 30, GENERATE and PROVING 34, PRISON 40, ZOO 41 (only 540 frames). PROVING spends 14 ms in the movement
-of actors, three times as much as other levels. The longest frames are level loads (up to 5.6 s, emulated card).
+MCC 29, COMPANY 30, GENERATE and PROVING 34, PRISON 40, ZOO 41 (only 540 frames). PROVING spent 14 ms in the movement
+of actors, three times as much as other levels; since `f565ffc` it is 3 ms (whole frame, less the test's 6 ms: 23), and
+the mean over the whole game is about 26 ms instead of 28. The longest frames are level loads (up to 5.6 s, emulated card).
 The largest heap was not logged.
 
 **Old 3DS hardware:** no figures. **New 3DS:** not measured.
