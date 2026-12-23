@@ -632,7 +632,8 @@ static void test_liquids_without_map(char **args)
 {
     Map     *m;
     uint32_t i;
-    int      liquid = 0;
+    int      liquid = 0, walls = 0, wrong = 0, k;
+    static char brush[1 << 16];
 
     CHECK(Config_Load(5, args) == CONFIG_OK && Engine_InitSubsystems() == ENGINE_OK);
     m = Map_Load("MAPS\\NUCLEAR.VBM");
@@ -640,6 +641,17 @@ static void test_liquids_without_map(char **args)
     for (i = 0; m != NULL && i < m->faceCount; i++)
         liquid += (Map_FaceAt(m, i)->flags & MAP_FF_LIQUID) != 0u;
     CHECK(liquid == 45);
+    for (i = 0; m != NULL && i < m->polyobjCount; i++)
+        for (k = 0; k < m->polyobjs[i].faceCount; k++)
+            brush[m->polyobjs[i].startFace + k] = 1;
+    for (i = 0; m != NULL && i < m->faceCount; i++) {       /* 0x496a10 and 0x498200 */
+        const MapFace *f = Map_FaceAt(m, i);
+        const int      wall = !brush[i] && fabsf(f->plane->normal[2]) < 0.0001f;
+
+        walls += wall;
+        wrong += wall != ((f->flags & MAP_FF_ISWALL) != 0u);
+    }
+    CHECK(walls > 1000 && wrong == 0);
     Map_Free(m);
     Engine_ShutdownSubsystems();
 }

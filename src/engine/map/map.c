@@ -2326,6 +2326,26 @@ static int grid_dimensions(Map *map, uint32_t *outCols, uint32_t *outRows)
     return 1;
 }
 
+/* The loader's last step (0x496994 to 0x496a22): an upright face is a wall, which changes to its
+ * coarser mips nearer by, and never a floor. Brush faces lose that mark again (0x498200). It is not
+ * in the files. Bits 0x100 and 0x200 are set there, too; they pick faster routines for the same
+ * picture, which the port does not have. */
+static void mark_walls(Map *map)
+{
+    uint32_t i, k;
+
+    for (i = 0; i < map->faceCount; i++) {
+        MapFace *f = &map->faces[i];
+
+        if (f->plane != NULL && f->plane->normal[2] < 0.0001f && f->plane->normal[2] > -0.0001f)
+            f->flags = (f->flags & ~MAP_FF_ISFLOOR) | MAP_FF_ISWALL;
+    }
+    for (i = 0; i < map->polyobjCount; i++)
+        for (k = 0; k < (uint32_t) map->polyobjs[i].faceCount; k++)
+            if ((uint32_t) map->polyobjs[i].startFace + k < map->faceCount)
+                map->faces[(uint32_t) map->polyobjs[i].startFace + k].flags &= ~MAP_FF_ISWALL;
+}
+
 Map *Map_Load(const char *name)
 {
     Map *map;
@@ -2453,6 +2473,7 @@ Map *Map_Load(const char *name)
     }
     if (ok) {
         check_dead_fields(map);
+        mark_walls(map);
     }
 
     /* BuildFaceCellGrid runs after the world actors are spawned in the engine
