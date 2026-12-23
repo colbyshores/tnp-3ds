@@ -103,11 +103,15 @@ static void fb_init(FaceBuilder *b, int n)
         b->ptrs[i] = &b->verts[i];
 }
 
+/* The cases below are written with depths around 5. Everything nearer than PROJ_NEAR_W is
+ * clipped away, so the scene is built 8 times as large around the eye, which changes nothing on
+ * the screen: only 1/depth is an eighth. */
+#define WS 8.0f
 static void fb_vert(FaceBuilder *b, int i, float x, float y, float z)
 {
-    b->verts[i].x = x;
-    b->verts[i].y = y;
-    b->verts[i].z = z;
+    b->verts[i].x = x * WS;
+    b->verts[i].y = y * WS;
+    b->verts[i].z = z * WS;
 }
 
 /* u = dot(p, s) + uv[0], v = dot(p, t) + uv[1] (project.h / README PD-2). */
@@ -115,8 +119,8 @@ static void fb_basis(FaceBuilder *b,
                      float sx, float sy, float sz,
                      float tx, float ty, float tz)
 {
-    b->texSys.uv[0] = sx; b->texSys.uv[1] = sy; b->texSys.uv[2] = sz;
-    b->texSys.uv[3] = tx; b->texSys.uv[4] = ty; b->texSys.uv[5] = tz;
+    b->texSys.uv[0] = sx / WS; b->texSys.uv[1] = sy / WS; b->texSys.uv[2] = sz / WS;
+    b->texSys.uv[3] = tx / WS; b->texSys.uv[4] = ty / WS; b->texSys.uv[5] = tz / WS;
 }
 
 /* ------------------------------------------------------------------ */
@@ -158,8 +162,8 @@ static void test_project_front(void)
     CHECK(n == 4, "front quad projects 4 vertices");
     CHECK(near_f(out[0].x, 52.8333f, 1e-3f) && near_f(out[0].y, 226.1667f, 1e-3f), "v0 screen");
     CHECK(near_f(out[2].x, 266.1667f, 1e-3f) && near_f(out[2].y, 12.8333f, 1e-3f), "v2 screen");
-    CHECK(near_f(out[0].w, 0.2f, 1e-7f) && near_f(out[3].w, 0.2f, 1e-7f),
-          "w is 1/depth = 0.2 (r3d.h)");
+    CHECK(near_f(out[0].w, 0.2f / WS, 1e-7f) && near_f(out[3].w, 0.2f / WS, 1e-7f),
+          "w is 1/depth = 0.2 / WS (r3d.h)");
     CHECK(out[0].u == -163840 && out[0].v == -163840, "v0 uv");
     CHECK(out[1].u ==  163840 && out[1].v == -163840, "v1 uv");
     CHECK(out[2].u ==  163840 && out[2].v ==  163840, "v2 uv");
@@ -268,6 +272,7 @@ static void test_project_straddle(void)
     printf("\n");
 
     CHECK(n >= 3, "straddling quad survives the clip");
+    CHECK(Proj_NearestDepth() >= PROJ_NEAR_W - 1e-3f, "what is left of it lies beyond the near plane");
     CHECK(allFront, "every clipped vertex has w > 0");
     CHECK(allFinite, "every clipped vertex is finite");
     for (i = 0; i < n; i++)
@@ -284,10 +289,38 @@ static void test_project_straddle(void)
             CHECK(near_f(out[i].x, 319.5f, 1e-2f), "clipped at the right edge");
             CHECK(near_f((float)out[i].u / 65536.0f, (319.5f - 159.5f) / 213.33333f * 5.0f, 1e-2f), "u interpolated to the edge, not kept from the lost vertex");
         }
-    b.face.uv[2] = 1.0f; b.face.uv[3] = 0.5f;      /* surface origin */
+    b.face.uv[2] = 1.0f * WS; b.face.uv[3] = 0.5f * WS;      /* surface origin */
     fb_vert(&b, 0, 1.0f, 0.5f, 5.0f); fb_vert(&b, 1, 2.0f, 0.5f, 5.0f); fb_vert(&b, 2, 2.0f, 1.5f, 5.0f); fb_vert(&b, 3, 1.0f, 1.5f, 5.0f);
     n = Proj_Face(&v, &b.face, out, 8);
     CHECK(n == 4 && out[0].u == 0 && out[0].v == 0 && out[2].u == 65536 && out[2].v == 65536, "u/v are relative to the surface origin");
+}
+
+/* 0x4856b0: the near plane is 20 units in front of the eye. */
+static void test_near_plane(void)
+{
+    FaceBuilder    b;
+    Ren_View       v = make_view(320, 200, 1.0f);
+    Ren_ScreenVert out[8];
+    static const float at[3] = { 19.9f, 20.1f, 60.0f };
+    int            i, n;
+
+    for (i = 0; i < 3; i++) {
+        fb_init(&b, 4);
+        fb_vert(&b, 0, -1.0f, -1.0f, at[i] / WS);
+        fb_vert(&b, 1, 1.0f, -1.0f, at[i] / WS);
+        fb_vert(&b, 2, 1.0f, 1.0f, at[i] / WS);
+        fb_vert(&b, 3, -1.0f, 1.0f, at[i] / WS);
+        n = Proj_Face(&v, &b.face, out, 8);
+        CHECK((n >= 3) == (i > 0), "a wall is drawn from 20 units on");
+    }
+    /* a wall running past the eye, as from a camera that floats beside it */
+    fb_init(&b, 4);
+    fb_vert(&b, 0, 0.5f, -9.0f, -50.0f);
+    fb_vert(&b, 1, 0.5f, 9.0f, -50.0f);
+    fb_vert(&b, 2, 0.5f, 9.0f, 50.0f);
+    fb_vert(&b, 3, 0.5f, -9.0f, 50.0f);
+    n = Proj_Face(&v, &b.face, out, 8);
+    CHECK(n >= 3 && near_f(Proj_NearestDepth(), 20.0f, 1e-3f), "it is cut 20 units away");
 }
 
 /* Argument and §6 gate behaviour. */
@@ -1039,8 +1072,10 @@ static void test_nearest_depth(void)
 
     for (i = 0; i < sizeof at / sizeof at[0]; i++) {
         fb_init(&b, 4);
-        fb_vert(&b, 0, -9.0f, -9.0f, at[i]);         fb_vert(&b, 1, 9.0f, -9.0f, at[i]);
-        fb_vert(&b, 2, 9.0f, 9.0f, at[i] + 40.0f);   fb_vert(&b, 3, -9.0f, 9.0f, at[i] + 40.0f);
+        fb_vert(&b, 0, -1.0f, -1.0f, at[i] / WS);
+        fb_vert(&b, 1, 1.0f, -1.0f, at[i] / WS);
+        fb_vert(&b, 2, 1.0f, 1.0f, (at[i] + 40.0f) / WS);
+        fb_vert(&b, 3, -1.0f, 1.0f, (at[i] + 40.0f) / WS);
         n = Proj_FaceShape(&view, &b.face, v, PROJ_MAX_SCREEN_VERTS);
         ok = ok && n >= 3 && Proj_NearestDepth() == at[i];
         differs += 1.0f / (1.0f / at[i]) != at[i];
@@ -1206,6 +1241,7 @@ int main(void)
     test_large_stride();
     test_blended();
     test_project_gates();
+    test_near_plane();
     test_draw_textured();
     test_draw_solid();
     test_draw_clip();

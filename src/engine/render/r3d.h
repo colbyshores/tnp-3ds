@@ -47,6 +47,14 @@ typedef struct {
     float    frustum[6][4];      /* left,right,bottom,top,near,far                 */
 } Ren_View;
 
+/*
+ * Near-plane depth, in view units. PINNED: 0x4856b0 puts the fifth plane of the view volume
+ * (DAT_006b8180) 20 units in front of the eye, 0x48fc10 clips every world face against it, and
+ * the sprite quads (0x491000) as well. The camera floats 384 units above the player, often in
+ * the middle of a wall or a ceiling, so this is what keeps those from smearing over the view.
+ */
+#define REN_NEAR_W 20.0f
+
 /* A projected screen vertex. w is 1/depth (0 invalid); u,v are 16.16 texels. */
 typedef struct {
     float x, y;

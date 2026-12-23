@@ -161,7 +161,8 @@ static void world_cull_setup(World_Cull *c, const Ren_View *v)
         c->size[i] = fabsf(n[0]) + fabsf(n[1]) + fabsf(n[2]);
         n[3] = -(n[0] * v->origin.x + n[1] * v->origin.y + n[2] * v->origin.z);
         /* rounding margin: the test must never lose a face that covers a pixel edge */
-        n[3] += 0.01f * c->size[i] + (i == 5 ? g_farLimit : 0.0f);
+        /* (the eye plane is moved on to where faces begin to be drawn, less a unit) */
+        n[3] += 0.01f * c->size[i] + (i == 5 ? g_farLimit : i == 4 ? 1.0f - REN_NEAR_W : 0.0f);
         for (k = 0; k < 3; k++)
             c->far[i][k] = n[k] >= 0.0f ? 3 : 0;
     }

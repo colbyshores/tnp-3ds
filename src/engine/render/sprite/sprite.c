@@ -379,12 +379,8 @@ const uint8_t *Sprite_Colormap(void) { return g_colormap; }
 /* Billboard draw                                                      */
 /* ================================================================== */
 
-/*
- * Near-plane depth for the world clip. Mirrors PROJ_NEAR_W (project.h): an
- * epsilon whose only job is to keep 1/w finite. Port decision — the note
- * does not pin the sprite near plane.
- */
-#define SPRITE_NEAR_W 0.001f
+/* Near-plane depth for the world clip, retail's for everything it draws. */
+#define SPRITE_NEAR_W REN_NEAR_W
 
 #define SPR_Z_SCALE  REN_Z_SCALE
 #define SPR_Z_OFFSET REN_Z_OFFSET

@@ -328,10 +328,7 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
 
     m = n;
     /*
-     * Near-plane clip (port decision, PD-3): §6 is silent and §14.5 leaves the
-     * clipped rasteriser FUN_0048e520 unresolved, so the polygon is clipped
-     * against w >= PROJ_NEAR_W to keep the divisor away from zero and the result
-     * at >= 3 vertices.
+     * Near-plane clip: the polygon is cut at w >= PROJ_NEAR_W, as 0x48fc10 does.
      */
     if ((any & 1u) != 0u) {
         m = clip_near(buf[0], (int)(sizeof(buf[0]) / sizeof(buf[0][0])), src, n, PROJ_NEAR_W);

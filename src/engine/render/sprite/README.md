@@ -74,7 +74,7 @@ an equal depth draws. The decisions below concern the older `Sprite_DrawQuad` ca
   interpolated across the clipped polygon), matching the world path's
   intent (`renderer.md` §7). The original's sprite blitters are
   per-pixel-skip blits, not a quad rasteriser; this is the port's shape.
-- **Near-plane epsilon** `0.001` mirrors `PROJ_NEAR_W` (project.h).
+- **Near plane** at 20 units, retail's, as for world faces (`REN_NEAR_W`, r3d.h).
 - **`colormapRow` clamped to 63** (the row is computed by callers, not
   authored; out-of-range is contained, not fatal).
 - **Origin anchor**: `worldPos` is the quad centre; the frame's

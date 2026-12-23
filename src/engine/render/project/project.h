@@ -91,15 +91,8 @@ extern "C" {
  */
 #define PROJ_MAX_SCREEN_VERTS 192
 
-/*
- * Near-plane depth, in view units. §6 is silent on the near plane and §14.5
- * leaves the clipped-rasteriser FUN_0048e520 unresolved, so this is a port
- * decision: a small epsilon whose only job is to keep the 1/w divisor away from
- * zero. The real near plane belongs to the view lane's frustum planes
- * (`Ren_View.frustum[4]`, §5 `DAT_006b8128`); when that lane publishes one,
- * this constant is what gets replaced.
- */
-#define PROJ_NEAR_W 0.001f
+/* Everything is clipped at retail's near plane, see r3d.h. */
+#define PROJ_NEAR_W REN_NEAR_W
 
 /*
  * Fill colour for the `tex == NULL` path. The original took it from the
@@ -138,7 +131,7 @@ const Ren_Vec3 *Proj_CameraOrigin(void);
  * converted to 16.16 with the pinned span-start chop (Ren_FixedFromWorld,
  * renderer.md §3). A face with no texSys gets the constant (uv[0], uv[1]).
  *
- * Vertices at or behind the near plane (w <= PROJ_NEAR_W) are clipped away with
+ * Vertices nearer than the near plane (w < PROJ_NEAR_W) are clipped away with
  * Sutherland-Hodgman against that one half-space, interpolating x/y/u/v along
  * the crossing edges, so a straddling face still yields >= 3 vertices. A face
  * entirely behind the near plane returns PROJ_REJECT.

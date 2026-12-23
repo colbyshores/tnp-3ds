@@ -304,9 +304,9 @@ static void test_camera_exact(void)
     Ren_TextureInit(&tex, g_grad, 8, 8, 8);
     Ren_DrawStateInit(&ds, &fb);
 
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 0.0f, 0.0f), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_CAMERA, 5, &v);
-    expected_rect(&v, 16.0f, 4.0f, &r);
+    expected_rect(&v, 64.0f, 16.0f, &r);
 
     /* The corrected projection centres the quad on (centreX-0.5, centreY-0.5)
      * and is symmetric about it; the exact rect is derived (float rounding),
@@ -339,7 +339,7 @@ static void test_camera_exact(void)
 
     /* Row 0 is the identity row: bytes equal the raw texels. */
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 0.0f, 0.0f), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     bad = 0;
     for (y = r.y0; y <= r.y1; y++)
@@ -353,7 +353,7 @@ static void test_camera_exact(void)
     /* No colormap installed: raw texels. */
     fb_setup(&fb);
     Sprite_SetColormap(NULL);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 0.0f, 0.0f), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_CAMERA, 5, &v);
     bad = 0;
     for (y = r.y0; y <= r.y1; y++)
@@ -371,7 +371,7 @@ static void test_camera_exact(void)
         static uint8_t solid[4] = { 0x2A, 0x2A, 0x2A, 0x2A };
         Ren_Texture st;
         Ren_TextureInit(&st, solid, 2, 2, 2);
-        wrote = Sprite_DrawQuad(&ds, &st, Ren_V3(16.0f, 0.0f, 0.0f), 8.0f,
+        wrote = Sprite_DrawQuad(&ds, &st, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                                 SPRITE_TYPE_CAMERA, 200, &v);
         CHECK(wrote == rect_area(&r), "H clamp row wrote");
         bad = 0;
@@ -416,8 +416,8 @@ static void test_transparency(void)
      * texels: tu = floor(4*(x-sxL)/(sxR-sxL)) clamped to [0,3] (sprite.c
      * clamps the last column to the last texel), tv likewise on y. A
      * checkerboard frame -> half the covered pixels are transparent. */
-    expected_rect(&v, 16.0f, 2.0f, &rc);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 0.0f, 0.0f), 4.0f,
+    expected_rect(&v, 64.0f, 8.0f, &rc);
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 16.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     for (r = rc.y0; r <= rc.y1; r++)
         for (c = rc.x0; c <= rc.x1; c++) {
@@ -552,7 +552,7 @@ static void test_clipping(void)
         if (x0 < 0) x0 = 0;                    /* clipped to the left edge */
         visarea = (x1 >= x0 && y1 >= y0) ? (x1 - x0 + 1) * (y1 - y0 + 1) : 0;
         CHECK(sxL < 0.0f && x1 >= 0, "E straddle actually crosses x=0");
-        wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 24.0f, 0.0f), 8.0f,
+        wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 96.0f, 0.0f), 32.0f,
                                 SPRITE_TYPE_CAMERA, 0, &v);
         CHECK(wrote == visarea && visarea > 0,
               "E straddling clipped to left edge");
@@ -566,19 +566,28 @@ static void test_clipping(void)
 
     /* Fully offscreen left. */
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16.0f, 64.0f, 0.0f), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 256.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == 0, "E offscreen writes nothing");
 
     /* Behind the camera. */
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(-16.0f, 0.0f, 0.0f), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(-64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == 0, "E behind camera writes nothing");
 
-    /* Extreme magnification: depth 2, half-extent 4 -> the quad covers the
+    /* Nearer than 20 units (PROJ_NEAR_W) nothing is drawn; across that depth the far part is. */
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(19.5f, 0.0f, 0.0f), 8.0f,
+                            SPRITE_TYPE_CAMERA, 0, &v);
+    CHECK(wrote == 0, "E nearer than the near plane writes nothing");
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(20.5f, 0.0f, 0.0f), 8.0f,
+                            SPRITE_TYPE_CAMERA, 0, &v);
+    CHECK(wrote > 0, "E just beyond it does");
+    fb_setup(&fb);
+
+    /* Extreme magnification: depth 32, half-extent 64 -> the quad covers the
      * whole screen; every write must stay inside the clip rect. */
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(2.0f, 0.0f, 0.0f), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(32.0f, 0.0f, 0.0f), 128.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == FB_W * FB_H, "E huge quad clipped to full screen");
     CHECK(guards_ok(), "E huge-clip guards intact");
@@ -631,43 +640,43 @@ static void test_spritetypes(void)
     View_SetCamera(&v, &cam, 1.5707963f);
     fb_setup(&fb);
     Ren_DrawStateInit(&ds, &fb);   /* after fb_setup: clip bounds read fb dims */
-    expected_rect(&v, 16.0f, 4.0f, &rf);
+    expected_rect(&v, 64.0f, 16.0f, &rf);
     area = rect_area(&rf);
 
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == area, "F camera draws");
     snapshot_fb(&fb, snapCam);
 
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_VERTICAL, 0, &v);
     snapshot_fb(&fb, snapVert);
     CHECK(wrote == area && memcmp(snapCam, snapVert, sizeof(snapCam)) == 0,
           "F vertical == camera at zero pose");
 
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_FULL, 0, &v);
     CHECK(wrote == area && memcmp(snapCam, snapVert, sizeof(snapCam)) == 0,
           "F full falls back to camera (documented)");
 
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f,
                             SPRITE_TYPE_VECTOR, 0, &v);
     CHECK(wrote == area, "F vector falls back");
 
     /* VERTICAL is roll-invariant: rolling the camera 90 deg must not move an
-     * upright billboard. Render at size 6 so the projected bounds land on
+     * upright billboard. Render at size 24 so the projected bounds land on
      * integer row/column edges (away from the half-open pixel-centre boundary)
-     * — at size 8 the bottom bound sits exactly on a pixel centre, where a ULP
+     * — at size 32 the bottom bound sits exactly on a pixel centre, where a ULP
      * in the rolled camera basis flips one boundary row in or out. Compare a
      * roll=0 render against the roll=90 render directly. */
     cam.roll = 1.5707963f;
     View_Setup(&v, FB_W, FB_H);
     View_SetCamera(&v, &cam, 1.5707963f);
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 6.0f,
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 24.0f,
                             SPRITE_TYPE_VERTICAL, 0, &v);
     snapshot_fb(&fb, snapVertRoll);
     cam.roll = 0.0f;
@@ -675,7 +684,7 @@ static void test_spritetypes(void)
     View_SetCamera(&v, &cam, 1.5707963f);
     fb_setup(&fb);
     {
-        int wrote0 = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 6.0f,
+        int wrote0 = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 24.0f,
                                      SPRITE_TYPE_VERTICAL, 0, &v);
         snapshot_fb(&fb, snapVert);
         CHECK(wrote == wrote0 && wrote > 0 &&
@@ -689,12 +698,12 @@ static void test_spritetypes(void)
     {
         int x, y, any = 0;
         cam.roll = 0.0f;
-        cam.origin = Ren_V3(0.0f, 0.0f, 10.0f);
+        cam.origin = Ren_V3(0.0f, 0.0f, 40.0f);
         cam.pitch = -0.7853982f; /* -45 deg, looking down */
         View_Setup(&v, FB_W, FB_H);
         View_SetCamera(&v, &cam, 1.5707963f);
         fb_setup(&fb);
-        wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(8.0f, 0.0f, 0.0f), 8.0f,
+        wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(32.0f, 0.0f, 0.0f), 32.0f,
                                 SPRITE_TYPE_FLOOR, 0, &v);
         for (y = 0; y < FB_H; y++)
             for (x = 0; x < FB_W; x++)
@@ -709,9 +718,9 @@ static void test_spritetypes(void)
     memset(&cam, 0, sizeof(cam));
     View_SetCamera(&v, &cam, 1.5707963f);
     fb_setup(&fb);
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f, 5, 0, &v);
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f, 5, 0, &v);
     CHECK(wrote == 0, "F spritetype 5 rejected");
-    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(16, 0, 0), 8.0f, -1, 0, &v);
+    wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(64.0f, 0.0f, 0.0f), 32.0f, -1, 0, &v);
     CHECK(wrote == 0, "F spritetype -1 rejected");
     CHECK(guards_ok(), "F guards intact");
 }
@@ -875,7 +884,7 @@ static void test_orientations(void)
     static uint8_t solid[4] = { 0x2A, 0x2A, 0x2A, 0x2A };
     static uint8_t snapCam[FB_H * FB_W];
     static uint8_t snapOther[FB_H * FB_W];
-    const Ren_Vec3 pos = { 16.0f, 0.0f, 0.0f };  /* in front of an origin eye */
+    const Ren_Vec3 pos = { 64.0f, 0.0f, 0.0f };  /* in front of an origin eye */
     const Ren_Vec3 zero = { 0.0f, 0.0f, 0.0f };
     const float PIf = 1.5707963f;
     SpriteBasis b, camB;
@@ -966,14 +975,14 @@ static void test_orientations(void)
     /* ---- projected pixels: each oriented type differs from camera-facing ---- */
     /* Pitched-down camera so a flat floor quad is clearly distinct from an
      * upright camera-facing quad. */
-    cam.origin = Ren_V3(0.0f, 0.0f, 10.0f);
+    cam.origin = Ren_V3(0.0f, 0.0f, 40.0f);
     cam.pitch = -0.7853982f; /* -45 deg */
     View_Setup(&v, FB_W, FB_H);
     View_SetCamera(&v, &cam, 1.5707963f);
 
     fb_setup(&fb);
     Ren_DrawStateInit(&ds, &fb);
-    ok = Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, SPRITE_TYPE_CAMERA, 0,
+    ok = Sprite_DrawQuadOriented(&ds, &tex, pos, 32.0f, SPRITE_TYPE_CAMERA, 0,
                                  &v, zero, zero);
     CHECK(ok > 0, "H oriented camera draws");
     snapshot_fb(&fb, snapCam);
@@ -990,7 +999,7 @@ static void test_orientations(void)
         for (k = 0; k < 3; k++) {
             int wrote;
             fb_setup(&fb);
-            wrote = Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, t[k].type, 0,
+            wrote = Sprite_DrawQuadOriented(&ds, &tex, pos, 32.0f, t[k].type, 0,
                                             &v, t[k].ang, t[k].nrm);
             snapshot_fb(&fb, snapOther);
             CHECK(wrote > 0, t[k].name);
@@ -1002,9 +1011,9 @@ static void test_orientations(void)
 
     /* Out-of-range spritetype is rejected by the oriented entry point too. */
     fb_setup(&fb);
-    CHECK(Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, 5, 0, &v, zero, zero) == 0,
+    CHECK(Sprite_DrawQuadOriented(&ds, &tex, pos, 32.0f, 5, 0, &v, zero, zero) == 0,
           "H oriented spritetype 5 rejected");
-    CHECK(Sprite_DrawQuadOriented(&ds, &tex, pos, 8.0f, -1, 0, &v, zero, zero) == 0,
+    CHECK(Sprite_DrawQuadOriented(&ds, &tex, pos, 32.0f, -1, 0, &v, zero, zero) == 0,
           "H oriented spritetype -1 rejected");
     CHECK(Sprite_OrientationBasis(5, zero, zero, &v, pos, &b) == 0,
           "H orientation basis rejects spritetype 5");
