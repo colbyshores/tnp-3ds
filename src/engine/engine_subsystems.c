@@ -100,6 +100,9 @@
 #include "audio/engine_audio.h"
 #include "audio/audio.h"
 #include "world/world.h"
+#include "world/world_effects.h"
+#include "world/world_level.h"
+#include "world/world_query.h"
 #include "world/world_script.h"
 #include "physics/physics.h"
 #include "clactors/clactors_entity.h"
@@ -391,6 +394,10 @@ void MM_Shutdown(void)
 /* ---- 3. Map loading and geometry (ParseVBMFile 0x493f00) ---------------- */
 static Map *g_map;
 
+static void engine_unhook_level(void);
+static char g_level_name[WORLD_LEVEL_NAME];
+static char g_from_level[WORLD_LEVEL_NAME];
+
 int MAP_Init(void)
 {
     const TnpConfig *c = Config_Get();
@@ -404,11 +411,13 @@ int MAP_Init(void)
         PAL_Log("MAP: failed to load map");
         return ENGINE_ERROR;
     }
+    World_LevelNameFromPath(c->map_name, g_level_name);
     PAL_Log("MAP: loaded");
     return ENGINE_OK;
 }
 void MAP_Shutdown(void)
 {
+    engine_unhook_level();
     /* Baked surfaces key off this map: release them before the map memory. */
     Scene_FlushMungeCache();
     if (g_map != NULL) {
@@ -609,6 +618,14 @@ static int engine_destroy_entity(void *user, int entityIndex)
     return 1;
 }
 
+/* Every actor death: return its queued messages first, then drop the render record. */
+static void engine_entity_gone(void *user, int slot)
+{
+    WorldEffects_OnDestroy(slot);
+    World_ClearMessages(&g_world, slot);
+    Clactors_EntityDestroyObserver(user, slot);
+}
+
 int ENT_Init(void)
 {
     sub_line_t l;
@@ -624,7 +641,7 @@ int ENT_Init(void)
         g_net_up = 1;
     }
     EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
-                                 Clactors_EntityDestroyObserver, &g_clactors);
+                                 engine_entity_gone, &g_clactors);
     EngineAudio_SetRenderFlagsProvider(Clactors_RenderFlagsProvider, &g_clactors);
     PcodePrims_SetDestroyProvider(engine_destroy_entity, &g_entity_pool);
     World_Init(&g_world, &g_entity_pool, NULL);
@@ -676,50 +693,6 @@ void ENT_Shutdown(void)
 static PcodeObject *g_scripts_rpc = NULL;
 static void        *g_scripts_blob = NULL;   /* Resource_LoadFile buffer, caller-free */
 
-/* PD-E4 completion: the spawn-key table defers name/actortype because the
- * object/string table is not bound at ENT time. Once PC binds SCRIPTS.RPC,
- * intern each live entity's map `name` KV into the object string table and write
- * the index to +0x1c (FUN_00459d70/FUN_004980c0). Retail's miss is 0. */
-static void Engine_InternEntityNames(void)
-{
-    int interned = 0;
-    int slot;
-
-    if (!g_world_up || g_map == NULL || g_scripts_rpc == NULL)
-        return;
-    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
-        Entity *e;
-        int32_t kv;
-        const MapKeyValuePair *name;
-        int32_t id;
-
-        if (!Entity_IsLive(&g_entity_pool, slot))
-            continue;
-        e = Entity_At(&g_entity_pool, slot);
-        if (e == NULL)
-            continue;
-        kv = Entity_KVIndex(e);
-        if (kv < 0)
-            continue;
-        name = Map_FindKey(g_map, (uint32_t)kv, "name");
-        if (name == NULL || name->value[0] == '\0')
-            continue;
-        id = Object_StringIndex(g_scripts_rpc, name->value);
-        if (id != 0) {
-            Entity_SetInt(e, ENTITY_O_STRING_INDEX / 4u, id);
-            interned++;
-        }
-    }
-    {
-        sub_line_t l;
-        sub_line(&l);
-        sub_put(&l, "world: ");
-        sub_put_ulong(&l, (unsigned long)interned);
-        sub_put(&l, " entity names interned into +0x1c");
-        sub_emit(&l);
-    }
-}
-
 int PC_Init(void)
 {
     sub_line_t l;
@@ -757,8 +730,10 @@ int PC_Init(void)
     pc_unregistered_reset();
     PcodePrims_SetUnregisteredObserver(pc_unregistered_observer);
     PcodeVm_FaultProbe = pc_fault_observer;
-    if (g_world_up)
+    if (g_world_up) {
         World_SetObject(&g_world, g_scripts_rpc);
+        World_EnableMessagePump(&g_world, 1);
+    }
     /* Statbar icons: descriptors resolve through the live script object; the
      * provider lazily loads the sfd frames. Harmless before a player exists. */
     Hud_Icons_Connect(g_scripts_rpc, Hud_DefaultGlyphProvider, NULL,
@@ -771,8 +746,64 @@ int PC_Init(void)
     sub_emit(&l);
     return ENGINE_OK;
 }
+/* One-line account of what the scripts did this run. A headless run that "passes"
+ * while its actors fault or never think is otherwise indistinguishable from a
+ * healthy one, which is how the missing pump and providers went unnoticed. */
+extern const char *PcodeVm_FaultText(int fault);   /* vm.c; not in vm.h */
+static void ent_log_script_summary(void)
+{
+    const WorldStats *st = World_Stats(&g_world);
+    sub_line_t l;
+    int slot, routines = 0, i;
+
+    if (!g_world_up || st == NULL)
+        return;
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++)
+        if (Entity_IsLive(&g_entity_pool, slot) &&
+            Entity_GetInt(Entity_At(&g_entity_pool, slot), 0x60u / 4u) > 0)
+            routines++;
+    sub_line(&l);
+    sub_put(&l, "SCRIPTS: live=");       sub_put_ulong(&l, EntityPool_LiveCount(&g_entity_pool));
+    sub_put(&l, " with-routine=");       sub_put_ulong(&l, (unsigned long)routines);
+    sub_put(&l, " runs=");               sub_put_ulong(&l, st->runs);
+    sub_put(&l, " thinks=");             sub_put_ulong(&l, g_world.msg.thinks);
+    sub_put(&l, " messages=");           sub_put_ulong(&l, g_world.msg.delivered);
+    sub_put(&l, "/");                    sub_put_ulong(&l, g_world.msg.posted);
+    sub_put(&l, " dropped=");            sub_put_ulong(&l, g_world.msg.dropped);
+    sub_put(&l, " nodelay=");            sub_put_ulong(&l, g_world.msg.noDelay);
+    sub_put(&l, " faults=");             sub_put_ulong(&l, st->faults);
+    sub_emit(&l);
+    for (i = 0; i < 8 && st->faultAtCount[i] != 0u; i++) {
+        const char *where = "?";
+        uint32_t    best = 0u, r;
+        for (r = 0; g_scripts_rpc != NULL && r < g_scripts_rpc->routineCount; r++) {
+            uint32_t a = g_scripts_rpc->routines[r].codeAddr;
+            if (a <= st->faultAt[i] && a > best) { best = a; where = g_scripts_rpc->routines[r].name; }
+        }
+        sub_line(&l);
+        sub_put(&l, "SCRIPTS:   at ");
+        sub_put(&l, where);
+        sub_put(&l, "+");
+        sub_put_ulong(&l, st->faultAt[i] - best);
+        sub_put(&l, " x");
+        sub_put_ulong(&l, st->faultAtCount[i]);
+        sub_emit(&l);
+    }
+    for (i = 0; i < 32; i++) {
+        if (st->faultByCode[i] == 0u)
+            continue;
+        sub_line(&l);
+        sub_put(&l, "SCRIPTS:   fault ");
+        sub_put(&l, i == 31 ? "driver" : PcodeVm_FaultText(i));
+        sub_put(&l, " x");
+        sub_put_ulong(&l, st->faultByCode[i]);
+        sub_emit(&l);
+    }
+}
+
 void PC_Shutdown(void)
 {
+    ent_log_script_summary();              /* needs the object: before it is freed */
     Hud_Icons_Connect(NULL, NULL, NULL, NULL);   /* drop the script pointer first */
     PcodePrims_SetUnregisteredObserver(NULL);
     PcodeVm_FaultProbe = NULL;
@@ -831,27 +862,6 @@ static int engine_handicap(void *user, int playerIndex)
     return playerIndex == 0 ? (int)Console_GetFloat("RULE_HANDICAP", 0.0f) : 0;
 }
 
-static void engine_player_pre_motion(World *world, Entity *e, int slot)
-{
-    float f, s, yaw, angles[3], vel[3], yr;
-
-    (void)world;
-    if (e == NULL || slot != Engine_FindPlayerSlot())
-        return;
-    if (ConsoleUI_IsOpen())
-        return;                       /* console owns input; script may steer */
-    Input_GetMoveIntent(&f, &s, &yaw);
-    (void)yaw;
-    if (f == 0.0f && s == 0.0f)
-        return;                       /* no intent: leave script velocity */
-    Entity_GetAngles(e, angles);
-    Entity_GetVelocity(e, vel);
-    yr = angles[0];
-    Entity_SetVelocity(e, cosf(yr) * f - sinf(yr) * s,
-                       sinf(yr) * f + cosf(yr) * s, vel[2]);
-
-}
-
 int Engine_FindPlayerSlot(void)
 {
     if (!g_world_up) {
@@ -864,24 +874,6 @@ int Engine_FindPlayerSlot(void)
     return -1;
 }
 
-/* Parse an integer-degree KV ("-90", "180") without libc atof; the map's
- * angle/roll keys are integer degree strings (map-geometry.md §6.3). */
-static float player_parse_deg(const char *s)
-{
-    float v = 0.0f;
-    int   sign = 1;
-
-    if (s == NULL)
-        return 0.0f;
-    if (*s == '-') { sign = -1; s++; }
-    else if (*s == '+') { s++; }
-    while (*s >= '0' && *s <= '9') {
-        v = v * 10.0f + (float)(*s - '0');
-        s++;
-    }
-    return sign * v;
-}
-
 /*
  * The player entity. Startspot actors do not become entities in
  * Entity_World_Spawn (entity.c records them for the engine's start-spot table);
@@ -892,62 +884,17 @@ static float player_parse_deg(const char *s)
  * then the first startspot as a last resort. This is a port convention, not a
  * claim about the retail spawn service.
  */
-typedef struct {
-    const char *name;
-    float       x, y, z, yaw;
-} player_spot;
-
-static int player_kv_eq(const char *value, const char *want)
-{
-    return value != NULL && strcmp(value, want) == 0;
-}
-
 static int Engine_SpawnPlayerEntity(void)
 {
-    player_spot spots[16];
-    int         nspots = 0, valid = 0, pref = -1;
-    uint32_t    i;
-    int         slot;
+    WorldStartSpot spot;
+    int            slot;
 
     if (!g_world_up || g_map == NULL)
         return -1;
+    if (World_PickStartSpot(&spot) == 0)
+        PAL_Log("PLAYER: map has no usable start spot: using the origin");
 
-    for (i = 0; i < g_map->worldActorCount && nspots < 16; i++) {
-        const MapWorldActor  *wa = &g_map->worldActors[i];
-        const MapKeyValuePair *at, *nm, *roll, *from, *net;
-
-        if (wa->polyIndex >= 0)
-            continue;
-        at = Map_FindKey(g_map, i, "actortype");
-        if (at == NULL || at->value[0] == '\0' || strcmp(at->value, "startspot") != 0)
-            continue;
-        roll = Map_FindKey(g_map, i, "roll");
-        nm   = Map_FindKey(g_map, i, "name");
-        from = Map_FindKey(g_map, i, "fromlevel");
-        net  = Map_FindKey(g_map, i, "netgame");
-        spots[nspots].name = (nm != NULL) ? nm->value : "";
-        spots[nspots].x    = wa->origin[0];
-        spots[nspots].y    = wa->origin[1];
-        spots[nspots].z    = wa->origin[2];
-        spots[nspots].yaw  = player_parse_deg(roll != NULL ? roll->value : NULL);
-        if (player_kv_eq(from != NULL ? from->value : NULL, "start") &&
-            !player_kv_eq(net != NULL ? net->value : NULL, "nosingle")) {
-            if (player_kv_eq(spots[nspots].name, "STARTSPOT06"))
-                pref = nspots;
-            if (valid == 0)
-                valid = nspots + 1;       /* first valid fallback */
-        }
-        nspots++;
-    }
-    if (nspots == 0) {
-        PAL_Log("PLAYER: no startspot in this map; movement disabled");
-        return -1;
-    }
-    if (pref < 0)
-        pref = (valid > 0) ? valid - 1 : 0;   /* S06, first valid, else first */
-
-    slot = Entity_Spawn(&g_entity_pool, spots[pref].x, spots[pref].y, spots[pref].z,
-                        spots[pref].yaw * 0.017453292519943295f, 0.0f, 0.0f);
+    slot = Entity_Spawn(&g_entity_pool, spot.x, spot.y, spot.z, spot.yaw, 0.0f, 0.0f);
     if (slot < 0) {
         PAL_Log("PLAYER: could not spawn the player entity");
         return -1;
@@ -966,7 +913,7 @@ static int Engine_SpawnPlayerEntity(void)
             Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u, flags);
             Entity_SetInt(pe, ENTITY_O_SPAWNER / 4u, -1);
         }
-        rc = World_RunActorType(&g_world, slot, "player_spawn");
+        rc = World_RunService(&g_world, slot, "player_spawn");
         if (pe != NULL) {
             flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
             flags &= ~0x00000004u;
@@ -998,16 +945,14 @@ static int Engine_SpawnPlayerEntity(void)
     {
         sub_line_t l;
         sub_line(&l);
-        sub_put(&l, "PLAYER: spawned at ");
-        sub_put(&l, spots[pref].name);
-        sub_put(&l, " slot ");
+        sub_put(&l, "PLAYER: spawned slot ");
         sub_put_ulong(&l, (unsigned long)slot);
         sub_put(&l, " at ");
-        sub_put_long(&l, (long)spots[pref].x);
+        sub_put_long(&l, (long)spot.x);
         sub_put(&l, ",");
-        sub_put_long(&l, (long)spots[pref].y);
+        sub_put_long(&l, (long)spot.y);
         sub_put(&l, ",");
-        sub_put_long(&l, (long)spots[pref].z);
+        sub_put_long(&l, (long)spot.z);
         sub_emit(&l);
     }
     return slot;
@@ -1097,12 +1042,122 @@ struct Ren_ParticlePool *Engine_Particles(void)
     return g_particles_up ? &g_particles : NULL;
 }
 
+/* The level being played and the one the player came from (retail 0x6c15c8 and
+ * 0x6c16c8); the start-spot filter keys on the pair. */
+
+/*
+ * Console variables the scripts read as naturals, with retail's registered
+ * defaults (raw float operands of the 0x42f910 calls): rules at 0x47d4e0, actor
+ * physics at 0x401170, input speeds at decomp:49847-49851, CameraTilt at 112812.
+ */
+static void engine_register_rule_cvars(void)
+{
+    static const struct { const char *name; float def, lo, hi; } v[] = {
+        { "rule_netgame", 0, 0, 256 },        { "rule_monsters", 0, 0, 1 },
+        { "rule_friendlyfire", 1, 0, 1 },     { "rule_respawn", 1, 0, 1 },
+        { "rule_crystal_respawn", 1, 0, 1 },  { "rule_inv_limit", 0, 0, 1 },
+        { "rule_auto_handicap", 0, 0, 1 },    { "rule_extra_shiny", 0, 0, 1 },
+        { "rule_vehicles", 1, 0, 1 },         { "rule_transitions", 0, 0, 1 },
+        { "rule_never_discard", 0, 0, 1 },    { "rule_teammode", 0, 0, 16 },
+        { "rule_timelimit", 0, 0, 1e6f },     { "rule_scorelimit", 0, 0, 1e6f },
+        { "rule_gameflags", 0, 0, 1e9f },     { "rule_maxplayers", 8, 1, 32 },
+        { "a_friction", 6.5f, 0, 1e6f },      { "a_momentummin", 12, 0, 1e6f },
+        { "a_momentummax", 300, 0, 1e6f },    { "a_gravity", 2400, -1e6f, 1e6f },
+        { "a_lowgravity", 1200, -1e6f, 1e6f },{ "a_jumpheight", 600, 0, 1e6f },
+        { "a_acceleration", 10, 0, 1e6f },    { "CameraTilt", 25, 0, 25 },
+        { "in_ForwardSpeed", 100, 0, 1e4f },  { "in_SideSpeed", 100, 0, 1e4f },
+        { "in_TurnSpeed", 160, 0, 1e4f },     { "in_VerticalSpeed", 80, 0, 1e4f },
+        { "in_SpeedModifier", 3, 0, 100 },
+    };
+    size_t i;
+    for (i = 0; i < sizeof v / sizeof v[0]; i++)
+        if (Console_FindVariable(v[i].name) == NULL)
+            (void)Console_AddVariable(v[i].name, v[i].def, v[i].lo, v[i].hi, 0, NULL, NULL);
+}
+
+/* A natural IS a console variable in retail (one storage). The port has two, so:
+ * the console wins when it changed since the last sync, otherwise a script's write
+ * is carried back to the console. Engine-fed naturals (AMsg*, times) have no
+ * console twin and are skipped. */
+static float g_nat_shadow[PC_NATS_MAX];
+static uint8_t g_nat_seen[PC_NATS_MAX];
+
+static void engine_sync_naturals(void)
+{
+    uint32_t i;
+
+    if (g_scripts_rpc == NULL)
+        return;
+    for (i = 0; i < g_scripts_rpc->natCount && i < PC_NATS_MAX; i++) {
+        const char  *name = g_scripts_rpc->nats[i].name;
+        ConsoleCvar *c = Console_FindVariable(name);
+        float        con, vm;
+
+        if (c == NULL || Console_CvarIsString(c))
+            continue;
+        con = Console_CvarValue(c);
+        if (!g_nat_seen[i] || con != g_nat_shadow[i]) {
+            (void)World_SetNatural(&g_world, name, con);
+        } else if (World_GetNatural(&g_world, name, &vm) && vm != con) {
+            (void)Console_SetFloat(c, vm);
+            con = Console_CvarValue(c);
+        }
+        g_nat_shadow[i] = con;
+        g_nat_seen[i] = 1;
+    }
+}
+
+/* Publish the player's command block and designate the actor whose PlayerThink the
+ * next World_Tick runs (World_BeginFrame, retail SV_RunServerThink 0x44d930). */
+void Engine_RunPlayerThink(float dt)
+{
+    int slot = Engine_FindPlayerSlot();
+
+    engine_sync_naturals();
+    (void)dt;
+    (void)World_SetNatural(&g_world, "actorsInUse",
+                           (float)EntityPool_LiveCount(&g_entity_pool));
+    g_world.playerSlot = (slot > 0 && g_scripts_rpc != NULL) ? slot : 0;
+}
+
+/* Everything bound to the CURRENT map: script spawn/key-value providers and mover
+ * physics. Installed before the actors spawn, because their constructors already
+ * read key-values, link into the grids and trace. */
+static void engine_hook_level(void)
+{
+    PhysParams pp;
+
+    World_InstallScriptSpawn(&g_world, g_map, &g_entity_pool);
+    Phys_DefaultParams(&pp);
+    if (World_SetMotion(&g_world, g_map, &pp) != WORLD_OK)
+        PAL_Log("WORLD: collision grids unavailable; movers will not collide");
+    /* Brush ownership, animation, actor grid, effects; then sight/trace queries over
+     * the same grids. Both must exist before the constructors run. */
+    if (WorldEffects_Install(&g_world, g_map, &g_entity_pool, &g_particles) == 0) {
+        World_SetPolyClaim(WorldEffects_InitPolyobj);
+        Scene_SetFaceMerge(WorldEffects_MergePolyFaces);
+        g_world.animate = WorldEffects_AdvanceAnimation;
+        Scene_UseEntityCursors(1);
+    } else {
+        PAL_Log("WORLD: effects provider unavailable; doors and animation are inert");
+    }
+    (void)WorldQuery_Install(&g_world, g_map, &g_entity_pool);
+}
+
+static void engine_unhook_level(void)
+{
+    WorldQuery_Uninstall();
+    World_SetPolyClaim(NULL);
+    Scene_SetFaceMerge(NULL);
+    g_world.animate = NULL;
+    WorldEffects_Uninstall();          /* restores the map's own arrays: before Map_Free */
+    World_InstallScriptSpawn(NULL, NULL, NULL);
+}
+
 int Engine_SpawnWorldEntities(void)
 {
-    EntityWorldSpawn stats;
-    int              spawned;
-    int              bound = 0;
-    int              slot;
+    WorldLevelStats lv;
+    int             spawned;
 
     /* Spawning is engine-owned; a missing SCRIPTS.RPC is non-fatal (PC_Init).
      * Binding each actortype simply fails without the object, but entities and
@@ -1110,52 +1165,92 @@ int Engine_SpawnWorldEntities(void)
     if (!g_world_up || g_map == NULL)
         return 0;
 
-    spawned = Entity_World_Spawn(&g_entity_pool, g_map, &stats);
+    engine_register_rule_cvars();
+    engine_sync_naturals();
+    engine_hook_level();
+    if (g_scripts_rpc != NULL) {
+        /* Retail level start: pre services, each actor created and constructed in
+         * map order, post services (world_level.h). */
+        spawned = World_SpawnLevel(&g_world, g_map, &g_entity_pool, g_level_name,
+                                   g_from_level, &lv);
+        {
+            sub_line_t l;
+            sub_line(&l);
+            sub_put(&l, "LEVEL: ");           sub_put(&l, g_level_name);
+            sub_put(&l, " from '");           sub_put(&l, g_from_level);
+            sub_put(&l, "' spawned=");        sub_put_long(&l, lv.spawned);
+            sub_put(&l, " filtered=");        sub_put_long(&l, lv.filtered);
+            sub_put(&l, " startspots=");      sub_put_long(&l, lv.startSpots);
+            sub_put(&l, " services=");        sub_put_long(&l, lv.services);
+            sub_put(&l, " missing=");         sub_put_long(&l, lv.missingService);
+            sub_put(&l, " nofree=");          sub_put_long(&l, lv.spawnFailed);
+            sub_emit(&l);
+        }
+    } else {
+        /* No script object: still create the actors so the world renders. */
+        spawned = Entity_World_Spawn(&g_entity_pool, g_map, NULL);
+    }
     if (spawned < 0)
         return 0;
 
-    /* Bind each spawned entity's actortype service — the pinned spawn-time call
-     * (PC_CallScriptFunction, world.h). The entity's +0x134 is its world-actor
-     * index (Entity_World_Spawn), so the actortype KV is read back from the map
-     * exactly as SV_SpawnWorldActors read it at spawn. A polyobj actor with no
-     * actortype KV defaults to "def_polyobj", matching the engine's polyobj path. */
-    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
-        Entity            *e;
-        const char        *atype = NULL;
-        int                wa;
-
-        if (!Entity_IsLive(&g_entity_pool, slot))
-            continue;
-        e  = Entity_At(&g_entity_pool, slot);
-        wa = Entity_KVIndex(e);
-        if (wa >= 0) {
-            const MapKeyValuePair *kv = Map_FindKey(g_map, (uint32_t)wa, "actortype");
-            if (kv != NULL && kv->value[0] != '\0')
-                atype = kv->value;
-        }
-        if (atype == NULL && Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ))
-            atype = "def_polyobj";
-        if (atype != NULL && World_BindActorType(&g_world, slot, atype) == WORLD_OK)
-            bound++;
-    }
-    /* Install the mover-motion hook so World_Tick moves entities through the
-     * physics core (audit: motionFn was NULL in the engine loop). */
-    if (spawned > 0) {
-        PhysParams pp;
-        Phys_DefaultParams(&pp);
-        (void)World_SetMotion(&g_world, g_map, &pp);
-        World_SetPreMotion(&g_world, engine_player_pre_motion);
-    }
     /* Designate the player the follow camera tracks and the input seam drives:
      * a script-spawned entity at the start if one exists, else the port's own
      * startspot player. */
     if (Engine_FindPlayerSlot() < 0)
         (void)Engine_SpawnPlayerEntity();
-    /* The entities exist only now (PC bound the object during init), so intern
-     * their map name keys here, not in PC_Init. */
-    Engine_InternEntityNames();
-    return spawned;                   /* created entities; `bound` is script bindings */
+    return spawned;
 }
+
+const char *Engine_LevelName(void) { return g_level_name; }
+void Engine_SetFromLevel(const char *name)
+{
+    size_t n = 0;
+    for (; name != NULL && name[n] != '\0' && n + 1 < sizeof g_from_level; n++)
+        g_from_level[n] = name[n];
+    g_from_level[n] = '\0';
+}
+
+/*
+ * Replace the loaded map and leave an EMPTY world on it (no actors, no player, clock
+ * kept). `level` is a bare name; the pack member is MAPS\<level>.VBM. The caller then
+ * spawns or restores the level. On failure the old map is already gone (both do not
+ * fit the zone together), so the caller must load another or quit; returns 0.
+ */
+int Engine_SwapMap(const char *level)
+{
+    char       path[64];
+    size_t     n = 0, i;
+    const char *pre = "MAPS\\", *suf = ".VBM";
+
+    if (!g_world_up || level == NULL || level[0] == '\0')
+        return 0;
+    for (i = 0; pre[i] != '\0'; i++) path[n++] = pre[i];
+    for (i = 0; level[i] != '\0' && n + 5 < sizeof path; i++) path[n++] = level[i];
+    for (i = 0; suf[i] != '\0'; i++) path[n++] = suf[i];
+    path[n] = '\0';
+
+    MAP_Shutdown();
+    World_DisableMotion(&g_world);
+    EntityPool_Init(&g_entity_pool);
+    EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
+                                 engine_entity_gone, &g_clactors);
+    Clactors_Init(&g_clactors);
+    Ren_ParticleInit(&g_particles);
+    World_ResetMessages(&g_world);
+    g_player_slot = -1;
+
+    g_map = Map_Load(path);
+    if (g_map == NULL) {
+        PAL_Log("MAP: level change failed to load the map");
+        return 0;
+    }
+    World_LevelNameFromPath(path, g_level_name);
+    engine_hook_level();
+    return 1;
+}
+
+/* Designate the player's actor after a level change re-created it. */
+void Engine_SetPlayerSlot(int slot) { g_player_slot = slot; }
 
 /* ---- 9. Netcode (MSG_RA/MSG_WA 0x42b6e0-0x42c100) ----------------------- */
 int  NET_Init(void)     { return ENGINE_OK; }
@@ -1460,6 +1555,7 @@ int CON_Init(void)
     ConsoleUI_Init();
     Console_SetPrint(con_print_bridge, NULL);
     Input_Init();
+    Input_SetScriptDriven(1);
     if (c->show_window)
         Input_SetGrab(1);            /* relative mouse when a window is shown */
 
@@ -1487,7 +1583,7 @@ int CON_Init(void)
                                        CON_FLAG_CLAMP, con_cb_side, NULL);
     /* Retail menu skill: the skill item's command string is "RULE_SKILL n"
      * (menu-ui.md:250); the START transition stuffs exactly that. */
-    (void)Console_AddVariable("RULE_SKILL", 0.0f, 0.0f, 3.0f,
+    (void)Console_AddVariable("RULE_SKILL", 2.0f, 0.0f, 3.0f,
                               CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("RULE_HANDICAP", 0.0f, 0.0f, 100.0f,
                               CON_FLAG_CLAMP, NULL, NULL);

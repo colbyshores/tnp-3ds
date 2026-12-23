@@ -200,6 +200,17 @@ typedef struct {
      * restores. Bounded by PC_FRAME_MAX: a deeper call faults rather than
      * overflowing, and so does a window that would run past locals[]. */
     PcodeFrame frames[PC_FRAME_MAX];
+
+    /* Process control (I_SUS / I_DLY). `clock` is the CurrentTime console variable
+     * (_DAT_006bc66c) that I_DLY reads when the entity's next-think is negative; the
+     * tick driver refreshes it before every run. I_SUS sets `suspended` and leaves
+     * the resume pc plus the whole live stack/locals/frame state in the VM, for the
+     * driver to save (retail's 0x810-byte "PCsav" block) and hand back to
+     * PcodeVm_Resume. Both are clean stops (return 0) once an entity is bound. */
+    float      clock;
+    int        suspended;
+    size_t     faultPc;          /* code[] index of the instruction that faulted  */
+    size_t     resumePc;
     int        frameDepth;
     int        localsBase;
     /* Bound .RPC object (NULL until PcodeVm_BindObject). When set, I_PUSHS
@@ -312,5 +323,13 @@ extern void (*PcodeVm_FaultProbe)(unsigned opcode, int fault, int fromTag, int t
  * still fault as unimplemented (I_CALLDAS has no case in PC_Interpret, so there is
  * nothing to pin). */
 int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc);
+
+/*
+ * Continue a process stopped by I_SUS. The caller has put the saved stack, locals
+ * and frames back into `vm` and rebound self; `resumePc` is an index into `code`
+ * like entryPc. Retail: PC_Interpret(PCsav[0] + objectBase, PCsav[1]) after copying
+ * both stacks back (PC_RunEntityMessages 0x459510). Returns as PcodeVm_Execute.
+ */
+int PcodeVm_Resume(PcodeVm *vm, const uint8_t *code, size_t len, size_t resumePc);
 
 #endif /* TNP_PCODE_VM_H */

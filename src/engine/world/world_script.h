@@ -8,12 +8,11 @@
  *   spawn(spawnerIndex):
  *     Actor_Create(spawner.origin, spawner.yaw) -> Entity_Spawn,
  *     new+0x24 = spawner index, new+0x64 = level clock (decomp 0x44e320).
- *     The pinned prim does not copy key-values; the port additionally copies
- *     the spawner's world-actor KV index and binds the spawner's `actortype`
- *     script, so a spawned actor runs the same class as its spawner (port
- *     convention; documented, not a pinned retail claim).
+ *     Nothing else is inherited: the calling script assigns the child's routine.
  *
- *   level clock: DAT_006bc64c, exposed here from Engine_TotalTime().
+ *   key-values: the KV_* family over the loaded map; frand / I_RAND: CRT rand.
+ *
+ *   level clock: DAT_006bc64c, exposed here from World_Time().
  */
 #ifndef TNP_WORLD_SCRIPT_H
 #define TNP_WORLD_SCRIPT_H
@@ -36,6 +35,9 @@ int   World_ScriptSpawn(void *user, int spawnerIndex, float levelClock);
 float World_ScriptClock(void *user);
 int   World_ScriptRunService(void *user, PcodeVm *vm, int selfIndex,
                              const char *serviceName);
+
+/* Seed the shared CRT-rand stream (state starts at 1, as the MSVC CRT does). */
+void World_SeedRand(uint32_t seed);
 
 /* Number of successful script spawns since install (diagnostics). */
 unsigned long World_ScriptSpawnCount(void);

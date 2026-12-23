@@ -179,15 +179,9 @@
  *          index — so an unresolved PUSHS value must never reach a string
  *          compare. Nothing can today: every path that pushes a string index also
  *          needs variable access or a call, both of which fault in this stage.
- *   PD-V3  I_DJNZ. rccobj.h documents `*[v_1 a_2]` — a *variable* index plus a
- *          branch offset — and variables are out of scope for this stage, so the
- *          v_1 byte is decoded (it is part of the instruction width) and ignored,
- *          and the decrement is applied to the top int of the value stack
- *          instead, per this stage's brief. The decremented value stays on the
- *          stack (DJNZ pops nothing), which matches the header's stack effect for
- *          a variable decrement: the operand is not consumed. When variables
- *          arrive, this case becomes "decrement local v_1" and the stack is
- *          untouched either way.
+ *   PD-V3  I_DJNZ `*[v_1 a_2]`: decrement local v_1, branch while > 0. (An earlier
+ *          reading ignored the index and decremented the top of the value stack,
+ *          which broke every counted loop in SCRIPTS.RPC.)
  *   PD-V4  I_JGTZ..I_JLEZ. rccobj.h's operand token is `v *[a_2]`, which reads
  *          like a variable index, but the brief pins stack semantics: pop one
  *          value, compare it against zero of the same tag, branch. Implemented
@@ -276,6 +270,7 @@
  */
 
 #include <stddef.h>
+#include <math.h>
 #include <string.h>
 
 #include "vm.h"
@@ -958,6 +953,11 @@ static int vm_call_prim(PcodeVm *vm, int32_t codeValue)
     prim  = PcodePrims_FindByName(entry->name);/* retail binds the loaded record by name */
     if (prim == NULL || (prim->fn == NULL && prim->multifn == NULL)) {
         PcodePrims_ReportUnregistered(entry->name);  /* measurement hook */
+        /* setFaceFlags is unregistered in RETAIL too: the interpreter prints
+         * "Primary (%s) unregistered!" and continues, touching no stack slot. A
+         * registered no-op would pop its declared 2 args where InitSwimming pushes 1. */
+        if (PcodePrims_IsRetailUnregistered(entry->name))
+            return 0;
         vm->fault = PCVM_PRIM_UNREGISTERED;
         return -1;
     }
@@ -1718,7 +1718,8 @@ void PcodeVm_SetSelfEntity(PcodeVm *vm, void *entity)
         pc = target;                                                       \
     } while (0)
 
-int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc)
+static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
+                  int resume)
 {
     PcodeInstr        instr;
     PcodeDecodeResult dec;
@@ -1732,6 +1733,7 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
         return PCVM_NULL_ARG;
     }
     vm->fault = PCVM_OK;
+    vm->suspended = 0;
     if (code == NULL || len == 0 || entryPc >= len) {
         vm->fault = PCVM_PC_OOB;
         return vm->fault;
@@ -1759,13 +1761,15 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
      * enters at codeAddr + 1, so that header byte is the one just before the body,
      * at code[entryPc - 1]. A raw buffer (codeBase 0) has no such header and keeps
      * the default window. globalCount / natCount come from PcodeVm_BindObject. */
-    vm->frameDepth = 1;
-    vm->localsBase = 0;
-    vm->localCount  = (codeBase != 0 && entryPc >= 1) ? (int)code[entryPc - 1] : 0;
-    /* PC_CallScriptFunction sets the value-stack SP=0 before PC_Interpret(
-     * service.codeAddr+1, 0) -- each top-level call starts with an EMPTY value
-     * stack. Not resetting it let a stale sp underflow the next entity. */
-    vm->sp = 0;
+    if (!resume) {
+        vm->frameDepth = 1;
+        vm->localsBase = 0;
+        vm->localCount  = (codeBase != 0 && entryPc >= 1) ? (int)code[entryPc - 1] : 0;
+        /* PC_CallScriptFunction sets the value-stack SP=0 before PC_Interpret(
+         * service.codeAddr+1, 0) -- each top-level call starts with an EMPTY value
+         * stack. Not resetting it let a stale sp underflow the next entity. */
+        vm->sp = 0;
+    }
 
     for (steps = 0; steps < PCVM_MAX_STEPS; steps++) {
         /*
@@ -2079,24 +2083,18 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
             continue;
         }
 
-        case PC_OP_DJNZ: {         /* PD-V3 */
-            PcodeValue top;
-            uint32_t   decremented;
+        case PC_OP_DJNZ: {         /* PD-V3: [v_1 a_2] */
+            /* PINNED (PC_Interpret case 0x78): the operand byte is a LOCAL index off
+             * the frame base; that raw dword is decremented and the jump is taken
+             * while it is still > 0 (signed), so a zero or negative counter falls
+             * through. The value stack is not touched. */
+            PcodeValue *ctr;
 
-            if (vm_peek_top(vm, &top) != 0) {
+            if (vm_slot(vm, PC_SCOPE_LOCAL, code[pc + 1], &ctr) != 0) {
                 goto finished;
             }
-            /* findAllActorsNamed tags its count 5 (PCV_ENTITY), and scripts then
-             * DJNZ that value; retail decrements the raw dword. Accept entity
-             * tags here as integer counters. */
-            if (top.tag != (uint8_t)PCV_INT && top.tag != (uint8_t)PCV_ENTITY) {
-                pcvm_probe(instr.opcode, PCVM_TYPE, (int)top.tag, -1);
-                PCVM_SET_FAULT(PCVM_TYPE);
-            }
-            decremented = (uint32_t)top.v.i - 1u;   /* wraps, never UB */
-            top.v.i = (int32_t)decremented;
-            vm->stack[vm->sp - 1] = top;
-            if (decremented != 0u) {
+            ctr->v.i = (int32_t)((uint32_t)ctr->v.i - 1u);
+            if (ctr->v.i > 0) {
                 PCVM_BRANCH_TAKEN();
             } else {
                 pc = instr.nextPc;
@@ -2163,9 +2161,47 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
         case PC_OP_END:
             goto finished;          /* terminate the process: clean stop */
 
-        case PC_OP_SUS:
-        case PC_OP_DLY:
-            PCVM_SET_FAULT(PCVM_SUSPEND);
+        case PC_OP_SUS:            /* 0x7d: save the process, stop (0x4581.. PCsav) */
+            if (vm->selfEntity == NULL) {
+                PCVM_SET_FAULT(PCVM_SUSPEND);   /* no entity to own the process */
+            }
+            vm->suspended = 1;
+            vm->resumePc  = instr.nextPc;
+            goto finished;
+
+        case PC_OP_DLY: {          /* 0x7f: pop a delay, set self+0x64, stop */
+            /* PINNED (PC_Interpret case 0x7f): a zero or negative-int delay stores
+             * -1 (never think again); a negative float is stored as is; otherwise the
+             * delay is ADDED to the current next-think, or to CurrentTime when that is
+             * already negative. Adding to next-think (not to "now") is what keeps a
+             * periodic think drift-free. The process then ends. */
+            PcodeValue d;
+            float      delay, next;
+            uint8_t   *nextp;
+
+            if (vm->selfEntity == NULL) {
+                PCVM_SET_FAULT(PCVM_SUSPEND);
+            }
+            PCVM_POP(d);
+            nextp = (uint8_t *)vm->selfEntity + 0x64;
+            memcpy(&next, nextp, sizeof next);
+            if (d.tag == (uint8_t)PCV_FLOAT) {
+                delay = d.v.f;
+                if (delay == 0.0f) {
+                    next = -1.0f;
+                } else if (delay < 0.0f) {
+                    next = delay;
+                } else {
+                    next = delay + ((next < 0.0f) ? vm->clock : next);
+                }
+            } else if (d.v.i <= 0) {
+                next = -1.0f;
+            } else {
+                next = (float)d.v.i + ((next < 0.0f) ? vm->clock : next);
+            }
+            memcpy(nextp, &next, sizeof next);
+            goto finished;
+        }
 
         case PC_OP_ABORT:
             PCVM_SET_FAULT(PCVM_ABORT);
@@ -2380,7 +2416,29 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
         }
 
         /* ---- valid, but not this stage ---------------------------------- */
-        case PC_OP_RAND:           /* needs the process RNG                   */
+        case PC_OP_RAND: {         /* 0x87: pop n, push rand() % n as an int   */
+            /* PINNED (PC_Interpret case 0x87): a raw-zero operand yields 0 without
+             * drawing; a float operand goes through the rounding float->int helper.
+             * PORT GUARD: a float that rounds to 0 divides by zero in retail; here it
+             * draws and yields 0. With no RNG installed the opcode still faults. */
+            PcodeValue n;
+            int32_t    m, r = 0;
+
+            if (!PcodePrims_HasRand()) {
+                pcvm_probe(instr.opcode, PCVM_UNIMPLEMENTED, -1, -1);
+                PCVM_SET_FAULT(PCVM_UNIMPLEMENTED);
+            }
+            PCVM_POP(n);
+            if (n.v.i != 0) {
+                m = (n.tag == (uint8_t)PCV_FLOAT) ? (int32_t)lrintf(n.v.f) : n.v.i;
+                r = (int32_t)PcodePrims_Rand();
+                r = (m == 0 || m == -1) ? 0 : r % m;
+            }
+            PCVM_PUSH(pc_int(r));
+            pc = instr.nextPc;
+            continue;
+        }
+
         case PC_OP_CALLDAS:
             /* I_CALLDAS (138) is declared in rccobj.h but PC_Interpret has NO case
              * for it: 0x8a falls into the interpreter's `default:` arm, which prints
@@ -2409,5 +2467,17 @@ int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc
     vm->fault = PCVM_STEP_LIMIT;
 
 finished:
+    if (vm->fault != PCVM_OK)
+        vm->faultPc = pc;
     return vm->fault;
+}
+
+int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc)
+{
+    return vm_run(vm, code, len, entryPc, 0);
+}
+
+int PcodeVm_Resume(PcodeVm *vm, const uint8_t *code, size_t len, size_t resumePc)
+{
+    return vm_run(vm, code, len, resumePc, 1);
 }

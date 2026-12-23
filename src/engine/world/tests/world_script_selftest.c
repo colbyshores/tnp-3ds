@@ -1,94 +1,142 @@
-/* world_script_selftest.c — spawn-prim host providers (no assets). */
-#include "world/world_script.h"
-#include "entity/entity.h"
-#include "world/world.h"
-#include "map.h"
-#include "pcode/prims.h"
-
+/*
+ * world_script_selftest.c — script host providers + level start (no assets).
+ * Drives the REAL prims through the REAL providers over a synthetic map: the
+ * earlier version stubbed the prim layer, so it could not notice that the live
+ * engine installed no key-value or random provider at all.
+ */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
-static int checks, failures;
-static void check(int ok, const char *what)
-{
-    checks++;
-    if (ok) { printf("  ok    %s\n", what); return; }
-    failures++;
-    printf("  FAIL  %s\n", what);
-}
+#include "map/map.h"
+#include "pcode/prims.h"
+#include "world/world.h"
+#include "world/world_level.h"
+#include "world/world_script.h"
 
-/* Link stubs: the provider seam and the clock/actortype dependencies. */
-static PcodePrimSpawnFn g_installed_spawn;
-static PcodePrimClockFn g_installed_clock;
-static PcodePrimServiceFn g_installed_service;
-void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user)
-{ (void)user; g_installed_spawn = fn; }
-void PcodePrims_SetLevelClockProvider(PcodePrimClockFn fn, void *user)
-{ (void)user; g_installed_clock = fn; }
-void PcodePrims_SetServiceProvider(PcodePrimServiceFn fn, void *user)
-{ (void)user; g_installed_service = fn; }
-int World_BindActorType(World *w, int slot, const char *t)
-{ (void)w; (void)slot; (void)t; return -1; }
+void PAL_Log(const char *m) { (void)m; }
+void *PAL_Mem_Alloc(size_t n) { return malloc(n); }
+void  PAL_Mem_Free(void *p) { free(p); }
+double Engine_TotalTime(void) { return 12.5; }
 const MapKeyValuePair *Map_FindKey(const Map *m, uint32_t a, const char *k)
 { (void)m; (void)a; (void)k; return NULL; }
 
-/* VM/object stubs: the service provider is installed/tested here, and the
- * nested dispatch itself is exercised by the engine's player_spawn run. */
-const ObjectEntry *Object_FindService(const PcodeObject *o, const char *n)
-{ (void)o; (void)n; return NULL; }
-void PcodeVm_Init(PcodeVm *vm) { (void)vm; }
-void PcodeVm_BindObject(PcodeVm *vm, const PcodeObject *o) { (void)vm; (void)o; }
-void PcodeVm_SetSelf(PcodeVm *vm, void *pool, int index)
-{ (void)vm; (void)pool; (void)index; }
-int PcodeVm_Execute(PcodeVm *vm, const uint8_t *code, size_t len, size_t pc)
-{ (void)vm; (void)code; (void)len; (void)pc; return 0; }
-double Engine_TotalTime(void) { return 12.5; }
+static int checks, failures;
+#define CHECK(c, m) do { checks++; if (!(c)) { failures++; printf("  FAIL %s (line %d)\n", m, __LINE__); } } while (0)
+
+static MapKeyValuePair kv[32];
+static int32_t         idx[32];
+static MapWorldActor   wa[8];
+static Map             map;
+static EntityPool      pool;
+static World           w;
+static PcodeObject     obj;
+static ObjectEntry     nats[7], svcs[8];
+static uint8_t         blob[256];
+static int             nkv;
+
+static void actor(int i, int poly, const char *const *pairs)
+{
+    wa[i].polyIndex = poly; wa[i].origin[0] = 100.0f * (float)(i + 1);
+    wa[i].kvIndices = &idx[nkv]; wa[i].kvCount = 0;
+    for (; pairs[0] != NULL; pairs += 2) {
+        strncpy(kv[nkv].key, pairs[0], MAP_KV_LEN); strncpy(kv[nkv].value, pairs[1], MAP_KV_LEN);
+        idx[nkv] = nkv; nkv++; wa[i].kvCount++;
+    }
+}
+static PcodeValue call(const char *name, int self, int n, const PcodeValue *a)
+{
+    PcodeValue r; memset(&r, 0, sizeof r);
+    PcodeVm_SetSelf(&w.vm, Entity_VMSelf(&pool, 0), self);
+    (void)PcodePrim_Call(PcodePrims_FindByName(name), &w.vm, a, n, &r);
+    return r;
+}
+static PcodeValue vi(int i)         { PcodeValue v; v.tag = PCV_INT; v.v.i = i; return v; }
+static PcodeValue ve(int i)         { PcodeValue v; v.tag = PCV_ENTITY; v.v.i = i; return v; }
+static PcodeValue vf(float f)       { PcodeValue v; v.tag = PCV_FLOAT; v.v.f = f; return v; }
+static PcodeValue vs(const char *s) { PcodeValue v; v.tag = PCV_STRING; v.v.s = s; return v; }
 
 int main(void)
 {
-    EntityPool pool;
-    int spawner, created;
+    static const char *const a0[] = { "actortype", "thing", "SKILL_health", "-12.5", "n", "1", "N", "2.5e1", "normal", "0 -1 .5", NULL };
+    static const char *const a1[] = { "actortype", "startspot", "fromlevel", "start", "roll", "-90", NULL };
+    static const char *const a2[] = { "actortype", "startspot", "fromlevel", "SEWER", "roll", "180", NULL };
+    static const char *const a3[] = { "actortype", "thing", "netgame", "NOCTC", "netgame", "NOSINGLE", NULL };
+    static const char *const a4[] = { "actortype", "thing", "NOSKILL", "2", NULL };
+    static const char *const a5[] = { "name", "door", NULL };
+    static const char *const nn[7] = { "AMsg", "AMsgParm1", "AMsgParm2", "AMsgParm3", "AMsgParm4", "rule_netgame", "rule_skill" };
+    static const char *const sn[5] = { "thing", "GenericPolyobj", "def_polyobj", "common_pre", "netgame_NoAllowSin" };
+    PcodeValue a[4], r;
+    WorldLevelStats st;
+    WorldStartSpot spot;
+    int i, child, before;
 
-    EntityPool_Init(&pool);
-    spawner = Entity_Spawn(&pool, 10.0f, 20.0f, 30.0f, 1.0f, 0.0f, 0.0f);
-    check(spawner >= 0, "spawn a spawner");
-    Entity_SetKVIndex(Entity_At(&pool, spawner), 7);
+    actor(0, -1, a0); actor(1, -1, a1); actor(2, -1, a2); actor(3, -1, a3); actor(4, -1, a4); actor(5, 3, a5);
+    map.worldActors = wa; map.worldActorCount = 6; map.kvpairs = kv; map.kvCount = (uint32_t)nkv;
 
-    World_InstallScriptSpawn(NULL, NULL, &pool);
-    check(g_installed_spawn != NULL && g_installed_clock != NULL &&
-          g_installed_service != NULL,
-          "install all three script providers");
-    check(World_ScriptClock(NULL) == 12.5f, "clock provider returns total time");
-
-    created = World_ScriptSpawn(NULL, spawner, 5.5f);
-    check(created >= 0 && created != spawner, "spawn creates a new entity");
+    /* services: every one is `routine header; I_END`, except NoAllowSin which sets
+     * AMsgParm1 = 1.0; the other netgame_* queries are absent => they echo mode 0 */
+    obj.blob = blob; obj.blobSize = sizeof blob; obj.code = blob + OBJECT_HEADER_SIZE;
+    obj.codeSize = sizeof blob - OBJECT_HEADER_SIZE;
+    for (i = 0; i < 7; i++) { nats[i].name = nn[i]; nats[i].aux = i == 0 || i > 4 ? OBJECT_VTYPE_INT : OBJECT_VTYPE_FLOAT; }
+    obj.nats = nats; obj.natCount = 7;
+    for (i = 0; i < 5; i++) { svcs[i].name = sn[i]; svcs[i].codeAddr = OBJECT_HEADER_SIZE + (uint32_t)i * 16u; }
+    obj.services = svcs; obj.serviceCount = 5;
     {
-        Entity *e = Entity_At(&pool, created);
-        Entity *s = Entity_At(&pool, spawner);
-        float   o[3], a[3], so[3], sa[3];
-        Entity_GetOrigin(e, o); Entity_GetOrigin(s, so);
-        Entity_GetAngles(e, a); Entity_GetAngles(s, sa);
-        check(o[0] == so[0] && o[1] == so[1] && o[2] == so[2],
-              "new entity at the spawner origin");
-        check(a[0] == sa[0] && a[1] == 0.0f && a[2] == 0.0f,
-              "new entity yaw only");
-        check(Entity_GetInt(e, ENTITY_O_SPAWNER / 4u) == spawner,
-              "spawner index stamped (+0x24)");
-        check(Entity_GetFloat(e, ENTITY_O_NEXT_THINK / 4u) == 5.5f,
-              "level clock stamped (+0x64)");
-        check(Entity_KVIndex(e) == 7, "world-actor KV index inherited");
+        extern const char *Pcode_OpcodeName(unsigned);
+        uint8_t *c = obj.blob == blob ? blob + OBJECT_HEADER_SIZE : NULL;
+        float one = 1.0f; unsigned op = 0;
+        for (i = 0; i < 5; i++) c[i * 16 + 1] = 0x7e;
+        while (op < 139 && (Pcode_OpcodeName(op) == NULL || strncmp(Pcode_OpcodeName(op), "I_DPNF", 6) != 0)) op++;
+        c[64 + 1] = 4; memcpy(c + 64 + 2, &one, 4); c[64 + 6] = (uint8_t)op; c[64 + 7] = 1; c[64 + 8] = 0x7e;
     }
-    check(World_ScriptSpawnCount() == 1, "spawn counter");
 
-    Entity_Destroy(&pool, spawner);
-    check(World_ScriptSpawn(NULL, spawner, 0.0f) < 0, "dead spawner returns -1");
-    check(World_ScriptSpawn(NULL, -1, 0.0f) < 0, "negative spawner returns -1");
+    EntityPool_Init(&pool); World_Init(&w, &pool, &obj); World_EnableMessagePump(&w, 1);
+    PcodePrims_Init();
+    World_InstallScriptSpawn(&w, (struct Map *)&map, &pool);
+    World_SeedRand(1u);
 
-    World_InstallScriptSpawn(NULL, NULL, NULL);
-    check(g_installed_spawn == NULL && g_installed_clock == NULL &&
-          g_installed_service == NULL,
-          "clearing uninstalls the providers");
+    /* single player, skill 2: NOSINGLE and NOSKILL 2 actors stay out, and of the two
+     * start spots only fromlevel=start is offered */
+    World_SetNatural(&w, "rule_skill", 2.0f);
+    CHECK(World_SpawnLevel(&w, &map, &pool, "COMPANY", "", &st) == 2, "thing + polyobj spawned");
+    CHECK(st.filtered == 3 && st.startSpots == 1, "NOSINGLE, NOSKILL 2 and the SEWER spot filtered");
+    CHECK(Entity_IsLive(&pool, 1) && !Entity_IsLive(&pool, 0), "filling starts at slot 1");
+    CHECK(Entity_HasFlag(Entity_At(&pool, 2), ENTITY_FLAG_POLYOBJ) && Entity_GetInt(Entity_At(&pool, 2), 2) == 3, "polyobj index and flag");
+    CHECK(World_PickStartSpot(&spot) == 1 && spot.x == 200.0f && spot.yaw < -1.57f && spot.yaw > -1.58f, "start spot position and yaw");
 
-    printf("\n%d checks, %d failures\n", checks, failures);
-    return failures ? 1 : 0;
+    EntityPool_Init(&pool); World_SetNatural(&w, "rule_skill", 1.0f);
+    CHECK(World_SpawnLevel(&w, &map, &pool, "COMPANY", "sewer", &st) == 3, "skill 1 keeps the NOSKILL 2 actor");
+    CHECK(World_PickStartSpot(&spot) == 1 && spot.x == 300.0f, "arriving from SEWER uses its spot");
+    EntityPool_Init(&pool);
+    World_SpawnLevel(&w, &map, &pool, "COMPANY", "company", &st);
+    CHECK(World_PickStartSpot(&spot) == 1 && spot.x == 200.0f, "arriving from itself is a fresh start");
+
+    /* key-values through the prims; self and entity arguments arrive ENTITY-tagged */
+    a[0] = vs("skill_HEALTH"); a[1] = vf(3.0f);
+    CHECK(call("keyValue", 1, 2, a).v.f == -12.5f, "keyValue, case-insensitive");
+    a[0] = vs("absent"); CHECK(call("keyValue", 1, 2, a).v.f == 3.0f, "keyValue default");
+    a[0] = ve(1); a[1] = vs("n"); a[2] = vf(0.0f);
+    CHECK(call("keyValueFor", 2, 3, a).v.f == 1.0f, "keyValueFor another actor, first match");
+
+    /* spawn: origin + yaw + spawner + clock, and NOTHING inherited */
+    Entity_SetAngles(Entity_At(&pool, 1), 1.0f, 0.5f, 0.25f);
+    Entity_SetInt(Entity_At(&pool, 1), 0x60 / 4, 77);
+    a[0] = ve(1); r = call("spawn", 1, 1, a); child = r.v.i;
+    CHECK(r.tag == PCV_INT && child > 1, "spawn(self) with an ENTITY tag");
+    CHECK(Entity_KVIndex(Entity_At(&pool, child)) == -1 && Entity_GetInt(Entity_At(&pool, child), 0x60 / 4) == 0, "no key-values or routine inherited");
+    CHECK(Entity_GetInt(Entity_At(&pool, child), 9) == 1 && Entity_GetFloat(Entity_At(&pool, child), 0xa4 / 4) == 1.0f && Entity_GetFloat(Entity_At(&pool, child), 0xa8 / 4) == 0.0f, "spawner and yaw only");
+    a[1] = vf(7); a[2] = vf(8); a[3] = vf(9); r = call("spawnXYZ", 1, 4, a);
+    CHECK(r.v.i > 0 && Entity_GetFloat(Entity_At(&pool, r.v.i), 0x6c / 4) == 8.0f, "spawnXYZ position");
+
+    /* CRT rand: the documented MSVC sequence from seed 1 is 41, 18467, 6334 */
+    World_SeedRand(1u);
+    CHECK(PcodePrims_Rand() == 41 && PcodePrims_Rand() == 18467 && PcodePrims_Rand() == 6334, "CRT rand sequence");
+    World_SeedRand(1u); a[0] = vi(1); r = call("frand", 1, 1, a);
+    CHECK(r.v.f > 41.0f / 32768.0f, "frand divides by 32767, not 32768");
+
+    before = PcodePrims_HasRand(); World_InstallScriptSpawn(NULL, NULL, NULL);
+    CHECK(before && !PcodePrims_HasRand(), "clearing uninstalls the providers");
+    printf("world_script_selftest: %d checks, %d failures\n", checks, failures);
+    return failures != 0;
 }

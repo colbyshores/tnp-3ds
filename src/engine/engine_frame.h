@@ -19,6 +19,9 @@ void Engine_Frame(void);
 /* Frame clocks, mirroring the original globals:
  * DAT_006bc684 = frametime, DAT_006bc64c = total time (renderer.md §2). */
 double Engine_FrameTime(void);
+
+/* Simulate a fixed `seconds` per frame instead of wall time; 0 restores wall time. */
+void   Engine_SetFixedStep(double seconds);
 double Engine_TotalTime(void);
 
 /* Skill selected in the single-player menu (0 Recruit .. 3 Legionnaire), -1

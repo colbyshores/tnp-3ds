@@ -12,25 +12,9 @@
  * resolves it against the bound object's code region and runs it. That is the
  * behaviour loop this closes: each frame, each entity runs its own script routine.
  *
- * What is still OPEN and therefore NOT implemented here (recorded, not invented):
- *   1. The WRITER of `entity+0x60` is the spawn service itself: the actortype
- *      service deposits its per-frame routine into member 24 (a pcode member-24
- *      deposit). World_SpawnServices runs those services and observes the result
- *      (36/258 entities on MAPS\COMPANY.VBM end with +0x60 > 0; def_sprite sets
- *      none). A zero member 24 still falls back to the caller-set entry
- *      (World_SetScript / World_BindActorType) rather than skipping, and a slot
- *      with neither is skipped — the fallback covers entities whose service sets
- *      no routine (and the not-yet-registered-prim faults that stop some services
- *      before they deposit).
- *   2. The ARG-GLOBAL slot mapping. The Amsg id and its four args are engine
- *      `.data` globals DAT_006d494c/9cc/98c/a4c/a0c (decomp:82364-82368); the
- *      object's Globals table is a bare count (object.h), so there is no pinned
- *      index into the VM's globals[] for them. world_load_arg_globals runs with
- *      the current globals and documents the gap rather than inventing indices.
- *   3. The message QUEUE (0x18-byte records in the DAT_0052b5d8 pool, the
- *      +0x1ac/+0x1ae cursors) and the PCsav coroutine resume at +0x1b0 (with
- *      I_SUS/I_DLY, which vm.c stops with PCVM_SUSPEND). The driver runs the
- *      per-frame routine directly rather than draining a queue.
+ * The message queue, the AMsg argument naturals, `delay` think timing and suspended
+ * processes live in world_msg.c (World_EnableMessagePump). They were once recorded
+ * here as OPEN; world_msg.h documents how the argument mapping was pinned.
  */
 #include "world.h"
 
@@ -43,16 +27,6 @@ extern const char *PcodeVm_FaultText(int fault);
 
 /* vm.c's own name for the step-cap fault; PCVM_* is vm.c-internal. */
 #define WORLD_FAULT_STEP_LIMIT_TEXT "step-limit"
-
-/*
- * Driver-detected fault code for an entity whose +0x60 is non-zero but does not
- * resolve to a valid code offset (no object bound, or the address lies outside
- * the object's code region). Recorded in stats.lastFault alongside the VM's own
- * codes. It is negative so it cannot collide with a non-negative PCVM_* code, and
- * PcodeVm_FaultText names any code it does not know "unknown-fault" rather than
- * crashing, so passing it through the step-limit probe is safe.
- */
-#define WORLD_FAULT_ENTRY_RANGE (-1000)
 
 static const char *const world_result_text[] = {
     "ok",
@@ -192,7 +166,7 @@ int World_ClearScript(World *world, int slot)
  * it (outside [OBJECT_HEADER_SIZE, stringHeap), or no room for one instruction).
  * A 0 return is the caller's signal to fault cleanly, never to dereference.
  */
-static int world_resolve_entry(const World *world, uint32_t codeAddr,
+int World_ResolveCode(const World *world, uint32_t codeAddr,
                                const uint8_t **outCode, size_t *outLen,
                                size_t *outEntryPc)
 {
@@ -219,7 +193,7 @@ static int world_resolve_entry(const World *world, uint32_t codeAddr,
 
 /*
  * Pin a slot from an ObjectEntry's codeAddr, reproducing the retail entry rule
- * via world_resolve_entry (codeAddr + 1, whole object code region as the window).
+ * via World_ResolveCode (codeAddr + 1, whole object code region as the window).
  */
 static int world_bind_entry(World *world, int slot, const ObjectEntry *entry,
                             const char *label)
@@ -231,7 +205,7 @@ static int world_bind_entry(World *world, int slot, const ObjectEntry *entry,
     if (entry == NULL) {
         return WORLD_ERR_NOTFOUND;
     }
-    if (!world_resolve_entry(world, entry->codeAddr, &code, &len, &entryPc)) {
+    if (!World_ResolveCode(world, entry->codeAddr, &code, &len, &entryPc)) {
         return WORLD_ERR_NOTFOUND;
     }
     return World_SetScript(world, slot, code, len, entryPc, label);
@@ -312,40 +286,25 @@ static int world_entity_is_due(const World *world, const Entity *e)
 /* Record one fault against a slot and keep sweeping. `rc` is the VM's own return
  * code (a non-negative PCVM_* value) or WORLD_FAULT_ENTRY_RANGE for a driver-
  * detected entry fault. The step-cap sub-count is probed only for VM codes. */
-static void world_record_fault(World *world, int slot, int rc)
+void World_RecordFault(World *world, int slot, int rc)
 {
     world->stats.faults++;
-    world->slotFaults[slot]++;
+    world->stats.faultByCode[(rc > 0 && rc < 31) ? rc : 31]++;
+    if (slot >= 0 && slot < WORLD_MAX_SCRIPTS)
+        world->slotFaults[slot]++;
     world->stats.lastFault     = rc;
     world->stats.lastFaultSlot = slot;
+    if (rc > 0) {
+        uint32_t at = (uint32_t)world->vm.faultPc + OBJECT_HEADER_SIZE;
+        int      i;
+        world->stats.lastFaultPc = at;
+        for (i = 0; i < 8 && world->stats.faultAtCount[i] != 0u &&
+                    world->stats.faultAt[i] != at; i++) ;
+        if (i < 8) { world->stats.faultAt[i] = at; world->stats.faultAtCount[i]++; }
+    }
     if (rc > 0 && world_fault_is_step_limit(rc)) {
         world->stats.stepLimitFaults++;
     }
-}
-
-/*
- * PD-W6 — the Amsg arg globals are an OPEN gap, deliberately NOT loaded.
- *
- * In retail the per-frame routine reads the message id and its four args from
- * five engine globals (DAT_006d494c = id, DAT_006d49cc/98c/a4c/a0c = args 1..4),
- * which the pump fills from the queued record before each run
- * (decomp:82364-82368). Those are absolute `.data` addresses in the executable,
- * NOT indices into the VM's globals[] array. The VM's globals[] is indexed by the
- * one-byte variable operand in the bytecode, whose meaning is the loaded object's
- * Globals table — and that table is a bare COUNT with no names or addresses
- * (object.h: "Global (nothing — the table is a count)"). There is therefore no
- * pinned mapping from DAT_006d494c to a globals[] slot, and inventing one would
- * be fabrication. So the per-frame routines run against whatever the VM's globals
- * already hold (module state, PD-W1) and this seam is left empty on purpose.
- *
- * Pinning it needs the SCRIPTS.RPC Globals table resolved to names/addresses (a
- * pcode-lane item); only then could the driver store the Amsg id/args into the
- * matching globals[] slots here before each run.
- */
-static void world_load_arg_globals(const World *world, const Entity *e)
-{
-    (void)world;
-    (void)e;
 }
 
 /*
@@ -394,8 +353,8 @@ static void world_tick_script(World *world, int slot, Entity *e, int *runs)
          * (the VM is bound to that same object). An address outside the code
          * region — or no object bound — is a clean per-slot fault, never a
          * crash, and the sweep continues with the next entity. */
-        if (!world_resolve_entry(world, (uint32_t)codePtr, &code, &len, &entryPc)) {
-            world_record_fault(world, slot, WORLD_FAULT_ENTRY_RANGE);
+        if (!World_ResolveCode(world, (uint32_t)codePtr, &code, &len, &entryPc)) {
+            World_RecordFault(world, slot, WORLD_FAULT_ENTRY_RANGE);
             return;
         }
     } else {
@@ -405,7 +364,6 @@ static void world_tick_script(World *world, int slot, Entity *e, int *runs)
     }
 
     vm_begin_entity(&world->vm, Entity_VMSelf(world->pool, 0), slot);
-    world_load_arg_globals(world, e);
     rc = PcodeVm_Execute(&world->vm, code, len, entryPc);
     (*runs)++;
     world->stats.runs++;
@@ -413,7 +371,7 @@ static void world_tick_script(World *world, int slot, Entity *e, int *runs)
     if (rc != 0) {
         /* Fault isolation: record it and move on. Nothing here can stop the
          * loop, and the VM has already unwound its own state. */
-        world_record_fault(world, slot, rc);
+        World_RecordFault(world, slot, rc);
     }
 
     /* A script may remove its own entity (retail re-tests the in-use bit the
@@ -434,6 +392,8 @@ int World_Tick(World *world, float dt)
 
     world->time += dt;
     world->stats.ticks++;
+    if (world->msg.enabled)
+        World_BeginFrame(world, dt);
 
     for (slot = 0; slot < WORLD_MAX_SCRIPTS; slot++) {
         Entity *e;
@@ -447,8 +407,18 @@ int World_Tick(World *world, float dt)
             continue;
         }
 
-        /* 1. the per-frame script step (may be skipped or fault; never skips 2). */
-        world_tick_script(world, slot, e, &runs);
+        /* 1. the per-frame script step (may be skipped or fault; never skips 2).
+         * The engine runs the retail pump; the legacy "enter the bound routine every
+         * tick" driver remains for the asset-free harnesses that bind raw buffers. */
+        if (world->msg.enabled) {
+            uint32_t before = world->stats.runs;
+            if (World_PumpEntity(world, slot) && world->animate != NULL &&
+                Entity_IsLive(world->pool, slot))
+                (void)world->animate(slot, world->time);
+            runs += (int)(world->stats.runs - before);
+        } else {
+            world_tick_script(world, slot, e, &runs);
+        }
 
         /* 2. mover motion (C11). The hook is NULL unless World_SetMotion installed
          * it, so world.c never names a Phys_* symbol. A script may have destroyed
@@ -478,7 +448,7 @@ static int world_run_bound(World *world, int slot)
     rc = PcodeVm_Execute(&world->vm, s->code, s->len, s->entryPc);
     world->stats.runs++;
     if (rc != 0) {
-        world_record_fault(world, slot, rc);
+        World_RecordFault(world, slot, rc);
     }
     return rc;
 }

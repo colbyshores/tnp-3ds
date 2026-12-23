@@ -313,8 +313,67 @@ static void scene_munge_cache_free(void)
     s_munge_cmap_sig = 0;
 }
 
+/* Textures of the current map, loaded on first visible use and kept until the map
+ * changes. (They used to be loaded, RLE-decoded and freed again on every frame.) */
+static SceneTex  *g_tex_cache;
+static uint32_t   g_tex_cache_count;
+static const Map *g_tex_cache_map;
+
+static void scene_tex_cache_free(void)
+{
+    uint32_t i;
+
+    for (i = 0; g_tex_cache != NULL && i < g_tex_cache_count; i++)
+        if (g_tex_cache[i].tex != NULL)
+            Tex_Free(g_tex_cache[i].tex);
+    PAL_Mem_Free(g_tex_cache);
+    g_tex_cache = NULL;
+    g_tex_cache_count = 0;
+    g_tex_cache_map = NULL;
+}
+
+static SceneTex *scene_tex_cache_ensure(const Map *map)
+{
+    uint32_t i;
+
+    if (g_tex_cache != NULL && g_tex_cache_map == map &&
+        g_tex_cache_count == map->textureCount)
+        return g_tex_cache;
+    scene_tex_cache_free();
+    if (map->textureCount == 0u)
+        return NULL;
+    g_tex_cache = (SceneTex *) PAL_Mem_Alloc((size_t)map->textureCount * sizeof(SceneTex));
+    if (g_tex_cache == NULL)
+        return NULL;
+    for (i = 0; i < map->textureCount; i++) {
+        g_tex_cache[i].tex = NULL;
+        g_tex_cache[i].w = g_tex_cache[i].h = 0;
+        g_tex_cache[i].attempted = 0;
+    }
+    g_tex_cache_count = map->textureCount;
+    g_tex_cache_map = map;
+    return g_tex_cache;
+}
+
+/* Proj_Face clamps every vertex to the frame border, so a polygon wholly beyond one
+ * edge collapses to zero extent on that axis and can light no pixel centre. */
+static int scene_offscreen(const Ren_ScreenVert *sv, int n)
+{
+    float x0 = sv[0].x, x1 = sv[0].x, y0 = sv[0].y, y1 = sv[0].y;
+    int   i;
+
+    for (i = 1; i < n; i++) {
+        if (sv[i].x < x0) x0 = sv[i].x;
+        if (sv[i].x > x1) x1 = sv[i].x;
+        if (sv[i].y < y0) y0 = sv[i].y;
+        if (sv[i].y > y1) y1 = sv[i].y;
+    }
+    return x0 == x1 || y0 == y1;
+}
+
 void Scene_FlushMungeCache(void)
 {
+    scene_tex_cache_free();
     scene_munge_cache_free();
 }
 
@@ -622,6 +681,16 @@ static int scene_stricmp(const char *a, const char *b)
  * unchanged and only crowd desynchronisation is omitted.
  */
 static float scene_anim_elapsed = -1.0f;   /* <0 => static (start frame) */
+
+/* The world tick advances every actor's own +0x08 cursor (retail's driver), so the
+ * live engine draws that; the elapsed-clock guess remains for dumps and tools. */
+static int g_entity_cursors;
+void Scene_UseEntityCursors(int on) { g_entity_cursors = on ? 1 : 0; }
+
+/* Polyobj (door/lift) faces are in no BSP leaf list: the world lane merges the live,
+ * moved ones into the collected set, keeping its order. */
+static Scene_FaceMergeFn g_face_merge;
+void Scene_SetFaceMerge(Scene_FaceMergeFn fn) { g_face_merge = fn; }
 
 void Scene_SetAnimTime(float seconds)
 {
@@ -1231,7 +1300,7 @@ static int scene_entity_resolve(const Map *map, const Entity *e, SceneEntPick *o
      *    frame and walks its chain (bounded), so a looping state wraps and a
      *    terminal state holds its last frame — the frame's own record supplies the
      *    .SFD name, so a chain that spans sheets is honoured. */
-    if (scene_anim_elapsed >= 0.0f && state > 0 && !polyobj) {
+    if (!g_entity_cursors && scene_anim_elapsed >= 0.0f && state > 0 && !polyobj) {
         int fi = -1;
         if (Anim_FrameAtFrame(state, scene_anim_elapsed, &fi, NULL) &&
             fi >= 0 && Seq_FrameAt(fi, &out->frame)) {
@@ -1648,19 +1717,17 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         return -1;
     }
 
-    /* --- per-textureId cache (one slot per texture record) --------------- */
-    cache = NULL;
-    if (map->textureCount > 0u) {
-        cache = (SceneTex *) PAL_Mem_Alloc((size_t)map->textureCount * sizeof(SceneTex));
-        if (cache == NULL) {
-            PAL_Mem_Free(collected);
-            return -1;
-        }
-        for (i = 0; i < (int)map->textureCount; i++) {
-            cache[i].tex = NULL;
-            cache[i].w = cache[i].h = 0;
-            cache[i].attempted = 0;
-        }
+    if (g_face_merge != NULL) {
+        float eye[3] = { camPos.x, camPos.y, camPos.z };
+        collectedCount = g_face_merge(map, eye, collected, collectedCount,
+                                      (int)map->faceCount);
+    }
+
+    /* --- per-textureId cache, kept across frames ------------------------- */
+    cache = scene_tex_cache_ensure(map);
+    if (map->textureCount > 0u && cache == NULL) {
+        PAL_Mem_Free(collected);
+        return -1;
     }
 
     /* --- draw opaque faces far-to-near (painter's algorithm) ------------- */
@@ -1679,6 +1746,8 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         n = Proj_Face(&view, face, sv, PROJ_MAX_SCREEN_VERTS);
         if (n < 3)
             continue;                   /* behind near plane / degenerate */
+        if (scene_offscreen(sv, n))
+            continue;                   /* covers no pixel: skip its texture + bake */
 
         if (face->textureId < map->textureCount) {
             scene_try_load(map, &cache[face->textureId], face->textureId);
@@ -1743,13 +1812,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         scene_entity_stats_reset(stats);
     }
 
-    /* --- release the frame's textures and scratch ------------------------ */
-    if (cache != NULL) {
-        for (i = 0; i < (int)map->textureCount; i++)
-            if (cache[i].tex != NULL)
-                Tex_Free(cache[i].tex);
-        PAL_Mem_Free(cache);
-    }
+    /* --- release the frame's scratch (textures stay cached) --------------- */
     PAL_Mem_Free(collected);
 
     if (facesDrawn)

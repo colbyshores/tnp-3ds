@@ -49,7 +49,7 @@ ifneq ($(HAVE_SDL2),yes)
 endif
 endif
 
-SRCS := $(wildcard desktop/*.c)
+SRCS := $(wildcard desktop/*.c) $(wildcard common/*.c)
 OBJS := $(SRCS:.c=.o)
 LIB  := libpal.a
 
@@ -62,7 +62,10 @@ all: $(LIB)
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $^
 
-desktop/%.o: desktop/%.c pal.h
+common/%.o: common/%.c common/mds_synth.h
+	$(CC) $(CFLAGS) -O2 -c $< -o $@
+
+desktop/%.o: desktop/%.c pal.h common/mds_synth.h
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Link a minimal driver against the library to prove every PAL symbol resolves.

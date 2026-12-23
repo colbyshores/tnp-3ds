@@ -135,6 +135,16 @@ struct Map *Engine_Map(void);
  * still spawned). Returns the number of entities CREATED. */
 int Engine_SpawnWorldEntities(void);
 
+/* Publish time/command naturals and run PlayerThink on the player's actor; call
+ * once per simulated frame, before World_Tick (retail SV_RunServerThink). */
+void Engine_RunPlayerThink(float dt);
+
+/* Level change primitives (used by engine_level.c). See the definitions. */
+const char *Engine_LevelName(void);              /* bare name, e.g. "COMPANY" */
+void        Engine_SetFromLevel(const char *name);
+int         Engine_SwapMap(const char *level);
+void        Engine_SetPlayerSlot(int slot);
+
 /* Locate the player entity by spawn proximity (see engine_subsystems.c) and
  * return its slot, or -1 when none is within 64 units. Engine_PlayerSlot returns
  * the last result without rescanning. */

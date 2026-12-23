@@ -160,7 +160,7 @@ extern "C" {
  * explains the choice and why the original's translucent key is not a distance
  * at all.
  */
-typedef struct {
+typedef struct WorldFace {
     const MapFace *face;
     float          dist;
     int            translucent;

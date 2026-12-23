@@ -275,6 +275,9 @@ typedef struct WorldStats {
     uint32_t destroyedDuringRun;/* the script removed its own entity             */
     int      lastFault;         /* the VM fault code of the most recent fault     */
     int      lastFaultSlot;     /* and its slot, -1 when no fault has happened    */
+    uint32_t lastFaultPc;       /* object code address of the most recent fault   */
+    uint32_t faultAt[8], faultAtCount[8];   /* distinct fault sites, first 8        */
+    uint32_t faultByCode[32];   /* VM code histogram; [31] collects driver codes  */
 } WorldStats;
 
 /* ------------------------------------------------------------------ */
@@ -290,6 +293,7 @@ typedef struct WorldStats {
  * translation unit that calls into physics) and reads the motion state below.
  */
 struct World;
+#include "world_msg.h"
 typedef void (*WorldMotionFn)(struct World *world, Entity *e, int slot, float dt);
 
 /* Optional pre-motion hook (engine player-intent application). Called after a
@@ -320,7 +324,24 @@ typedef struct World {
     int                 motionGravity;  /* apply gravity to movers (default 1)   */
     int                 motionFriction; /* apply ground friction (default 1)     */
     int                 gridsBuilt;     /* 1 when Phys_BuildGrids succeeded here */
+
+    /* --- message pump (retail PC_RunEntityMessages). See world_msg.h. ------- */
+    WorldMsgState       msg;
+    /* Animation driver, run for an actor right after its pump unless the pump says
+     * skip (0x402b80); NULL = none. Receives the level clock. */
+    int               (*animate)(int slot, float now);
+    int                 playerSlot;     /* actor that runs PlayerThink, 0 = none */
 } World;
+
+/* Driver-detected fault codes (negative: never collide with the VM's PCVM_*). */
+#define WORLD_FAULT_ENTRY_RANGE (-1000)  /* +0x60 is not a valid code address     */
+#define WORLD_FAULT_NO_DELAY    (-1001)  /* "No delay for Actor": drain guard hit */
+
+/* Resolve an object code address to the interpreter window + entry pc (codeAddr+1).
+ * Returns 0 when it is not executable. Shared with world_msg.c. */
+int  World_ResolveCode(const World *world, uint32_t codeAddr, const uint8_t **outCode,
+                       size_t *outLen, size_t *outEntryPc);
+void World_RecordFault(World *world, int slot, int rc);
 
 /*
  * Bind a pool (and optionally a loaded object for name lookups) and clear every

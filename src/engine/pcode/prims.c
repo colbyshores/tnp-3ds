@@ -185,6 +185,7 @@
  */
 
 #include "prims.h"
+#include "prims_internal.h"
 
 #include <math.h>
 #include <string.h>
@@ -417,6 +418,8 @@ void PcodePrims_SetKvNormalProvider(PcodePrimKvNormalFn fn, void *user)
     g_kv_normal_user = user;
 }
 
+#define FRAND_SCALE 3.0518509475997192e-05f   /* 0x38000100 @ 0x4e49f4 = 1/32767 */
+
 /* Random-value seam for frand (see prims.h). NULL until the engine sets one. */
 static PcodePrimRandFn g_rand_fn;
 static void           *g_rand_user;
@@ -425,6 +428,16 @@ void PcodePrims_SetRandProvider(PcodePrimRandFn fn, void *user)
 {
     g_rand_fn   = fn;
     g_rand_user = user;
+}
+
+uint32_t PcodePrims_Rand(void)
+{
+    return (g_rand_fn != NULL) ? g_rand_fn(g_rand_user) : 0u;
+}
+
+int PcodePrims_HasRand(void)
+{
+    return g_rand_fn != NULL;
 }
 
 /* Subactor seam for linkSubactor / offsetSubactor (see prims.h). NULL until set. */
@@ -625,6 +638,7 @@ static int arg_as_float(const PcodeValue *a, float *out)
  * `if (tag == 2) CRT_FloatToInteger() else read raw int`): a float is truncated to
  * int, an int is used as-is. Any other tag is not a valid index. Returns 0 when the
  * tag was numeric (and writes *out), nonzero otherwise (and sets *out = -1). The
+ * (FUN_0043e510 is a bare `fistp qword`, i.e. round-to-nearest, not a C cast.) The
  * float path guards the cast against non-finite / out-of-int-range values so the
  * port never invokes the undefined float->int conversion the original performs on
  * garbage.
@@ -632,6 +646,15 @@ static int arg_as_float(const PcodeValue *a, float *out)
 static int arg_as_index(const PcodeValue *a, int *out)
 {
     if (a->tag == PCV_INT) {
+        *out = a->v.i;
+        return 0;
+    }
+    /* Retail's ladder is `tag == 2 ? ftol(arg) : raw dword`: EVERY non-float tag is
+     * the raw integer. `self` and every find* result arrive as PCV_ENTITY, so
+     * rejecting that tag silently dropped setAnim(self), remove(self), ... Only the
+     * two tags with no int payload in the port stay invalid (PCV_VOID; PCV_STRING,
+     * whose union member is a host pointer). */
+    if (a->tag == PCV_ENTITY || a->tag == PCV_STRING_INDEX || a->tag == PCV_CODE) {
         *out = a->v.i;
         return 0;
     }
@@ -996,8 +1019,8 @@ static int prim_add_normalized_angles(PcodeVm *vm, const PcodeValue *args,
  * tnp_decompiled.c:74537). Reads the scale argument as a float (arg0 tag 2 = float
  * used directly, else the int widened to float — decomp 74542-74547), draws one
  * raw unsigned value from the engine RNG FUN_004aed40, and pushes
- * `(float)(int)rng * (1.0f/32768.0f) * scale` as a float (decomp 74548-74551;
- * 3.051851e-05 is Ghidra's display of the exactly-representable 2^-15 = 1/32768).
+ * `(float)(int)rng * (1.0f/32767.0f) * scale` as a float. PINNED from the image:
+ * the fmul operand at 0x4e49f4 is 0x38000100, i.e. 1/32767 (NOT 2^-15 = 0x38000000).
  * With the RNG yielding [0, 32768) this is a pseudo-random float in [0, scale).
  * The RNG's seed/state is engine-owned and unpinned, so the draw is read through
  * the host random seam (PcodePrims_SetRandProvider) rather than a fabricated LCG —
@@ -1023,7 +1046,7 @@ static int prim_frand(PcodeVm *vm, const PcodeValue *args, int argc,
         rng = g_rand_fn(g_rand_user);
     }
     ret->tag = (uint8_t)PCV_FLOAT;          /* PINNED: float result (tag 2) */
-    ret->v.f = (float)(int32_t)rng * (1.0f / 32768.0f) * scale;
+    ret->v.f = (float)(int32_t)rng * FRAND_SCALE * scale;
     return PCODE_PRIM_OK;
 }
 
@@ -2013,16 +2036,6 @@ push_count:
     return PCODE_PRIM_OK;
 }
 
-/* particle(...) — visual particle effect (0x4542d0, inside FUN_004542c0). The
- * renderer/particle subsystem is a later slice; registered as a void no-op so
- * effect scripts do not fault. */
-static int prim_particle(PcodeVm *vm, const PcodeValue *args, int argc,
-                         PcodeValue *ret)
-{
-    (void)vm; (void)args; (void)argc;
-    ret_void(ret);
-    return PCODE_PRIM_OK;
-}
 
 /* angleSubactor(entity, angle) — PC_Prim_angleSubactor 0x45a1f0 writes the
  * float angle to entity+0x19c. Out-of-range entities are ignored (PD-P11). */
@@ -2096,7 +2109,12 @@ static int prim_many_key_strings_for(PcodeVm *vm, const PcodeValue *args, int ar
 /* Retail reads an int argument as its raw dword unless it is typed float. */
 static int arg_raw_int(const PcodeValue *a)
 {
-    return (a->tag == (uint8_t)PCV_FLOAT) ? (int)a->v.f : a->v.i;
+    int out = -1;
+    if (a->tag == (uint8_t)PCV_FLOAT) {
+        (void)arg_as_index(a, &out);     /* fistp @ 0x43e510: round to nearest */
+        return out;
+    }
+    return a->v.i;
 }
 
 static int prim_find_actor_named(PcodeVm *vm, const PcodeValue *args, int argc,
@@ -2634,7 +2652,6 @@ static const struct {
     { "setAssassinTarget",   2, prim_set_assassin_target     },
     { "getAssassinTarget",   1, prim_get_assassin_target     },
     { "actorAlreadyMoving",  1, prim_actor_already_moving    },
-    { "particle",            4, prim_particle                },
     { "angleSubactor",       2, prim_angle_subactor           },
     { "findActorNamed",      1, prim_find_actor_named         },
     { "moveActor",           4, prim_move_actor               },
@@ -2668,9 +2685,25 @@ static const struct {
     { "findActor",         2, prim_find_actor          },
 };
 
+int PcodePrims_IsRetailUnregistered(const char *name)
+{
+    return name != NULL && strcmp(name, "setFaceFlags") == 0;
+}
+
+/* The prim FAMILIES live in their own files (prims_query/player/motion.c). They are
+ * weak here so the small harnesses that link only prims.c still link; the engine
+ * links all three and its boot log reports any prim the object needs and lacks. */
+#pragma weak PcodePrimsQuery_Init
+#pragma weak PcodePrimsPlayer_Init
+#pragma weak PcodePrimsMotion_Init
+
 void PcodePrims_Init(void)
 {
     size_t i;
+
+    if (PcodePrimsQuery_Init)  PcodePrimsQuery_Init();
+    if (PcodePrimsPlayer_Init) PcodePrimsPlayer_Init();
+    if (PcodePrimsMotion_Init) PcodePrimsMotion_Init();
 
     for (i = 0; i < sizeof k_builtins / sizeof k_builtins[0]; i++) {
         /* Idempotent: never clobber an existing registration. */

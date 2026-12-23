@@ -1,0 +1,143 @@
+/* engine_script.c — see engine_script.h. */
+#include "engine_script.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#include "console/console.h"
+#include "engine_subsystems.h"
+#include "entity/entity.h"
+#include "input/input.h"
+#include "pal.h"
+#include "tex/tex.h"
+#include "world/world.h"
+
+#define MAX_LINES 512
+static struct { int frame; char op[8]; char arg[96]; } g_line[MAX_LINES];
+static int g_count;
+
+static pal_key key_named(const char *k)
+{
+    static const struct { const char *n; pal_key k; } t[] = {
+        { "up", PAL_KEY_UP }, { "down", PAL_KEY_DOWN }, { "left", PAL_KEY_LEFT },
+        { "right", PAL_KEY_RIGHT }, { "space", PAL_KEY_SPACE }, { "ctrl", PAL_KEY_LCTRL },
+        { "shift", PAL_KEY_LSHIFT }, { "enter", PAL_KEY_ENTER }, { "esc", PAL_KEY_ESCAPE },
+    };
+    size_t i;
+    if (k[0] != '\0' && k[1] == '\0') {
+        if (k[0] >= 'a' && k[0] <= 'z') return (pal_key)(PAL_KEY_A + (k[0] - 'a'));
+        if (k[0] >= '0' && k[0] <= '9') return (pal_key)(PAL_KEY_0 + (k[0] - '0'));
+    }
+    for (i = 0; i < sizeof t / sizeof t[0]; i++)
+        if (strcmp(t[i].n, k) == 0) return t[i].k;
+    return PAL_KEY_NONE;
+}
+
+static int parse_int(const char **s)
+{
+    int v = 0, neg = 0;
+    while (**s == ' ') (*s)++;
+    if (**s == '-') { neg = 1; (*s)++; }
+    while (**s >= '0' && **s <= '9') v = v * 10 + (*(*s)++ - '0');
+    return neg ? -v : v;
+}
+
+int EngineScript_Load(const char *path)
+{
+    void       *buf = NULL;
+    size_t      len = 0, i = 0;
+    const char *p;
+
+    g_count = 0;
+    if (PAL_FS_LoadFile(path, &buf, &len) != PAL_OK) return 0;
+    p = (const char *)buf;
+    while (i < len && g_count < MAX_LINES) {
+        char        line[128];
+        size_t      n = 0;
+        const char *q = line;
+        for (; i < len && p[i] != '\n'; i++)
+            if (n + 1 < sizeof line && p[i] != '\r') line[n++] = p[i];
+        line[n] = '\0';
+        i++;
+        if (line[0] < '0' || line[0] > '9') continue;
+        g_line[g_count].frame = parse_int(&q);
+        while (*q == ' ') q++;
+        for (n = 0; *q != '\0' && *q != ' ' && n + 1 < sizeof g_line[0].op; q++) g_line[g_count].op[n++] = *q;
+        g_line[g_count].op[n] = '\0';
+        while (*q == ' ') q++;
+        strncpy(g_line[g_count].arg, q, sizeof g_line[0].arg - 1);
+        g_line[g_count].arg[sizeof g_line[0].arg - 1] = '\0';
+        g_count++;
+    }
+    PAL_FS_FreeFile(buf);
+    return 1;
+}
+
+static void log_state(int frame)
+{
+    char        line[200];
+    int         s = Engine_FindPlayerSlot();
+    EntityPool *pool = Engine_EntityPool();
+    float       o[3] = { 0, 0, 0 }, a[3] = { 0, 0, 0 }, v[3] = { 0, 0, 0 };
+
+    if (pool != NULL && s >= 0) {
+        const Entity *e = Entity_ConstAt(pool, s);
+        Entity_GetOrigin(e, o); Entity_GetAngles(e, a); Entity_GetVelocity(e, v);
+    }
+    snprintf(line, sizeof line,
+             "STATE f%d %s slot=%d hp=%d pos=%.1f,%.1f,%.1f vel=%.0f,%.0f,%.0f yaw=%.2f live=%u t=%.2f",
+             frame, Engine_LevelName(), s,
+             (pool != NULL && s >= 0) ? (int)Entity_Health(Entity_ConstAt(pool, s)) : 0,
+             (double)o[0], (double)o[1], (double)o[2], (double)v[0], (double)v[1], (double)v[2],
+             (double)a[0], pool != NULL ? (unsigned)EntityPool_LiveCount(pool) : 0u,
+             (double)World_Time(Engine_World()));
+    PAL_Log(line);
+}
+
+void EngineScript_Input(int frame)
+{
+    int i;
+    for (i = 0; i < g_count; i++) {
+        pal_key     k = key_named(g_line[i].arg);
+        const char *op = g_line[i].op;
+        if (strcmp(op, "tap") == 0) {
+            if (g_line[i].frame == frame) Input_HandleKey(k, 1);
+            if (g_line[i].frame + 2 == frame) Input_HandleKey(k, 0);
+        }
+        if (g_line[i].frame != frame) continue;
+        if (strcmp(op, "down") == 0) Input_HandleKey(k, 1);
+        else if (strcmp(op, "up") == 0) Input_HandleKey(k, 0);
+        else if (strcmp(op, "cmd") == 0) Console_StuffCmd(g_line[i].arg, 0);
+        else if (strcmp(op, "warp") == 0 && Engine_FindPlayerSlot() >= 0) {
+            const char *q = g_line[i].arg;
+            Entity *e = Entity_At(Engine_EntityPool(), Engine_FindPlayerSlot());
+            float   x = (float)parse_int(&q), y = (float)parse_int(&q), z = (float)parse_int(&q);
+            Entity_SetOrigin(e, x, y, z);
+            while (*q == ' ') q++;
+            if (*q != '\0') Entity_SetFloat(e, 0xa4u / 4u, (float)parse_int(&q) * 0.017453292f);
+        }
+    }
+}
+
+void EngineScript_Present(int frame)
+{
+    int i;
+    for (i = 0; i < g_count; i++) {
+        if (g_line[i].frame != frame) continue;
+        if (strcmp(g_line[i].op, "state") == 0) log_state(frame);
+        else if (strcmp(g_line[i].op, "shot") == 0) {
+            uint8_t *px; int stride, h, x, y; pal_file f; char hdr[32];
+            const uint8_t *pal = Tex_Palette();
+            static uint8_t row[3 * 1024];
+            if (pal == NULL || PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || stride > 1024 ||
+                PAL_FS_OpenMode(g_line[i].arg, &f, NULL, PAL_FS_WRITE) != PAL_OK) continue;
+            snprintf(hdr, sizeof hdr, "P6\n%d %d\n255\n", stride, h);
+            PAL_FS_Write(f, hdr, strlen(hdr));
+            for (y = 0; y < h; y++) {
+                for (x = 0; x < stride; x++) memcpy(row + 3 * x, pal + 3 * px[y * stride + x], 3);
+                PAL_FS_Write(f, row, (size_t)stride * 3);
+            }
+            PAL_FS_Close(f);
+        }
+    }
+}

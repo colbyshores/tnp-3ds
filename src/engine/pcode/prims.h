@@ -160,6 +160,9 @@ void PcodePrims_Init(void);
 /* Drop every registration (used by tests; the engine does not call this). */
 void PcodePrims_Reset(void);
 
+/* 1 for a prim the retail exe itself never registers (it warns and carries on). */
+int PcodePrims_IsRetailUnregistered(const char *name);
+
 /* ------------------------------------------------------------------ */
 /* Register / query                                                    */
 /* ------------------------------------------------------------------ */
@@ -556,6 +559,11 @@ void PcodePrims_SetHandicapProvider(PcodePrimHandicapFn fn, void *user);
  */
 typedef uint32_t (*PcodePrimRandFn)(void *user);
 void PcodePrims_SetRandProvider(PcodePrimRandFn fn, void *user);
+
+/* Draw from the installed generator (0 with none). I_RAND, `frand` and the retail
+ * spawn prims share ONE stream (CRT rand 0x4aed40), so they all come through here. */
+uint32_t PcodePrims_Rand(void);
+int      PcodePrims_HasRand(void);
 
 /* ------------------------------------------------------------------ */
 /* Subactor seam (linkSubactor / offsetSubactor prims)                 */

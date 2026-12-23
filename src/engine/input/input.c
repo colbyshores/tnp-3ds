@@ -274,6 +274,31 @@ void Input_SetMoveSpeeds(float forward, float side)
     g_side_speed = side;
 }
 
+static int      g_script_driven;
+static int      g_attack_was_down;
+static unsigned g_cmd_flags;
+static int      g_impulse;
+
+void Input_SetScriptDriven(int on) { g_script_driven = on ? 1 : 0; }
+unsigned Input_CommandFlags(void) { return g_cmd_flags; }
+int Input_TakeImpulse(void) { int i = g_impulse; g_impulse = 0; return i; }
+
+static void gather_command_flags(void)
+{
+    int k, attack = key_down(PAL_KEY_MOUSE1) || key_down(PAL_KEY_LCTRL) ||
+                    key_down(PAL_KEY_RCTRL);
+
+    g_cmd_flags = 0;
+    if (key_down(PAL_KEY_LSHIFT) || key_down(PAL_KEY_RSHIFT)) g_cmd_flags |= INPUT_CMD_RUN;
+    if (attack) g_cmd_flags |= INPUT_CMD_ATTACK;
+    else if (g_attack_was_down) g_cmd_flags |= INPUT_CMD_ATTACKUP;
+    g_attack_was_down = attack;
+    if (key_down(PAL_KEY_SPACE)) g_cmd_flags |= INPUT_CMD_JUMP;
+    if (key_down(PAL_KEY_E) || key_down(PAL_KEY_ENTER)) g_cmd_flags |= INPUT_CMD_USE;
+    for (k = 0; k <= 9; k++)
+        if (key_down((pal_key)(PAL_KEY_0 + k))) g_impulse = (k == 0) ? 10 : k;
+}
+
 void Input_GetMoveIntent(float *forward, float *side, float *yawDeltaRad)
 {
     if (forward != NULL) *forward = g_intent_forward;
@@ -335,6 +360,7 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     g_intent_forward = 0.0f;
     g_intent_side = 0.0f;
     g_intent_yaw = 0.0f;
+    g_cmd_flags = 0;
 
     if (!g_inited || pool == NULL)
         return;
@@ -372,6 +398,13 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     }
 
     yawRad = angles[0];
+    gather_command_flags();
+    if (g_script_driven) {
+        g_intent_forward = fwd;
+        g_intent_side    = strafe;
+        g_intent_yaw     = -turn;    /* PINNED: +turnleft ADDS yaw (0x43d520 bit 0x40) */
+        return;                      /* PlayerThink owns the actor's motion */
+    }
     g_intent_forward = fwd * g_forward_speed * speed;
     g_intent_side    = strafe * g_side_speed * speed;
     g_intent_yaw     = turn;

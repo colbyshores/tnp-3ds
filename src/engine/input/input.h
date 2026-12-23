@@ -115,6 +115,21 @@ void               Input_ResetMouse(void);   /* consume accumulated motion */
  * forward/side are world units per second, yawDelta is radians. Zeroed when
  * there is no live player. The engine publishes these as the retail p_Cmd*
  * cvars that the player_ai script reads. */
+/*
+ * Script-driven player (the engine's mode): Input_Frame then only gathers intent and
+ * never writes the entity. Axes are -1/0/+1 (forward, left-strafe NEGATIVE as in
+ * retail: +straferight adds), `turnRad` this frame's yaw change, and flags are the
+ * PINNED p_CmdFlags bits the PlayerThink script tests (0x43d520).
+ */
+#define INPUT_CMD_RUN      0x001u
+#define INPUT_CMD_ATTACK   0x002u
+#define INPUT_CMD_ATTACKUP 0x004u    /* the frame attack was released */
+#define INPUT_CMD_JUMP     0x008u
+#define INPUT_CMD_USE      0x080u
+void     Input_SetScriptDriven(int on);
+unsigned Input_CommandFlags(void);
+int      Input_TakeImpulse(void);    /* 1..10 weapon keys, 0 = none */
+
 void Input_GetMoveIntent(float *forward, float *side, float *yawDeltaRad);
 InputConsoleEvent  Input_TakeConsoleEvent(int *ch);
 void Input_HandleMouse(int dx, int dy, int buttons);

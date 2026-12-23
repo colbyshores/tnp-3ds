@@ -1,147 +1,157 @@
 /*
- * pal_midi.c — desktop MIDI (SDL2_mixer) and CD (stubbed) backends.
+ * pal_midi.c — desktop MIDI (software synth over an SDL audio device) and CD (stub).
  *
- * MIDI replaces the WinMM midiStream* path (MID_* layer, audio-subsystem.md §9).
- * CD replaces the MCI "cdaudio" path (CD_* layer, audio §10). SDL2_mixer 2.x
- * removed CD-ROM audio entirely, and 3DS drops CD anyway (PROJECT-SPEC §4.1),
- * so the CD backend reports PAL_NOTAVAILABLE and the engine falls through to
- * MIDI — exactly the original's hard-drive-install behaviour (audio §10).
+ * The game's music is .MDS, Microsoft's mid2strm stream container, which SDL_mixer
+ * cannot load (the earlier version handed it to Mix_LoadMUS_RW, which always failed).
+ * common/mds_synth.c sequences and renders it; this file only owns the device.
  */
 #include "pal.h"
+#include "../common/mds_synth.h"
 
 #include <stdlib.h>
 #include <string.h>
 
-#ifdef PAL_HAVE_SDL2_MIXER
-#include <SDL_mixer.h>
+#ifdef PAL_HAVE_SDL2
+#include <SDL.h>
 #endif
+
+#define MIDI_RATE 22050
 
 /* ------------------------------------------------------------------ */
 /* MIDI                                                                */
 /* ------------------------------------------------------------------ */
 
 static struct {
-    int inited;
-    int playing;
-    int paused;
-    float volume;
-#ifdef PAL_HAVE_SDL2_MIXER
-    Mix_Music *music;
+    int      inited, paused, gain;
+    uint8_t *file;                 /* owned copy: the synth borrows it */
+    MdsSynth syn;
+#ifdef PAL_HAVE_SDL2
+    SDL_AudioDeviceID dev;
 #endif
 } midi;
 
+static void midi_lock(void)
+{
+#ifdef PAL_HAVE_SDL2
+    if (midi.dev) SDL_LockAudioDevice(midi.dev);
+#endif
+}
+static void midi_unlock(void)
+{
+#ifdef PAL_HAVE_SDL2
+    if (midi.dev) SDL_UnlockAudioDevice(midi.dev);
+#endif
+}
+
+#ifdef PAL_HAVE_SDL2
+static void midi_callback(void *user, Uint8 *stream, int len)
+{
+    static int32_t mix[2 * 1024];
+    int16_t *out = (int16_t *)stream;
+    int frames = len / 4;
+
+    (void)user;
+    while (frames > 0) {
+        int n = frames > 1024 ? 1024 : frames, i;
+        memset(mix, 0, (size_t)n * 2 * sizeof mix[0]);
+        if (!midi.paused)
+            Mds_Mix(&midi.syn, mix, n, midi.gain);
+        for (i = 0; i < 2 * n; i++)
+            out[i] = (int16_t)(mix[i] > 32767 ? 32767 : mix[i] < -32768 ? -32768 : mix[i]);
+        out += 2 * n;
+        frames -= n;
+    }
+}
+#endif
+
 pal_result PAL_MIDI_Init(void)
 {
-    memset(&midi, 0, sizeof(midi));
-    midi.volume = 1.0f;
-#ifdef PAL_HAVE_SDL2_MIXER
-    if (Mix_OpenAudio(44100, MIX_DEFAULT_FORMAT, 2, 2048) != 0)
-        return PAL_NOTAVAILABLE;
-#endif
+    if (midi.inited)
+        return PAL_OK;
+    memset(&midi, 0, sizeof midi);
+    midi.gain = 256;
+#ifdef PAL_HAVE_SDL2
+    {
+        SDL_AudioSpec want, have;
+        if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+            return PAL_NOTAVAILABLE;
+        memset(&want, 0, sizeof want);
+        want.freq = MIDI_RATE; want.format = AUDIO_S16SYS; want.channels = 2;
+        want.samples = 1024; want.callback = midi_callback;
+        midi.dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+        if (midi.dev == 0) {
+            SDL_QuitSubSystem(SDL_INIT_AUDIO);
+            return PAL_NOTAVAILABLE;
+        }
+        SDL_PauseAudioDevice(midi.dev, 0);
+    }
     midi.inited = 1;
     return PAL_OK;
+#else
+    return PAL_NOTAVAILABLE;
+#endif
 }
 
 void PAL_MIDI_Shutdown(void)
 {
-#ifdef PAL_HAVE_SDL2_MIXER
-    if (midi.music) {
-        Mix_HaltMusic();
-        Mix_FreeMusic(midi.music);
-        midi.music = NULL;
+#ifdef PAL_HAVE_SDL2
+    if (midi.dev) {
+        SDL_CloseAudioDevice(midi.dev);
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
     }
-    if (midi.inited)
-        Mix_CloseAudio();
 #endif
-    midi.inited = 0;
-    midi.playing = 0;
+    free(midi.file);
+    memset(&midi, 0, sizeof midi);
 }
 
-/*
- * PAL_MIDI_Play — the original streamed a .MDS (RIFF/MIDS) container whose
- * `data` chunk holds a raw MIDI event stream (audio §9). SDL2_mixer plays
- * standard MIDI (MThd/MTrk) via its timidity/fluidsynth backend, so the raw
- * event stream inside .MDS is not directly loadable. This is a Phase 2 open item
- * (PROJECT-SPEC "Status / Queued": the .MDS record is not a flat struct). The
- * backend attempts a direct load and reports PAL_ERROR if the container is not
- * a loadable MIDI; the container extraction is left as the documented open
- * question rather than invented here. See README.
- */
 pal_result PAL_MIDI_Play(const uint8_t *mds, size_t len)
 {
-    if (!midi.inited || !mds || len == 0)
+    uint8_t *copy, *old;
+    int      ok;
+
+    if (!midi.inited || mds == NULL || len == 0)
         return PAL_NOTREADY;
-#ifdef PAL_HAVE_SDL2_MIXER
-    if (midi.playing) {
-        Mix_HaltMusic();
-        midi.playing = 0;
-    }
-    if (midi.music) {
-        Mix_FreeMusic(midi.music);
-        midi.music = NULL;
-    }
-    SDL_RWops *rw = SDL_RWFromConstMem(mds, (int)len);
-    if (!rw)
+    copy = (uint8_t *)malloc(len);
+    if (copy == NULL)
         return PAL_ERROR;
-    midi.music = Mix_LoadMUS_RW(rw, 0);
-    SDL_RWclose(rw);
-    if (!midi.music)
-        return PAL_ERROR; /* container not a loadable MIDI (see header note) */
-    Mix_VolumeMusic((int)(midi.volume * MIX_MAX_VOLUME));
-    if (Mix_PlayMusic(midi.music, -1) == -1) { /* -1 = loop, like MOM_STREAMDONE requeue */
-        Mix_FreeMusic(midi.music);
-        midi.music = NULL;
-        return PAL_ERROR;
-    }
-    midi.playing = 1;
+    memcpy(copy, mds, len);
+    midi_lock();
+    old = midi.file;
+    ok = Mds_Start(&midi.syn, copy, len, MIDI_RATE, 1);   /* loops, as retail requeues */
+    midi.file = ok ? copy : NULL;
     midi.paused = 0;
-    return PAL_OK;
-#else
-    (void)mds; (void)len;
-    return PAL_NOTAVAILABLE; /* no MIDI synth compiled in */
-#endif
+    midi_unlock();
+    free(old);
+    if (!ok)
+        free(copy);
+    return ok ? PAL_OK : PAL_ERROR;
 }
 
 void PAL_MIDI_Stop(void)
 {
-#ifdef PAL_HAVE_SDL2_MIXER
-    if (midi.music)
-        Mix_HaltMusic();
-#endif
-    midi.playing = 0;
-    midi.paused = 0;
+    uint8_t *old;
+    midi_lock();
+    Mds_Stop(&midi.syn);
+    old = midi.file;
+    midi.file = NULL;
+    midi_unlock();
+    free(old);
 }
 
-void PAL_MIDI_Pause(int on)
-{
-#ifdef PAL_HAVE_SDL2_MIXER
-    if (midi.music) {
-        if (on)
-            Mix_PauseMusic();
-        else
-            Mix_ResumeMusic();
-    }
-#endif
-    midi.paused = on ? 1 : 0;
-}
+void PAL_MIDI_Pause(int on) { midi_lock(); midi.paused = on ? 1 : 0; midi_unlock(); }
 
 void PAL_MIDI_SetVolume(float scalar)
 {
-    if (scalar < 0.0f) scalar = 0.0f;
+    if (!(scalar > 0.0f)) scalar = 0.0f;
     if (scalar > 1.0f) scalar = 1.0f;
-    midi.volume = scalar;
-#ifdef PAL_HAVE_SDL2_MIXER
-    Mix_VolumeMusic((int)(scalar * MIX_MAX_VOLUME));
-#endif
+    midi_lock();
+    midi.gain = (int)(scalar * 256.0f);
+    midi_unlock();
 }
 
 int PAL_MIDI_IsPlaying(void)
 {
-#ifdef PAL_HAVE_SDL2_MIXER
-    return Mix_PlayingMusic() ? 1 : 0;
-#else
-    return midi.playing && !midi.paused ? 1 : 0;
-#endif
+    return midi.inited && midi.syn.playing && !midi.paused;
 }
 
 /* ------------------------------------------------------------------ */

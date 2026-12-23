@@ -70,7 +70,9 @@
  *   +7/-10 tilt delta is dormant and the view pitch holds at -65.
  */
 #include "engine_frame.h"
+#include "engine_script.h"
 #include "engine_subsystems.h"
+#include "world/world_effects.h"
 #include "world/world.h"
 #include "scene/scene.h"
 #include "entity/entity.h"
@@ -431,6 +433,9 @@ static void camera_actor_step(void)
     g_cam_view_pitch_deg = Camera_ViewPitchDeg(g_cam_angle.pitchRad);
 }
 
+/* > 0: every frame simulates exactly this long (scripted, reproducible runs). */
+static double g_fixed_step;
+
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
 
 /* renderer.md §2 line 1: "demo/time bookkeeping" + demo record/playback.
@@ -459,30 +464,34 @@ static void set_pcmd(const char *name, float v)
  * or no player). Yaw/angle values are radians, matching the entity angle lanes. */
 static void publish_player_commands(int clear)
 {
-    float f = 0.0f, side = 0.0f, yaw = 0.0f, ang = 0.0f;
+    /* PINNED scaling (0x43d520): forward uses the actor's own speed (+0x28) plus
+     * in_ForwardSpeed; run multiplies the axes by in_SpeedModifier; turning goes
+     * through AngleDelta, which PlayerThink adds to the actor's yaw. */
+    float f = 0.0f, side = 0.0f, turn = 0.0f, k = 1.0f, own = 0.0f;
+    unsigned flags = 0;
+    int   impulse = 0, slot = Engine_FindPlayerSlot();
     EntityPool *p = Engine_EntityPool();
-    int slot = Engine_FindPlayerSlot();
 
     if (!clear) {
-        Input_GetMoveIntent(&f, &side, &yaw);
-        if (p != NULL && slot >= 0 && Entity_IsLive(p, slot)) {
-            const Entity *e = Entity_ConstAt(p, slot);
-            float a[3];
-            Entity_GetAngles(e, a);
-            ang = a[0];
-        }
+        Input_GetMoveIntent(&f, &side, &turn);
+        flags = Input_CommandFlags();
+        impulse = Input_TakeImpulse();
+        if (p != NULL && slot >= 0 && Entity_IsLive(p, slot))
+            own = Entity_GetFloat(Entity_ConstAt(p, slot), 0x28u / 4u);
+        if (flags & INPUT_CMD_RUN)
+            k = Console_GetFloat("in_SpeedModifier", 3.0f);
     }
-    set_pcmd("p_CmdForward", f);
-    set_pcmd("p_CmdSideways", side);
-    set_pcmd("p_CmdYawDelta", yaw);
-    set_pcmd("p_CmdPlayerAngle", ang);
+    set_pcmd("p_CmdForward", f * (own + Console_GetFloat("in_ForwardSpeed", 100.0f)) * k);
+    set_pcmd("p_CmdSideways", side * Console_GetFloat("in_SideSpeed", 100.0f) * k);
+    set_pcmd("p_CmdAngleDelta", turn);
+    set_pcmd("p_CmdPlayerAngle", 0.0f);
+    set_pcmd("p_CmdYawDelta", 0.0f);
     set_pcmd("p_CmdVertical", 0.0f);
     set_pcmd("p_CmdPitchDelta", 0.0f);
-    set_pcmd("p_CmdAngleDelta", 0.0f);
     set_pcmd("p_CmdEast", 0.0f);
     set_pcmd("p_CmdNorth", 0.0f);
-    set_pcmd("p_CmdFlags", 0.0f);
-    set_pcmd("p_CmdImpulse", 0.0f);
+    set_pcmd("p_CmdFlags", (float)flags);
+    set_pcmd("p_CmdImpulse", (float)impulse);
 }
 
 /* The camera-actor pan field DAT_006b8088 reads -pi at the pinned spawn while
@@ -701,8 +710,11 @@ static void phase_server_update(void)
      * still run so the console frame ring and audio stay responsive. */
     if (Menu_IsOpen())
         return;
-    if (w != NULL)
+    if (w != NULL) {
+        Engine_RunPlayerThink((float)fr.frame_time);
         World_Tick(w, (float)fr.frame_time);
+        WorldEffects_Tick((float)fr.frame_time);
+    }
     Scene_SetAnimTime((float)fr.total_time);   /* drive entity animation (audit) */
 }
 
@@ -1162,12 +1174,15 @@ void Engine_Frame(void)
     /* demo/time bookkeeping (renderer.md §2 line 1): frametime DAT_006bc684,
      * total time DAT_006bc64c. */
     fr.frame_time = (fr.frame_count == 0) ? 0.0 : (now - fr.last_time);
+    if (g_fixed_step > 0.0)
+        fr.frame_time = g_fixed_step;
     fr.last_time  = now;
     fr.total_time = now;
     fr.frame_count++;
 
     phase_demo_cmds();
     phase_tic_pump();
+    EngineScript_Input((int)fr.frame_count);
     phase_input();
     phase_client_update();
     phase_server_update();
@@ -1200,6 +1215,7 @@ void Engine_Frame(void)
     report_frame_stats();
     phase_before_blit();
     phase_present();
+    EngineScript_Present((int)fr.frame_count);
     phase_after_blit();
 
     /* Parity trace hook (trace/trace.h): one META + one ENTITY per frame when
@@ -1208,6 +1224,7 @@ void Engine_Frame(void)
         Trace_Frame((int)fr.frame_count - 1, (float)fr.total_time, (float)fr.frame_time);
 }
 
+void Engine_SetFixedStep(double seconds) { g_fixed_step = seconds; }
 double Engine_FrameTime(void) { return fr.frame_time; }
 double Engine_TotalTime(void) { return fr.total_time; }
 int  Engine_MenuSkill(void) { return g_menu_skill; }

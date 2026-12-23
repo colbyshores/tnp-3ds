@@ -38,7 +38,7 @@ SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
 MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
-SRCS := $(wildcard *.c) $(wildcard */*.c) $(wildcard render/view/*.c render/world/*.c render/project/*.c render/munge/*.c render/sprite/*.c)
+SRCS := $(filter-out tests/%,$(wildcard *.c) $(wildcard */*.c)) $(wildcard render/view/*.c render/world/*.c render/project/*.c render/munge/*.c render/sprite/*.c)
 INCS := -I. -Irender -Iresource -Izone -Imap -Itex -I../asset -Irender/view -Irender/world -Irender/project
 OBJS := $(SRCS:.c=.o)
 BIN  := tnp_engine
@@ -65,8 +65,8 @@ run: $(BIN)
 
 boundary: $(OBJS)
 	@echo "engine-object undefined symbols:"; \
-	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true; \
-	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true); \
+	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true; \
+	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true); \
 	 test -z "$$bad" || { echo "VIOLATION: platform symbols in engine objects: $$bad"; exit 1; }; \
 	 echo "PAL boundary OK"
 

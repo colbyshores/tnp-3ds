@@ -47,10 +47,10 @@ CPPFLAGS := $(CSTD) $(WARN) -I$(WORLD) -I$(ENT) -I$(PCODE) -I$(MAP) -I$(ENGINE) 
 LDLIBS  := -lm
 
 SELF := world_selftest
-SRCS  = world_selftest.c $(WORLD)/world.c $(ENT)/entity.c \
+SRCS  = world_selftest.c $(WORLD)/world.c $(WORLD)/world_msg.c $(ENT)/entity.c \
         $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
         $(PCODE)/object.c $(PCODE)/prims.c
-HDRS  = $(WORLD)/world.h $(ENT)/entity.h \
+HDRS  = $(WORLD)/world.h $(WORLD)/world_msg.h $(WORLD)/world_level.h $(ENT)/entity.h \
         $(PCODE)/vm.h $(PCODE)/opcodes.h $(PCODE)/object.h $(PCODE)/prims.h
 
 # world_realtest drives the real spawn services over a real map, so it goes
@@ -63,7 +63,7 @@ REAL_LIBS  := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
 SCRIPT    := world_script_selftest
 REAL      := world_realtest
-REAL_SRCS = world_realtest.c $(WORLD)/world.c $(ENT)/entity.c \
+REAL_SRCS = world_realtest.c $(WORLD)/world.c $(WORLD)/world_msg.c $(ENT)/entity.c \
             $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
             $(PCODE)/object.c $(PCODE)/prims.c \
             $(MAP)/map.c $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
@@ -84,12 +84,21 @@ $(SELF): $(SRCS) $(HDRS)
 
 scripttest: $(SCRIPT)
 
-$(SCRIPT): world_script_selftest.c $(WORLD)/world_script.c $(ENT)/entity.c
-	$(CC) $(CPPFLAGS) world_script_selftest.c $(WORLD)/world_script.c \
-		$(ENT)/entity.c $(PAL)/libpal.a $(REAL_LIBS) -o $@
+PCODE_SRCS := $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
+              $(PCODE)/object.c $(PCODE)/prims.c
+SCRIPT_SRCS = world_script_selftest.c $(WORLD)/world_script.c $(WORLD)/world_level.c \
+              $(WORLD)/world.c $(WORLD)/world_msg.c $(ENT)/entity.c $(PCODE_SRCS)
+$(SCRIPT): $(SCRIPT_SRCS) $(HDRS)
+	$(CC) $(CPPFLAGS) $(SCRIPT_SRCS) -o $@ $(LDLIBS)
+
+MSG      := world_msg_selftest
+MSG_SRCS  = world_msg_selftest.c $(WORLD)/world.c $(WORLD)/world_msg.c \
+            $(ENT)/entity.c $(PCODE_SRCS)
+$(MSG): $(MSG_SRCS) $(HDRS)
+	$(CC) $(CPPFLAGS) $(MSG_SRCS) -o $@ $(LDLIBS)
 
 MOTION      := world_motiontest
-MOTION_SRCS = world_motiontest.c $(WORLD)/world.c $(WORLD)/world_motion.c \
+MOTION_SRCS = world_motiontest.c $(WORLD)/world.c $(WORLD)/world_msg.c $(WORLD)/world_motion.c \
               $(ENT)/entity.c \
               $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
               $(PCODE)/object.c $(PCODE)/prims.c \
@@ -97,7 +106,8 @@ MOTION_SRCS = world_motiontest.c $(WORLD)/world.c $(WORLD)/world_motion.c \
               $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
 MOTION_HDRS = $(HDRS) $(WORLD)/world.h $(PHYS)/physics.h
 
-check: $(SELF) $(MOTION) $(SCRIPT)
+check: $(SELF) $(MOTION) $(SCRIPT) $(MSG)
+	./$(MSG)
 	./$(SELF)
 	./$(MOTION)
 	./$(SCRIPT)

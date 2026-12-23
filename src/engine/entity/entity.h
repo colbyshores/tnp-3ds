@@ -273,7 +273,7 @@ extern "C" {
 #define ENTITY_FLAG_PENDING_DESTROY 0x02000000u /* bit 25 — serviced by the allocator */
 #define ENTITY_FLAG_UNKNOWN_27      0x08000000u /* bit 27 — set by the initialiser,
                                                  * meaning not established */
-#define ENTITY_FLAG_BLOCK_GRID      0x00001000u /* bit 12 — blocks grid insertion */
+#define ENTITY_FLAG_BLOCK_GRID      0x00010000u /* bit 16: Actor_GridLink tests 0x14000 */
 #define ENTITY_FLAG_GRID_LINKED     0x00004000u /* bit 14 — linked into the actor grid */
 #define ENTITY_FLAG_POLYOBJ         0x00008000u /* bit 15 — selects the +0x08 polyobj arm */
 

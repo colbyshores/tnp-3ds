@@ -190,6 +190,15 @@ int Scene_RenderMapToIndex8(const Map *map, int w, int h, uint8_t *fb, int *face
  * That is what makes the differential honest: the override changes the camera
  * and nothing else.
  */
+/* Draw each actor's own animation cursor instead of an elapsed-clock frame. */
+void Scene_UseEntityCursors(int on);
+
+/* Adds faces that no BSP leaf holds (moving brushes) to the collected set and returns
+ * the new count; see WorldEffects_MergePolyFaces. NULL = none. */
+typedef int (*Scene_FaceMergeFn)(const struct Map *map, const float eye[3],
+                                 void *faces /* WorldFace[] */, int count, int cap);
+void Scene_SetFaceMerge(Scene_FaceMergeFn fn);
+
 /* Scene_SetAnimTime — drive sprite animation at `seconds` of elapsed level time
  * (>=0); <0 = static (the state's start frame). This is the caller-provided clock:
  * the scene lane owns no clock of its own, so the caller accumulates the frame dt

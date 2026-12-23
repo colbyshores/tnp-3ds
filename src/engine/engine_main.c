@@ -34,6 +34,7 @@
 #include <string.h>
 #include "input/input.h"
 #include "console/console.h"
+#include "engine_script.h"
 #include "engine_subsystems.h"
 
 #include "config/config.h"
@@ -481,6 +482,7 @@ static void eng_usage(const char *prog)
     PAL_Log("  --menu       boot with the main menu open over the loaded world");
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
+    PAL_Log("  --script <file>  scripted input at a fixed 30 Hz step (see engine_script.h)");
     PAL_Log("  --netudp <local-port> <peer-host:peer-port>");
     PAL_Log("                 drive the net layer over a UDP peer instead of the local");
     PAL_Log("                 loopback: bind local-port (0 = ephemeral) and send to the");
@@ -572,6 +574,13 @@ int Engine_Main(int argc, char **argv)
                 eng_usage(argv[0]);
                 return 2;
             }
+            i++;
+        } else if (eng_streq(argv[i], "--script")) {
+            if (i + 1 >= argc || !EngineScript_Load(argv[i + 1])) {
+                PAL_Log("--script: cannot read the file");
+                return 2;
+            }
+            Engine_SetFixedStep(1.0 / 30.0);
             i++;
         } else if (eng_streq(argv[i], "--netudp")) {
             /* --netudp <local-port> <peer-host:peer-port>: select the UDP peer

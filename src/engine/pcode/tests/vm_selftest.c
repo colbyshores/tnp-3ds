@@ -176,7 +176,7 @@ static size_t asm_jump(Asm *a, unsigned opcode)
     return mark;
 }
 
-/* I_DJNZ is [v_1 a_2]: the (ignored, PD-V3) variable index first, offset last. */
+/* I_DJNZ is [v_1 a_2]: the local-variable index first, offset last. */
 static size_t asm_djnz(Asm *a, unsigned varIndex)
 {
     size_t mark = a->len;
@@ -854,72 +854,41 @@ static void test_jumps(void)
 }
 
 /*
- * The counted loop. DJNZ decrements the top int and branches while it is not
- * zero (PD-V3), and each pass pushes one accumulator item and XCHGs it below the
- * counter, so the accumulated sum proves the iteration count exactly.
+ * The counted loop as the RCC compiler emits it: the counter is LOCAL 1 (a decoy in
+ * local 0 catches an ignored index), each pass adds 5 to the accumulator on the
+ * stack, which DJNZ must leave alone.
  *
- *   push 0            ; accumulator
- *   push N            ; counter on top
- * loop:
- *   push 5
- *   XCHG              ; counter back on top
- *   DJNZ loop         ; backward branch, [v_1 a_2]
- *   POP1              ; drop the exhausted counter
- *   ADD ...           ; fold the accumulated 5s
- *   RET
+ *   push 77 ; DPLI 0      decoy
+ *   push N  ; DPLI 1      counter
+ *   push 0                accumulator
+ * loop: push 5 ; ADD ; DJNZ 1 loop
+ *   EXLI 0 ; EXLI 1 ; RET
  */
-static void test_djnz_loop(int counter, int expectedTop)
+static void test_djnz_loop(int counter, int expectedSum, int expectedCounter)
 {
     PcodeVm vm;
     Asm a;
-    size_t loop;
-    size_t mark;
+    size_t loop, mark;
     int rc;
-    int passes;
 
     asm_reset(&a);
+    asm_push_int(&a, 77);      asm_b(&a, I_DPLI); asm_b(&a, 0);
+    asm_push_int(&a, counter); asm_b(&a, I_DPLI); asm_b(&a, 1);
     asm_push_int(&a, 0);
-    asm_push_int(&a, counter);
     loop = asm_here(&a);
     asm_push_int(&a, 5);
-    asm_b(&a, I_XCHG);
-    mark = asm_djnz(&a, 0);
+    asm_b(&a, I_ADD);
+    mark = asm_djnz(&a, 1);
     asm_link(&a, mark, 3, loop);
-    asm_b(&a, I_POP1);
-    for (passes = 0; passes < counter; passes++) {
-        asm_b(&a, I_ADD);
-    }
+    asm_b(&a, I_EXLI); asm_b(&a, 0);
+    asm_b(&a, I_EXLI); asm_b(&a, 1);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
     expect_clean(&vm, rc);
-    expect_int_top(&vm, expectedTop);
-}
-
-static void test_djnz_zero_counter(void)
-{
-    PcodeVm vm;
-    Asm a;
-    size_t loop;
-    size_t mark;
-    int rc;
-
-    /*
-     * A counter of 0 decrements to -1, which is not zero, so the branch is
-     * taken and the loop never ends: the stack cap stops it. This is the same
-     * behaviour a variable-based DJNZ shows for a zero counter, and it proves
-     * the loop cannot run away past the stack bound.
-     */
-    asm_reset(&a);
-    asm_push_int(&a, 0);
-    asm_push_int(&a, 0);
-    loop = asm_here(&a);
-    asm_push_int(&a, 5);
-    asm_b(&a, I_XCHG);
-    mark = asm_djnz(&a, 0);
-    asm_link(&a, mark, 3, loop);
-    asm_ret(&a);
-    rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, F_OVERFLOW);
+    expect_sp(&vm, 3);
+    expect_int_at(&vm, 0, expectedSum);
+    expect_int_at(&vm, 1, 77);
+    expect_int_at(&vm, 2, expectedCounter);
 }
 
 /* ------------------------------------------------------------------------ */
@@ -3838,10 +3807,10 @@ int main(void)
     test_value_ops();
     test_stack_ops();
     test_jumps();
-    test_djnz_loop(3, 15);          /* three passes of +5 */
-    test_djnz_loop(1, 5);           /* one pass */
-    test_djnz_loop(6, 30);          /* six passes */
-    test_djnz_zero_counter();
+    test_djnz_loop(3, 15, 0);          /* three passes of +5 */
+    test_djnz_loop(1, 5, 0);           /* one pass */
+    test_djnz_loop(6, 30, 0);          /* six passes */
+    test_djnz_loop(0, 5, -1);       /* zero counter: one pass, then falls through */
     test_stops();
     test_unimplemented();
     test_bounds_and_decode();

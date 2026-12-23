@@ -208,7 +208,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 57, "Init registers exactly 57 built-ins");
+    CHECK(PcodePrims_Count() == 56, "Init registers exactly 56 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -302,7 +302,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 57, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 56, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -2185,13 +2185,8 @@ static void test_find_and_particle(void)
         }
     }
 
-    p = PcodePrims_FindByName("particle");
-    CHECK(p != NULL && p->arity == 4 && p->fn != NULL, "particle registered");
-    if (p != NULL) {
-        args[0] = vi(0); args[1] = vf(1.0f); args[2] = vf(2.0f); args[3] = vf(3.0f);
-        CHECK(PcodePrim_Call(p, &vm, args, 4, &ret) == PCODE_PRIM_OK &&
-              ret.tag == PCV_VOID, "particle is a void no-op");
-    }
+    CHECK(PcodePrims_IsRetailUnregistered("setFaceFlags") &&
+          !PcodePrims_IsRetailUnregistered("spawn"), "only setFaceFlags is absent in retail");
 }
 
 /* ------------------------------------------------------------------ */
