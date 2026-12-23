@@ -25,6 +25,7 @@
 #define PADKEYS_CHORDED (KEY_DUP | KEY_DDOWN | KEY_DLEFT | KEY_DRIGHT | KEY_L | KEY_R | KEY_A | \
                          KEY_B | KEY_X | KEY_Y | KEY_ZL | KEY_ZR | KEY_START)
 static uint32_t g_chord;                 /* those now held that were pressed so */
+static int      g_used;                  /* this press of SELECT is not an Enter any more */
 static uint8_t  g_down[PAL_KEY_MAX];
 
 static void pad_key(pal_key key, int now, pal_key_fn fn)
@@ -55,26 +56,29 @@ static void padkeys_step(uint32_t held, pal_key_fn fn)
         { KEY_X | KEY_ZL, PAL_KEY_V }, { KEY_START, PAL_KEY_F6 },
     };
     static uint32_t before;
-    static int      used;
     const uint32_t  pressed = held & ~before;
     size_t          i;
 
     /* A button belongs to the set it was pressed in until it is let go: letting SELECT go
      * first must not turn a held "aim up" into a turn. */
     if (pressed & KEY_SELECT)
-        used = 0;
-    if ((held & KEY_SELECT) && (pressed & PADKEYS_CHORDED)) {
+        g_used = 0;
+    if (held & KEY_SELECT)
         g_chord |= pressed & PADKEYS_CHORDED;
-        used = 1;
-    }
     g_chord &= held;
-    pad_key(PAL_KEY_ENTER, (before & ~held & KEY_SELECT) != 0 && !used, fn);   /* one pump long */
+    if ((held & KEY_SELECT) && g_chord != 0)         /* also one still down from before */
+        g_used = 1;
+    pad_key(PAL_KEY_ENTER, (before & ~held & KEY_SELECT) != 0 && !g_used, fn);   /* one pump long */
     before = held;
     for (i = 0; i < sizeof map / sizeof map[0]; i++)
         pad_key(map[i].key, (held & ~g_chord & map[i].pad) != 0, fn);
     for (i = 0; i < sizeof chord / sizeof chord[0]; i++)
         pad_key(chord[i].key, (g_chord & chord[i].pad) != 0, fn);
 }
+
+/* The game stops being asked for a while. What is let go meanwhile is let go, but a SELECT
+ * that was down was not meant as Enter. */
+static void padkeys_suspend(void) { g_used = 1; }
 
 /* The D-pad as a stick, for menus: its keys are weapon and item keys. The circle pad already
  * arrives there as the arrow keys and must not be reported twice. */

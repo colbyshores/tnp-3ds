@@ -489,7 +489,7 @@ static void eng_usage(const char *prog)
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --script <file>  scripted input at a fixed 30 Hz step (see engine_script.h)");
-    PAL_Log("  --keys-only      refuse a --script that is anything but key presses");
+    PAL_Log("  --keys-only      refuse a --script that is anything but key presses, and options that do more");
     PAL_Log("  --media <dir>    where AVIS/ (movies) and Music/ (CD tracks, TrackNN.ogg) are; default:");
     PAL_Log("                   beside the packs, or in TNP/ beside them");
     PAL_Log("  --no-intro       start with the menu, without the intro movies");
@@ -587,6 +587,10 @@ int Engine_Main(int argc, char **argv)
         eng_usage(argv[0]);
         return 2;
     }
+
+    for (i = 1; i < argc; i++)          /* before an option creates its file */
+        if (eng_streq(argv[i], "--keys-only") && !EngineScript_KeysOptions(argc, argv))
+            return 2;
 
     for (i = 1; i < argc; i++) {
         if (eng_streq(argv[i], "--frames")) {
@@ -802,15 +806,8 @@ int Engine_Main(int argc, char **argv)
         }
     }
 
-    if (keys_only) {
-        for (i = 1; i < argc; i++)
-            if (argv[i][0] == '+' || eng_streq(argv[i], "--demo-follow") || eng_streq(argv[i], "--playdemo")) {
-                PAL_Log("KEYS: --keys-only allows no +command and no recording");
-                return 2;
-            }
-        if (!EngineScript_KeysOnly())
-            return 2;
-    }
+    if (keys_only && !EngineScript_KeysOnly())
+        return 2;
 
     Engine_Frame_SetPlayerTrace(trace_player);
     Input_SetTrace(trace_player);

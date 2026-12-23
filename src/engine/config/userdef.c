@@ -109,6 +109,8 @@ int Userdef_Save(void)
         ok = PAL_FS_Flush(f) == PAL_OK && ok;
         PAL_FS_Close(f);
         ok = ok && PAL_FS_Rename(TEMP, USERDEF_FILE) == PAL_OK;
+        if (!ok)
+            (void)PAL_FS_Remove(TEMP);
     }
     if (!ok)
         PAL_Log("Unable to save userdefs: " USERDEF_FILE);

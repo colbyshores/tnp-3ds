@@ -409,8 +409,8 @@ SaveResult Save_Write(int slot, const SaveGame *g, const PcodeObject *scripts)
         ok = PAL_FS_Flush(f) == PAL_OK && ok;   /* the last of it may not fit the card */
         PAL_FS_Close(f);
         ok = ok && PAL_FS_Rename(temp, path) == PAL_OK;
-        if (!ok && PAL_FS_OpenMode(temp, &f, NULL, PAL_FS_WRITE) == PAL_OK)
-            PAL_FS_Close(f);            /* empty it: the disk may be full */
+        if (!ok)
+            (void)PAL_FS_Remove(temp);  /* the disk may be full */
     }
     PAL_Mem_Free(o);
     return ok ? SAVE_OK : SAVE_IO;

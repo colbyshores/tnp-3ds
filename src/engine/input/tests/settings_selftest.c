@@ -96,6 +96,7 @@ static void test_restart(void)
     struct stat a, b;
     size_t      i;
     char        cmd[64];
+    FILE       *f;
 
     boot(1);
     CHECK(strcmp(Bind_Get(PAL_KEY_K), "echo hello") == 0);      /* from TNP.CFG */
@@ -118,18 +119,24 @@ static void test_restart(void)
     CHECK(access("userdef.tmp", F_OK) != 0);
     quit();
 
+    f = fopen("tnp.cfg", "a");                  /* before the player's settings are known: no */
+    fputs("writeconfig\n", f);
+    fclose(f);
     boot(1);
     for (i = 0; i < sizeof set / sizeof set[0]; i++)
         CHECK(fabsf(Console_GetFloat(set[i].name, -9.0f) - set[i].v) < 1e-5f);
     CHECK(strcmp(Bind_Get(PAL_KEY_J), "+attack") == 0 && Bind_Get(PAL_KEY_W)[0] == '\0');
     CHECK(strcmp(Bind_Get(PAL_KEY_U), "impulse 4") == 0 && strcmp(Bind_Get(BIND_PAD(6)), "dropitem") == 0);
     CHECK(strcmp(Bind_Get(PAL_KEY_K), "echo hello") == 0);
-    CHECK(stat(USERDEF_FILE, &a) == 0);
+    Console_StuffCmd("SND_VOLUME 0.375;writeconfig", 0);
+    CHECK(has("SND_VOLUME 0.375\n") && stat(USERDEF_FILE, &a) == 0);
     quit();
     CHECK(stat(USERDEF_FILE, &b) == 0 && a.st_ino == b.st_ino);     /* nothing new, not written */
 
-    /* A run nobody plays neither reads nor writes it. */
+    /* A run nobody plays neither reads nor writes it, not even when told to. */
     boot(0);
+    Console_StuffCmd("SND_VOLUME 0.5;writeconfig", 0);
+    CHECK(stat(USERDEF_FILE, &b) == 0 && a.st_ino == b.st_ino && a.st_size == b.st_size);
     CHECK(Console_GetFloat("SND_VOLUME", 0.0f) == 0.5f && strcmp(Bind_Get(PAL_KEY_W), "+forward") == 0);
     Console_StuffCmd("SND_VOLUME 1", 0);
     quit();

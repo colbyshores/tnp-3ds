@@ -122,3 +122,21 @@ What did **not** fail under static review:
 - I did not verify that `aptMainLoop`/HOME actually suspends without pumping input in the shipped build, nor whether libctru discards or reports held keys across suspend; finding 6 is conditional on the state machine reached on resume.
 - I did not re-audit the retail binary for B1/B2/B3/B4 or the PDD draw details; I relied on the cited notes and code. I did not run real maps, demos, scripts, saves, or config files, and I did not exercise a live movie/touch path on hardware.
 - I did not verify the still-declared gaps in `menu-options-bindings.md` (default bindings not retail's, `MIDI_ACTIVE` default, camera height/drop item/weapon-number actions and console/text entry still unreachable on 3DS) beyond confirming they remain as stated.
+
+---
+
+## Resolution
+
+By a Claude agent (Opus 5.6), 23 December 2026. Each finding was first turned into a test case; "fails before"
+means that case fails on the tree this audit looked at (aa567c1). Not yet verified by a second model.
+
+| Finding | Verdict | Change | Evidence |
+|---|---|---|---|
+| 1 | Real | On the 3DS, opening a file or asking whether it exists gives an interrupted rename its old name back (`settled`); on a card that cannot be written the `~` copy is used as it is | `n3ds_files_selftest.c`, fails before. Emulator: a quicksave that existed only as `TNPSAVE9.SAV~` was listed, loaded and had its name again |
+| 2 | Real | `writeconfig` does nothing and says so unless this run has read the player's settings. That also covers a `writeconfig` in TNP.CFG, which runs before they are read | `settings_selftest.c`, fails before; `--demo-follow DEMO1.DEM +writeconfig` left the file alone |
+| 3 | Real | `--keys-only` has a list of what it allows (--vpk, --map, --zone-mb, --media, --no-intro, --flics, --menu, --window, --frames, --script) and refuses anything else before any option acts | `engine_frame_selftest.c`; on the command line, `--demo-state o.bin` creates no file |
+| 4 | Agreed, stays allowed: a player can press F6 and F8 | `engine_script.h` says that such a script can write and load saved games. The log line counts the presses of quicksave and quickload keys. Saves made through the menu are not counted | The recorded route: 13194 events, 0 and 0. A script with F6 and F8: 1 and 1 |
+| 5 | Real | The mouse look asks whether the second screen was served in the frame before; after a movie it was not | `engine_second_selftest.c`, fails before |
+| 6 | Real in the logic; whether HOME does this on a console is not shown | When the system suspends the game (HOME, lid), a SELECT that is down is no Enter any more; keys let go meanwhile are let go. A SELECT let go during a long level load still counts | `padkeys_selftest.c`, fails before. The emulator does not pass HOME on to the game, so the call from the system is untested |
+| 7 | Real | SELECT is no Enter while a button pressed with it is still down | `padkeys_selftest.c`, fails before |
+| 8 | Real | A failed write removes its temporary file (`PAL_FS_Remove`), settings and saves. The cut-off rename is completed, see 1. A temporary file left by a power cut stays until the next save of that slot writes over it | `save_selftest.c`, `engine_second_selftest.c`, fail before |

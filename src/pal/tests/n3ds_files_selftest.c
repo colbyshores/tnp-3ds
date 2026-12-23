@@ -48,9 +48,11 @@ int main(void)
     CHECK(put("n3f.a", "good") && holds("n3f.a", "good"));
     CHECK(put("n3f.b", "newer") && PAL_FS_Rename("n3f.b", "n3f.a") == PAL_OK && holds("n3f.a", "newer"));
     CHECK(!PAL_FS_Exists("n3f.b") && !PAL_FS_Exists("n3f.a~"));
-    CHECK(rename("n3f.a", "n3f.a~") == 0 && holds("n3f.a", "newer"));       /* power lost in between */
+    CHECK(rename("n3f.a", "n3f.a~") == 0 && PAL_FS_Exists("n3f.a"));       /* power lost in between */
+    CHECK(access("n3f.a", F_OK) == 0 && access("n3f.a~", F_OK) != 0 && holds("n3f.a", "newer"));
+    CHECK(rename("n3f.a", "n3f.a~") == 0 && holds("n3f.a", "newer") && access("n3f.a", F_OK) == 0);
+    CHECK(PAL_FS_Remove("n3f.a") == PAL_OK && !PAL_FS_Exists("n3f.a") && PAL_FS_Remove("n3f.a") != PAL_OK);
     CHECK(PAL_FS_Flush(PAL_FILE_NONE) != PAL_OK);
-    (void)remove("n3f.a~");
     if (access("/dev/full", W_OK) == 0) {       /* the buffer takes it, the card does not */
         CHECK(PAL_FS_OpenMode("/dev/full", &f, NULL, PAL_FS_WRITE) == PAL_OK);
         CHECK(PAL_FS_Write(f, "lost", 4) == 4 && PAL_FS_Flush(f) != PAL_OK);

@@ -619,6 +619,9 @@ void PAL_FS_FreeFile(void *p);
  */
 pal_result PAL_FS_Rename(const char *from, const char *to);
 
+/* PAL_FS_Remove — delete a file, for what a failed write left behind. */
+pal_result PAL_FS_Remove(const char *path);
+
 /* PAL_FS_Exists — 1 if the path exists (the _findfirst existence test, resource §4.1). */
 int PAL_FS_Exists(const char *path);
 

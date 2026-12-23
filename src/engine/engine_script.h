@@ -13,8 +13,12 @@
  *
  * `cmd` and `warp` change the game without a key: they are for tests. `--keys-only` beside
  * --script refuses to start unless the file holds nothing but `down` and `up` lines with
- * known keys and the command line has no +command and no recording either. The log then says
- * "KEYS: the script holds N key events and nothing else".
+ * known keys and the command line has nothing but --vpk, --map, --zone-mb, --media,
+ * --no-intro, --flics, --menu, --window and --frames. The log then says
+ * "KEYS: the script holds N key events and nothing else", and how many of them press a key
+ * that saves or loads. A player can do that, so it is allowed: with F6 and F8 and in the
+ * menu, such a script can write saved games into the working directory and load them, also
+ * ones that were there before.
  *
  * A SCRIPTED RUN IS NOT A PLAYER'S SESSION, with or without --keys-only:
  *   - every frame is 1/30 s long (the first two of a level 0.1 s, as in any game), whatever
@@ -31,6 +35,7 @@
 #define TNP_ENGINE_SCRIPT_H
 int  EngineScript_Load(const char *path);   /* 1 = loaded */
 int  EngineScript_KeysOnly(void);           /* 1 = a script is loaded and it is only keys */
+int  EngineScript_KeysOptions(int argc, char **argv);   /* 1 = --keys-only allows them all */
 void EngineScript_Input(int frame);         /* before the input phase */
 void EngineScript_Present(int frame);       /* after the frame is presented */
 /* Called every frame where the script's keys go in (tools/playthrough's bot); NULL = none. */

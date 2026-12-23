@@ -395,9 +395,8 @@ static void test_unsound(void)
     CHECK(mkdir("TNPSAVE4.SAV", 0755) == 0);
     Console_StuffCmd("savegame 4 x", 0);
     EngineLevel_Frame();
-    CHECK(stat("TNPSAVE4.TMP", &st) == 0 && st.st_size == 0);
+    CHECK(stat("TNPSAVE4.TMP", &st) != 0);
     rmdir("TNPSAVE4.SAV");
-    (void)remove("TNPSAVE4.TMP");
 
     /* A suspended process with no script object is a fault, not a crash. */
     {

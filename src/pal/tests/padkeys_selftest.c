@@ -57,6 +57,17 @@ int main(void)
     CHECK(step(KEY_X | KEY_CPAD_UP | KEY_SELECT | KEY_DUP) == 1 && is(0, PAL_KEY_Q, 1));
     CHECK(step(0) == 3 && step(0) == 0);
 
+    /* SELECT again while the other button is still down: that is no Enter either. */
+    CHECK(step(KEY_SELECT | KEY_DUP) == 1 && is(0, PAL_KEY_Q, 1) && step(KEY_DUP) == 0);
+    CHECK(step(KEY_SELECT | KEY_DUP) == 0 && step(KEY_SELECT) == 1 && is(0, PAL_KEY_Q, 0));
+    CHECK(step(0) == 0);
+    CHECK(step(KEY_SELECT) == 0 && step(0) == 1 && step(0) == 1);       /* the next one is */
+    /* HOME while SELECT and "run" are held, both let go there: only releases come back. */
+    CHECK(step(KEY_X) == 1 && step(KEY_X | KEY_SELECT) == 0);
+    padkeys_suspend();
+    CHECK(step(0) == 1 && is(0, PAL_KEY_LSHIFT, 0) && step(0) == 0);
+    CHECK(step(KEY_SELECT) == 0 && step(0) == 1 && is(0, PAL_KEY_ENTER, 1) && step(0) == 1);
+
     /* Menus: the circle pad is keys already, the D-pad is a stick, not both. */
     padkeys_menu(KEY_CPAD_UP | KEY_CPAD_LEFT, axes);
     CHECK(axes[0] == 0.0f && axes[1] == 0.0f);

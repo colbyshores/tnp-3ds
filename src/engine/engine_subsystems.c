@@ -1676,11 +1676,14 @@ static int second_screen(int *w, int *h)
     return state > 0;
 }
 
-/* A drag that began on a tab, or before the game had the screen, turns nobody. */
-static int g_touch_taken;
+/* A drag that began on a tab, or before the game had the screen, turns nobody. The input
+ * comes before the frame is drawn, so in the first one after a movie nobody has looked at
+ * the finger yet. */
+static int  g_touch_taken;
+static long g_second_frame;                 /* the last one with Engine_SecondScreen */
 static void engine_mouse(int dx, int dy, int buttons)
 {
-    if (!g_touch_taken)
+    if (!g_touch_taken && (g_second == NULL || Engine_FrameCount() - g_second_frame <= 1))
         Input_HandleMouse(dx, dy, buttons);
 }
 
@@ -1715,7 +1718,6 @@ void Engine_SecondScreen(void)
     static int    touched, was_choosing;
     static double next;
     static uint32_t drawn;
-    static long   last;
     const long    frame = Engine_FrameCount();
     uint32_t      signature;
     EnginePdd    *pdd = EnginePlayers_Pdd();
@@ -1735,7 +1737,7 @@ void Engine_SecondScreen(void)
         int row = (y * HUD_PDD_H / h - 44) / 20, column = x * HUD_PDD_W / w;
         /* Not called for a while (a movie): the finger has been down for longer than this,
          * perhaps to end the movie, and presses nothing here. */
-        if (frame - last > 1)
+        if (frame - g_second_frame > 1)
             touched = g_touch_taken = 1;
         if (!touched && y * HUD_PDD_H / h >= 44 && row < PDD_SECTIONS / 2 &&
             (column < 64 || column >= HUD_PDD_W - 58)) {
@@ -1746,7 +1748,7 @@ void Engine_SecondScreen(void)
     } else {
         touched = g_touch_taken = 0;
     }
-    last = frame;
+    g_second_frame = frame;
     if (shown == g_second_section && choosing == was_choosing && now < next)
         return;
     next = now + SECOND_REDRAW_PLAY;
@@ -2013,6 +2015,8 @@ static void con_cmd_button(int argc, char **argv)       /* mouse1 <command>, joy
         (void)Bind_Set(Bind_Slot(argv[0]), argv[1]);
 }
 
+static int g_userdef;               /* the settings were read, so they may be written */
+
 /* The Video choices live in the renderer; the rest of the settings are the console's. */
 static int settings_save(void)
 {
@@ -2031,7 +2035,14 @@ static int settings_save(void)
 }
 
 static void con_cmd_writeconfig(int argc, char **argv)
-{ (void)argc; (void)argv; (void)settings_save(); }
+{
+    (void)argc;
+    (void)argv;
+    if (g_userdef)
+        (void)settings_save();
+    else
+        PAL_Log("WRITECONFIG: this run did not read the player's settings and leaves them alone");
+}
 
 static void con_register_input(void)
 {
@@ -2262,8 +2273,6 @@ void CON_Shutdown(void)
     ConsoleUI_Shutdown();
     Console_Shutdown();
 }
-
-static int g_userdef;               /* the settings were read, so they may be written */
 
 static void CON_Update(void)
 {

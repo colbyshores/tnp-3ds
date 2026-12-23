@@ -126,6 +126,21 @@ static void test_script(void)
 
     CHECK(!EngineScript_KeysOnly());                    /* nothing loaded */
     CHECK(keys_only("# a route\r\n\r\n10 down up\r\n20 up up\r\n 30 down [ \n"));
+    CHECK(keys_only("1 down f6\n3 up f6\n60 down f8\n62 up f8\n"));      /* a player can, too */
+    {
+        static char *const run[] = { "t", "--vpk", "a", "--menu", "--keys-only", "--frames", "9", "--script", "k",
+                                     "--no-intro", "--media", "+m", "--map", "x", "--window", "--zone-mb", "16" };
+        static char *const no[] = { "--demo-state", "--dump-frame", "--dump-actors", "--playdemo", "--demo-follow",
+                                    "--netudp", "--trace-player", "--profile", "--anim-time", "+map", "x" };
+        char  *one[3] = { "t", "--keys-only", NULL };
+        size_t k;
+
+        CHECK(EngineScript_KeysOptions((int)(sizeof run / sizeof run[0]), (char **)run));
+        for (k = 0; k < sizeof no / sizeof no[0]; k++) {
+            one[2] = no[k];
+            CHECK(!EngineScript_KeysOptions(3, one));
+        }
+    }
     CHECK(!keys_only("10 down up\n20 warp 0 0 0\n"));
     CHECK(!keys_only("10 down up\n20 cmd map GENERATE\n"));
     CHECK(!keys_only("10 down up\n20 shot x.ppm\n"));

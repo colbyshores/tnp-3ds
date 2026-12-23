@@ -9,6 +9,7 @@
 #include "engine_camera.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
+#include "input/bind.h"
 #include "input/input.h"
 #include "map/map.h"
 #include "pal.h"
@@ -113,9 +114,32 @@ static int parse_line(const char *text, int number, Line *out)
     return 1;
 }
 
+int EngineScript_KeysOptions(int argc, char **argv)
+{
+    static const struct { const char *name; int values; } ok[] = {
+        { "--keys-only", 0 }, { "--script", 1 }, { "--vpk", 1 }, { "--map", 1 }, { "--zone-mb", 1 },
+        { "--media", 1 }, { "--no-intro", 0 }, { "--flics", 0 }, { "--menu", 0 }, { "--window", 0 },
+        { "--frames", 1 }
+    };
+    char   line[120];
+    size_t k;
+    int    i;
+
+    for (i = 1; i < argc; i += 1 + ok[k].values) {
+        for (k = 0; k < sizeof ok / sizeof ok[0] && strcmp(argv[i], ok[k].name) != 0; k++) ;
+        if (k == sizeof ok / sizeof ok[0]) {
+            snprintf(line, sizeof line, "KEYS: --keys-only does not allow %.60s", argv[i]);
+            PAL_Log(line);
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int EngineScript_KeysOnly(void)
 {
-    char line[120];
+    char line[160];
+    int  i, saves = 0, loads = 0;
 
     if (!g_active) {
         PAL_Log("KEYS: --keys-only needs a --script");
@@ -129,7 +153,14 @@ int EngineScript_KeysOnly(void)
         PAL_Log("KEYS: the script holds no keys");
         return 0;
     }
-    snprintf(line, sizeof line, "KEYS: the script holds %d key events and nothing else", g_count);
+    for (i = 0; i < g_count; i++) {     /* a scripted run has the default bindings */
+        const char *cmd = Bind_Default((int)key_named(g_line[i].arg));
+
+        saves += strcmp(g_line[i].op, "down") == 0 && strcmp(cmd, "quicksave") == 0;
+        loads += strcmp(g_line[i].op, "down") == 0 && strcmp(cmd, "quickload") == 0;
+    }
+    snprintf(line, sizeof line, "KEYS: the script holds %d key events and nothing else; quicksave pressed %d times,"
+             " quickload %d", g_count, saves, loads);
     PAL_Log(line);
     return 1;
 }

@@ -147,6 +147,16 @@ void Bind_Defaults(int keep)
     install(k_default, COUNT(k_default), keep);
 }
 
+const char *Bind_Default(int slot)
+{
+    int i;
+
+    for (i = 0; i < COUNT(k_default); i++)
+        if (k_default[i].slot == Bind_Canon(slot))
+            return k_default[i].cmd;
+    return "";
+}
+
 void Bind_Retail(void)
 {
     Bind_Clear();

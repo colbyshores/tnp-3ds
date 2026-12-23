@@ -42,6 +42,7 @@ void        Bind_Clear(void);
  * that have no binding yet. */
 void        Bind_Defaults(int keep);
 void        Bind_Retail(void);
+const char *Bind_Default(int slot);             /* what Bind_Defaults puts on it, "" = nothing */
 
 /* Name used by the console and the file: retail's, "a", "SPACE", "mouse1", "joy1". */
 const char *Bind_Name(int slot);

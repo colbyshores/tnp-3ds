@@ -15,7 +15,7 @@
  *   PD-UD3 Only a run with a window or the menu, and without --script or --demo-follow
  *          (which sets rule_skill to the recording's), reads or writes it
  *          (TnpConfig.user_settings): a test must not depend on what somebody chose.
- *          `writeconfig` and `exec userdef.cfg` work in any run.
+ *          `writeconfig` does nothing then either; `exec userdef.cfg` works in any run.
  *   PD-UD4 The built-in bindings fill only keys TNP.CFG left free.
  *   PD-UD5 The file's last line is a mark. When it is missing, the file was cut short or
  *          written by something else, and the built-in bindings fill the keys it leaves

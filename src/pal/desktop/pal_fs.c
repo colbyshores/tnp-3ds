@@ -149,6 +149,11 @@ void PAL_FS_FreeFile(void *p)
     free(p);
 }
 
+pal_result PAL_FS_Remove(const char *path)
+{
+    return path != NULL && unlink(path) == 0 ? PAL_OK : PAL_ERROR;
+}
+
 pal_result PAL_FS_Rename(const char *from, const char *to)
 {
     int fd, ok;

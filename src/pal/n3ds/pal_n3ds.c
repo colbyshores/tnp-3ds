@@ -510,8 +510,16 @@ static pal_key_fn   g_keyfn;
 static pal_char_fn  g_charfn;
 static pal_mouse_fn g_mousefn;
 
-pal_result PAL_Input_Init(void)     { return PAL_Init(); }
-void PAL_Input_Shutdown(void)       { g_keyfn = NULL; g_charfn = NULL; g_mousefn = NULL; }
+static aptHookCookie g_apt;
+static void on_apt(APT_HookType type, void *user)      /* HOME, or the lid */
+{
+    (void)user;
+    if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP)
+        padkeys_suspend();
+}
+
+pal_result PAL_Input_Init(void)     { aptHook(&g_apt, on_apt, NULL); return PAL_Init(); }
+void PAL_Input_Shutdown(void)       { aptUnhook(&g_apt); g_keyfn = NULL; g_charfn = NULL; g_mousefn = NULL; }
 void PAL_Input_SetKeyHandler(pal_key_fn fn)     { g_keyfn = fn; }
 void PAL_Input_SetCharHandler(pal_char_fn fn)   { g_charfn = fn; }
 void PAL_Input_SetMouseHandler(pal_mouse_fn fn) { g_mousefn = fn; }
@@ -584,6 +592,22 @@ static void fix_path(const char *in, char *out, size_t cap)
     out[n] = '\0';
 }
 
+/* 1 = there is a file `full`. A PAL_FS_Rename that was cut short left it as "<full>~": that is
+ * completed here, or, on a card that cannot be written, `full` becomes the name it has. */
+static int settled(char *full, size_t cap)
+{
+    char old[258];
+
+    if (access(full, F_OK) == 0)
+        return 1;
+    snprintf(old, sizeof old, "%s~", full);
+    if (access(old, F_OK) != 0)
+        return 0;
+    if (rename(old, full) != 0)
+        snprintf(full, cap, "%s", old);
+    return 1;
+}
+
 pal_result PAL_FS_OpenMode(const char *path, pal_file *out, size_t *outSize, int mode)
 {
     char full[256];
@@ -607,10 +631,8 @@ pal_result PAL_FS_OpenMode(const char *path, pal_file *out, size_t *outSize, int
         int   fd = open(full, O_RDONLY);
         off_t n;
 
-        if (fd < 0 && strlen(full) + 1 < sizeof full) {
-            strcat(full, "~");           /* an interrupted PAL_FS_Rename */
+        if (fd < 0 && settled(full, sizeof full))
             fd = open(full, O_RDONLY);
-        }
         if (fd < 0)
             return PAL_NOTFOUND;
         if ((n = lseek(fd, 0, SEEK_END)) < 0 || lseek(fd, 0, SEEK_SET) != 0) {
@@ -734,7 +756,7 @@ pal_result PAL_FS_LoadFile(const char *path, void **out, size_t *outSize)
 void PAL_FS_FreeFile(void *p) { free(p); }
 
 /* FAT cannot replace a file in one step. The old one steps aside to "<to>~" first, and
- * PAL_FS_OpenMode reads that copy if power is lost before the new one has its name. */
+ * settled() gives it its name back if power is lost before the new one has it. */
 pal_result PAL_FS_Rename(const char *from, const char *to)
 {
     char src[256], dst[256], old[258];
@@ -760,10 +782,17 @@ pal_result PAL_FS_Rename(const char *from, const char *to)
 }
 int  PAL_FS_Exists(const char *path)
 {
-    char full[256]; struct stat st;
+    char full[256];
     if (path == NULL) return 0;
     fix_path(path, full, sizeof full);
-    return stat(full, &st) == 0;
+    return settled(full, sizeof full);
+}
+pal_result PAL_FS_Remove(const char *path)
+{
+    char full[256];
+    if (path == NULL) return PAL_ERROR;
+    fix_path(path, full, sizeof full);
+    return remove(full) == 0 ? PAL_OK : PAL_ERROR;
 }
 
 static struct { DIR *d; char prefix[64]; const char *suffix; } g_find[4];

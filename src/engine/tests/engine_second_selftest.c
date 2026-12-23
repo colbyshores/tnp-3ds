@@ -144,6 +144,8 @@ static void test_screen(void)
     for (i = 0; i < 3; i++) frame();
     g_movie = 0;
     before = yaw();
+    drag(9);                                            /* already in the first frame */
+    CHECK(yaw() == before);
     frame(); drag(5);
     CHECK(picture() == map && yaw() == before);
     lift();
@@ -195,7 +197,7 @@ static void test_full(void)
     CHECK(Userdef_Save() == 1 && (n = size_of(USERDEF_FILE)) > 0);
     Console_StuffCmd("GAMMA 0.25", 0);
     g_full = 1;
-    CHECK(Userdef_Save() == 0 && size_of(USERDEF_FILE) == n);
+    CHECK(Userdef_Save() == 0 && size_of(USERDEF_FILE) == n && size_of("userdef.tmp") < 0);
     g_full = 0;
     CHECK(Userdef_Save() == 1 && size_of(USERDEF_FILE) == n + 1);    /* 0.8 -> 0.25 */
 }
