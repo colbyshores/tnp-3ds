@@ -1406,6 +1406,68 @@ static void order(void)
     }
 }
 
+/* What rises above everything is moved without a trace. Everything can change. */
+static void rising(void)
+{
+    Entity *item, *mover;
+    int     k;
+
+    printf("rising above everything\n");
+    for (k = 0; k < 5; k++) {
+        static const char *const name[5] = {
+            "an item rises freely", "until a new actor is over it", "or one that has turned solid",
+            "or one that moved there in the same pass", "or a brush that was put there"
+        };
+        const float lo[3] = { -50, -50, -200 }, hi[3] = { 50, 50, -100 };
+
+        reset();
+        (void)floor_at(-900, -900, 900, 900, -500, 0);
+        brush(0, lo, hi, 0);
+        start();
+        (void)brush_actor(NULL, 0, 0);
+        mover = actor(NULL, 0, 0, 450, k == 2 ? 0 : WC_F_SOLID);        /* moves before the item */
+        item = actor(NULL, 0, 0, 560, 0);
+        Entity_SetVelocity(item, 0, 0, 500);
+        if (k == 2) Entity_SetOrigin(mover, 0, 0, 612);
+        step(1);
+        near_(pos(item, 2), 560.0f + 500.0f * DT, 1e-3f, "free at first");
+        Entity_SetOrigin(item, 0, 0, 560);
+        if (k == 1) (void)actor(NULL, 0, 0, 601, WC_F_SOLID);
+        if (k == 2) { Entity_OrFlags(mover, WC_F_SOLID); Entity_SetOrigin(mover, 0, 0, 601); }
+        if (k == 3) { Entity_SetOrigin(mover, 0, 0, 450); Entity_SetVelocity(mover, 0, 0, 151.0f / DT); }
+        if (k == 4) brush_shift(0, 0, 0, 801);
+        step(1);
+        near_(pos(item, 2), k == 0 ? 560.0f + 500.0f * DT : 560.0f, 1e-3f, name[k]);
+    }
+    {   /* A brush at a NaN hides nothing: the one over the item still counts, whatever moves after. */
+        const float      lo[3] = { -50, -50, 601 }, hi[3] = { 50, 50, 700 };
+        static WorldMove m;                 /* large */
+        int              slot, i;
+
+        reset();
+        (void)floor_at(-900, -900, 900, 900, -500, 0);
+        brush(0, lo, hi, 0);
+        brush(1, lo, hi, 0);
+        start();
+        (void)brush_actor(NULL, 0, 0);
+        (void)brush_actor(NULL, 1, 0);
+        T.pmax[5] = NAN;
+        item = actor(&slot, 0, 0, 560, 0);
+        Entity_SetVelocity(item, 0, 0, 500);
+        WorldCollide_ListsDrop();
+        WorldCollide_ListsKeep(1);
+        for (i = 0; i < 2; i++) {
+            WorldCollide_Begin(&T.world, slot, DT, &m);
+            m.delta[2] = 500.0f * DT;
+            (void)WorldCollide_Move(&T.world, &m, DT);
+            near_(m.origin[2], 560.0f, 1e-3f, i ? "the same after another brush has moved" : "a brush in the way");
+            WorldCollide_ListsBrushTop(50.0f);
+        }
+        WorldCollide_ListsKeep(0);
+        WorldCollide_ListsDrop();
+    }
+}
+
 int main(void)
 {
     Zone *zone;
@@ -1435,6 +1497,7 @@ int main(void)
     split_changes();
     hurting();
     order();
+    rising();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     Zone_Destroy(zone);

@@ -140,6 +140,8 @@ void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const fl
 void WorldCollide_ListsKeep(int keep);
 void WorldCollide_ListsDrop(void);
 void WorldCollide_ListsMoved(const World *w, int slot);
+/* A brush reaches up to z now. */
+void WorldCollide_ListsBrushTop(float z);
 
 /*
  * The order in which retail meets things. Its cells are lists, and whoever is linked goes to

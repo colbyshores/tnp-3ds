@@ -99,9 +99,10 @@ static float face_nz(const MapFace *f)
     return (f->flags & MAP_FF_DISAGREE) != 0u ? -f->plane->normal[2] : f->plane->normal[2];
 }
 
+/* i < 2 * vertexCount. (No remainder: the 3DS has no instruction to divide with.) */
 static void vertex(const MapFace *f, uint32_t i, double v[3])
 {
-    const MapVertex *a = f->vertices[i % f->vertexCount];
+    const MapVertex *a = f->vertices[i < f->vertexCount ? i : i - f->vertexCount];
     v[0] = (double)a->x; v[1] = (double)a->y; v[2] = (double)a->z;
 }
 
@@ -115,19 +116,18 @@ static void corner(const MapFace *f, uint32_t i, double v[3])
 {
     const uint32_t n = corner_count(f);
 
-    i %= n;
+    if (i >= n)                                 /* the first one again */
+        i -= n;
     vertex(f, (f->expandedCount > 2u) ? f->expandedIndices[i] : n - 1u - i, v);
 }
 
-/* Unit normal in the face plane of edge i, pointing away from the face, and the edge's
- * start. 0 for an edge under 0.001 long: retail then repeats the front plane. */
-static int edge_plane(const MapFace *f, uint32_t i, const double n[3], double m[3], double a[3])
+/* Unit normal in the face plane of the edge from a to b, pointing away from the face. 0 for an
+ * edge under 0.001 long: retail then repeats the front plane. */
+static int edge_plane(const double a[3], const double b[3], const double n[3], double m[3])
 {
-    double b[3], e[3], l;
+    double e[3], l;
     int    k;
 
-    corner(f, i, a);
-    corner(f, i + 1u, b);
     for (k = 0; k < 3; k++)
         e[k] = b[k] - a[k];
     m[0] = e[1] * n[2] - e[2] * n[1];
@@ -317,18 +317,22 @@ int WorldCollide_FaceTouches(const MapFace *f, const double c[3], double r, doub
 static int clip_face(Clip *k, const MapFace *f, const double nf[3], double wf, int round,
                      int strict)
 {
-    double   back[3] = { -nf[0], -nf[1], -nf[2] }, m[3], a[3], n[3], w, vd, t;
+    double   back[3] = { -nf[0], -nf[1], -nf[2] }, m[3], a[3], b[3], n[3], w, vd, t;
     double   s = reach(k, nf), v0[3];
-    uint32_t i;
+    uint32_t i, corners;
 
     vertex(f, 0u, v0);
     k->t = -3.4e38;
     if (!clip_plane(k, nf, -(dot(nf, v0) + s)) || !clip_plane(k, back, dot(nf, v0) - s))
         return 0;
-    for (i = 0; i < corner_count(f); i++)
-        if (edge_plane(f, i, nf, m, a) &&
-            !clip_plane(k, m, -(dot(m, a) + reach(k, m))))
+    corners = corner_count(f);
+    corner(f, 0u, a);
+    for (i = 0; i < corners; i++) {
+        corner(f, i + 1u, b);
+        if (edge_plane(a, b, nf, m) && !clip_plane(k, m, -(dot(m, a) + reach(k, m))))
             return 0;
+        memcpy(a, b, sizeof a);
+    }
     if (round && nearest_plane(k, f, nf, wf, n, &w)) {
         vd = dot(n, k->d);
         t  = dot(n, k->c) + w;
@@ -409,17 +413,20 @@ static inline int face_in_box(const WorldMove *m, const MapFace *f)
 /* Which trace a face test belongs to. */
 enum { SWEEP, DOWN, UP };
 
-/* 0x45ec80 / 0x45eee0 / 0x45f130: does the hull hit this face within `limit`? */
-static int test_face(const WorldMove *m, int kind, const MapFace *f, int type, int owner,
-                     float limit, WorldHit *h)
+/* The hull of one trace, the same for every face it is tested against. Made at the first
+ * test: most traces have none. */
+typedef struct Hull { int ready; Clip k; } Hull;
+
+/* 0x45ec80 / 0x45eee0 / 0x45f130: does the hull hit this face within `limit`? The face is
+ * usable and in the trace's box, see test_face. */
+static int test_near_face(const WorldMove *m, int kind, Hull *hull, const MapFace *f, int type,
+                     int owner, float limit, WorldHit *h)
 {
     static const float dirs[3][3] = { { 0 }, { 0.0f, 0.0f, -1.0f }, { 0.0f, 0.0f, 1.0f } };
     const float *dir = (kind == SWEEP) ? m->delta : dirs[kind];
     double       n[3], w;
     Clip         k;
 
-    if (!face_usable(f) || !face_in_box(m, f))
-        return 0;
     if (kind != SWEEP) {
         /* the vertical traces bound z by the hull itself, not by the padded box */
         float lo = m->origin[2] - (kind == DOWN ? limit : 0.0f);
@@ -428,18 +435,32 @@ static int test_face(const WorldMove *m, int kind, const MapFace *f, int type, i
             return 0;
     }
     w = face_plane(f, n);
-    clip_begin(&k, m->origin, m->radius, m->height, dir, (double)limit);
     if (kind == SWEEP) {
-        if (n[0] * (double)dir[0] + n[1] * (double)dir[1] + n[2] * (double)dir[2] > 0.0 ||
-            dot(n, k.c) + w < -0.0001)
+        if (n[0] * (double)dir[0] + n[1] * (double)dir[1] + n[2] * (double)dir[2] > 0.0)
             return 0;
     } else if (kind == DOWN ? n[2] < 0.001 : n[2] > -0.001) {
         return 0;
     }
+    if (!hull->ready) {
+        clip_begin(&hull->k, m->origin, m->radius, m->height, dir, 0.0);
+        hull->ready = 1;
+    }
+    if (kind == SWEEP && dot(n, hull->k.c) + w < -0.0001)
+        return 0;
+    k = hull->k;
+    k.limit = (double)limit;
     if (!clip_face(&k, f, n, w, (m->flags0 & WC_F_PLAYER) != 0u, 1))
         return 0;
     clip_result(&k, f, type, owner, h);
     return 1;
+}
+
+/* Most faces of a brush end here. */
+static inline int test_face(const WorldMove *m, int kind, Hull *hull, const MapFace *f, int type,
+                            int owner, float limit, WorldHit *h)
+{
+    return face_in_box(m, f) && face_usable(f) &&
+           test_near_face(m, kind, hull, f, type, owner, limit, h);
 }
 
 /* ---- candidates --------------------------------------------------------- */
@@ -592,15 +613,16 @@ int WorldCollide_BrushFirst(const PhysGrid *g, const Map *map, int col, int row,
 
 /*
  * Who can be in the way at all: the solid actors and the brushes, in ascending slot order,
- * found by one scan of the pool instead of one per trace. Flags and
- * owners are read again at every use, so a list only has to contain too many, never too
- * few: as soon as an actor comes, goes, turns solid, becomes a brush or gets another height
- * it is made anew (Entity_roleChanges). Where the actors stand is kept too, and stays good as long as nobody
+ * found by one scan of the pool instead of one per trace. Flags and owners are read again at
+ * every use, so a list only has to contain too many, never too few: as soon as an actor comes,
+ * goes, turns solid, becomes a brush or gets another height it is made anew
+ * (Entity_roleChanges). Where the actors stand is kept too, and stays good as long as nobody
  * else gets to move them:
  *   - within one WorldCollide_Move or _Push* call, or
- *   - from one mover to the next of the same motion pass (world_motion.c opens and closes
- *     the pass with WorldCollide_Lists*), where no script runs. The port's preMotion hook
- *     ends that.
+ *   - from one brush to the next of a frame (world_effects.c), and then
+ *   - from one mover to the next of the same motion pass (world_motion.c). Both open and close
+ *     the pass with WorldCollide_Lists*, and no script runs in it. The port's preMotion hook
+ *     ends it.
  * Positions are kept as grid coordinates. Whoever moves an actor while the lists are up
  * calls lists_moved. -DWC_CHECK_LISTS compares every use with a full scan.
  */
@@ -618,6 +640,15 @@ static struct {
     ListBrush    brush[ENTITY_MAX_SLOTS];
 } L;
 
+/* A height that is only ever raised. Something at a NaN: nothing is above that, for good. */
+static void raise_to(float *top, float z)
+{
+    if (z != z)
+        *top = HUGE_VALF;
+    else if (z > *top)
+        *top = z;
+}
+
 static void lists_place(const World *w, int i)
 {
     const PhysGrid *g = &w->grids->faces;
@@ -627,8 +658,7 @@ static void lists_place(const World *w, int i)
     L.x[i] = (getf(e, ENTITY_O_ORIGIN_X) - g->originX) * PHYS_CELL_SCALE;
     L.y[i] = (getf(e, ENTITY_O_ORIGIN_Y) - g->originY) * PHYS_CELL_SCALE;
     top = getf(e, ENTITY_O_ORIGIN_Z) + fabsf(getf(e, ENTITY_O_HEIGHT));
-    if (!(top <= L.crest))                      /* only ever raised; a NaN: as far as can be */
-        L.crest = top == top ? top : 3.4028235e+38f;
+    raise_to(&L.crest, top);
 }
 
 static void lists_build(const World *w)
@@ -653,8 +683,7 @@ static void lists_build(const World *w)
             if (brush_of(w->map, e, &n, &b->lo, &b->hi) != NULL) {
                 b->slot = slot;
                 b->poly = geti(e, ENTITY_O_UNION_08);
-                if (!(b->hi[2] <= L.roof))
-                    L.roof = b->hi[2];
+                raise_to(&L.roof, b->hi[2]);
                 L.brushes++;
             }
         } else if ((fl & WC_F_SOLID) != 0u) {
@@ -684,6 +713,10 @@ static void lists_enter(void) { if (!L.kept) L.valid = 0; }
 void WorldCollide_ListsKeep(int keep) { L.kept = keep; }
 void WorldCollide_ListsDrop(void) { L.valid = 0; }
 void WorldCollide_ListsMoved(const World *w, int slot) { lists_moved(w, slot); }
+void WorldCollide_ListsBrushTop(float z)
+{
+    raise_to(&L.roof, z);
+}
 
 static void heights_free(void);
 
@@ -767,7 +800,8 @@ static void lists_check(const World *w, const WorldMove *m, const Cells *c)
             brush_of(w->map, e, &n, &lo, &hi) != NULL) {
             for (i = 0; i < L.brushes && L.brush[i].slot != slot; i++)
                 ;
-            if (i == L.brushes || L.brush[i].lo != lo || L.brush[i].hi != hi || i <= last) {
+            if (i == L.brushes || L.brush[i].lo != lo || L.brush[i].hi != hi || i <= last ||
+                hi[2] > L.roof) {
                 fprintf(stderr, "WC_CHECK_LISTS: brush %d\n", slot);
                 abort();
             }
@@ -908,7 +942,8 @@ static void floor_actor(WorldMove *m, int slot, const Entity *e)
 
 /* 0x460820's actor branch: the underside of an actor overhead, as the downward-facing
  * square 0x463690 makes out of it. */
-static int ceiling_actor(const WorldMove *m, int slot, const Entity *e, float limit, WorldHit *h)
+static int ceiling_actor(const WorldMove *m, Hull *hull, int slot, const Entity *e, float limit,
+                         WorldHit *h)
 {
     MapVertex  v[4], *vp[4];
     MapPlane   pl;
@@ -939,7 +974,7 @@ static int ceiling_actor(const WorldMove *m, int slot, const Entity *e, float li
     }
     f.mins[2] = f.maxs[2] = o[2];
     memset(h, 0, sizeof *h);
-    if (!test_face(m, UP, &f, WC_HIT_ACTOR, slot, limit, h))
+    if (!test_face(m, UP, hull, &f, WC_HIT_ACTOR, slot, limit, h))
         return 0;
     h->face = NULL;                             /* the square does not outlive the call */
     return 1;
@@ -994,7 +1029,7 @@ static int brushes_met(const World *w, const WorldMove *m, const Cells *c, const
     return n;
 }
 
-static void sweep_brush(World *w, WorldMove *m, int slot, const Entity *e)
+static void sweep_brush(World *w, WorldMove *m, Hull *hull, int slot, const Entity *e)
 {
     const float   *lo, *hi;
     int            n, i, any = 0;
@@ -1008,7 +1043,7 @@ static void sweep_brush(World *w, WorldMove *m, int slot, const Entity *e)
         if (!(lo[i] <= m->maxs[i] && m->mins[i] <= hi[i]))
             return;
     for (i = 0; i < n; i++) {
-        if (test_face(m, SWEEP, &f[i], WC_HIT_POLYOBJ, slot, limit, &h)) {
+        if (test_face(m, SWEEP, hull, &f[i], WC_HIT_POLYOBJ, slot, limit, &h)) {
             best = h;
             limit = h.dist;
             any = 1;
@@ -1043,12 +1078,16 @@ static struct {
     uint32_t       *first;          /* per cell: index into span[] */
     ZSpan          *span;
     ZSpan          *all;            /* per cell: its faces together */
+    ZSpan          *eight;          /* per eight entries of span[]: together */
+    int             top;            /* no face reaches higher */
 } g_heights;
 
 static int16_t height16(float v, int up)
 {
     float r = up ? ceilf(v) : floorf(v);
 
+    if (r < -32768.0f)
+        return -32768;
     return (int16_t)(r > 32767.0f ? 32767 : r >= -32768.0f ? (int)r : up ? 32767 : -32768);
 }
 
@@ -1057,6 +1096,7 @@ static void heights_free(void)
     PAL_Mem_Free(g_heights.first);
     PAL_Mem_Free(g_heights.span);
     PAL_Mem_Free(g_heights.all);
+    PAL_Mem_Free(g_heights.eight);
     memset(&g_heights, 0, sizeof g_heights);
 }
 
@@ -1080,7 +1120,9 @@ static int heights_need(const World *w, uint32_t worldFaces)
     g_heights.first = (uint32_t *)PAL_Mem_Alloc((size_t)(cells + 1u) * sizeof *g_heights.first);
     g_heights.span = (ZSpan *)PAL_Mem_Alloc((size_t)(total + 1u) * sizeof *g_heights.span);
     g_heights.all = (ZSpan *)PAL_Mem_Alloc((size_t)(cells + 1u) * sizeof *g_heights.all);
-    if (g_heights.first == NULL || g_heights.span == NULL || g_heights.all == NULL) {
+    g_heights.eight = (ZSpan *)PAL_Mem_Alloc((size_t)(total / 8u + 1u) * sizeof *g_heights.eight);
+    if (g_heights.first == NULL || g_heights.span == NULL || g_heights.all == NULL ||
+        g_heights.eight == NULL) {
         heights_free();
         g_heights.grid = g;
         g_heights.cells = g->cells;
@@ -1092,28 +1134,37 @@ static int heights_need(const World *w, uint32_t worldFaces)
     for (c = 0, total = 0u; c < cells; c++) {
         ZSpan *all = &g_heights.all[c];
 
+        if (c == 0u)
+            g_heights.top = -32768;
         all->lo = 32767;
         all->hi = -32768;
         g_heights.first[c] = total;
         for (i = 0; i < g->counts[c]; i++) {
             const uint32_t f = g->cells[c][i];
-            ZSpan         *z = &g_heights.span[total++];
+            ZSpan         *z = &g_heights.span[total];
+            ZSpan         *eight = &g_heights.eight[total / 8u];
 
             z->lo = 32767;
             z->hi = -32768;
+            if (total++ % 8u == 0u)
+                *eight = *z;
             if (f >= worldFaces)
                 continue;
             z->lo = height16(w->map->faces[f].mins[2], 0);
             z->hi = height16(w->map->faces[f].maxs[2], 1);
+            if (z->lo < eight->lo) eight->lo = z->lo;
+            if (z->hi > eight->hi) eight->hi = z->hi;
             if (z->lo < all->lo) all->lo = z->lo;
             if (z->hi > all->hi) all->hi = z->hi;
         }
+        if (all->hi > g_heights.top)
+            g_heights.top = all->hi;
     }
     return 1;
 }
 
 /* World faces of one trace; the nearest goes to *out, whose dist is the limit. */
-static void trace_faces(World *w, WorldMove *m, int kind, const Cells *c, WorldHit *out)
+static void trace_faces(World *w, WorldMove *m, int kind, Hull *hull, const Cells *c, WorldHit *out)
 {
     PhysGrids *g = w->grids;
     uint32_t   worldFaces = world_face_count(w->map), epoch = next_epoch(g, w->map);
@@ -1126,15 +1177,29 @@ static void trace_faces(World *w, WorldMove *m, int kind, const Cells *c, WorldH
             const uint32_t  cell = (uint32_t)y * g->faces.cols + (uint32_t)x;
             uint32_t        n = 0u, i;
             const uint32_t *list = Phys_CellEntries(&g->faces, cell, &n);
-            const ZSpan    *z = known ? &g_heights.span[g_heights.first[cell]] : NULL;
+            const uint32_t  first = known ? g_heights.first[cell] : 0u;
+            const ZSpan    *z = known ? &g_heights.span[first] : NULL;
 
             if (known && (g_heights.all[cell].lo > zhi || g_heights.all[cell].hi < zlo))
                 continue;
             for (i = 0; list != NULL && i < n; i++) {
                 const MapFace *f;
                 WorldHit       h;
-                if (z != NULL && (z[i].lo > zhi || z[i].hi < zlo))
-                    continue;
+
+                if (z != NULL) {
+                    const uint32_t in = (first + i) % 8u;
+
+                    if (in == 0u || i == 0u) {  /* a face's neighbours in the list are near it */
+                        const ZSpan *eight = &g_heights.eight[(first + i) / 8u];
+
+                        if (eight->lo > zhi || eight->hi < zlo) {
+                            i += 7u - in;
+                            continue;
+                        }
+                    }
+                    if (z[i].lo > zhi || z[i].hi < zlo)
+                        continue;
+                }
                 if (list[i] >= worldFaces)
                     continue;
                 /* the box first: a face it turns away needs no mark, it would fail again */
@@ -1148,12 +1213,48 @@ static void trace_faces(World *w, WorldMove *m, int kind, const Cells *c, WorldH
                 }
                 if (kind == SWEEP && face_open(m, f))
                     continue;
-                if (test_face(m, kind, f, WC_HIT_FACE, -1, out->dist, &h) &&
+                if (test_face(m, kind, hull, f, WC_HIT_FACE, -1, out->dist, &h) &&
                     (kind == SWEEP || !out->hit || h.dist < out->dist))
                     *out = h;
             }
         }
     }
+}
+
+#ifdef WC_CHECK_LISTS
+static void above_check(const World *w, const WorldMove *m)
+{
+    const float  *lo, *hi;
+    uint32_t      f, worldFaces = world_face_count(w->map);
+    int           slot, n;
+
+    for (f = 0; f < worldFaces; f++)
+        if (w->map->faces[f].maxs[2] >= m->mins[2])
+            abort();
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+        const Entity *e = &w->pool->slots[slot];
+
+        if (Entity_HasFlag(e, ENTITY_FLAG_IN_USE) &&
+            (Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ)
+                 ? brush_of(w->map, e, &n, &lo, &hi) != NULL && hi[2] >= m->mins[2]
+                 : Entity_HasFlag(e, WC_F_SOLID) && getf(e, ENTITY_O_ORIGIN_Z) +
+                       fabsf(getf(e, ENTITY_O_HEIGHT)) >= m->mins[2]))
+            abort();
+    }
+}
+#else
+#define above_check(w, m) ((void)0)
+#endif
+
+/* Is there nothing at all as high as this trace? What a monster will drop rises from the
+ * level's start on (see above), so on most levels that is most of the traces. */
+static int above_all(const World *w, const WorldMove *m)
+{
+    if (!above(m, L.roof) || !above(m, L.crest) ||
+        !heights_need(w, world_face_count(w->map)) || height16(m->mins[2], 0) <= g_heights.top)
+        return 0;
+    above_check(w, m);
+    return 1;
 }
 
 /* A tie between actors: does `slot` come before the one already hit? */
@@ -1170,6 +1271,7 @@ static void sweep(World *w, WorldMove *m)
     float           l = len3(m->delta);
     Cells           c;
     Near            near;
+    Hull            hull;
     const int16_t  *met;
     int             i, n;
 
@@ -1182,19 +1284,22 @@ static void sweep(World *w, WorldMove *m)
         return;
     }
     m->wall.dist = l;
+    hull.ready = 0;
     swept_box(m, m->delta);
+    lists_need(w);
+    if (above_all(w, m))
+        return;
     c = cells_under(g, m, m->delta[0], m->delta[1]);
     near = near_cells(g, &c);
-    lists_need(w);
     lists_check(w, m, &c);
     /* The order matters because a solid hit shortens what is left of the sweep: a trigger lying
      * on a solid brush, which level makers add after it, must be met before it. The other way
      * round, a player pressed against DOME's exit gate does not set it off. */
     n = brushes_met(w, m, &c, &met);
     for (i = 0; i < n; i++)
-        sweep_brush(w, m, L.brush[met[i]].slot, &w->pool->slots[L.brush[met[i]].slot]);
+        sweep_brush(w, m, &hull, L.brush[met[i]].slot, &w->pool->slots[L.brush[met[i]].slot]);
     if ((m->mask & M_FACES) != 0u)
-        trace_faces(w, m, SWEEP, &c, &m->wall);
+        trace_faces(w, m, SWEEP, &hull, &c, &m->wall);
     if ((m->mask & M_ACTORS) != 0u && !above(m, L.crest))
         for (i = 0; i < L.actors; i++) {
             const int     slot = L.actor[i];
@@ -1216,6 +1321,7 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
     const float     d[3] = { 0.0f, 0.0f, (kind == DOWN) ? -dist : dist };
     Cells           c;
     Near            near;
+    Hull            hull;
     const int16_t  *met;
     int             j, i, k, n;
 
@@ -1224,10 +1330,13 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
     out->dist = dist;
     if ((m->flags0 & WC_F_GHOST) != 0u)
         return;
+    hull.ready = 0;
     swept_box(m, d);
+    lists_need(w);
+    if (above_all(w, m))
+        return;
     c = cells_under(g, m, 0.0f, 0.0f);
     near = near_cells(g, &c);
-    lists_need(w);
     lists_check(w, m, &c);
     n = brushes_met(w, m, &c, &met);
     for (j = 0; j < n; j++) {
@@ -1237,12 +1346,12 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
         WorldHit       h;
 
         for (i = 0; f != NULL && i < k; i++)
-            if (test_face(m, kind, &f[i], WC_HIT_POLYOBJ, slot, out->dist, &h) &&
+            if (test_face(m, kind, &hull, &f[i], WC_HIT_POLYOBJ, slot, out->dist, &h) &&
                 (!out->hit || h.dist < out->dist))
                 *out = h;
     }
     if ((m->mask & M_FACES) != 0u)
-        trace_faces(w, m, kind, &c, out);
+        trace_faces(w, m, kind, &hull, &c, out);
     if ((m->mask & M_ACTORS) == 0u || above(m, L.crest))
         return;
     n = 0;
@@ -1254,7 +1363,7 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
         if (!is_near(&near, L.x[i], L.y[i]) || !actor_in_way(m, slot, e))
             continue;
         if (kind == UP) {
-            if (ceiling_actor(m, slot, e, out->dist, &h) &&
+            if (ceiling_actor(m, &hull, slot, e, out->dist, &h) &&
                 (!out->hit || h.dist < out->dist ||
                  (h.dist == out->dist && met_before(g, slot, out))))
                 *out = h;
@@ -1442,7 +1551,7 @@ static void slope_slide(World *w, WorldMove *m, const float n[3], float dt)
  * (0x4652c1) writes and the probe has just set; the bare distance is +0x10 (0x46da19). */
 static float ledge_angle(const WorldMove *probe, const float from[3], const float d[3])
 {
-    double   n[3], m[3], a[3], u[3], best = 1e30, l;
+    double   n[3], m[3], a[3], b[3], u[3], best = 1e30, l;
     float    angle = atan2f(d[1], d[0]) + PI_F;
     uint32_t i;
     Clip     k;
@@ -1456,7 +1565,9 @@ static float ledge_angle(const WorldMove *probe, const float from[3], const floa
     (void)face_plane(probe->floor.face, n);
     for (i = 0; i < corner_count(probe->floor.face); i++) {
         double vd, t, at[3] = { (double)from[0], (double)from[1], (double)from[2] };
-        if (!edge_plane(probe->floor.face, i, n, m, a))
+        corner(probe->floor.face, i, a);
+        corner(probe->floor.face, i + 1u, b);
+        if (!edge_plane(a, b, n, m))
             continue;
         vd = dot(m, u);
         if (!(fabs(vd) > 0.0001))
@@ -1578,6 +1689,15 @@ static float rise(World *w, WorldMove *m, float up, float *lift, float dt)
     return up;
 }
 
+/* Straight up, with nothing at that height or above: the traces up and down would find
+ * nothing. Their boxes begin 1 below the feet, and 2 and a step below where the rise ends. */
+static int rises_freely(const World *w, WorldMove *m)
+{
+    m->mins[2] = m->origin[2] - fabsf(m->step) - 4.0f;
+    lists_need(w);
+    return above_all(w, m);
+}
+
 int WorldCollide_Move(World *w, WorldMove *m, float dt)
 {
     const int falls = (m->mask & M_GRAVITY) != 0u &&
@@ -1603,6 +1723,11 @@ int WorldCollide_Move(World *w, WorldMove *m, float dt)
     across = delta[0] * delta[0] + delta[1] * delta[1] > 0.001f;
     if (across && (m->mask & M_STEP) != 0u)
         stepUp = m->step;
+    if (up > 0.001f && !across && !falls && !player && rises_freely(w, m)) {
+        m->flags0 &= ~WC_F_GROUNDED;
+        m->origin[2] += up;
+        return 1;
+    }
 
     for (lift = stepUp;; lift = 0.0f) {
         float radius = m->radius;
@@ -1785,21 +1910,32 @@ void WorldCollide_SendMessages(World *w, const WorldMove *m, const float total[3
 
 /* ---- brushes pushing actors (0x467c20) ---------------------------------- */
 
-void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const float to[3],
-                             const float point[3], float out[3])
+/* Sine and cosine of the three angles before and after a turn: the same for every point the
+ * turn carries, and dearer than the rest of it. */
+typedef struct Turn { float sp, cp, sr, cr, sy, cy; } Turn;
+
+static void turn_make(Turn *t, const float a[3])
+{
+    t->sp = sinf(a[0]); t->cp = cosf(a[0]);
+    t->sr = sinf(a[1]); t->cr = cosf(a[1]);
+    t->sy = sinf(a[2]); t->cy = cosf(a[2]);
+}
+
+static void turn_point(const float pivot[3], const Turn *from, const Turn *to,
+                       const float point[3], float out[3])
 {
     /* World = Rz(yaw) Rx(pitch) Ry(-roll) local, as brushes are posed (0x43eb10). Undo
      * the old pose, then apply the new one. */
-    float sp = sinf(from[0]), cp = cosf(from[0]), sr = sinf(from[1]), cr = cosf(from[1]);
-    float sy = sinf(from[2]), cy = cosf(from[2]);
+    float sp = from->sp, cp = from->cp, sr = from->sr, cr = from->cr;
+    float sy = from->sy, cy = from->cy;
     float x = point[0] - pivot[0], y = point[1] - pivot[1], z = point[2] - pivot[2];
     float a, b, c, v;
 
     a = cy * x + sy * y;   v = -sy * x + cy * y;
     b = cp * v + sp * z;   v = -sp * v + cp * z;
     c = -sr * a + cr * v;  a = cr * a + sr * v;
-    sp = sinf(to[0]); cp = cosf(to[0]); sr = sinf(to[1]); cr = cosf(to[1]);
-    sy = sinf(to[2]); cy = cosf(to[2]);
+    sp = to->sp; cp = to->cp; sr = to->sr; cr = to->cr;
+    sy = to->sy; cy = to->cy;
     v = sr * a + cr * c;   a = cr * a - sr * c;
     c = sp * b + cp * v;   b = cp * b - sp * v;
     out[0] = cy * a - sy * b - x;
@@ -1807,38 +1943,60 @@ void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const fl
     out[2] = c - z;
 }
 
-/* 0x467860: would the brush, moving by m->delta, run into this actor? The sweep is done
- * the other way round: the actor against the brush. `limit` and h->dist shrink. */
-static int brush_meets(const World *w, const WorldMove *m, const MapFace *f, int count,
-                       int slot, float limit, WorldHit *h)
+void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const float to[3],
+                             const float point[3], float out[3])
 {
-    const Entity *e = Entity_ConstAt(w->pool, slot);
-    float         o[3], r = getf(e, ENTITY_O_RADIUS), tall = getf(e, ENTITY_O_HEIGHT);
-    const float   dir[3] = { -m->delta[0], -m->delta[1], -m->delta[2] };
+    Turn a, b;
+
+    turn_make(&a, from);
+    turn_make(&b, to);
+    turn_point(pivot, &a, &b, point, out);
+}
+
+/* Whom a moving brush can push at all: solid, linked, not its own, and in the box m->mins to
+ * m->maxs. The slots come from the mover's list of solid actors. */
+static int in_brush_way(const WorldMove *m, const Entity *e, int slot)
+{
     const uint32_t need = ENTITY_FLAG_IN_USE | WC_F_SOLID | ENTITY_FLAG_GRID_LINKED;
-    int           i, any = 0;
+    float          o[3], r;
 
     if ((Entity_Flags(e) & (need | ENTITY_FLAG_POLYOBJ | WC_F_WORLD_ONLY)) != need ||
         slot == m->self || slot == m->spawner || geti(e, ENTITY_O_SPAWNER) == m->self)
         return 0;
+    r = getf(e, ENTITY_O_RADIUS);
     Entity_GetOrigin(e, o);
-    if (m->maxs[0] < o[0] - r || m->maxs[1] < o[1] - r || m->maxs[2] < o[2] ||
-        o[0] + r < m->mins[0] || o[1] + r < m->mins[1] || o[2] + tall < m->mins[2] ||
-        dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] < 0.001f)
+    return !(m->maxs[0] < o[0] - r || m->maxs[1] < o[1] - r || m->maxs[2] < o[2] ||
+             o[0] + r < m->mins[0] || o[1] + r < m->mins[1] ||
+             o[2] + getf(e, ENTITY_O_HEIGHT) < m->mins[2]);
+}
+
+/* 0x467860: would the brush, moving by m->delta, run into this actor? The sweep is done
+ * the other way round: the actor against the brush. `limit` and h->dist shrink. */
+static int brush_meets(const WorldMove *m, const MapFace *f, int count, const Entity *e,
+                       int slot, float limit, WorldHit *h)
+{
+    float       o[3], r = getf(e, ENTITY_O_RADIUS), tall = getf(e, ENTITY_O_HEIGHT);
+    const float dir[3] = { -m->delta[0], -m->delta[1], -m->delta[2] };
+    const int   player = Entity_HasFlag(e, WC_F_PLAYER);
+    int         i, any = 0;
+    Clip        hull, k;
+
+    if (dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] < 0.001f)
         return 0;
+    Entity_GetOrigin(e, o);
+    clip_begin(&hull, o, r, tall, dir, 0.0);
     for (i = 0; i < count; i++) {
         double n[3], wf;
-        Clip   k;
 
         if (!face_usable(&f[i]))
             continue;
         wf = face_plane(&f[i], n);
-        clip_begin(&k, o, r, tall, dir, (double)limit);
         if (n[0] * (double)dir[0] + n[1] * (double)dir[1] + n[2] * (double)dir[2] > -0.001 ||
-            dot(n, k.c) + wf < -0.0001)
+            dot(n, hull.c) + wf < -0.0001)
             continue;
-        if (clip_face(&k, &f[i], n, wf, (Entity_Flags(e) & WC_F_PLAYER) != 0u,
-                      (Entity_Flags(e) & WC_F_PLAYER) == 0u) && k.t < (double)h->dist) {
+        k = hull;
+        k.limit = (double)limit;
+        if (clip_face(&k, &f[i], n, wf, player, !player) && k.t < (double)h->dist) {
             clip_result(&k, &f[i], WC_HIT_ACTOR, slot, h);
             limit = h->dist;
             any = 1;
@@ -1930,18 +2088,22 @@ static float push_linear(World *w, int slot, const float step[3], float dt)
 
     if (f == NULL || l * l < 0.01f)
         return 1.0f;
+    lists_need(w);
     memcpy(m.delta, step, sizeof m.delta);
     for (i = 0; i < 3; i++) {
         m.mins[i] = lo[i] + (step[i] < 0.0f ? step[i] : 0.0f);
         m.maxs[i] = hi[i] + (step[i] > 0.0f ? step[i] : 0.0f);
     }
-    for (s = 0; s < ENTITY_MAX_SLOTS; s++) {
-        WorldHit h;
+    for (i = 0; i < L.actors; i++) {
+        const Entity *e = &w->pool->slots[L.actor[i]];
+        WorldHit      h;
 
+        if (!in_brush_way(&m, e, L.actor[i]))
+            continue;
         memset(&h, 0, sizeof h);
         h.dist = l + 1.0f;
-        if (brush_meets(w, &m, f, count, s, l + 1.0f, &h))
-            n = push_note(w, n, s, h.dist, step);
+        if (brush_meets(&m, f, count, e, L.actor[i], l + 1.0f, &h))
+            n = push_note(w, n, L.actor[i], h.dist, step);
     }
     for (p = 0; p < n && (m.flags1 & WC_F1_NO_PUSH) == 0u; p++) {
         const float dist = g_pushed[p].dist, k = (l + 1.0f - dist) / l;
@@ -1978,7 +2140,8 @@ static float push_turn(World *w, int slot, const float turn[3], float dt)
     const float   *lo, *hi;
     float          from[3], to[3], frac = 1.0f, limit;
     const Entity  *brush;
-    int            count, i, s, p, n = 0;
+    Turn           old, new;
+    int            count, i, j, s, p, n = 0;
     const MapFace *f = push_begin(w, slot, dt, &m, &count, &lo, &hi);
 
     limit = fabsf(turn[0]) + fabsf(turn[1]) + fabsf(turn[2]);
@@ -1994,28 +2157,32 @@ static float push_turn(World *w, int slot, const float turn[3], float dt)
         m.maxs[i] = m.origin[i] + m.radius;
     }
     limit *= m.radius + 64.0f;
-    for (s = 0; s < ENTITY_MAX_SLOTS; s++) {
-        WorldHit h;
-        float    at[3], d[3], k, l;
+    turn_make(&old, from);
+    turn_make(&new, to);
+    lists_need(w);
+    for (j = 0; j < L.actors; j++) {
+        const Entity *e = &w->pool->slots[L.actor[j]];
+        WorldHit      h;
+        float         at[3], d[3], k, l;
 
-        if (!Entity_IsLive(w->pool, s))
+        if (!in_brush_way(&m, e, L.actor[j]))
             continue;
         /* The displacement of the actor's far side: its origin pushed out by its radius. */
-        Entity_GetOrigin(Entity_ConstAt(w->pool, s), at);
+        Entity_GetOrigin(e, at);
         for (i = 0; i < 3; i++)
             d[i] = at[i] - m.origin[i];
         l = len3(d);
         if (l < 1e-6f)
             continue;                                                       /* PD-WC4 */
-        k = (getf(Entity_ConstAt(w->pool, s), ENTITY_O_RADIUS) + l) / l;
+        k = (getf(e, ENTITY_O_RADIUS) + l) / l;
         for (i = 0; i < 3; i++)
             at[i] = m.origin[i] + d[i] * k;
-        WorldCollide_TurnOffset(m.origin, from, to, at, m.delta);
+        turn_point(m.origin, &old, &new, at, m.delta);
         l = len3(m.delta);
         memset(&h, 0, sizeof h);
         h.dist = limit;
-        if (l > 1.0f && brush_meets(w, &m, f, count, s, limit, &h))
-            n = push_note(w, n, s, h.dist, m.delta);
+        if (l > 1.0f && brush_meets(&m, f, count, e, L.actor[j], limit, &h))
+            n = push_note(w, n, L.actor[j], h.dist, m.delta);
     }
     for (p = 0; p < n && (m.flags1 & WC_F1_NO_PUSH) == 0u; p++) {
         const float dist = g_pushed[p].dist, l = len3(g_pushed[p].delta);
@@ -2041,17 +2208,17 @@ static float push_turn(World *w, int slot, const float turn[3], float dt)
     return frac;
 }
 
-/* One set of lists serves all the shoves of a push; nothing else moves meanwhile. */
+/* One set of lists serves all the shoves of a push, and all pushes of a pass that keeps it. */
 float WorldCollide_PushLinear(World *w, int slot, const float step[3], float dt)
 {
     const int kept = L.kept;
     float     part;
 
-    WorldCollide_ListsDrop();
+    lists_enter();
     L.kept = 1;
     part = push_linear(w, slot, step, dt);
     L.kept = kept;
-    WorldCollide_ListsDrop();
+    lists_enter();
     return part;
 }
 
@@ -2060,10 +2227,10 @@ float WorldCollide_PushTurn(World *w, int slot, const float turn[3], float dt)
     const int kept = L.kept;
     float     part;
 
-    WorldCollide_ListsDrop();
+    lists_enter();
     L.kept = 1;
     part = push_turn(w, slot, turn, dt);
     L.kept = kept;
-    WorldCollide_ListsDrop();
+    lists_enter();
     return part;
 }

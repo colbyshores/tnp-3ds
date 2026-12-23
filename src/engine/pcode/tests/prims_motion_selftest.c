@@ -160,8 +160,9 @@ static void quad(int fi, int axis, float at, float sign, const float c[3], float
     for (i = 0; i < 4; i++) {
         float v[3];
         v[axis] = at;
-        v[a] = c[a] + uv[i][0] * half;
-        v[b] = c[b] + uv[i][1] * half;
+        k = sign > 0.0f ? 3 - i : i;                /* disk order: clockwise from outside */
+        v[a] = c[a] + uv[k][0] * half;
+        v[b] = c[b] + uv[k][1] * half;
         vert[fi * 4 + i].x = v[0]; vert[fi * 4 + i].y = v[1]; vert[fi * 4 + i].z = v[2];
         vptr[fi * 4 + i] = &vert[fi * 4 + i];
         for (k = 0; k < 3; k++) {
@@ -597,6 +598,52 @@ static void test_cells(int d)
     Entity_Destroy(&pool, c);
 }
 
+/* One frame of moving brushes: a 40 high actor at z 300, the crate rising 400 under it. */
+static float lifted(int c, int a)
+{
+    Entity_SetOrigin(Entity_At(&pool, c), 100.0f, 50.0f, 0.0f);
+    Entity_SetOrigin(Entity_At(&pool, a), 100.0f, 50.0f, 300.0f);
+    WorldEffects_Tick(0.0f);
+    sf(c, 0x98, 100); sf(c, 0x9c, 50); sf(c, 0xa0, 5000);
+    sf(c, 0x74, 0); sf(c, 0x78, 0); sf(c, 0x7c, 4000);
+    WorldEffects_Tick(0.1f);
+    sf(c, 0x7c, 0);
+    return ef(a, 0x70);
+}
+
+/* The mover keeps one list for all brushes of a frame: it has to notice that a brush of the
+ * same frame has risen above all there was, and who has become solid since the last frame. */
+static void test_lists(int d)
+{
+    const uint32_t solid = 0x88004000u | 4u, hollow = 0x88004000u;
+    int            c = Entity_Spawn(&pool, CRATE[0], CRATE[1], CRATE[2], 0, 0, 0), a;
+
+    Entity_SetInt(Entity_At(&pool, c), 2u, 1);
+    Entity_SetKVIndex(Entity_At(&pool, c), 3);
+    Entity_OrFlags(Entity_At(&pool, c), ENTITY_FLAG_POLYOBJ);
+    si(c, 0x20, -1);
+    CHECK(WorldEffects_InitPolyobj(c) == 1 && c > d, "the door moves first");
+    a = Entity_Spawn(&pool, 100, 50, 300, 0, 0, 0);
+    sf(a, 0xdc, 10); sf(a, 0xe0, 40);
+    world.map = &map;
+    Phys_DefaultParams(&world.params);
+    put(d, 700, 100);
+    memcpy(Entity_At(&pool, a)->bytes + 0x11c, &hollow, 4);
+    CHECK(lifted(c, a) == 300.0f, "what is not solid is not pushed");
+    memcpy(Entity_At(&pool, a)->bytes + 0x11c, &solid, 4);          /* as a script does */
+    CHECK(lifted(c, a) > 420.0f, "what has become solid is");
+    si(a, 0x24, d);                         /* the door's own: it passes through him */
+    put(d, 100, 50);
+    sf(d, 0x98, 100); sf(d, 0x9c, 50); sf(d, 0xa0, 5000); sf(d, 0x74, 0); sf(d, 0x7c, 3500);
+    CHECK(lifted(c, a) < 311.0f && ef(d, 0x70) == 350.0f, "unless the door has risen over it");
+    sf(d, 0x7c, 0);
+    put(d, 240, 110);
+    WorldEffects_OnDestroy(c);
+    Entity_Destroy(&pool, c);
+    Entity_Destroy(&pool, a);
+    world.map = NULL;
+}
+
 static int order(const WorldFace *f, int n, int *doorAt)
 {
     int i, first = -1, w0 = -1, w1 = -1;
@@ -716,6 +763,7 @@ int main(void)
     test_texture(s[0]);
     memcpy(&face[WALLS].textureId, &saved[WALLS].textureId, sizeof face[0].textureId);
     test_cells(s[0]);
+    test_lists(s[0]);
     test_draw(s[0]);
     test_grid(s[1]);
     test_anim(s[3]);

@@ -388,10 +388,28 @@ static int pump_entity(World *w, int slot)
     return 1;
 }
 
+/* Nothing queued, nothing due: pump_entity would only say so. That is most actors in most
+ * frames, and not worth reading the profile's clock for twice. */
+static int nothing_to_do(const World *w, int slot)
+{
+    const Entity *e = w != NULL ? Entity_ConstAt(w->pool, slot) : NULL;
+    float         next;
+
+    if (e == NULL || !Entity_IsPresent(e) || Entity_GetInt(e, E_O_ROUTINE / 4u) <= 0 ||
+        (Entity_GetRaw(e, E_O_PROCFLAGS / 4u) & 0x8002u) != 0u)
+        return 0;
+    next = Entity_GetFloat(e, E_O_NEXT_THINK / 4u);
+    return get16(e, E_O_MSG_HEAD) == 0 && (next < 0.0f || w->time < next);
+}
+
 int World_PumpEntity(World *w, int slot)
 {
-    int was = Prof_Enter(PROF_SCRIPTS);
-    int live = pump_entity(w, slot);
+    int was, live;
+
+    if (nothing_to_do(w, slot))
+        return 1;
+    was = Prof_Enter(PROF_SCRIPTS);
+    live = pump_entity(w, slot);
 
     Prof_Leave(was);
     return live;

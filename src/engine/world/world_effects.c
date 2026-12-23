@@ -303,11 +303,13 @@ static void basis(const float ang[3], int inverse, float r[3][3])
     }
 }
 
-static void rotate(float r[3][3], const float v[3], float out[3])
+static inline void rotate(float r[3][3], const float v[3], float out[3])
 {
-    int i;
-    for (i = 0; i < 3; i++)
-        out[i] = r[i][0] * v[0] + r[i][1] * v[1] + r[i][2] * v[2];
+    const float x = v[0], y = v[1], z = v[2];
+
+    out[0] = r[0][0] * x + r[0][1] * y + r[0][2] * z;
+    out[1] = r[1][0] * x + r[1][1] * y + r[1][2] * z;
+    out[2] = r[2][0] * x + r[2][1] * y + r[2][2] * z;
 }
 
 static float dot3(const float a[3], const float b[3])
@@ -440,23 +442,32 @@ static void poly_transform(uint32_t pi, const float org[3], const float ang[3])
         const FaceLocal *l = &p->face[i];
         MapPlane        *pl = &p->planes[i];
         MapTexSys       *ts = &p->texSys[i];
-        const float      first[3] = { src[0], src[1], src[2] };
-        float            w[3];
+        const int        corners = (int)f->vertexCount;
+        float            w[3], first[3], fl[3], fh[3];
 
-        for (v = 0; v < (int)f->vertexCount; v++, src += 3, dst++) {
+        rotate(r, l->normal, pl->normal);
+        for (v = 0; v < corners; v++, src += 3, dst++) {
             rotate(r, src, w);
-            for (c = 0; c < 3; c++) {
-                w[c] += org[c];
-                if (v == 0 || w[c] < f->mins[c]) f->mins[c] = w[c];
-                if (v == 0 || w[c] > f->maxs[c]) f->maxs[c] = w[c];
+            w[0] += org[0];
+            w[1] += org[1];
+            w[2] += org[2];
+            if (v == 0) {
+                memcpy(first, w, sizeof first);
+                memcpy(fl, w, sizeof fl);
+                memcpy(fh, w, sizeof fh);
+            } else {
+                for (c = 0; c < 3; c++) {
+                    if (w[c] < fl[c]) fl[c] = w[c];
+                    if (w[c] > fh[c]) fh[c] = w[c];
+                }
             }
             dst->x = w[0]; dst->y = w[1]; dst->z = w[2];
         }
-        rotate(r, l->normal, pl->normal);
-        rotate(r, first, w);
-        for (c = 0; c < 3; c++) w[c] += org[c];
-        if (f->vertexCount != 0u)
-            pl->dist = dot3(pl->normal, w);
+        if (corners > 0) {
+            memcpy(f->mins, fl, sizeof fl);
+            memcpy(f->maxs, fh, sizeof fh);
+            pl->dist = dot3(pl->normal, first);
+        }
         rotate(r, l->s, &ts->uv[0]);
         rotate(r, l->t, &ts->uv[3]);
         rotate(r, l->surf, w);
@@ -471,6 +482,7 @@ static void poly_transform(uint32_t pi, const float org[3], const float ang[3])
     memcpy(p->org, org, sizeof p->org);
     memcpy(p->ang, ang, sizeof p->ang);
     S.stats.polyLinks++;
+    WorldCollide_ListsBrushTop(hi[2]);
     poly_refile(pi);
 }
 
@@ -962,6 +974,13 @@ static int event_message(int sprType)
     return (sprType >= 0 && sprType < 15) ? map[sprType] : 0;
 }
 
+static int animation_due(const Entity *e, float now)
+{
+    return e != NULL && S.world != NULL && !Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ) &&
+           geti(e, ENTITY_O_ANGLE_DIRTY) < 5 && getf(e, ENTITY_O_ANIM_END) > 0.0f &&
+           !(getf(e, ENTITY_O_ANIM_END) > now) && Seq_IsLoaded();
+}
+
 /* SEQ_AdvanceAnimation 0x475c70 (decomp 103761). While the deadline has passed: post the
  * EXPIRING frame's event and sound, step to the next frame, apply that frame's flag
  * bits and extend the deadline. A chain end posts 7 and parks the actor (deadline -1). */
@@ -970,11 +989,6 @@ static int advance_animation(int slot, float now)
     Entity *e = live(slot);
     int     entered = 0;
 
-    if (e == NULL || S.world == NULL || Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ) ||
-        geti(e, ENTITY_O_ANGLE_DIRTY) >= 5 || !Seq_IsLoaded())
-        return 0;
-    if (!(getf(e, ENTITY_O_ANIM_END) > 0.0f) || getf(e, ENTITY_O_ANIM_END) > now)
-        return 0;
     /* PORT GUARD: a ring of zero-duration frames would never leave this loop. */
     while (entered < ANIM_GUARD) {
         SeqFrame f;
@@ -1020,9 +1034,12 @@ static int advance_animation(int slot, float now)
 
 int WorldEffects_AdvanceAnimation(int slot, float now)
 {
-    int was = Prof_Enter(PROF_EFFECTS);
-    int n = advance_animation(slot, now);
+    int was, n;
 
+    if (!animation_due(live(slot), now))    /* nearly always: not worth reading the clock for */
+        return 0;
+    was = Prof_Enter(PROF_EFFECTS);
+    n = advance_animation(slot, now);
     Prof_Leave(was);
     return n;
 }
@@ -1470,13 +1487,19 @@ static void brushes_move(float dt)
             S.stats.polyRetired++;
         }
     }
+    /* No script runs here and only brushes and those they push move, so the mover's list of who
+     * can be pushed holds from one brush to the next. */
+    WorldCollide_ListsDrop();
+    WorldCollide_ListsKeep(1);
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         Entity *e = live(slot);
         Poly   *p = (e != NULL) ? poly_of(e, NULL) : NULL;
         if (p == NULL)
             continue;
-        if (p->owner < 0)                       /* never initialised, or a new owner */
+        if (p->owner < 0) {                     /* never initialised, or a new owner */
             (void)poly_claim(slot, e);
+            WorldCollide_ListsDrop();
+        }
         if (p->owner != slot)
             continue;
         if (dt > 0.0f)
@@ -1484,6 +1507,8 @@ static void brushes_move(float dt)
         poly_link(e, 0);
         poly_texture(e);
     }
+    WorldCollide_ListsKeep(0);
+    WorldCollide_ListsDrop();
 }
 
 static void brushes_hook(World *world, float dt)
