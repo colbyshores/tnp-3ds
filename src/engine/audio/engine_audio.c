@@ -494,3 +494,13 @@ int EngineAudio_PlaySoundAt(int emitter, int soundIndex, int mode,
 {
     return sound_event(emitter, soundIndex, mode, worldPos);
 }
+
+int EngineAudio_PlayPlain(const char *path)
+{
+    int h;
+
+    if (!g_active)
+        return 0;
+    h = Audio_LoadSound(path);
+    return h >= 0 && Audio_PlayPlain(h) == 0 ? 0 : -1;
+}

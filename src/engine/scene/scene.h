@@ -226,9 +226,10 @@ void Scene_SetFaceMerge(Scene_FaceMergeFn fn);
  * through Anim_FrameAt / Anim_FrameAtFrame, so props and actors animate on one
  * clock. */
 void Scene_SetAnimTime(float seconds);
-/* Liquids have a clock of their own in retail (0x6b82a4): it also runs in the frames drawn
- * while the game stands still. Negative (the default): they follow Scene_SetAnimTime. */
-void Scene_SetLiquidTime(float seconds);
+/* The pictures have a clock of their own in retail (0x6b82a4, 0x486670), which also runs while the
+ * game stands still and never goes back. Liquids and glowing lights follow it. Call this before
+ * each picture with the seconds since the last; without it they follow Scene_SetAnimTime. */
+void Scene_RunPictures(float seconds);
 
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam);

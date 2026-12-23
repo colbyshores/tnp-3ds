@@ -31,7 +31,7 @@
  *             the menus and the centreprint, so their markers blink on while the game
  *             stands still. Here: Engine_TotalTime().
  *   0x6b82a4  clamped frame times added up in R_RenderFrame (0x486a67), paused or not: the
- *             liquids. Here: phase_render, Scene_SetLiquidTime().
+ *             liquids. Here: phase_render, Scene_RunPictures().
  * Loading resets none of them; the frame after it counts 0.1 s of game time.
  *
  * Provenance: spec-derived (GPL v2 posture), see engine_frame.h.
@@ -932,9 +932,7 @@ static void phase_render(void)
         if (rh > LIVE_H) rh = LIVE_H;
 
         int y, was = Prof_Enter(PROF_SPRITES);
-        static float liquid;                    /* 0x486a67: with every picture of the world */
-        liquid += (float)fr.frame_time;
-        Scene_SetLiquidTime(liquid);
+        Scene_RunPictures((float)fr.frame_time);   /* 0x486a67: with every picture of the world */
         Engine_SyncClactors();
         /* 0x48bd30 runs just before the picture, with the client's time step (DAT_006bc684). */
         (void)Ren_ParticleThink(Engine_Particles(),

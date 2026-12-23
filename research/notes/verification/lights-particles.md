@@ -189,3 +189,22 @@ Retail's single `DAT_006b82a4` in `FUN_00486670` is monotonic for the process.
   backend's instance/free semantics.
 - I did not audit `Munge_LightmapDecode`/map-loader validation or the zone allocator
   for malformed-map OOB; only the new render/audio code paths.
+
+## Resolution
+
+By the drafter of the code (Claude Opus 5.6), 2026-12-23. Not yet verified by a second model.
+
+| Finding | Verdict | Evidence | Change | Test |
+|---|---|---|---|---|
+| 1, glow stands still | Real, small: the port draws the world while the game stands only behind the choice of an exit | 0x486670 moves dimmers and liquids together | Both follow one clock now, `Scene_RunPictures`, called with every picture | `scene_light_realtest`: the game's clock stands, the glow goes on |
+| 2, transient surface without changing light | Real, only when the memory for the cache itself has run out | `scene_munge_cache_put` refuses nothing else that ships | None; said in the comment | |
+| 3, table of 512 lit surfaces | Not reached | Highest use on the recorded route, 31260 frames in 15 levels: 126. The glowing faces alone cannot fill it: 103 in GENERATE at 4 mips are 412 | A line in the log if it ever happens | |
+| 4, menu and movie sounds | (a) real: `snd_active 0` did not silence them. (b) Real, but retail does it differently from what the finding says: with emitter -1 `SND_Play` takes channel 0 and never asks the allocator | 0x4766e0: `param_1 < 0` leaves the channel at 0 | `EngineAudio_PlayPlain`, `Audio_PlayPlain`: channel 0, behind the `snd_active` gate | `audio_fake_test`: plays with 31 voices busy and takes none |
+| 5, their priority 0 | Real; gone with 4 | They have no voice in 1..31 any more | as 4 | as 4 |
+| 6, stale voice entries | Real; gone with 4 | `Audio_Play` has no caller left but `sound_event`, which writes the entry of the voice it gets; every other reader checks that the voice is active | as 4 | |
+| 7, refresh on real time | No change | `SND_Update` does not run at all while retail is paused, and pausing stops the positioned sounds (0x476090). While the game runs both clocks agree. Freeing a finished voice during a pause is not audible | None | |
+| 8, drawing takes random numbers | Same as retail, which draws every random number in the program from one generator, the colours included (0x48cfc0 calls 0x4aed40) | | The comment says so now. The simulation's numbers are separate | |
+| 9, liquids jump back after a recording | Real | Two clocks wrote the same time | One clock that only goes forward, see 1 | |
+
+Found while checking: effects 0x2c and 0x2e. `0x43e790` negates a vector, it does not normalise it;
+0x2e is a ball that falls in on itself. Fixed, `render_fx_selftest`.

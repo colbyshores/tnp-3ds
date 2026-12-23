@@ -262,7 +262,7 @@ static int play_step(uint8_t *fb, float dt, int log)
         write_state(D.clock);
     WorldEffects_Tick(0.0f);                  /* brushes follow their actors, nothing moves */
     Scene_SetAnimTime(D.clock);
-    Scene_SetLiquidTime(D.clock);
+    Scene_RunPictures(dt);
 
     slot = Clactors_FindCameraSlot(cl);
     if (slot >= 0) {

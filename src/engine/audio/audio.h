@@ -232,6 +232,11 @@ int Audio_FindSound(const char *name);
  */
 int Audio_Play(int sound, int volume, int pan, int loop);
 
+/* A sound that is nowhere, at full volume: the menu's, a movie's. Retail plays those in channel 0
+ * (SND_Play 0x4766e0 with emitter -1), so they never want for a voice nor take one; the one before
+ * plays on to its end. Returns 0 or a negative audio_result; Audio_Stop(0) stops the last. */
+int Audio_PlayPlain(int sound);
+
 /*
  * Audio_PlayAt — Audio_Play with the centibel/pan computed from a world offset
  * by the cited laws: centibels from Audio_AttenuationCentibels(distance,

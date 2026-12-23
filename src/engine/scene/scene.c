@@ -91,6 +91,7 @@
  * Provenance: spec-derived (GPL v2 posture), see scene.h.
  */
 #include "scene.h"
+#include "actor_fx.h"
 #include "anim/anim.h"
 #include "engine_prof.h"
 
@@ -284,7 +285,8 @@ static int scene_mip(const Map *map, SceneTex *slot, uint16_t textureId, int mip
  *
  * LRU eviction keeps the total under a budget and never evicts the surface being returned
  * in the same call. A face whose surface would not fit is baked transiently and freed by
- * the caller.
+ * the caller; it lacks the changing light (scene_relight), which matters only when memory for the
+ * cache itself has run out.
  *
  * Invalidation: the map and colormap are compared by a content signature (not
  * just the pointer), so a reload that reuses the same address with different
@@ -324,6 +326,7 @@ static int            s_munge_atexit;
 /* The surfaces that have more than their stored light baked in just now, few at any time. */
 #define SCENE_LIT_MAX 512
 static struct { uint32_t sum; uint8_t *samples; } g_lit[SCENE_LIT_MAX];
+static int g_lit_full;                    /* said so in the log */
 
 static void scene_lit_drop(uint16_t *lit)
 {
@@ -345,6 +348,7 @@ static void scene_munge_entry_clear(scene_munge_entry *e)
 }
 
 static float scene_anim_elapsed = -1.0f;   /* <0 => static (start frame) */
+static float scene_liquid_elapsed = -1.0f; /* the pictures' clock, <0 => not run */
 
 /* What scene_floor_face and scene_floor_row last answered for a place. Both depend on the
  * loaded map alone, and nearly every sprite stands where it stood a frame ago. */
@@ -774,6 +778,31 @@ static void scene_lights_collect(const EntityPool *pool)
     }
 }
 
+/* The time since the last picture, 0.1 s at most. Another level, or a clock that went back, ends
+ * what the effects have in the air. */
+static float g_dt;
+static float g_picture_dt;                /* the same on the clock of Scene_RunPictures */
+
+static void scene_clock(const Map *map)
+{
+    static const Map *was;
+    static float      last = -1.0f, seen;
+    static uint32_t   sig;
+
+    g_dt = scene_anim_elapsed - last;
+    if (map != was || s_munge_map_sig != sig || g_dt < 0.0f || last < 0.0f) {
+        Scene_FxReset();
+        g_dt = 0.0f;
+    }
+    g_dt = g_dt > 0.1f ? 0.1f : g_dt;
+    was = map;
+    sig = s_munge_map_sig;
+    last = scene_anim_elapsed;
+    g_picture_dt = scene_liquid_elapsed < 0.0f ? g_dt : scene_liquid_elapsed - seen;
+    g_picture_dt = g_picture_dt > 0.1f ? 0.1f : g_picture_dt;
+    seen = scene_liquid_elapsed;
+}
+
 /* Let the glowing dimmers swing on. Without a clock, as in a still picture, they stay at 0. */
 static void scene_dimmers_run(const Map *map)
 {
@@ -782,14 +811,11 @@ static void scene_dimmers_run(const Map *map)
         { "DIM_GLOWSLOW", 0.4f },     { "DIM_GLOWVERYSLOW", 0.2f }
     };
     static struct { float at, sign; } now[sizeof glow / sizeof glow[0]];
-    static float last;
-    float        dt = scene_anim_elapsed - last;
+    const float  dt = g_picture_dt;
     uint32_t     i, k;
 
-    if (map->dimmerCount == 0u || scene_anim_elapsed < 0.0f)
+    if (map->dimmerCount == 0u || !(dt > 0.0f))
         return;
-    last = scene_anim_elapsed;
-    dt = dt > 0.1f ? 0.1f : dt < 0.0f ? 0.0f : dt;
     for (k = 0; k < sizeof glow / sizeof glow[0]; k++) {
         if (now[k].sign == 0.0f)
             now[k].sign = 1.0f;
@@ -902,6 +928,10 @@ static void scene_relight(const Map *map, SceneTex *slot, const MapFace *face, i
     if (e->lit == 0u) {
         for (i = 0; i < SCENE_LIT_MAX && g_lit[next].samples != NULL; i++)
             next = (next + 1u) % SCENE_LIT_MAX;
+        if (i == SCENE_LIT_MAX && !g_lit_full) {      /* the recorded route needs 126 at most */
+            g_lit_full = 1;
+            PAL_Log("scene: no room for more surfaces with changing light");
+        }
         if (i == SCENE_LIT_MAX || (was = (uint8_t *) PAL_Mem_Alloc(need)) == NULL)
             return;
         memcpy(was, now, need);
@@ -1096,8 +1126,12 @@ void Scene_SetAnimTime(float seconds)
     scene_anim_elapsed = seconds;
 }
 
-static float scene_liquid_elapsed = -1.0f;
-void Scene_SetLiquidTime(float seconds) { scene_liquid_elapsed = seconds; }
+void Scene_RunPictures(float seconds)
+{
+    if (!(seconds > 0.0f))
+        seconds = 0.0f;
+    scene_liquid_elapsed = (scene_liquid_elapsed > 0.0f ? scene_liquid_elapsed : 0.0f) + seconds;
+}
 
 /* The state's start frame index. Anim_StartFrameForState finds it by comparing the
  * start record with the whole frame table (~3900 reads), so remember the answer. */
@@ -2851,7 +2885,7 @@ typedef struct {
 
 /* A blended actor or a floor shadow, drawn after every opaque actor. */
 typedef struct {
-    int   slot;
+    int   slot;                           /* from ENTITY_MAX_SLOTS on a sprite of an effect */
     int   shadow;
     float key;                            /* height of its anchor */
 } SceneDeferred;
@@ -2908,72 +2942,212 @@ static void scene_record_entity(const SceneEntPass *ps, const Entity *e, int slo
         scene_log_entity(&d, Entity_GetFloat(e, SCENE_ENT_M_DEADLINE));
 }
 
-/* Draw one entity's frame, or its floor shadow. Returns pixels written. */
-static int scene_draw_entity(const SceneEntPass *ps, int slot, const SceneEntPick *pick,
-                             int shadow)
+/* A sprite in the world: an entity's, or one of an effect (actor_fx.h). */
+typedef struct {
+    SeqFrame     frame;
+    float        org[3];
+    Sprite_Actor a;                       /* without the light, the blending and the tables */
+    uint32_t     flags;
+    int          slot, tint;
+} SceneActor;
+
+/* Draw one, or its floor shadow. Returns pixels written, -1 when it has no picture. */
+static int scene_draw_actor(const SceneEntPass *ps, const SceneActor *w, int shadow, int *height)
 {
-    const Entity   *e = Entity_ConstAt(ps->pool, slot);
-    const uint32_t  flags = Entity_Flags(e);
-    const Sprite   *sheet = scene_sheet(&pick->frame);
+    const uint32_t  flags = w->flags;
+    const Sprite   *sheet = scene_sheet(&w->frame);
     const MapFace  *floor = NULL;
     SpriteFrame     sf;
-    Sprite_Actor    a;
-    float           org[3], floorZ = 0.0f, reach;
-    int             wrote = 0;
+    Sprite_Actor    a = w->a;
+    float           floorZ = 0.0f, reach;
 
-    if (sheet == NULL || !Sprite_GetFrame(sheet, pick->frame.sfdFrameIndex, &sf)) {
+    if (sheet == NULL || !Sprite_GetFrame(sheet, w->frame.sfdFrameIndex, &sf)) {
         if (ps->stats != NULL && !shadow) {
             if (sheet == NULL)
                 ps->stats->loadFailed++;
             else
                 ps->stats->unresolved++;
         }
-        return 0;
+        return -1;
     }
-    Entity_GetOrigin(e, org);
-    a.pos    = Ren_V3(org[0], org[1], org[2]);
-    a.angles = Ren_V3(Entity_GetFloat(e, ENTITY_O_YAW / 4u),
-                      Entity_GetFloat(e, ENTITY_O_PITCH / 4u),
-                      Entity_GetFloat(e, ENTITY_O_ROLL / 4u));
-    a.type   = Entity_GetInt(e, SCENE_ENT_M_SPRTYPE);
-    a.hscale = Entity_GetFloat(e, SCENE_ENT_M_HSCALE);
-    a.vscale = Entity_GetFloat(e, SCENE_ENT_M_VSCALE);
-    a.lift   = Entity_GetFloat(e, SCENE_ENT_M_HEIGHT) * Entity_GetFloat(e, SCENE_ENT_M_CENTRE);
+    if (height != NULL)
+        *height = sf.height;
+    a.pos    = Ren_V3(w->org[0], w->org[1], w->org[2]);
     a.mirror = (flags & SPRITE_AF_MIRROR) != 0u;
     a.row    = SPRITE_ROW_IDENTITY;
     a.blend  = shadow ? SPRITE_BLEND_SHADOW : Sprite_ActorBlend(flags);
-    a.tint   = scene_tint_table(Entity_GetInt(e, SCENE_ENT_M_TINT) & 0xff);
+    a.tint   = scene_tint_table(w->tint & 0xff);
     a.trans  = Tex_TransTBL();
 
     reach = (float) (sf.width + sf.height) * (a.hscale > a.vscale ? a.hscale : a.vscale) +
             fabsf(a.lift);
-    if (!scene_out_of_view(ps->view, a.pos, reach) &&
-        (shadow || ps->ds->zbuf == NULL || !scene_sphere_hidden(ps->view, a.pos, reach))) {
-        if (shadow || (flags & (SPRITE_AF_PULSE | SPRITE_AF_FULLBRIGHT)) == 0u)
-            floor = scene_floor_face(ps->map, org, &floorZ);
-        if (shadow) {                     /* 0x493560 case 1: laid on the floor, offset */
-            float up = org[2] - floorZ;
-            if (floor != NULL && (floor->flags & MAP_FF_LIQUID) == 0u && up >= 0.0f) {
-                a.pos.x += up * 0.125f + 4.0f;
-                a.pos.y -= up / 6.0f + 3.0f;
-                a.pos.z  = floorZ + 3.0f;
-                a.lift   = 0.0f;
-                a.type   = SPRITE_TYPE_FLOOR;
-                wrote = Sprite_DrawActor(ps->ds, &sf, &a, ps->view);
-            }
-        } else {
-            if (flags & SPRITE_AF_PULSE) {               /* 0x491674: two-second swing */
-                float t = scene_anim_elapsed > 0.0f ? fmodf(scene_anim_elapsed, 2.0f) : 0.0f;
-                a.row = (int) (sinf(t * SCENE_PI + (float) slot * 0.34906584f) * 16.0f + 32.0f);
-            } else if ((flags & SPRITE_AF_FULLBRIGHT) == 0u) {
-                a.row = scene_floor_row(ps->map, floor, org);
-            }
-            wrote = Sprite_DrawActor(ps->ds, &sf, &a, ps->view);
-        }
+    if (scene_out_of_view(ps->view, a.pos, reach) ||
+        (!shadow && ps->ds->zbuf != NULL && scene_sphere_hidden(ps->view, a.pos, reach)))
+        return 0;
+    if (shadow || (flags & (SPRITE_AF_PULSE | SPRITE_AF_FULLBRIGHT)) == 0u)
+        floor = scene_floor_face(ps->map, w->org, &floorZ);
+    if (shadow) {                         /* 0x493560 case 1: laid on the floor, offset */
+        const float up = w->org[2] - floorZ;
+
+        if (floor == NULL || (floor->flags & MAP_FF_LIQUID) != 0u || up < 0.0f)
+            return 0;
+        a.pos.x += up * 0.125f + 4.0f;
+        a.pos.y -= up / 6.0f + 3.0f;
+        a.pos.z  = floorZ + 3.0f;
+        a.lift   = 0.0f;
+        a.type   = SPRITE_TYPE_FLOOR;
+    } else if (flags & SPRITE_AF_PULSE) {                /* 0x491674: two-second swing */
+        const float t = scene_anim_elapsed > 0.0f ? fmodf(scene_anim_elapsed, 2.0f) : 0.0f;
+
+        a.row = (int) (sinf(t * SCENE_PI + (float) w->slot * 0.34906584f) * 16.0f + 32.0f);
+    } else if ((flags & SPRITE_AF_FULLBRIGHT) == 0u) {
+        a.row = scene_floor_row(ps->map, floor, w->org);
     }
-    if (!shadow)
-        scene_record_entity(ps, e, slot, pick, org, (float) sf.height * a.vscale, wrote);
-    return wrote;
+    return Sprite_DrawActor(ps->ds, &sf, &a, ps->view);
+}
+
+/* Draw one entity's frame, or its floor shadow. Returns pixels written. */
+static int scene_draw_entity(const SceneEntPass *ps, int slot, const SceneEntPick *pick,
+                             int shadow)
+{
+    const Entity *e = Entity_ConstAt(ps->pool, slot);
+    SceneActor    w;
+    int           wrote, height = 0;
+
+    memset(&w, 0, sizeof w);
+    w.frame    = pick->frame;
+    w.slot     = slot;
+    w.flags    = Entity_Flags(e);
+    w.tint     = Entity_GetInt(e, SCENE_ENT_M_TINT);
+    Entity_GetOrigin(e, w.org);
+    w.a.angles = Ren_V3(Entity_GetFloat(e, ENTITY_O_YAW / 4u),
+                        Entity_GetFloat(e, ENTITY_O_PITCH / 4u),
+                        Entity_GetFloat(e, ENTITY_O_ROLL / 4u));
+    w.a.type   = Entity_GetInt(e, SCENE_ENT_M_SPRTYPE);
+    w.a.hscale = Entity_GetFloat(e, SCENE_ENT_M_HSCALE);
+    w.a.vscale = Entity_GetFloat(e, SCENE_ENT_M_VSCALE);
+    w.a.lift   = Entity_GetFloat(e, SCENE_ENT_M_HEIGHT) * Entity_GetFloat(e, SCENE_ENT_M_CENTRE);
+    wrote = scene_draw_actor(ps, &w, shadow, &height);
+    if (wrote >= 0 && !shadow)
+        scene_record_entity(ps, e, slot, pick, w.org, (float) height * w.a.vscale, wrote);
+    return wrote > 0 ? wrote : 0;
+}
+
+/* Run an actor's effect while it is on the screen (0x4907a0 tests the actor's own size, with 100
+ * to spare). */
+static void scene_run_effect(const SceneEntPass *ps, int slot, const SceneEntPick *pick)
+{
+    const Entity *e = Entity_ConstAt(ps->pool, slot);
+    Scene_FxActor a;
+    float         ang[3], effect = Entity_GetFloat(e, 0x18cu / 4u);
+    int           i;
+
+    if (!(effect >= 0.0f && effect < 61.0f))
+        return;
+    a.slot   = slot;
+    a.effect = (int) effect;
+    Entity_GetOrigin(e, a.at);
+    Entity_GetVelocity(e, a.vel);
+    Entity_GetAngles(e, ang);
+    a.yaw    = ang[0];
+    a.pitch  = ang[1];
+    a.radius = Entity_GetFloat(e, ENTITY_O_RADIUS / 4u);
+    a.height = Entity_GetFloat(e, SCENE_ENT_M_HEIGHT);
+    a.centre = Entity_GetFloat(e, SCENE_ENT_M_CENTRE);
+    a.hscale = Entity_GetFloat(e, SCENE_ENT_M_HSCALE);
+    a.vscale = Entity_GetFloat(e, SCENE_ENT_M_VSCALE);
+    a.frame  = pick != NULL ? pick->frameIndex : 0;
+    a.type   = Entity_GetInt(e, SCENE_ENT_M_SPRTYPE);
+    a.tint   = Entity_GetInt(e, SCENE_ENT_M_TINT) & 0xff;
+    a.flags  = Entity_Flags(e);
+    for (i = 0; i < 5; i++)
+        a.p[i] = Entity_GetFloat(e, 0x178u / 4u + (unsigned) i);
+    if (!scene_out_of_view(ps->view, Ren_V3(a.at[0], a.at[1], a.at[2]),
+                           a.radius * (a.hscale > a.vscale ? a.hscale : a.vscale) + 100.0f))
+        Scene_FxRun(&a);
+}
+
+/* Draw a sprite of an effect. */
+static int scene_draw_puff(const SceneEntPass *ps, int i)
+{
+    const Scene_FxPuff *p = Scene_FxPuffAt(i);
+    SceneActor          w;
+
+    memset(&w, 0, sizeof w);
+    if (!Seq_FrameAt(p->frame, &w.frame))
+        return 0;
+    memcpy(w.org, p->at, sizeof w.org);
+    w.a.angles = Ren_V3(p->yaw, p->pitch, 0.0f);
+    w.a.type   = p->type;
+    w.a.hscale = p->hscale;
+    w.a.vscale = p->vscale;
+    w.flags    = p->flags;
+    w.tint     = p->tint;
+    w.slot     = i;
+    return scene_draw_actor(ps, &w, 0, NULL) > 0;
+}
+
+/* Scene_FxLineFn: the software renderer's line (0x492270), a pixel wide, behind what is nearer. */
+static void scene_effect_line(void *user, const float a[3], const float b[3], int color,
+                              uint32_t flags)
+{
+    const SceneEntPass *ps = (const SceneEntPass *) user;
+    const Ren_View     *v = ps->view;
+    Ren_DrawState      *ds = ps->ds;
+    const uint8_t      *trans = Tex_TransTBL();
+    const float         fx = (float) v->width / (v->vpFov > 0.0f ? v->vpFov : 1.5f);
+    float               p[2][3], x[2], y[2], r[2], cut;
+    int                 i, k, n;
+
+    for (i = 0; i < 2; i++) {
+        const Ren_Vec3 d = Ren_V3Sub(i == 0 ? Ren_V3(a[0], a[1], a[2]) : Ren_V3(b[0], b[1], b[2]),
+                                     v->origin);
+
+        p[i][0] = Ren_V3Dot(d, v->right);
+        p[i][1] = Ren_V3Dot(d, v->up);
+        p[i][2] = Ren_V3Dot(d, v->forward);
+    }
+    if (p[0][2] < REN_NEAR_W && p[1][2] < REN_NEAR_W)
+        return;
+    for (i = 0; i < 2; i++)
+        if (p[i][2] < REN_NEAR_W) {
+            cut = (REN_NEAR_W - p[i][2]) / (p[1 - i][2] - p[i][2]);
+            for (k = 0; k < 3; k++)
+                p[i][k] += (p[1 - i][k] - p[i][k]) * cut;
+        }
+    for (i = 0; i < 2; i++) {
+        r[i] = 1.0f / p[i][2];
+        x[i] = v->centreX - 0.5f + p[i][0] * r[i] * fx;
+        y[i] = v->centreY - 0.5f - p[i][1] * r[i] * fx * v->aspect;
+    }
+    cut = fabsf(x[1] - x[0]) > fabsf(y[1] - y[0]) ? fabsf(x[1] - x[0]) : fabsf(y[1] - y[0]);
+    n = cut < 2048.0f ? (int) cut : 2048;
+    for (i = 0; i <= n && n > 0; i++) {
+        const float t = (float) i / (float) n;
+        const float px = x[0] + (x[1] - x[0]) * t, py = y[0] + (y[1] - y[0]) * t;
+        const float w = r[0] + (r[1] - r[0]) * t;
+        uint8_t    *to;
+
+        if (!(px >= 0.0f && px < (float) v->width && py >= 0.0f && py < (float) v->height))
+            continue;
+        if (ds->zbuf != NULL) {
+            uint16_t *z = ds->zbuf + (size_t) (int) py * (size_t) ds->zstride + (int) px;
+
+            if (ds->zNeed != NULL && !ds->zNeed(ds, (int) px, (int) py, (int) px, (int) py, w, w))
+                continue;
+            if (Ren_Z16(w) >= *z)
+                continue;
+            if ((flags & (SPRITE_AF_BLEND | SPRITE_AF_BLEND_REV)) == 0u)
+                *z = Ren_Z16(w);
+        }
+        to = ds->fb->pixels + (size_t) (int) py * (size_t) ds->fb->stride + (int) px;
+        if (trans != NULL && (flags & SPRITE_AF_BLEND) != 0u)
+            *to = trans[(color & 0xff) << 8 | *to];
+        else if (trans != NULL && (flags & SPRITE_AF_BLEND_REV) != 0u)
+            *to = trans[*to << 8 | (color & 0xff)];
+        else
+            *to = (uint8_t) color;
+    }
 }
 
 static Ren_ParticlePool *g_particles;
@@ -3002,13 +3176,27 @@ void Scene_SetParticles(Ren_ParticlePool *pool)
     Ren_ParticleSetImages(pool != NULL ? scene_particle_image : NULL);
 }
 
+/* Into the list, highest first. */
+static void scene_defer(SceneDeferred *later, int *n, int slot, int shadow, float key)
+{
+    int i;
+
+    if (*n == SCENE_MAX_DEFERRED)
+        return;
+    for (i = (*n)++; i > 0 && later[i - 1].key < key; i--)
+        later[i] = later[i - 1];
+    later[i].slot   = slot;
+    later[i].shadow = shadow;
+    later[i].key    = key;
+}
+
 /*
  * scene_draw_entities — the runtime entity pass: 0x486ac0's walk over the actors, then
  * 0x493970's blended actors and shadows from the highest down, with the see-through faces
  * behind each drawn before it (scene_render draws what is left). Returns the number of
- * entities that wrote pixels and fills `stats` (either may be NULL). The particles come between
- * the two (0x4864xx, FUN_0048ca50). Not drawn: the beam effects (flag 0x40000, table 0x4efc08)
- * and spritetypes from 5 up.
+ * entities that wrote pixels and fills `stats` (either may be NULL). The sprites of the actors'
+ * effects (actor_fx.h) are drawn like actors after them (0x421a10), and the particles come before
+ * the blended ones (0x48ca50). Not drawn: spritetypes from 5 up.
  *
  * The `.SEQ` registry is process-owned by the engine SEQ subsystem (slot 6).
  * Seq_Init here is idempotent and the render passes never shut it down; a
@@ -3031,12 +3219,14 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
         return 0;
     }
     Sprite_SetColormap(Tex_Colormap());
+    Scene_FxThrift(g_bake_budget != 0u);
+    Scene_FxBegin(g_dt, g_particles, scene_effect_line, &ps);
 
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         const Entity *e;
         uint32_t      flags;
         float         org[3], key;
-        int           wrote = 0, kinds[2], nk = 0, k;
+        int           wrote = 0, blended;
 
         if (!Entity_IsLive(pool, slot))
             continue;
@@ -3046,6 +3236,12 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
             stats->live++;
             if (flags & ENTITY_FLAG_POLYOBJ)
                 stats->polyobjUnion++;
+        }
+        if ((flags & SCENE_FX_FLAG) != 0u &&
+            (flags & (SPRITE_AF_CARRIED | SPRITE_AF_GOGGLES)) == 0u) {
+            scene_run_effect(&ps, slot, scene_entity_resolve(map, e, &pick) ? &pick : NULL);
+            Entity_GetOrigin(e, org);
+            Scene_FxSeen(slot, org);
         }
         if (!Sprite_ActorVisible(flags, Entity_GetInt(e, SCENE_ENT_M_SPRTYPE)))
             continue;
@@ -3057,31 +3253,43 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
         if (stats != NULL)
             stats->attempted++;
 
-        if (Sprite_ActorBlend(flags) != SPRITE_BLEND_NONE) {
-            kinds[nk++] = 0;
-        } else {
+        blended = Sprite_ActorBlend(flags) != SPRITE_BLEND_NONE;
+        if (!blended) {
             wrote = scene_draw_entity(&ps, slot, &pick, 0);
             if (wrote > 0)
                 drawn++;
-            if ((flags & SPRITE_AF_SHADOW) != 0u &&
-                (wrote > 0 || (flags & SPRITE_AF_SHADOW_ANY) != 0u))
-                kinds[nk++] = 1;
         }
         Entity_GetOrigin(e, org);
         key = org[2] + Entity_GetFloat(e, SCENE_ENT_M_HEIGHT) *
                        Entity_GetFloat(e, SCENE_ENT_M_CENTRE);
-        for (k = 0; k < nk && n < SCENE_MAX_DEFERRED; k++) {
-            for (i = n++; i > 0 && later[i - 1].key < key; i--)
-                later[i] = later[i - 1];
-            later[i].slot   = slot;
-            later[i].shadow = kinds[k];
-            later[i].key    = key;
-        }
+        if (blended)
+            scene_defer(later, &n, slot, 0, key);
+        else if ((flags & SPRITE_AF_SHADOW) != 0u &&
+                 (wrote > 0 || (flags & SPRITE_AF_SHADOW_ANY) != 0u))
+            scene_defer(later, &n, slot, 1, key);
+    }
+    Scene_FxStep();
+    for (i = 0; Scene_FxCount() != 0 && i < SCENE_FX_PUFFS; i++) {
+        const Scene_FxPuff *p = Scene_FxPuffAt(i);
+
+        if (!p->used)
+            continue;
+        if (Sprite_ActorBlend(p->flags) != SPRITE_BLEND_NONE)
+            scene_defer(later, &n, ENTITY_MAX_SLOTS + i, 0, p->at[2]);
+        else
+            (void) scene_draw_puff(&ps, i);
     }
     (void) Ren_ParticleDrawAll(g_particles, view, ds, Tex_TransTBL());
     for (i = 0; i < n; i++) {
         float org[3];
 
+        if (later[i].slot >= ENTITY_MAX_SLOTS) {
+            const int k = later[i].slot - ENTITY_MAX_SLOTS;
+
+            scene_clear_until(map, view, ds, Scene_FxPuffAt(k)->at, later[i].key);
+            (void) scene_draw_puff(&ps, k);
+            continue;
+        }
         Entity_GetOrigin(Entity_ConstAt(pool, later[i].slot), org);
         scene_clear_until(map, view, ds, org, later[i].key);
         if (!scene_entity_resolve(map, Entity_ConstAt(pool, later[i].slot), &pick))
@@ -3455,6 +3663,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     /* Reuse baked surfaces across live frames; flushed on map/colormap change. */
     scene_munge_cache_ensure(map, Tex_Colormap());
     scene_lights_collect(pool);
+    scene_clock(map);
     scene_dimmers_run(map);
     if (SCENE_PRELOAD && pool != NULL)
         scene_preload(map, pool);

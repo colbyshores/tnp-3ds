@@ -164,6 +164,7 @@ typedef struct Pen {
     int                 w, h, rows;
     const Hud_PddInput *in;
     int                 written;
+    short               column[HUD_PDD_W + 1], row[HUD_PDD_H + 1];   /* px, py: a console divides slowly */
 } Pen;
 
 static void put(Pen *p, int x, int y, uint8_t v)
@@ -184,16 +185,17 @@ static void blit(Pen *p, const Hud_Glyph *g, int x, int y)
 
     x -= g->originX;
     y -= g->originY;
-    for (v = 0; v < g->height; v++)
-        for (u = 0; u < g->width; u++) {
-            uint8_t c = g->pixels[(size_t)v * (size_t)g->width + (size_t)u];
+    for (v = y < 0 ? -y : 0; v < g->height && y + v < HUD_PDD_H; v++) {
+        const uint8_t *from = g->pixels + (size_t)v * (size_t)g->width;
 
-            if (c == 0u || x + u < 0 || y + v < 0)
-                continue;
-            for (k = py(p, y + v); k < py(p, y + v + 1); k++)
-                for (i = px(p, x + u); i < px(p, x + u + 1); i++)
-                    put(p, i, k, c);
-        }
+        for (k = p->row[y + v]; k < p->row[y + v + 1] && k < p->h; k++)
+            for (u = x < 0 ? -x : 0; u < g->width && x + u < HUD_PDD_W; u++)
+                if (from[u] != 0u)
+                    for (i = p->column[x + u]; i < p->column[x + u + 1]; i++) {
+                        p->fb[(size_t)k * (size_t)p->w + (size_t)i] = from[u];
+                        p->written++;
+                    }
+    }
 }
 
 static void fill(Pen *p, int x, int y, int w, int h, uint8_t c)
@@ -435,12 +437,20 @@ int Hud_PddDraw(uint8_t *fb, int w, int h, int panelRows, const Hud_PddInput *in
         { 15, 52 }, { 16, 72 }, { 16, 92 }, { 16, 112 }, { 14, 52 }, { 14, 72 }, { 14, 92 }, { 14, 112 }
     };
     const Dossier *d = NULL;
-    Pen            pen = { fb, w, h, panelRows, in, 0 }, *p = &pen;
+    Pen            pen, *p = &pen;
     int            section, i;
 
     if (fb == NULL || in == NULL || in->pdd == NULL || w <= 0 || h <= 0 || panelRows <= 0 ||
         w > SIDE_MAX || panelRows > SIDE_MAX)
         return 0;
+    pen.fb = fb;
+    pen.w = w;
+    pen.h = h;
+    pen.rows = panelRows;
+    pen.in = in;
+    pen.written = 0;
+    for (i = 0; i <= HUD_PDD_W; i++) pen.column[i] = (short)px(p, i);
+    for (i = 0; i <= HUD_PDD_H; i++) pen.row[i] = (short)py(p, i);
     section = in->pdd->openSection;
     if (section < 0 || section >= PDD_SECTIONS || !art(p, S_MID, 0, MID_X, 0))
         return 0;

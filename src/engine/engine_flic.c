@@ -10,7 +10,7 @@
 #include <string.h>
 
 #include "config/config.h"
-#include "audio/audio.h"
+#include "audio/engine_audio.h"
 #include "console/console.h"
 #include "console/ui.h"
 #include "engine_demo.h"
@@ -323,11 +323,9 @@ static int demo_start(const char *name)
 static void sound_play(const char *name)
 {
     char path[TEXT_MAX_ + 16];
-    int  h;
 
     snprintf(path, sizeof path, "SOUNDS\\%s%s", name, strchr(name, '.') == NULL ? ".WAV" : "");
-    h = Audio_LoadSound(path);
-    if (h < 0 || Audio_Play(h, AUDIO_CB_FULL, 0, 0) < 0)
+    if (EngineAudio_PlayPlain(path) != 0)
         say("cannot play the sound ", name);
 }
 

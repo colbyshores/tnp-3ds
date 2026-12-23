@@ -196,4 +196,8 @@ int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
 int EngineAudio_PlaySoundAt(int emitter, int soundIndex, int mode,
                             const float worldPos[3]);
 
+/* A sound of the menu or a movie by its resource name, unless sounds are off (snd_active).
+ * Returns 0, or -1 when it cannot be played. */
+int EngineAudio_PlayPlain(const char *path);
+
 #endif /* TNP_ENGINE_AUDIO_H */

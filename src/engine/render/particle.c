@@ -3,8 +3,9 @@
  * picture; see particle.h. Pure computation over caller-owned memory, byte-wise little-endian.
  *
  * PORT DECISIONS: the random numbers come from the pool's own generator, the C library's that
- * retail uses for everything (0x4aed40), so that a picture cannot change a fight. A colour
- * index outside the table, which retail reads from what lies next to it, is bounded.
+ * retail uses for everything (0x4aed40), so that a picture cannot change a fight. Within the
+ * particles it is as in retail: drawing takes numbers too, for flickering colours, and so what is on
+ * the screen changes how the others fly. A colour index outside the table, which retail reads from what lies next to it, is bounded.
  *
  * Provenance: spec-derived (GPL v2 posture), see particle.h.
  */
@@ -694,7 +695,7 @@ static void spindle(Ren_ParticlePool *p, V at, int sub, V to, float wide)
             const V     out = add(scale(side, cosf(t) * r), scale(over, sinf(t) * r));
 
             emit(p, 0x2c, add(at, out),
-                 add(scale(norm(out), 4.0f), scale(d, (1.0f - (float) i / l) * 100.0f)), sub,
+                 add(scale(out, -4.0f), scale(d, (1.0f - (float) i / l) * 100.0f)), sub,
                  (float) i * 0.2f / l, 0.03f);
         }
     }
@@ -927,14 +928,14 @@ int Ren_ParticleSpawn(Ren_ParticlePool *p, int type, int sub, const float pos[3]
                  0.2f);
         }
         break;
-    case 0x2e:                            /* a ball */
+    case 0x2e:                            /* a ball that falls in on itself */
         for (n = count(f); n > 0; n--) {
             do {
                 w.x = swing(p);
                 w.y = swing(p);
                 w.z = swing(p);
             } while (len(w) > 128.0f);
-            emit(p, type, add(at, w), scale(norm(w), 4.0f), sub, 0.2f, 0.0f);
+            emit(p, type, add(at, w), scale(w, -4.0f), sub, 0.2f, 0.0f);
         }
         break;
     case 0x2f:

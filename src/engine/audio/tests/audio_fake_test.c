@@ -263,6 +263,12 @@ static void test_voice_cap(void)
     /* Pool exhausted -> failure (no priority preemption in this API). */
     v = Audio_Play(s0, 0, 0, 0);
     CHECK(v == AUDIO_ERR_NOVOICE, "32nd play -> NOVOICE");
+    /* A menu sound has channel 0, which none of them can have. */
+    CHECK(Audio_PlayPlain(s0) == 0 && Audio_PlayPlain(s1) == 0, "a menu sound needs no voice");
+    CHECK(Audio_ActiveVoices() == AUDIO_MAX_VOICES, "and takes none");
+    CHECK(Audio_PlayPlain(-1) == AUDIO_ERR_NOTFOUND, "no such sound");
+    Audio_Stop(0);
+    CHECK(Audio_ActiveVoices() == AUDIO_MAX_VOICES, "stopping it frees none");
 
     /* Reap finished voices, then the pool is usable again. */
     fake_force_not_playing = 1;

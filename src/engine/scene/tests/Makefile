@@ -65,6 +65,7 @@ ANIMBIN := scene_anim_realtest
 SINKBIN := scene_sink_selftest
 CLEARBIN := scene_clear_realtest
 LIGHTBIN := scene_light_realtest
+FXBIN := scene_fx_realtest
 MEMBIN := scene_memory_test
 SEQBIN := seq_memory_test
 
@@ -94,14 +95,15 @@ $(MEMBIN): scene_memory_test.c $(ENGINE)/scene/scene.c $(HDRS) $(LIBENGINE)
 $(SEQBIN): seq_memory_test.c $(ENGINE)/seq/seq.c $(ENGINE)/seq/seq.h
 	$(CC) $(CPPFLAGS) seq_memory_test.c $(PAL)/libpal.a $(LDLIBS) -o $@
 
-realtest: $(BIN) $(CLEARBIN) $(LIGHTBIN) $(MEMBIN) $(SEQBIN)
+realtest: $(BIN) $(CLEARBIN) $(LIGHTBIN) $(FXBIN) $(MEMBIN) $(SEQBIN)
 	./$(MEMBIN)
 	./$(SEQBIN)
 	./$(BIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 	./$(CLEARBIN) "$(MAPS)" "$(TNP)"
 	./$(LIGHTBIN) "$(MAPS)" "$(TNP)"
+	./$(FXBIN) "$(MAPS)" "$(TNP)"
 
-$(CLEARBIN) $(LIGHTBIN): %: %.c $(HDRS) $(LIBENGINE)
+$(CLEARBIN) $(LIGHTBIN) $(FXBIN): %: %.c $(HDRS) $(LIBENGINE)
 	$(CC) $(CPPFLAGS) $< $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 animtest: $(ANIMBIN)
@@ -140,4 +142,4 @@ demotest:
 	         exit !(n > 1000 && bad == 0) }'
 
 clean:
-	rm -f $(CLEARBIN) $(LIGHTBIN) $(MEMBIN) $(SEQBIN) $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)
+	rm -f $(CLEARBIN) $(LIGHTBIN) $(FXBIN) $(MEMBIN) $(SEQBIN) $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)

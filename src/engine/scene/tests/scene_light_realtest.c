@@ -117,6 +117,15 @@ int main(int argc, char **argv)
     }
     CHECK(!(g_map->dimmers[0].intensity > 0.0f), "dark after 2.8 s");
 
+    /* The pictures' clock runs on while the game stands still, as behind the choice of an exit. */
+    Scene_RunPictures(0.05f);
+    (void)look(lit);
+    for (i = 0; i < 5; i++) {
+        Scene_RunPictures(0.1f);
+        CHECK(look(other), "kept up to date");
+    }
+    CHECK(g_map->dimmers[0].intensity > 0.3f && differ(lit, other) > 1000, "the glow goes on");
+
     Scene_FlushMungeCache();
     Map_Free(g_map);
     Tex_Shutdown();

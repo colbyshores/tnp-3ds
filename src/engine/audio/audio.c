@@ -300,7 +300,7 @@ void Audio_Unload(int sound)
     if (!aud.sounds[sound].used) return;
     /* Stop any voices still using it first; the PAL frees the PCM, so a voice
      * left active would otherwise be a stale instance handle. */
-    for (v = 1; v <= aud.maxVoices; v++)
+    for (v = 0; v <= aud.maxVoices; v++)
         if (aud.voices[v].active && aud.voices[v].sound == sound) {
             PAL_Audio_Stop(aud.voices[v].sound, aud.voices[v].instance);
             aud.voices[v].active = 0;
@@ -460,6 +460,25 @@ int Audio_Play(int sound, int volume, int pan, int loop)
     return v;
 }
 
+int Audio_PlayPlain(int sound)
+{
+    int inst = -1;
+
+    if (!aud.ready) return AUDIO_ERR_NOTREADY;
+    if (sound < 0 || sound >= AUDIO_MAX_SOUNDS || !aud.sounds[sound].used || !aud.sounds[sound].loaded)
+        return AUDIO_ERR_NOTFOUND;
+    if (PAL_Audio_Play(sound, &inst, 0) != PAL_OK || inst < 0) return AUDIO_ERR_NOINSTANCE;
+    aud.voices[0].active = 1;
+    aud.voices[0].sound = sound;
+    aud.voices[0].instance = inst;
+    aud.voices[0].loop = 0;
+    aud.voices[0].centibels = AUDIO_CB_FULL;
+    aud.voices[0].pan = 0;
+    PAL_Audio_SetVolume(sound, inst, AUDIO_CB_FULL);
+    PAL_Audio_SetPan(sound, inst, 0);
+    return 0;
+}
+
 int Audio_PlayAt(int sound, float distance, int priority,
                  float dx, float dy, float listenerYaw, int loop)
 {
@@ -472,7 +491,7 @@ void Audio_Stop(int voice)
 {
     audio_voice *vc;
     if (!aud.ready) return;
-    if (voice < 1 || voice > aud.maxVoices) return;
+    if (voice < 0 || voice > aud.maxVoices) return;
     vc = &aud.voices[voice];
     if (!vc->active) return;
     PAL_Audio_Stop(vc->sound, vc->instance);
@@ -485,7 +504,7 @@ void Audio_StopSound(int sound)
 {
     int v;
     if (!aud.ready) return;
-    for (v = 1; v <= aud.maxVoices; v++) {
+    for (v = 0; v <= aud.maxVoices; v++) {
         audio_voice *vc = &aud.voices[v];
         if (vc->active && vc->sound == sound) {
             PAL_Audio_Stop(vc->sound, vc->instance);
@@ -500,7 +519,7 @@ void Audio_Update(void)
 {
     int v;
     if (!aud.ready) return;
-    for (v = 1; v <= aud.maxVoices; v++) {
+    for (v = 0; v <= aud.maxVoices; v++) {
         audio_voice *vc = &aud.voices[v];
         if (!vc->active) continue;
         if (!PAL_Audio_IsPlaying(vc->sound, vc->instance)) {

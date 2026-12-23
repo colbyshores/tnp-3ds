@@ -648,6 +648,15 @@ static void test_effects(void)
     }
     CHECK(n == 32, "the ring has the radius of f");
 
+    n = spawn(0x2e, 3, 50.0f, 0.0f, 0.0f, 0.0f);           /* falls in, four times its way a second */
+    for (k = Ren_ParticleActiveHead(&g_pool); k >= 0; k = Ren_ParticleActiveNext(&g_pool, k)) {
+        Ren_ParticleGetPos(&g_pool, k, p);
+        Ren_ParticleGetVel(&g_pool, k, v);
+        n -= nearly(v[0], (100.0f - p[0]) * 4.0f) && nearly(v[1], (200.0f - p[1]) * 4.0f) &&
+             nearly(v[2], (300.0f - p[2]) * 4.0f);
+    }
+    CHECK(n == 0, "a ball that falls in on itself");
+
     /* --- a sprite in pieces --- */
     Ren_ParticleSetImages(NULL);
     CHECK(spawn(0x14, 0, 1238.0f, 1.57f, 0.6f, 0.0f) == 0, "nothing without pictures");
