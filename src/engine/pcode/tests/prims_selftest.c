@@ -40,6 +40,11 @@ static int  g_pal_calls;
 
 /* prims.c resolves literal names through the object; this suite has none
  * (vm_selftest.c covers that path with a real one). */
+const char *Object_String(const PcodeObject *o, int32_t index)
+{
+    (void)o; (void)index;
+    return NULL;
+}
 int32_t Object_StringIdentity(const PcodeObject *o, const char *s)
 {
     (void)o; (void)s;

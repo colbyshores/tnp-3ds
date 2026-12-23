@@ -6,6 +6,8 @@
  *          PDD requests for any other record have no client to go to.
  *   PD-EP2 A song starts when the script asks for it. Retail records the number and
  *          starts it when the client enters the level (0x47c400).
+ *   PD-EP4 With no start spot the `startSpot` prim fails and the player stays where he is.
+ *          Retail (0x497fb0) sends him to the origin, inside solid space (see PD-EL8).
  *   PD-EP3 The synth is opened the first time MIDI_ACTIVE is on, not at boot, so a
  *          silent configuration never touches the audio device.
  */
@@ -161,7 +163,7 @@ static unsigned level_flags(const char *mapName)
     if (mapName == NULL || mapName[0] == '\0' || strlen(mapName) >= sizeof seen[0].name)
         return 0;
     for (i = 0; i < sizeof seen / sizeof seen[0] && seen[i].name[0] != '\0'; i++)
-        if (strcmp(seen[i].name, mapName) == 0)
+        if (EngineLevel_SameName(seen[i].name, mapName))
             return seen[i].flags;
 
     strncat(path, mapName, sizeof path - strlen(path) - 1u);
@@ -340,9 +342,10 @@ static void cb_goto_level(void *user, const char *mapName)
 
 /* ---- lifecycle ------------------------------------------------------------- */
 
-static void pdd_reset(void)
+void EnginePlayers_PddReset(void)
 {
     memset(&g_pdd, 0, sizeof g_pdd);
+    g_pdd.maps.count = 1;                   /* page 0, the area map */
     g_pdd.openSection = -1;
 }
 
@@ -352,7 +355,7 @@ void EnginePlayers_Init(void)
 
     World_PlayersInit(&g_players);
     g_camera_target = -1;
-    pdd_reset();
+    EnginePlayers_PddReset();
     PcodePrimsPlayer_Init();
 
     memset(&p, 0, sizeof p);
@@ -389,7 +392,7 @@ void EnginePlayers_Shutdown(void)
     }
     memset(&g_music, 0, sizeof g_music);
     World_PlayersInit(&g_players);
-    pdd_reset();
+    EnginePlayers_PddReset();
     g_up = 0;
 }
 
@@ -419,3 +422,10 @@ void EnginePlayers_Frame(float dt)
 WorldPlayers *EnginePlayers_Table(void) { return &g_players; }
 int           EnginePlayers_CameraTarget(void) { return g_camera_target; }
 EnginePdd    *EnginePlayers_Pdd(void) { return &g_pdd; }
+
+void EnginePlayers_Resume(int cameraTarget, int song)
+{
+    g_camera_target = cameraTarget;
+    if (song != 0)
+        cb_music(NULL, song);
+}

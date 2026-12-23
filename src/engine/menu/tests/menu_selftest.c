@@ -34,6 +34,75 @@ static const char *value_text(int index)
     return buf;
 }
 
+static int g_ingame;
+static int host_in_game(void) { return g_ingame; }
+static const char *host_title(void) { return "Crown Plaza"; }
+static int host_slot(int slot, char *out, size_t cap)
+{
+    if (slot != 2 && slot != 9)
+        return 0;
+    snprintf(out, cap, "%s", slot == 2 ? "Bradley" : "Quicksave");
+    return 1;
+}
+
+static void type(const char *s) { while (*s) Menu_TypeChar(*s++); }
+
+static void test_save_load(void)
+{
+    static const MenuHost host = { host_in_game, host_slot, host_title };
+
+    Menu_SetHost(&host);
+    g_ingame = 0;
+    Menu_Open();
+    check(strcmp(Menu_ItemName(2), "Save Game") == 0 && strcmp(Menu_ItemName(3), "Load Game") == 0 &&
+          strcmp(Menu_ItemName(5), "Credits") == 0 && strcmp(Menu_ItemName(6), "Quit") == 0,
+          "main menu in retail order");
+    Menu_Move(2); Menu_Activate();
+    check(Menu_ItemGreyed(2) && strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0,
+          "no game: Save Game is grey and does nothing");
+    g_ingame = 1;
+    Menu_Activate();
+    check(strcmp(Menu_Title(), "SAVE GAME") == 0 && Menu_ItemCount() == 8, "eight save slots");
+    check(strcmp(Menu_ItemName(0), "Empty Slot") == 0 && strcmp(Menu_ItemName(1), "Bradley") == 0,
+          "used and empty slots named");
+    Menu_Activate();
+    check(Menu_Typing() && strcmp(Menu_EntryText(), "") == 0, "an empty slot starts empty");
+    type("wx"); Menu_TypeChar(8); type("s;\"1");
+    check(strcmp(Menu_EntryText(), "ws1") == 0, "typing, backspace, no command characters");
+    Menu_Move(1);
+    check(Menu_Selected() == 0, "the row stays while typing");
+    Menu_Activate();
+    check(!Menu_IsOpen() && strcmp(Menu_TakePendingCommand(), "SAVEGAME 1 \"ws1\"") == 0,
+          "save command");
+    Menu_Open(); Menu_Move(2); Menu_Activate(); Menu_Activate(); Menu_Activate();
+    check(strcmp(Menu_TakePendingCommand(), "SAVEGAME 1 \"Crown Plaza\"") == 0,
+          "no text: the level's title (0x443550)");
+    Menu_Open(); Menu_Move(2); Menu_Activate(); Menu_Move(1); Menu_Activate();
+    check(strcmp(Menu_EntryText(), "Bradley") == 0, "a used slot offers its text");
+    type("0123456789012345678901234567890123456789");
+    check(strlen(Menu_EntryText()) == 31, "text is bounded");
+    Menu_Back();
+    check(!Menu_Typing() && strcmp(Menu_Title(), "SAVE GAME") == 0 && Menu_PendingCommand()[0] == 0,
+          "Escape gives the text up");
+    Menu_Back();
+    check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 2, "back to main");
+
+    Menu_Move(1); Menu_Activate();
+    check(strcmp(Menu_Title(), "LOAD GAME") == 0 && Menu_ItemCount() == 9, "load slots");
+    Menu_Activate();
+    check(Menu_IsOpen() && Menu_ItemGreyed(0) && Menu_PendingCommand()[0] == 0, "empty slot is grey");
+    Menu_Move(1); Menu_Activate();
+    check(!Menu_IsOpen() && strcmp(Menu_TakePendingCommand(), "loadgame 2") == 0, "load command");
+    Menu_Open(); Menu_Move(3); Menu_Activate(); Menu_Move(8); Menu_Activate();
+    check(strcmp(Menu_TakePendingCommand(), "loadgame 9") == 0, "the quicksave can be loaded");
+    Menu_Open(); Menu_Move(5); Menu_Activate();
+    check(strcmp(Menu_Title(), "CREDITS") == 0 && Menu_ItemCount() == 0, "credits");
+    Menu_Move(1000); Menu_Move(-1000); Menu_Activate(); Menu_Back();
+    check(Menu_Selected() == 5, "credits left");
+    Menu_SetHost(NULL);
+    Menu_Close();
+}
+
 int main(void)
 {
     uint8_t  blob[4 + 4 * 4 + 4 * (8 + 4)];
@@ -57,7 +126,7 @@ int main(void)
     check(!Menu_IsOpen(), "menu starts closed");
 
     Menu_Open();
-    check(Menu_IsOpen() && Menu_ItemCount() == 4, "open main menu");
+    check(Menu_IsOpen() && Menu_ItemCount() == 7, "open main menu");
     check(Menu_PendingCommand()[0] == '\0', "pending command cleared on open");
     check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0, "main title");
     check(Menu_Selected() == 0 && strcmp(Menu_ItemName(0), "Single Player") == 0,
@@ -66,7 +135,7 @@ int main(void)
     Menu_Move(1);
     check(Menu_Selected() == 1, "move down");
     Menu_Move(-1); Menu_Move(-1);
-    check(Menu_Selected() == 3, "move wraps");
+    check(Menu_Selected() == 6, "move wraps");
     Menu_Activate();
     check(!Menu_IsOpen() && Menu_TakeAction() == MENU_ACT_QUIT,
           "Quit activates and closes");
@@ -95,7 +164,7 @@ int main(void)
           "Back returns to the parent item");
 
     Menu_Open();
-    Menu_Move(2); Menu_Activate();         /* Options */
+    Menu_Move(4); Menu_Activate();         /* Options */
     check(Menu_ItemCount() == 4, "options screen has Controls/Audio/Video/Back");
     check(strcmp(Menu_ItemName(0), "Controls") == 0 &&
           strcmp(Menu_ItemName(1), "Audio") == 0 &&
@@ -132,7 +201,7 @@ int main(void)
 
     /* Audio submenu (0x50BA28): 6 retail items + Back, each a pinned cvar. */
     Menu_Open();
-    Menu_Move(2); Menu_Activate();         /* Options */
+    Menu_Move(4); Menu_Activate();         /* Options */
     Menu_Move(1); Menu_Activate();         /* Audio */
     check(Menu_IsOpen() && strcmp(Menu_Title(), "AUDIO") == 0 &&
           Menu_ItemCount() == 7, "audio submenu opens (6 items + Back)");
@@ -155,7 +224,7 @@ int main(void)
     /* Video submenu (0x50DA00): all six record items are pinned now — Video
      * Modes (parked submenu), three sliders, two choices; + this lane's Back. */
     Menu_Open();
-    Menu_Move(2); Menu_Activate();         /* Options */
+    Menu_Move(4); Menu_Activate();         /* Options */
     Menu_Move(2); Menu_Activate();         /* Video */
     check(Menu_IsOpen() && strcmp(Menu_Title(), "VIDEO") == 0 &&
           Menu_ItemCount() == 7, "video submenu opens (6 record items + Back)");
@@ -267,7 +336,7 @@ int main(void)
 
     /* Controls/Audio slider bounds and defaults (menu-values.md 3.1) */
     Menu_Open();
-    Menu_Move(2); Menu_Activate();         /* Options */
+    Menu_Move(4); Menu_Activate();         /* Options */
     Menu_Move(0); Menu_Activate();         /* Controls */
     check(Menu_ItemValueSet(2, &lo, &hi, &step) && nearly(lo, 0.0f) &&
           nearly(hi, 1.0f) && nearly(step, 0.05f) &&
@@ -304,7 +373,7 @@ int main(void)
     Menu_Back();
 
     Menu_Back();                           /* Escape from Options */
-    check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 2,
+    check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 4,
           "options back returns to the Options item");
     Menu_Back();
     check(!Menu_IsOpen(), "back from main closes the menu");
@@ -312,7 +381,7 @@ int main(void)
     /* item types / overloaded pending text (menu-ui.md §2.4) */
     Menu_Init();
     Menu_Open();
-    Menu_Move(2); Menu_Activate();            /* Options */
+    Menu_Move(4); Menu_Activate();            /* Options */
     Menu_Move(1); Menu_Activate();            /* Audio */
     Menu_Move(0); Menu_Activate();            /* MIDI toggle */
     check(strcmp(Menu_PendingCommand(), "MIDI_ACTIVE") == 0 &&
@@ -345,13 +414,15 @@ int main(void)
     Menu_Back(); Menu_Back();
     Menu_Close();
 
+    test_save_load();
+
     /* drawing */
     memset(fb, 0x7f, sizeof(fb));
     check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "draw writes text");
     check(fb[0] == 0 && fb[63] == 0, "draw clears the backdrop");
     check(Menu_Draw(NULL, 64, 64, &f, 9) == 0, "NULL framebuffer is a no-op");
     Menu_Open();
-    Menu_Move(2); Menu_Activate();
+    Menu_Move(4); Menu_Activate();
     Menu_Move(2); Menu_Activate();
     check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "value rows draw");
 

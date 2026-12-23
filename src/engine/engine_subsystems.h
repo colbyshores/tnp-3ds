@@ -12,6 +12,7 @@
 #define TNP_ENGINE_SUBSYSTEMS_H
 
 #include "engine.h"
+#include "pal.h"
 
 /* Opaque handles owned by the entity/scripting subsystems. Forward-declared so
  * this header stays free of the entity/pcode/world headers; callers that want to
@@ -142,6 +143,14 @@ void Engine_RunPlayerThink(float dt);
 /* Upload the palette through GAMMA/BRIGHTNESS/CONTRAST; without `force` only when one
  * of them changed. */
 void Engine_ApplyPalette(int force);
+
+/* Draw the PDD, when it is open, into any index-8 buffer; panelRows is the height it is
+ * stretched to (hud/hud_pdd.h). Returns pixels written. */
+int  Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows);
+
+/* Keyboard events go through here: function keys, Escape and the PDD keys act, the rest
+ * is Input_HandleKey. */
+void Engine_HandleKey(pal_key key, int down);
 
 /* Level change primitives (used by engine_level.c). See the definitions. */
 const char *Engine_LevelName(void);              /* bare name, e.g. "COMPANY" */

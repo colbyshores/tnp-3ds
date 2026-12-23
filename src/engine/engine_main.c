@@ -35,6 +35,7 @@
 #include "input/input.h"
 #include "console/console.h"
 #include "engine_level.h"
+#include "engine_demo.h"
 #include "engine_players.h"
 #include "engine_script.h"
 #include "engine_subsystems.h"
@@ -485,6 +486,10 @@ static void eng_usage(const char *prog)
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --script <file>  scripted input at a fixed 30 Hz step (see engine_script.h)");
+    PAL_Log("  --profile    log where the frame time goes, one line per 60 frames and one at exit");
+    PAL_Log("  --playdemo <file.dem>     play a recording; needs --vpk, not --map");
+    PAL_Log("  --demo-follow <file.dem>  simulate --map along a recording (see engine_demo.h)");
+    PAL_Log("  --demo-state <file>       write every actor's state each frame");
     PAL_Log("  --netudp <local-port> <peer-host:peer-port>");
     PAL_Log("                 drive the net layer over a UDP peer instead of the local");
     PAL_Log("                 loopback: bind local-port (0 = ephemeral) and send to the");
@@ -530,6 +535,7 @@ int Engine_Main(int argc, char **argv)
     const char *dump_path = NULL;
     int         want_hud = 0;
     int         trace_player = 0;
+    int         profile = 0;
     float       anim_time = -1.0f;   /* <0 = static */
     int  dump_actors = 0;
     int  no_entities = 0;
@@ -554,6 +560,7 @@ int Engine_Main(int argc, char **argv)
     /* --netudp <local-port> <peer-host:peer-port>: select the UDP peer transport
      * over the default loopback. Parsed here, applied after subsystems init. The
      * peer is stored split so Engine_NetUseUdp gets host + port directly. */
+    int   demo_option;
     int   netudp_requested = 0;
     int   netudp_local_port = 0;
     int   netudp_peer_port = 0;
@@ -584,6 +591,11 @@ int Engine_Main(int argc, char **argv)
             }
             Engine_SetFixedStep(1.0 / 30.0);
             i++;
+        } else if ((demo_option = EngineDemo_Option(argc, argv, &i)) != 0) {
+            if (demo_option < 0) {
+                PAL_Log("--playdemo / --demo-follow / --demo-state: cannot use the file");
+                return 2;
+            }
         } else if (eng_streq(argv[i], "--netudp")) {
             /* --netudp <local-port> <peer-host:peer-port>: select the UDP peer
              * transport. local-port 0 = ephemeral bind; the peer is host:port.
@@ -611,6 +623,8 @@ int Engine_Main(int argc, char **argv)
             want_hud = 1;
         } else if (eng_streq(argv[i], "--trace-player")) {
             trace_player = 1;
+        } else if (eng_streq(argv[i], "--profile")) {
+            profile = 1;
         } else if (eng_streq(argv[i], "--no-entities")) {
             /* A/B baseline for the runtime entity pass: spawn nothing and hand
              * the scene a NULL pool, so the same camera renders with and without
@@ -1074,7 +1088,7 @@ int Engine_Main(int argc, char **argv)
         int  spawned;
         EngineLevel_Init();
         EnginePlayers_Init();
-        spawned = Engine_SpawnWorldEntities();
+        spawned = EngineDemo_Begin() ? 0 : Engine_SpawnWorldEntities();
         char msg[96];
         int  p = 0;
         p = eng_put_str(msg, p, "world: ", 32);
@@ -1116,6 +1130,9 @@ int Engine_Main(int argc, char **argv)
         }
     }
 
+    if (profile)
+        Engine_ProfileStart();
+
     /* Timed main loop (WinMain body) -> VP_Frame 0x480a10, bounded. */
     for (f = 0; f < frames && !Engine_QuitRequested(); f++) {
         double start = PAL_Time_Seconds();
@@ -1127,8 +1144,11 @@ int Engine_Main(int argc, char **argv)
         }
     }
 
+    Engine_ProfileReport();
+
     /* Sys_Shutdown 0x481be0 analogue: reverse-order teardown, then the PAL's
      * own teardown (pal.h §0 PAL_Shutdown). */
+    EngineDemo_Shutdown();
     EnginePlayers_Shutdown();
     EngineLevel_Shutdown();
     Engine_ShutdownSubsystems();

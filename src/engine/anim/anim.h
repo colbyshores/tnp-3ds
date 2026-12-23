@@ -44,12 +44,8 @@
  *      This clock is a stateless query (state, elapsed) -> frame; it fires no
  *      events and keeps no deadline. Event dispatch belongs to the entity/script
  *      lane, not here.
- *   4. The seq lane does not expose `animHdr[state].startFrame` (the start frame
- *      INDEX), only the start frame RECORD (Seq_FrameForState). The ring test
- *      needs the index, so Anim_StartFrameForState resolves it by scanning the
- *      frame table for the record Seq_FrameForState returns, preferring a match
- *      that yields a coherent chain. This is a port decision forced by the seq
- *      API; the clean fix is a one-line `Seq_StartFrameForState` in the seq lane.
+ *   4. (retired) The start frame INDEX used to be found by comparing records; it is
+ *      now read from the registry itself (Seq_StartFrameForState).
  *
  * BOUND / SAFETY. Every walk is bounded by `maxFrames` (the frame-table size): a
  * malformed chain (overlong tail, foreign cycle, out-of-range `next`) terminates
@@ -129,7 +125,7 @@ int Anim_FrameAtFrom(int startFrame, float elapsedSeconds,
 
 /*
  * Anim_StartFrameForState — resolve the start frame INDEX of animation `state`
- * from the loaded registry (see PORT DECISION 4). Returns 1 and writes
+ * from the loaded registry (Seq_StartFrameForState). Returns 1 and writes
  * *startFrameOut, or 0 if the registry is unloaded or the state is bad.
  */
 int Anim_StartFrameForState(int state, int *startFrameOut);

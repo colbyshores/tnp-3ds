@@ -1127,9 +1127,6 @@ static int pool_member_dword(const PcodeVm *vm, int index, unsigned off, int32_t
  * float when it is numeric; retail reads it as a float unconditionally and never
  * faults on it, so a non-numeric arg1 is treated as a 0.0 default rather than a
  * type fault (the port does not reproduce retail's garbage-bits read of a non-number).
- * An unresolved string index (PCV_STRING_INDEX) in arg0 is treated as the non-string
- * case (retail resolves the index against the object string table, which a prim
- * cannot reach), returning -2.0f.
  */
 static int prim_key_value(PcodeVm *vm, const PcodeValue *args, int argc,
                           PcodeValue *ret)
@@ -1147,7 +1144,7 @@ static int prim_key_value(PcodeVm *vm, const PcodeValue *args, int argc,
     ret->tag = (uint8_t)PCV_FLOAT;
 
     /* arg0 must be a resolved string key (retail: tag == 3). */
-    if (args[0].tag != (uint8_t)PCV_STRING || args[0].v.s == NULL) {
+    if (primi_text(vm, &args[0]) == NULL) {
         ret->v.f = -2.0f;                 /* PINNED: non-string key -> -2.0f */
         return PCODE_PRIM_OK;
     }
@@ -1156,7 +1153,7 @@ static int prim_key_value(PcodeVm *vm, const PcodeValue *args, int argc,
     }
     if (kvIndex >= 0 && g_kv_float_fn != NULL) {
         float v = 0.0f;
-        if (g_kv_float_fn(g_kv_float_user, kvIndex, args[0].v.s, &v) != 0) {
+        if (g_kv_float_fn(g_kv_float_user, kvIndex, primi_text(vm, &args[0]), &v) != 0) {
             ret->v.f = v;                 /* PINNED: KV_FloatForKey */
             return PCODE_PRIM_OK;
         }
@@ -1201,7 +1198,7 @@ static int prim_key_value_for(PcodeVm *vm, const PcodeValue *args, int argc,
     ret->tag = (uint8_t)PCV_FLOAT;
 
     /* arg1 must be a resolved string key (retail: tag == 3). */
-    if (args[1].tag != (uint8_t)PCV_STRING || args[1].v.s == NULL) {
+    if (primi_text(vm, &args[1]) == NULL) {
         ret->v.f = -2.0f;                       /* PINNED: non-string key -> -2.0f */
         return PCODE_PRIM_OK;
     }
@@ -1211,7 +1208,7 @@ static int prim_key_value_for(PcodeVm *vm, const PcodeValue *args, int argc,
     }
     if (kvIndex >= 0 && g_kv_float_fn != NULL) {
         float v = 0.0f;
-        if (g_kv_float_fn(g_kv_float_user, kvIndex, args[1].v.s, &v) != 0) {
+        if (g_kv_float_fn(g_kv_float_user, kvIndex, primi_text(vm, &args[1]), &v) != 0) {
             ret->v.f = v;                       /* PINNED: KV_FloatForKey */
             return PCODE_PRIM_OK;
         }
@@ -1312,7 +1309,7 @@ static int prim_key_string(PcodeVm *vm, const PcodeValue *args, int argc,
         return PCODE_PRIM_ERR_ARG;
     }
     /* arg0 must be a resolved string key (retail: tag == 3). */
-    if (args[0].tag != (uint8_t)PCV_STRING || args[0].v.s == NULL) {
+    if (primi_text(vm, &args[0]) == NULL) {
         ret->tag = (uint8_t)PCV_FLOAT;            /* PINNED: non-string -> 0 float */
         ret->v.f = 0.0f;
         return PCODE_PRIM_OK;
@@ -1321,7 +1318,7 @@ static int prim_key_string(PcodeVm *vm, const PcodeValue *args, int argc,
         kvIndex = self_member_dword(vm, 0x134u);  /* member 77 */
     }
     if (kvIndex >= 0 && g_kv_string_id_fn != NULL &&
-        g_kv_string_id_fn(g_kv_string_id_user, kvIndex, args[0].v.s, &sid) != 0) {
+        g_kv_string_id_fn(g_kv_string_id_user, kvIndex, primi_text(vm, &args[0]), &sid) != 0) {
         ret->tag = (uint8_t)PCV_STRING_INDEX;     /* PINNED: string id, tag 3 */
         ret->v.i = sid;
         return PCODE_PRIM_OK;
@@ -1360,7 +1357,7 @@ static int prim_key_string_for(PcodeVm *vm, const PcodeValue *args, int argc,
         return PCODE_PRIM_ERR_ARG;
     }
     /* arg1 must be a resolved string key (retail: tag == 3). */
-    if (args[1].tag != (uint8_t)PCV_STRING || args[1].v.s == NULL) {
+    if (primi_text(vm, &args[1]) == NULL) {
         ret->tag = (uint8_t)PCV_FLOAT;            /* PINNED: non-string -> 0 float */
         ret->v.f = 0.0f;
         return PCODE_PRIM_OK;
@@ -1370,7 +1367,7 @@ static int prim_key_string_for(PcodeVm *vm, const PcodeValue *args, int argc,
         (void)pool_member_dword(vm, entityIndex, 0x134u, &kvIndex);  /* member 77 */
     }
     if (kvIndex >= 0 && g_kv_string_id_fn != NULL &&
-        g_kv_string_id_fn(g_kv_string_id_user, kvIndex, args[1].v.s, &sid) != 0) {
+        g_kv_string_id_fn(g_kv_string_id_user, kvIndex, primi_text(vm, &args[1]), &sid) != 0) {
         ret->tag = (uint8_t)PCV_STRING_INDEX;     /* PINNED: string id, tag 3 */
         ret->v.i = sid;
         return PCODE_PRIM_OK;
@@ -1764,7 +1761,7 @@ static int prim_many_key_values_for(PcodeVm *vm, const PcodeValue *args, int arg
         return PCODE_PRIM_ERR_ARG;
     }
     /* arg1 must be a resolved string key (retail: tag == 3). Non-string -> 0.0f. */
-    if (args[1].tag != (uint8_t)PCV_STRING || args[1].v.s == NULL) {
+    if (primi_text(vm, &args[1]) == NULL) {
         v.tag = (uint8_t)PCV_FLOAT;
         v.v.f = 0.0f;
         return (PcodeVm_Push(vm, v) == 0) ? PCODE_PRIM_OK : PCODE_PRIM_ERR_STATE;
@@ -1775,7 +1772,7 @@ static int prim_many_key_values_for(PcodeVm *vm, const PcodeValue *args, int arg
     }
     if (kvIndex >= 0 && g_kv_find_fn != NULL) {
         int room = PC_STACK_MAX - vm->sp - 1;   /* reserve one for the count (audit F9) */
-        (void)g_kv_find_fn(g_kv_find_user, kvIndex, args[1].v.s,
+        (void)g_kv_find_fn(g_kv_find_user, kvIndex, primi_text(vm, &args[1]),
                            vals, PC_STACK_MAX, &count);
         if (room < 0)             { room = 0; }
         if (count < 0)            { count = 0; }
@@ -1805,8 +1802,7 @@ static int prim_many_key_values_for(PcodeVm *vm, const PcodeValue *args, int arg
  * restores the stacks (globals/naturals are shared). Dispatching into the bound
  * object is the world/VM subsystem, so this prim is a thin seam: the host
  * provider performs the nested-VM run. With no provider it is a void no-op,
- * exactly like the port's other host seams (PD-P18 family). Only a resolved
- * PCV_STRING name is dispatched; an unresolved index is the non-string case. */
+ * exactly like the port's other host seams (PD-P18 family). */
 static PcodePrimServiceFn g_service_fn;
 static void              *g_service_user;
 
@@ -1826,8 +1822,8 @@ static int prim_run_service(PcodeVm *vm, const PcodeValue *args, int argc,
         return PCODE_PRIM_ERR_ARG;
     (void)arg_as_index(&args[0], &selfIndex);   /* float->int or int; bad -> -1 */
     if (vm != NULL && g_service_fn != NULL &&
-        args[1].tag == (uint8_t)PCV_STRING && args[1].v.s != NULL)
-        (void)g_service_fn(g_service_user, vm, selfIndex, args[1].v.s);
+        primi_text(vm, &args[1]) != NULL)
+        (void)g_service_fn(g_service_user, vm, selfIndex, primi_text(vm, &args[1]));
     return PCODE_PRIM_OK;
 }
 
@@ -2086,7 +2082,7 @@ static int prim_many_key_strings_for(PcodeVm *vm, const PcodeValue *args, int ar
 
     if (argc != 2)
         return PCODE_PRIM_ERR_ARG;
-    if (args[1].tag != (uint8_t)PCV_STRING) {
+    if (primi_text(vm, &args[1]) == NULL) {
         PcodeValue v;
         v.tag = (uint8_t)PCV_FLOAT;
         v.v.f = 0.0f;
@@ -2097,7 +2093,7 @@ static int prim_many_key_strings_for(PcodeVm *vm, const PcodeValue *args, int ar
         base = (uint8_t *)vm->entityPoolBase + (size_t)idx * PC_ENTITY_SIZE_BYTES;
         memcpy(&kv, base + 0x134u, sizeof kv);
         if (kv >= 0 && g_kv_string_find_fn != NULL)
-            count = g_kv_string_find_fn(g_kv_string_find_user, kv, args[1].v.s,
+            count = g_kv_string_find_fn(g_kv_string_find_user, kv, primi_text(vm, &args[1]),
                                         ids, PC_STACK_MAX - 1);
         if (count < 0) count = 0;
         if (count > PC_STACK_MAX - 1) count = PC_STACK_MAX - 1;
@@ -2121,6 +2117,17 @@ static int prim_many_key_strings_for(PcodeVm *vm, const PcodeValue *args, int ar
 
 /* findActorNamed(nameId) — 0x44f0c0: scan the pool for a live entity other than
  * self whose +0x1c name id equals arg0; push its index as PCV_ENTITY, or -1. */
+/* String argument as text, or NULL for a non-string. Retail's tag 3 covers both forms the
+ * port has: text already resolved, and an index (what a string local or member yields). */
+const char *primi_text(const PcodeVm *vm, const PcodeValue *a)
+{
+    if (a->tag == (uint8_t)PCV_STRING)
+        return a->v.s;
+    if (a->tag == (uint8_t)PCV_STRING_INDEX && vm != NULL && vm->object != NULL)
+        return Object_String(vm->object, a->v.i);
+    return NULL;
+}
+
 /* A name argument as the string-table index actors carry at +0x1c. Retail compares the
  * raw dword, which for a string IS that index; here a literal arrives as resolved text. */
 int primi_name_id(const PcodeVm *vm, const PcodeValue *a)

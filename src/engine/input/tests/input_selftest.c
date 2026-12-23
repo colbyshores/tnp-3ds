@@ -157,12 +157,12 @@ int main(void)
     check(fabsf(a[0] - (-1.3962634f)) < 1e-4f,
           "mouse dx 40 turns yaw by +10 degrees (radians stored)");
 
-    /* Left arrow turns at 120 deg/s for dt=0.1 -> -12 deg = -0.2094395 rad. */
+    /* Left arrow turns at 160 deg/s (in_TurnSpeed) for dt=0.1 -> -16 deg = -0.2792527 rad. */
     Input_HandleKey(PAL_KEY_LEFT, 1);
     Input_Frame(&pool, slot, 0.1f);
     ang(&pool, slot, a);
-    check(fabsf(a[0] - (-1.6057029f)) < 1e-4f,
-          "left arrow turns -12 degrees in 100 ms");
+    check(fabsf(a[0] - (-1.6755161f)) < 1e-4f,
+          "left arrow turns -16 degrees in 100 ms");
     Input_HandleKey(PAL_KEY_LEFT, 0);
 
     /* A dead slot is a no-op, not a crash: state must be unchanged. */
@@ -237,7 +237,7 @@ int main(void)
     Input_ClearMenuActions();
     Input_Frame(&pool, slot, 0.1f);
     ang(&pool, slot, a);
-    check(fabsf(a[0] - (-1.8151424f)) < 1e-4f,
+    check(fabsf(a[0] - (-1.9547688f)) < 1e-4f,
           "held left still turns the player after the menu queue is cleared");
     Input_HandleKey(PAL_KEY_LEFT, 0);
 
@@ -298,7 +298,7 @@ int main(void)
 
         Menu_Init();
         Menu_Open();                       /* MAIN, sel 0 */
-        Menu_Move(2); Menu_Activate();     /* -> OPTIONS, sel 0 */
+        Menu_Move(4); Menu_Activate();     /* -> OPTIONS, sel 0 */
         Menu_Move(2); Menu_Activate();     /* -> VIDEO, sel 0 */
         check(strcmp(Menu_Title(), "VIDEO") == 0, "navigated to the Video screen");
         Input_ClearMenuActions();

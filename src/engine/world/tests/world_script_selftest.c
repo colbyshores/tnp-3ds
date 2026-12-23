@@ -75,10 +75,10 @@ int main(void)
     map.worldActors = wa; map.worldActorCount = 6; map.kvpairs = kv; map.kvCount = (uint32_t)nkv;
 
     /* services: every one is `routine header; I_END`, except NoAllowSin which sets
-     * AMsgParm1 = 1.0; the other netgame_* queries are absent => they echo mode 0 */
+     * AMsg = 1.0; the other netgame_* queries are absent => they echo mode 0 */
     obj.blob = blob; obj.blobSize = sizeof blob; obj.code = blob + OBJECT_HEADER_SIZE;
     obj.codeSize = sizeof blob - OBJECT_HEADER_SIZE;
-    for (i = 0; i < 7; i++) { nats[i].name = nn[i]; nats[i].aux = i == 0 || i > 4 ? OBJECT_VTYPE_INT : OBJECT_VTYPE_FLOAT; }
+    for (i = 0; i < 7; i++) { nats[i].name = nn[i]; nats[i].aux = i > 4 ? OBJECT_VTYPE_INT : OBJECT_VTYPE_FLOAT; }
     obj.nats = nats; obj.natCount = 7;
     for (i = 0; i < 5; i++) { svcs[i].name = sn[i]; svcs[i].codeAddr = OBJECT_HEADER_SIZE + (uint32_t)i * 16u; }
     obj.services = svcs; obj.serviceCount = 5;
@@ -88,7 +88,7 @@ int main(void)
         float one = 1.0f; unsigned op = 0;
         for (i = 0; i < 5; i++) c[i * 16 + 1] = 0x7e;
         while (op < 139 && (Pcode_OpcodeName(op) == NULL || strncmp(Pcode_OpcodeName(op), "I_DPNF", 6) != 0)) op++;
-        c[64 + 1] = 4; memcpy(c + 64 + 2, &one, 4); c[64 + 6] = (uint8_t)op; c[64 + 7] = 1; c[64 + 8] = 0x7e;
+        c[64 + 1] = 4; memcpy(c + 64 + 2, &one, 4); c[64 + 6] = (uint8_t)op; c[64 + 7] = 0; c[64 + 8] = 0x7e;
     }
 
     EntityPool_Init(&pool); World_Init(&w, &pool, &obj); World_EnableMessagePump(&w, 1);

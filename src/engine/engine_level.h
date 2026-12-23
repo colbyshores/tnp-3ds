@@ -18,7 +18,7 @@ typedef enum EngineLevelState {
 } EngineLevelState;
 
 /* Register the console commands (WARPTO, map, reload, disconnect, endingflics, the
- * queue* family, con_off, midiunpause) and the rule cvars a single-player `map` sets.
+ * queue* family, con_off, midiunpause, savegame, loadgame, quicksave, quickload) and the rule cvars a single-player `map` sets.
  * Call after the console is up and before the first level is spawned. */
 void EngineLevel_Init(void);
 void EngineLevel_Shutdown(void);
@@ -47,8 +47,20 @@ int EngineLevel_MenuAction(int inputMenuAction);
 /* Level number currently selected in a choice, or -1. */
 int EngineLevel_Selected(void);
 
+/* The levels on offer at an exit: how many (0 = no choice open), their numbers and the
+ * index of the selected one. */
+int EngineLevel_Choices(const int **levels, int *selected);
+
 /* Start over on the first level at the next EngineLevel_Frame, as the menu does. */
 void EngineLevel_NewGame(void);
+
+/* Saved games (save/save.h). Both take effect at the next EngineLevel_Frame and tell the
+ * player how it went; a game in progress survives a load that fails. */
+void EngineLevel_Save(int slot, const char *description);
+void EngineLevel_Load(int slot);
+
+/* 1 while there is a game to return to or to save (0 after `disconnect` or an ending). */
+int  EngineLevel_InGame(void);
 
 /* Case-insensitive equality. */
 int EngineLevel_SameName(const char *a, const char *b);

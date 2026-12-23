@@ -316,16 +316,15 @@ static int prim_key_value_actor(PcodeVm *vm, const PcodeValue *args, int argc,
     if (argc != 2)
         return PCODE_PRIM_ERR_ARG;
     e = primi_ent(vm, primi_int(&args[0]));
-    if (args[1].tag == (uint8_t)PCV_STRING && args[1].v.s != NULL) {
+    if (primi_text(vm, &args[1]) != NULL) {
         int kv = (e != NULL) ? (int)primi_geti(e, O_KV_INDEX) : -1;
         found = (kv >= 0 && g_host.actorByKey != NULL)
-                    ? g_host.actorByKey(g_user, kv, args[1].v.s) : -1;
+                    ? g_host.actorByKey(g_user, kv, primi_text(vm, &args[1])) : -1;
     }
     if (found == -2) {
         char msg[96];
         (void)snprintf(msg, sizeof msg, "Invalid actor [%.60s]",
-                       (args[1].tag == (uint8_t)PCV_STRING && args[1].v.s != NULL)
-                           ? args[1].v.s : "?");
+                       primi_text(vm, &args[1]) != NULL ? primi_text(vm, &args[1]) : "?");
         PAL_Log(msg);
     }
     primi_ret_ent(ret, found >= 0 ? found : -1);
@@ -455,9 +454,9 @@ static int prim_key_value_texture(PcodeVm *vm, const PcodeValue *args, int argc,
     if (argc != 1)
         return PCODE_PRIM_ERR_ARG;
     e = (vm != NULL) ? primi_ent(vm, vm->selfIndex) : NULL;
-    if (e != NULL && args[0].tag == (uint8_t)PCV_STRING && args[0].v.s != NULL &&
+    if (e != NULL && primi_text(vm, &args[0]) != NULL &&
         g_host.textureByKey != NULL && primi_geti(e, O_KV_INDEX) >= 0)
-        handle = g_host.textureByKey(g_user, (int)primi_geti(e, O_KV_INDEX), args[0].v.s);
+        handle = g_host.textureByKey(g_user, (int)primi_geti(e, O_KV_INDEX), primi_text(vm, &args[0]));
     primi_ret_int(ret, handle);
     return PCODE_PRIM_OK;
 }

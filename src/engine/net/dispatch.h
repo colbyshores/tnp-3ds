@@ -241,6 +241,15 @@ void NetDispatch_Init(NetDispatch *d, EntityPool *pool,
 int NetDispatch_ServerToClient(NetDispatch *d, SizeBuf *sb);
 
 /*
+ * What the retail client does with an ACTIVEPULSE block (0x41b6b0): bit n (LSB first)
+ * says slot n is in use on the server, and every slot whose bit is clear goes back to
+ * the empty record. The server sends no remove record for an actor that dies out of
+ * view, so without this its last image stays. Only for a pool that mirrors a remote
+ * server. Returns how many slots were still shown.
+ */
+int NetDispatch_ApplyActivePulse(NetDispatch *d, const uint8_t *raw);
+
+/*
  * Pop the oldest pending effect event. Returns 1 and fills *out, or 0 when the
  * ring is empty (out is untouched). Events are pushed by the handlers listed in
  * the NET_EVENT_* block; every other parsed type (PAUSE, MUSIC, KICK, LITERAL,

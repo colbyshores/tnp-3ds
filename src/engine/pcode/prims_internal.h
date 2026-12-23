@@ -40,6 +40,9 @@ static inline int primi_int(const PcodeValue *a)
  * primi_int, wherever a script may pass a literal: that arrives as text. */
 int primi_name_id(const PcodeVm *vm, const PcodeValue *a);
 
+/* String argument as text, NULL for a non-string (prims.c). */
+const char *primi_text(const PcodeVm *vm, const PcodeValue *a);
+
 /* Float argument: a non-float tag is CONVERTED (retail `fild`, checked in the machine
  * code of thrust 0x452460, jump 0x451cf0 and spawnXYZ 0x44e410; the decompiler prints
  * both branches alike). */

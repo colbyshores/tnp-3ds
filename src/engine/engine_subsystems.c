@@ -86,6 +86,11 @@
  */
 #include "engine_camera.h"
 #include "engine_players.h"
+#include "engine_level.h"
+#include "hud/hud_pdd.h"
+#include "hud/hud_text.h"
+#include "save/save.h"
+#include "world/world_players.h"
 #include "hud/hud_statbar.h"
 #include "engine_subsystems.h"
 
@@ -633,14 +638,14 @@ static int engine_destroy_entity(void *user, int entityIndex)
     EntityPool *pool = (EntityPool *)user;
     if (pool == NULL || !Entity_IsLive(pool, entityIndex))
         return 0;
-    Entity_Destroy(pool, entityIndex);
+    World_DestroyActor(&g_world, pool, entityIndex);
     return 1;
 }
 
-/* Every actor death: return its queued messages first, then drop the render record. */
+/* The slot is already free here: World_DestroyActor did what needs a live actor. This
+ * catches slots the pool reclaims by itself. */
 static void engine_entity_gone(void *user, int slot)
 {
-    WorldEffects_OnDestroy(slot);
     World_ClearMessages(&g_world, slot);
     Clactors_EntityDestroyObserver(user, slot);
 }
@@ -712,6 +717,8 @@ void ENT_Shutdown(void)
 static PcodeObject *g_scripts_rpc = NULL;
 static void        *g_scripts_blob = NULL;   /* Resource_LoadFile buffer, caller-free */
 
+static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st);
+
 int PC_Init(void)
 {
     sub_line_t l;
@@ -757,6 +764,7 @@ int PC_Init(void)
      * provider lazily loads the sfd frames. Harmless before a player exists. */
     Hud_Icons_Connect(g_scripts_rpc, Hud_DefaultGlyphProvider, NULL,
                       Engine_StatState());
+    Hud_InstallStatbarDrawer(engine_statbar);
 
     sub_line(&l);
     sub_put(&l, "PC: SCRIPTS.RPC bound to the world tick driver (");
@@ -1162,6 +1170,7 @@ static void engine_hook_level(void)
      * the same grids. Both must exist before the constructors run. */
     if (WorldEffects_Install(&g_world, g_map, &g_entity_pool, &g_particles) == 0) {
         World_SetPolyClaim(WorldEffects_InitPolyobj);
+        World_SetDestroyHook(WorldEffects_OnDestroy);
         Scene_SetFaceMerge(WorldEffects_MergePolyFaces);
         g_world.animate = WorldEffects_AdvanceAnimation;
         Scene_UseEntityCursors(1);
@@ -1175,6 +1184,7 @@ static void engine_unhook_level(void)
 {
     WorldQuery_Uninstall();
     World_SetPolyClaim(NULL);
+    World_SetDestroyHook(NULL);
     Scene_SetFaceMerge(NULL);
     g_world.animate = NULL;
     WorldEffects_Uninstall();          /* restores the map's own arrays: before Map_Free */
@@ -1582,6 +1592,100 @@ static void con_cmd_sb_toggle2(int argc, char **argv)
     Hud_ToggleItemlist();
 }
 
+/* ---- menu, PDD and the keys that belong to neither the game nor the console ---- */
+
+/* The PDD panel into the first panelRows rows of any index-8 buffer (hud_pdd.h). */
+int Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows)
+{
+    Hud_PddInput in;
+
+    memset(&in, 0, sizeof in);
+    in.pdd = EnginePlayers_Pdd();
+    in.stat = Engine_StatState();
+    in.scripts = g_scripts_rpc;
+    in.provide = Hud_DefaultGlyphProvider;
+    in.level = g_level_name;
+    in.choiceCount = EngineLevel_Choices(&in.choices, &in.choice);
+    in.time = (float)Engine_TotalTime();
+    return Hud_PddDraw(fb, w, h, panelRows, &in);
+}
+
+/* The status bar, over the PDD while that is open (0x41c1e0: overlays 100..104). */
+static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
+{
+    static const char *const help[3] = { "ARROWS to select", "ENTER to travel", "ESCAPE to cancel" };
+    const int *levels;
+    int        n = Engine_DrawPdd(fb, w, h, h * HUD_PDD_H / HUD_VIRT_H), selected, i;
+
+    (void)st;
+    /* 0x420480; retail's third line says TILDA, which is the console here. */
+    for (i = 0; i < 3 && Menu_Font() != NULL && EngineLevel_Choices(&levels, &selected) > 0; i++)
+        (void)Text_Draw(fb, w, h, w / 2 - Text_Measure(help[i], Menu_Font()) / 2,
+                        (170 + 10 * i) * h / HUD_VIRT_H, help[i], Menu_Font(), -1);
+    /* The centreprint overlay (99) lies under the PDD (100). */
+    Hud_Text_SetFont(n > 0 ? NULL : Menu_Font(), -1);
+    return n + Hud_DrawStatbar(fb, w, h, Engine_StatState(), g_scripts_rpc,
+                               Hud_DefaultGlyphProvider, NULL);
+}
+
+static int menu_slot_text(int slot, char *out, size_t cap)
+{
+    SaveInfo info;
+
+    if (!Save_Describe(slot, &info))
+        return 0;
+    snprintf(out, cap, "%s", info.description);
+    return 1;
+}
+
+static const char *menu_level_title(void)
+{
+    int n = World_LevelForName(g_level_name);
+    return n > 0 ? World_LevelTitle(n) : g_level_name;
+}
+
+static void engine_char(int c) { Menu_TypeChar(c); }
+
+/* What TNP.CFG binds to console commands, Escape for the menu, and the PDD. The rest, and
+ * every release, is Input's. */
+void Engine_HandleKey(pal_key key, int down)
+{
+    static const struct { pal_key key; Hud_PddKey pdd; } k[] = {
+        { PAL_KEY_TAB, PDD_KEY_TOGGLE }, { PAL_KEY_LBRACKET, PDD_KEY_PREV },
+        { PAL_KEY_RBRACKET, PDD_KEY_NEXT }, { PAL_KEY_UP, PDD_KEY_UP },
+        { PAL_KEY_DOWN, PDD_KEY_DOWN }, { PAL_KEY_LEFT, PDD_KEY_LEFT },
+        { PAL_KEY_RIGHT, PDD_KEY_RIGHT }, { PAL_KEY_ENTER, PDD_KEY_ENTER },
+        { PAL_KEY_ESCAPE, PDD_KEY_BACK }
+    };
+    size_t i;
+
+    if (down && Menu_Typing()) {        /* the characters themselves come to engine_char */
+        if (key == PAL_KEY_BACKSPACE)
+            Menu_TypeChar(8);
+        if (key != PAL_KEY_ENTER && key != PAL_KEY_ESCAPE)
+            return;
+    } else if (down && key == PAL_KEY_F6) {
+        Console_StuffCmd("quicksave", 0);
+        return;
+    } else if (down && key == PAL_KEY_F8) {
+        Console_StuffCmd("quickload", 0);
+        return;
+    } else if (down && !Menu_IsOpen() && !ConsoleUI_IsOpen() &&
+               EngineLevel_State() == ENGINE_LEVEL_RUNNING) {
+        for (i = 0; i < sizeof k / sizeof k[0]; i++)
+            if (k[i].key == key && Hud_PddInputKey(EnginePlayers_Pdd(), Engine_StatState(), k[i].pdd))
+                return;
+        if (key == PAL_KEY_ESCAPE) {
+            Menu_Open();                /* 0x443110 */
+            return;
+        }
+    }
+    Input_HandleKey(key, down);
+    /* A key pressed for the menu or at an exit is not also held in the game behind it. */
+    if (down && !ConsoleUI_IsOpen() && (Menu_IsOpen() || EngineLevel_State() != ENGINE_LEVEL_RUNNING))
+        Input_HandleKey(key, 0);
+}
+
 int CON_Init(void)
 {
     const TnpConfig *c = Config_Get();
@@ -1590,6 +1694,8 @@ int CON_Init(void)
     ConsoleUI_Init();
     Console_SetPrint(con_print_bridge, NULL);
     Input_Init();
+    PAL_Input_SetKeyHandler(Engine_HandleKey);
+    PAL_Input_SetCharHandler(engine_char);
     Input_SetScriptDriven(1);
     if (c->show_window)
         Input_SetGrab(1);            /* relative mouse when a window is shown */
@@ -1693,13 +1799,19 @@ static void CON_Update(void)
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
 int MNU_Init(void)
 {
+    static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title };
+
+    Menu_SetHost(&host);
     Menu_Init();
+    Hud_Text_SetFont(Menu_Font(), -1);      /* 0x4211f0 prints with fonts\scifnt.sfd too */
     if (Config_Get()->start_menu)
         Menu_Open();
     return ENGINE_OK;
 }
 void MNU_Shutdown(void)
 {
+    Hud_Text_SetFont(NULL, -1);
+    Hud_PddFree();
     Menu_Shutdown();
 }
 

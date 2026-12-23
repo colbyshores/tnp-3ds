@@ -3232,6 +3232,45 @@ static void test_member_deposit_underflow(void)
  * the dword 0, while storing the pointer's low 32 bits would leave a large
  * non-zero dword that names no string at all.
  */
+static char g_ran[32];
+static int  record_service(void *user, PcodeVm *vm, int self, const char *name)
+{
+    (void)user; (void)vm; (void)self;
+    snprintf(g_ran, sizeof g_ran, "%s", name);
+    return 1;
+}
+
+/* A service name that went through a string local arrives as an INDEX; retail runs it
+ * just the same (the BAMC and MISSION vehicle drivers are made this way). */
+static void test_run_service_takes_index(void)
+{
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    PcodeValue   arg[2], ret;
+
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) return;
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    PcodePrims_SetServiceProvider(record_service, NULL);
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    memset(arg, 0, sizeof arg);
+    arg[0].tag = PCV_ENTITY;
+    arg[1].tag = PCV_STRING_INDEX;                      /* index 0 */
+    g_ran[0] = '\0';
+    PcodePrim_Call(PcodePrims_FindByName("runService"), &vm, arg, 2, &ret);
+    CHECKF(strcmp(g_ran, Object_String(o, 0)) == 0, "ran '%s'", g_ran);
+    arg[1].v.i = 9999;
+    g_ran[0] = '\0';
+    PcodePrim_Call(PcodePrims_FindByName("runService"), &vm, arg, 2, &ret);
+    CHECKF(g_ran[0] == '\0', "an index outside the table runs nothing");
+    PcodePrims_SetServiceProvider(NULL, NULL);
+    Object_Free(o);
+}
+
 /* findActorNamed / findAllActorsNamed / countActorsNamed with a literal: the argument
  * arrives as resolved text and must match the INDEX actors carry at +0x1c. */
 static void test_named_prims_take_literals(void)
@@ -3932,6 +3971,7 @@ int main(void)
     test_member_deposit_underflow();
     test_member_resolved_string_index();
     test_named_prims_take_literals();
+    test_run_service_takes_index();
     test_callas_prim_discards_self();
     test_var_string_typed_zero();
     test_self_index_pool();

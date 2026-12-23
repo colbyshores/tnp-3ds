@@ -66,6 +66,16 @@ Useful flags:
 Exit status is `1` if any check FAILs, `0` otherwise. WARNs never fail the run —
 they mark a gap in what is pinned, not a defect in the data.
 
+### Retail recordings against the port
+
+```
+python3 demo_parity.py --engine ../../src/engine/tnp_engine --assets /path/to/TC --work OUT
+```
+
+Decodes `DEMO1..3.DEM`, runs the port along them and prints one table per recording. `--verify`
+checks the C decoder against `parity/demo_stream.py`, `--reuse` prints the tables again from
+existing runs. Results and limits: `research/notes/PARITY-REPORT.md`.
+
 ### 2. Trace format + comparator selftest — runs today, needs no game data
 
 ```

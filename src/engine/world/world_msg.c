@@ -1,6 +1,7 @@
 /*
  * world_msg.c — see world_msg.h. Spec-derived; retail addresses per function.
  */
+#include "../engine_prof.h"
 #include "world_msg.h"
 
 #include <math.h>
@@ -298,7 +299,7 @@ static void run_process(World *w, Entity *e, int slot)
     }
 }
 
-int World_PumpEntity(World *w, int slot)
+static int pump_entity(World *w, int slot)
 {
     Entity  *e;
     WorldMsg m;
@@ -367,7 +368,16 @@ int World_PumpEntity(World *w, int slot)
     return 1;
 }
 
-int World_RunService(World *w, int slot, const char *service)
+int World_PumpEntity(World *w, int slot)
+{
+    int was = Prof_Enter(PROF_SCRIPTS);
+    int live = pump_entity(w, slot);
+
+    Prof_Leave(was);
+    return live;
+}
+
+static int run_service(World *w, int slot, const char *service)
 {
     const ObjectEntry *svc;
     const uint8_t     *code;
@@ -406,5 +416,14 @@ int World_RunService(World *w, int slot, const char *service)
     w->stats.runs++;
     if (rc != 0)
         World_RecordFault(w, slot, rc);
+    return rc;
+}
+
+int World_RunService(World *w, int slot, const char *service)
+{
+    int was = Prof_Enter(PROF_SCRIPTS);
+    int rc = run_service(w, slot, service);
+
+    Prof_Leave(was);
     return rc;
 }

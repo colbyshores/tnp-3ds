@@ -78,6 +78,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "../map/map.h"   /* Map, MapWorldActor, MapKeyValuePair — read-only use */
 
@@ -338,36 +339,131 @@ void Entity_InitTimed(Entity *e, float nextThink);
  */
 int Entity_MemberOffset(unsigned memberIndex, size_t *outOffset);
 
-uint32_t Entity_GetRaw   (const Entity *e, unsigned memberIndex);
-int      Entity_SetRaw   (Entity *e, unsigned memberIndex, uint32_t bits);
-float    Entity_GetFloat (const Entity *e, unsigned memberIndex);
-int      Entity_SetFloat (Entity *e, unsigned memberIndex, float value);
-int32_t  Entity_GetInt   (const Entity *e, unsigned memberIndex);
-int      Entity_SetInt   (Entity *e, unsigned memberIndex, int32_t value);
+/* The accessors below are inline because the script VM, the movers and the finders call
+ * them hundreds of thousands of times per second. A little-endian host loads the dword
+ * straight from the retail bytes; any other host assembles it byte by byte. */
+#if defined(__BYTE_ORDER__) && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
+#define ENTITY_LE_HOST 1
+#else
+#define ENTITY_LE_HOST 0
+#endif
+
+static inline uint32_t Entity_GetRaw(const Entity *e, unsigned memberIndex)
+{
+    const uint8_t *p;
+    uint32_t       v;
+
+    if (e == NULL || memberIndex >= (unsigned)ENTITY_MEMBER_COUNT)
+        return 0;
+    p = e->bytes + (size_t)memberIndex * 4u;
+    if (ENTITY_LE_HOST)
+        memcpy(&v, p, sizeof v);
+    else
+        v = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) |
+            ((uint32_t)p[3] << 24);
+    return v;
+}
+
+static inline int Entity_SetRaw(Entity *e, unsigned memberIndex, uint32_t bits)
+{
+    uint8_t *p;
+
+    if (e == NULL)
+        return ENTITY_ERR_ARG;
+    if (memberIndex >= (unsigned)ENTITY_MEMBER_COUNT)
+        return ENTITY_ERR_RANGE;
+    p = e->bytes + (size_t)memberIndex * 4u;
+    if (ENTITY_LE_HOST) {
+        memcpy(p, &bits, sizeof bits);
+    } else {
+        p[0] = (uint8_t)bits;
+        p[1] = (uint8_t)(bits >> 8);
+        p[2] = (uint8_t)(bits >> 16);
+        p[3] = (uint8_t)(bits >> 24);
+    }
+    return ENTITY_OK;
+}
+
+static inline float Entity_GetFloat(const Entity *e, unsigned memberIndex)
+{
+    uint32_t bits = Entity_GetRaw(e, memberIndex);
+    float    f;
+
+    memcpy(&f, &bits, sizeof f);
+    return f;
+}
+
+static inline int Entity_SetFloat(Entity *e, unsigned memberIndex, float value)
+{
+    uint32_t bits;
+
+    memcpy(&bits, &value, sizeof bits);
+    return Entity_SetRaw(e, memberIndex, bits);
+}
+
+static inline int32_t Entity_GetInt(const Entity *e, unsigned memberIndex)
+{ return (int32_t)Entity_GetRaw(e, memberIndex); }
+static inline int Entity_SetInt(Entity *e, unsigned memberIndex, int32_t value)
+{ return Entity_SetRaw(e, memberIndex, (uint32_t)value); }
 
 /* --- typed accessors for the pinned fields ------------------------------- */
 
-void  Entity_SetOrigin  (Entity *e, float x, float y, float z);
-void  Entity_GetOrigin  (const Entity *e, float out[3]);
-void  Entity_SetVelocity(Entity *e, float x, float y, float z);
-void  Entity_GetVelocity(const Entity *e, float out[3]);
-/* Angles are RADIANS, in the pinned axis order {yaw +0xa4, pitch +0xa8, roll +0xac}. */
-void  Entity_SetAngles  (Entity *e, float yaw, float pitch, float roll);
-void  Entity_GetAngles  (const Entity *e, float out[3]);
+static inline void Entity_SetVec3(Entity *e, unsigned byteOff, float a, float b, float c)
+{
+    if (e != NULL) {
+        Entity_SetFloat(e, byteOff / 4u, a);
+        Entity_SetFloat(e, byteOff / 4u + 1u, b);
+        Entity_SetFloat(e, byteOff / 4u + 2u, c);
+    }
+}
+static inline void Entity_GetVec3(const Entity *e, unsigned byteOff, float out[3])
+{
+    if (out != NULL) {                  /* a NULL entity reads as zeros, like GetRaw */
+        out[0] = Entity_GetFloat(e, byteOff / 4u);
+        out[1] = Entity_GetFloat(e, byteOff / 4u + 1u);
+        out[2] = Entity_GetFloat(e, byteOff / 4u + 2u);
+    }
+}
 
-int32_t  Entity_Health   (const Entity *e);
-void     Entity_SetHealth(Entity *e, int32_t health);
-int32_t  Entity_KVIndex  (const Entity *e);   /* +0x134 world-actor index, -1 when none */
-void     Entity_SetKVIndex(Entity *e, int32_t worldActorIndex);
+static inline void Entity_SetOrigin(Entity *e, float x, float y, float z)
+{ Entity_SetVec3(e, ENTITY_O_ORIGIN_X, x, y, z); }
+static inline void Entity_GetOrigin(const Entity *e, float out[3])
+{ Entity_GetVec3(e, ENTITY_O_ORIGIN_X, out); }
+static inline void Entity_SetVelocity(Entity *e, float x, float y, float z)
+{ Entity_SetVec3(e, ENTITY_O_VELOCITY_X, x, y, z); }
+static inline void Entity_GetVelocity(const Entity *e, float out[3])
+{ Entity_GetVec3(e, ENTITY_O_VELOCITY_X, out); }
+/* Angles are RADIANS, in the pinned axis order {yaw +0xa4, pitch +0xa8, roll +0xac}
+ * (entity-axis.md §0). */
+static inline void Entity_SetAngles(Entity *e, float yaw, float pitch, float roll)
+{ Entity_SetVec3(e, ENTITY_O_YAW, yaw, pitch, roll); }
+static inline void Entity_GetAngles(const Entity *e, float out[3])
+{ Entity_GetVec3(e, ENTITY_O_YAW, out); }
 
-uint32_t Entity_Flags   (const Entity *e);
-int      Entity_HasFlag (const Entity *e, uint32_t mask);
-void     Entity_OrFlags (Entity *e, uint32_t mask);
-void     Entity_AndFlags(Entity *e, uint32_t mask);
-void     Entity_SetFlags(Entity *e, uint32_t flags);
+static inline int32_t Entity_Health(const Entity *e)
+{ return Entity_GetInt(e, ENTITY_O_HEALTH / 4u); }
+static inline void Entity_SetHealth(Entity *e, int32_t health)
+{ Entity_SetInt(e, ENTITY_O_HEALTH / 4u, health); }
+/* +0x134 world-actor index, -1 when none */
+static inline int32_t Entity_KVIndex(const Entity *e)
+{ return Entity_GetInt(e, ENTITY_O_KV_INDEX / 4u); }
+static inline void Entity_SetKVIndex(Entity *e, int32_t worldActorIndex)
+{ Entity_SetInt(e, ENTITY_O_KV_INDEX / 4u, worldActorIndex); }
+
+static inline uint32_t Entity_Flags(const Entity *e)
+{ return Entity_GetRaw(e, ENTITY_O_FLAGS / 4u); }
+static inline int Entity_HasFlag(const Entity *e, uint32_t mask)
+{ return (Entity_Flags(e) & mask) != 0u; }
+static inline void Entity_SetFlags(Entity *e, uint32_t flags)
+{ Entity_SetRaw(e, ENTITY_O_FLAGS / 4u, flags); }
+static inline void Entity_OrFlags(Entity *e, uint32_t mask)
+{ Entity_SetFlags(e, Entity_Flags(e) | mask); }
+static inline void Entity_AndFlags(Entity *e, uint32_t mask)
+{ Entity_SetFlags(e, Entity_Flags(e) & mask); }
 
 /* The "present/live" test the engine applies everywhere: +0x11c bit 31. */
-int Entity_IsPresent(const Entity *e);
+static inline int Entity_IsPresent(const Entity *e)
+{ return Entity_HasFlag(e, ENTITY_FLAG_IN_USE); }
 
 /* Degrees -> radians exactly as the spawn-key handlers do (double multiply,
  * float result). */
@@ -480,11 +576,20 @@ void Entity_Destroy(EntityPool *pool, int slot);
 
 /* Borrowed pointer to a slot, NULL when out of range. The pointer stays valid
  * for the pool's lifetime (slots are never moved). */
-Entity       *Entity_At      (EntityPool *pool, int slot);
-const Entity *Entity_ConstAt (const EntityPool *pool, int slot);
+static inline Entity *Entity_At(EntityPool *pool, int slot)
+{
+    return (pool == NULL || (unsigned)slot >= (unsigned)ENTITY_MAX_SLOTS)
+               ? NULL : &pool->slots[slot];
+}
+static inline const Entity *Entity_ConstAt(const EntityPool *pool, int slot)
+{
+    return (pool == NULL || (unsigned)slot >= (unsigned)ENTITY_MAX_SLOTS)
+               ? NULL : &pool->slots[slot];
+}
 
 /* 1 when the slot exists and carries the in-use bit, else 0. */
-int Entity_IsLive(const EntityPool *pool, int slot);
+static inline int Entity_IsLive(const EntityPool *pool, int slot)
+{ return Entity_IsPresent(Entity_ConstAt(pool, slot)); }
 
 /*
  * The 444-byte base of one slot, ready for the VM:

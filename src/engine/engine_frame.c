@@ -70,8 +70,11 @@
  *   +7/-10 tilt delta is dormant and the view pitch holds at -65.
  */
 #include "engine_frame.h"
+#include "engine_camera.h"
+#include "engine_demo.h"
 #include "engine_level.h"
 #include "engine_players.h"
+#include "engine_prof.h"
 #include "engine_script.h"
 #include "engine_subsystems.h"
 #include "world/world_effects.h"
@@ -729,9 +732,15 @@ static void phase_server_update(void)
     if (Menu_IsOpen() || EngineLevel_IsFrozen())
         return;
     if (w != NULL) {
+        int was = Prof_Enter(PROF_SCRIPTS);
         Engine_RunPlayerThink((float)fr.frame_time);
+        Prof_Leave(was);
+        was = Prof_Enter(PROF_MOTION);      /* scripts, queries and cursors mark themselves */
         World_Tick(w, (float)fr.frame_time);
+        Prof_Leave(was);
+        was = Prof_Enter(PROF_EFFECTS);
         WorldEffects_Tick((float)fr.frame_time);
+        Prof_Leave(was);
     }
     Scene_SetAnimTime((float)fr.total_time);   /* drive entity animation (audit) */
 }
@@ -965,6 +974,20 @@ static void phase_render(void)
         cam.pitchDeg = g_cam_view_pitch_applied;
     }
 
+    /* The camera is the game's own scripted actor whenever its scripts are loaded. */
+    {
+        float o[3], yaw, pitch, roll;
+        if (EngineCamera_View(o, &yaw, &pitch, &roll)) {
+            memcpy(cam.origin, o, sizeof o);
+            cam.yawDeg = yaw;
+            cam.pitchDeg = pitch;
+            cam.rollDeg = roll;
+            memcpy(g_cam_origin, o, sizeof o);     /* the audio listener reads these */
+            g_cam_origin_ready = 1;
+            g_cam_view_pitch_applied = pitch;
+        }
+    }
+
     /* Rasterise the world at the centred sub-rect size (render_w x render_h,
      * FUN_00486670 :116321-116330): the world is rendered at reduced resolution
      * and placed 1:1 in the surface centre -- NO resampling (the sub-rect is a 1:1
@@ -1009,6 +1032,7 @@ static void phase_render(void)
                 Ren_DrawState       pds;
                 Particle_RasterCtx  pctx;
                 float               pdt = (float)fr.frame_time;
+                int                 was = Prof_Enter(PROF_SPRITES);
 
                 if (!(pdt >= 0.0f)) pdt = 0.0f;
                 if (pdt > 0.1f)     pdt = 0.1f;   /* PORT clamp, matches camera follow */
@@ -1027,6 +1051,7 @@ static void phase_render(void)
                 pctx.drawn   = 0;
                 (void)Ren_ParticleDrawView(pp, &pview, particle_raster, &pctx);
                 PAL_FpuEndRender();
+                Prof_Leave(was);
             }
         }
 
@@ -1038,6 +1063,7 @@ static void phase_render(void)
         {
             Hud_State st;
             const NetStatState *ss = Engine_StatState();
+            int was = Prof_Enter(PROF_HUD);
 
             if (ss != NULL) {
                 st.health     = ss->health;
@@ -1052,6 +1078,7 @@ static void phase_render(void)
                 Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
             }
             Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
+            Prof_Leave(was);
         }
 
         if (ConsoleUI_IsOpen())
@@ -1183,11 +1210,89 @@ static void phase_present(void)
  * CON_Draw 0x42f320 (renderer.md §2, menu.csv). */
 static void phase_after_blit(void) { }
 
+/* --- profile (--profile) ------------------------------------------------- */
+
+static double   prof_total[PROF_COUNT];
+static unsigned prof_frames, prof_calls[PROF_COUNT];
+
+static void profile_line(const char *what, const double *sec, const unsigned *calls, unsigned n)
+{
+    static const char *const name[PROF_COUNT] = {
+        "other", "input", "scripts", "motion", "effects", "query", "walk", "faces",
+        "bake", "spans", "sprites", "hud", "present"
+    };
+    char   line[400];
+    size_t at;
+    double sum = 0.0;
+    int    i;
+
+    if (n == 0u)
+        return;
+    for (i = 0; i < PROF_COUNT; i++)
+        sum += sec[i];
+    at = (size_t)snprintf(line, sizeof line, "PROF %s n=%u ms/frame total=%.2f", what, n,
+                          sum * 1000.0 / n);
+    for (i = 0; i < PROF_COUNT && at < sizeof line; i++)
+        at += (size_t)snprintf(line + at, sizeof line - at, " %s=%.2f", name[i],
+                               sec[i] * 1000.0 / n);
+    if (at < sizeof line)
+        (void)snprintf(line + at, sizeof line - at, " queries=%.1f",
+                       (double)calls[PROF_QUERY] / n);
+    PAL_Log(line);
+}
+
+void Engine_ProfileStart(void)
+{
+    memset(&g_prof, 0, sizeof g_prof);
+    g_prof.mark  = PAL_Time_Seconds();
+    g_prof.clock = PAL_Time_Seconds;
+}
+
+/* Fold the finished frame into the running totals; one line per 60 frames. The first
+ * frames load textures and bake surfaces, so the final line leaves out the first 60. */
+static void profile_frame(void)
+{
+    static double   sec[PROF_COUNT];
+    static unsigned calls[PROF_COUNT], n;
+    char            what[24];
+    int             i;
+
+    if (g_prof.clock == NULL)
+        return;
+    Prof_Leave(PROF_OTHER);
+    for (i = 0; i < PROF_COUNT; i++) {
+        sec[i] += g_prof.sec[i];
+        calls[i] += g_prof.enters[i];
+        if (fr.frame_count > 60) {
+            prof_total[i] += g_prof.sec[i];
+            prof_calls[i] += g_prof.enters[i];
+        }
+        g_prof.sec[i] = 0.0;
+        g_prof.enters[i] = 0u;
+    }
+    if (fr.frame_count > 60)
+        prof_frames++;
+    if (++n == 60u) {
+        (void)snprintf(what, sizeof what, "f%ld", fr.frame_count);
+        profile_line(what, sec, calls, n);
+        memset(sec, 0, sizeof sec);
+        memset(calls, 0, sizeof calls);
+        n = 0u;
+    }
+}
+
+void Engine_ProfileReport(void)
+{
+    if (g_prof.clock != NULL)
+        profile_line("all>60", prof_total, prof_calls, prof_frames);
+}
+
 /* --- public ------------------------------------------------------------ */
 
 void Engine_Frame(void)
 {
     double now = PAL_Time_Seconds();
+    int    was;
 
     /* demo/time bookkeeping (renderer.md §2 line 1): frametime DAT_006bc684,
      * total time DAT_006bc64c. */
@@ -1195,25 +1300,36 @@ void Engine_Frame(void)
     if (g_fixed_step > 0.0)
         fr.frame_time = g_fixed_step;
     fr.last_time  = now;
-    fr.total_time = now;
+    /* A scripted run advances the clock by its step too, so that everything keyed to
+     * total time (prop animation) repeats exactly from run to run. */
+    fr.total_time = (g_fixed_step > 0.0) ? fr.total_time + g_fixed_step : now;
     fr.frame_count++;
+    g_prof.mark = now;                  /* the main loop's sleep is nobody's time */
 
+    if (EngineDemo_Frame((int)fr.frame_count, (float)fr.frame_time))
+        return;                       /* a recording was played instead of the game */
     phase_demo_cmds();
     phase_tic_pump();
+    was = Prof_Enter(PROF_INPUT);
     EngineScript_Input((int)fr.frame_count);
     phase_input();
+    Prof_Leave(was);
     phase_client_update();
     phase_server_update();
 
     /* Advance the follow-camera POSITION spring once per frame, after the world
      * tick so it reads the player's post-tick origin, then publish the listener
      * and render against the same cached eye origin. */
-    camera_follow_step();
+    if (!EngineLevel_IsFrozen() && !Menu_IsOpen())
+        EngineCamera_Frame(Input_LookHeld() ? 0x10000000u : 0u);
+    if (EngineCamera_Slot() < 0)      /* no script object: the old formula stands in */
+        camera_follow_step();
 
     /* Run the camera actor (synthesized entity angles) and mirror them into the
      * console player's CLACTORS record (the entity->CLACTORS hop), after the
      * position follow. phase_render reads the record back via COPY_ONLY. */
-    camera_actor_step();
+    if (EngineCamera_Slot() < 0)
+        camera_actor_step();
 
     /* Re-publish the listener after the world tick so the 10 Hz audio refresh
      * pairs the post-tick player origin with the post-tick listener origin (the
@@ -1232,8 +1348,10 @@ void Engine_Frame(void)
     phase_net_end();
     report_frame_stats();
     phase_before_blit();
+    was = Prof_Enter(PROF_PRESENT);
     Engine_ApplyPalette(0);
     phase_present();
+    Prof_Leave(was);
     EngineScript_Present((int)fr.frame_count);
     phase_after_blit();
 
@@ -1241,6 +1359,7 @@ void Engine_Frame(void)
      * TNP_TRACE names a path; a cheap no-op otherwise. */
     if (Trace_Enabled())
         Trace_Frame((int)fr.frame_count - 1, (float)fr.total_time, (float)fr.frame_time);
+    profile_frame();
 }
 
 void Engine_SetFixedStep(double seconds) { g_fixed_step = seconds; }

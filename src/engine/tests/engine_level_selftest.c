@@ -23,6 +23,8 @@
 #include "pcode/prims.h"
 #include "resource/resource.h"
 #include "world/world.h"
+#include "world/world_effects.h"
+#include "world/world_level.h"
 
 static int g_checks, g_fails;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; \
@@ -241,6 +243,178 @@ static void test_exit_and_return(void)
     CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY") && !EngineLevel_IsFrozen());
 }
 
+#define LINKED 0x4000u                       /* in the actor grid */
+
+static int first_actor(int (*ok)(int))
+{
+    int i;
+    for (i = 40; i < ENTITY_MAX_SLOTS; i++)
+        if (Entity_IsLive(P, i) && ok(i))
+            return i;
+    return -1;
+}
+
+static int is_linked_plain(int i)
+{ return ((uint32_t)gi(i, 0x11c) & (LINKED | 0x60008000u)) == LINKED && gi(i, 0x24) < 0; }
+
+static int spare_plain(int i) { return is_linked_plain(i) && i != witness(); }
+
+static int processes(int *dead)
+{
+    int i, n = 0;
+    for (i = 0; i < WORLD_COROUTINE_MAX; i++) {
+        int o = W->msg.co[i].owner;
+        n += o != 0;
+        *dead += o != 0 && (!Entity_IsLive(P, o - 1) || gi(o - 1, 0x1b0) != i + 1);
+    }
+    return n;
+}
+
+/* 0x473b00 links what was linked and leaves alone what a script had taken out. */
+static void test_return_grid(void)
+{
+    PcodePrim *un = PcodePrims_FindByName("unlinkActor");
+    PcodeValue a, ret;
+    int        in = first_actor(is_linked_plain), out, dead = 0;
+
+    si(in, 0x3c, 0x7777);
+    out = first_actor(spare_plain) == in ? -1 : first_actor(spare_plain);
+    if (out < 0) {
+        int i;
+        for (i = in + 1; i < ENTITY_MAX_SLOTS && !(Entity_IsLive(P, i) && is_linked_plain(i)); i++)
+            ;
+        out = i;
+    }
+    CHECK(in >= 0 && out < ENTITY_MAX_SLOTS && in != out);
+    memset(&a, 0, sizeof a);
+    a.tag = (uint8_t)PCV_ENTITY; a.v.i = out;
+    CHECK(PcodePrim_Call(un, &W->vm, &a, 1, &ret) == 0);
+    WorldEffects_Tick(0.0f);
+    CHECK(((uint32_t)gi(out, 0x11c) & LINKED) == 0u);
+    Console_StuffCmd("WARPTO zoo", 0);
+    EngineLevel_Frame();
+    WorldEffects_Tick(1.0f / 60.0f);
+    CHECK(((uint32_t)gi(Engine_FindPlayerSlot(), 0x11c) & LINKED) != 0u);
+
+    {   /* The way back creates nothing: no spawn service runs a second time. */
+        uint32_t before = W->stats.runs;
+        Console_StuffCmd("WARPTO company", 0);
+        EngineLevel_Frame();
+        CHECK(W->stats.runs - before < 60u);
+        printf("  return to a saved level: %u script runs\n", (unsigned)(W->stats.runs - before));
+    }
+    WorldEffects_Tick(1.0f / 60.0f);
+    CHECK(((uint32_t)gi(in, 0x11c) & LINKED) != 0u);
+    CHECK(((uint32_t)gi(out, 0x11c) & LINKED) == 0u);
+    (void)processes(&dead);
+    CHECK(dead == 0);
+    frames(5);
+}
+
+/* The level flag itself: no actors, but the start spots. */
+static void test_no_actors_flag(void)
+{
+    static World    saved;                  /* large */
+    static EntityPool pool;
+    WorldLevelStats full, none;
+
+    saved = *W; pool = *P;
+    EntityPool_Init(P);
+    (void)World_SpawnLevelEx(W, Engine_Map(), P, "COMPANY", "", WORLD_SPAWN_NO_POST |
+                             WORLD_SPAWN_NO_ACTORS, &none);
+    CHECK(none.spawned == 0 && EntityPool_LiveCount(P) == 0 && none.startSpots > 0);
+    CHECK(none.services <= 2);              /* the two _pre services */
+    EntityPool_Init(P);
+    (void)World_SpawnLevelEx(W, Engine_Map(), P, "COMPANY", "", WORLD_SPAWN_NO_POST, &full);
+    CHECK(full.spawned > 200 && full.startSpots == none.startSpots);
+    *P = pool; *W = saved;
+}
+
+static void test_destroy(void)
+{
+    int parent = witness(), child, dead = 0, i, h;
+    PcodePrim *link = PcodePrims_FindByName("linkSubactor");
+    PcodeValue a[2], ret;
+
+    for (child = parent + 1; child < ENTITY_MAX_SLOTS && Entity_IsLive(P, child); child++)
+        ;
+    child = Entity_Spawn(P, gf(parent, 0x68), gf(parent, 0x6c), gf(parent, 0x70), 0, 0, 0);
+    CHECK(child >= 0 && link != NULL);
+    si(child, 0x60, gi(parent, 0x60));
+    memset(a, 0, sizeof a);
+    a[0].tag = a[1].tag = (uint8_t)PCV_ENTITY;
+    a[0].v.i = parent; a[1].v.i = child;
+    CHECK(PcodePrim_Call(link, &W->vm, a, 2, &ret) == 0 && gi(parent, 0x148) == child);
+    CHECK(World_PostMessage(W, parent, 6, 0, 0, 0, 0) == 1);
+    CHECK(World_PostMessage(W, child, 6, 0, 0, 0, 0) == 1);
+    h = gi(child, 0x1ac) & 0xffff;
+    for (i = 0; i < WORLD_COROUTINE_MAX && W->msg.co[i].owner != 0; i++)
+        ;
+    CHECK(i < WORLD_COROUTINE_MAX);
+    W->msg.co[i].owner = parent + 1;
+    si(parent, 0x1b0, i + 1);
+    World_DestroyActor(W, P, parent);
+    CHECK(!Entity_IsLive(P, parent) && !Entity_IsLive(P, child));   /* 0x402660 takes both */
+    CHECK(W->msg.pool[h].next == 0 && W->msg.co[i].owner == 0);
+    (void)processes(&dead);
+    CHECK(dead == 0);
+}
+
+static void test_bad_offers(void)
+{
+    static const int good[3] = { 2, 3, 8 }, bad[2] = { 0, 99 };
+
+    EngineLevel_OfferChoice(bad, 2);
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_RUNNING && !EngineLevel_IsFrozen());
+    EngineLevel_OfferChoice(good, 3);
+    EngineLevel_OfferChoice(bad, 2);        /* used to leave a choice of nothing */
+    EngineLevel_Select(1);
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_CHOICE && EngineLevel_Selected() == 2);
+    EngineLevel_Cancel();
+}
+
+/* With no level to start the menu comes back; the request is not repeated for ever. */
+static void test_nothing_to_play(void)
+{
+    ConsoleCvar *mode = Console_FindVariable("rule_netgame");
+
+    Console_StuffCmd("disconnect", 0);
+    (void)Console_SetFloat(mode, 6.0f);
+    Menu_Close();
+    EngineLevel_Frame();
+    CHECK(Menu_IsOpen());
+    (void)Console_SetFloat(mode, 0.0f);
+    Menu_Close();
+    EngineLevel_Frame();
+    CHECK(!Menu_IsOpen() && players_live() == 1);
+    frames(5);
+}
+
+/* 0x7616: a dead player who presses USE gets `reload` from the scripts. */
+static void test_die_and_go_on(void)
+{
+    PcodeValue a[4], ret;
+    int        p = Engine_FindPlayerSlot(), i;
+    int        hp = gi(p, 0xec);
+
+    (void)a; (void)ret;
+    si(p, 0xec, 1);
+    si(p, 0x2c, 11);                        /* what KillCreature leaves behind */
+    si(p, 0xec, 0);
+    frames(10);
+    CHECK(gi(Engine_FindPlayerSlot(), 0xec) == 0);
+    Input_HandleKey(PAL_KEY_E, 1);
+    for (i = 0; i < 10 && gi(Engine_FindPlayerSlot(), 0xec) == 0; i++) {
+        Input_Frame(P, Engine_FindPlayerSlot(), 1.0f / 60.0f);
+        (void)World_SetNatural(W, "p_CmdFlags", (float)Input_CommandFlags());
+        frames(1);
+    }
+    Input_HandleKey(PAL_KEY_E, 0);
+    CHECK(gi(Engine_FindPlayerSlot(), 0xec) == hp && players_live() == 1);
+    frames(30);
+    CHECK(gi(Engine_FindPlayerSlot(), 0xec) > 0);
+}
+
 static void test_choice(void)
 {
     PcodePrim *t = PcodePrims_FindByName("transition");
@@ -389,8 +563,14 @@ int main(int argc, char **argv)
     EnginePlayers_OnPlayerSpawned(Engine_FindPlayerSlot());
     test_music();
     test_exit_and_return();
+    test_return_grid();
+    test_destroy();
+    test_no_actors_flag();
     test_choice();
+    test_bad_offers();
     test_provider();
+    test_nothing_to_play();
+    test_die_and_go_on();
     test_ending();
     test_cathedral();
     if (argc > 3)

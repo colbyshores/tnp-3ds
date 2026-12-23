@@ -15,7 +15,7 @@
  * degrees/second, and mouse sensitivity is degrees/pixel. */
 #define INPUT_WALK_SPEED      200.0f
 #define INPUT_RUN_SPEED       400.0f
-#define INPUT_KEY_TURN_DPS    120.0f
+#define INPUT_KEY_TURN_DPS    160.0f      /* PINNED: in_TurnSpeed default, 0x42f910 */
 #define INPUT_MOUSE_DEG_PER_PX 0.25f
 #define INPUT_MAX_DT          0.1f
 #define INPUT_DEG2RAD         0.017453292519943295f

@@ -42,6 +42,9 @@ int World_SpawnLevel(struct World *w, struct Map *map, struct EntityPool *pool,
 /* As World_SpawnLevel; WORLD_SPAWN_NO_POST (retail level flag 2) leaves out the two
  * _post services, which a level change runs after it has restored the player. */
 #define WORLD_SPAWN_NO_POST 2u
+/* Retail level flag 1: the level is about to get its saved actors back, so no actor is
+ * created and none of their services run (0x497620). Start spots are still collected. */
+#define WORLD_SPAWN_NO_ACTORS 1u
 int World_SpawnLevelEx(struct World *w, struct Map *map, struct EntityPool *pool,
                        const char *level, const char *fromLevel, unsigned flags,
                        WorldLevelStats *stats);
@@ -49,6 +52,12 @@ int World_SpawnLevelEx(struct World *w, struct Map *map, struct EntityPool *pool
 /* Hook that takes ownership of a polyobj's brush once its actor survives the spawn
  * (WorldEffects_InitPolyobj); NULL leaves polyobjs inert. */
 void World_SetPolyClaim(int (*fn)(int slot));
+
+/* Actor_Destroy 0x402660, the one way for an actor to go: what the hook does while the
+ * actor is still live (WorldEffects_OnDestroy: subactors, brush, riders), then its
+ * messages and suspended process, then the slot. Item lists stay with the caller. */
+void World_DestroyActor(struct World *w, struct EntityPool *pool, int slot);
+void World_SetDestroyHook(void (*fn)(int slot));
 
 /* Next start spot: random, then the following unused one. Returns the count of
  * spots the map offered (0 = none, *out is the origin, as retail's fallback). */

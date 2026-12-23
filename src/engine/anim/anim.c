@@ -129,20 +129,6 @@ int Anim_FrameAtFrom(int startFrame, float elapsedSeconds,
     return 1;
 }
 
-/* Full-record equality; duration compared by bit pattern so -0.0/NaN are stable. */
-static int anim_frame_equal(const SeqFrame *a, const SeqFrame *b)
-{
-    union { float f; uint32_t u; } da, db;
-    if (a->sfdNameIndex  != b->sfdNameIndex)  return 0;
-    if (a->sfdFrameIndex != b->sfdFrameIndex) return 0;
-    if (a->soundIndex    != b->soundIndex)    return 0;
-    if (a->next          != b->next)          return 0;
-    if (a->flags         != b->flags)         return 0;
-    if (a->sprType       != b->sprType)       return 0;
-    da.f = a->duration; db.f = b->duration;
-    return da.u == db.u;
-}
-
 /* Registry provider: the loaded Seq frame table (seq.h Seq_FrameAt). */
 static int anim_seq_provider(int frameIndex, SeqFrame *out, void *user)
 {
@@ -152,40 +138,7 @@ static int anim_seq_provider(int frameIndex, SeqFrame *out, void *user)
 
 int Anim_StartFrameForState(int state, int *startFrameOut)
 {
-    SeqFrame start, cand;
-    int i, n, first = -1, chosen = -1;
-
-    if (startFrameOut)
-        *startFrameOut = -1;
-    if (!Seq_IsLoaded())
-        return 0;
-    if (!Seq_FrameForState(state, &start))
-        return 0;
-
-    n = Seq_FrameCount();
-    for (i = 0; i < n; i++) {
-        if (!Seq_FrameAt(i, &cand))
-            continue;
-        if (!anim_frame_equal(&start, &cand))
-            continue;
-        if (first < 0)
-            first = i;
-        /* Prefer a match that yields a coherent chain (ring or clean end); this
-         * rejects a content-duplicate that is not the real start. */
-        if (Anim_ClassifyChain(i, anim_seq_provider, NULL, n, NULL, NULL)
-                != ANIM_CHAIN_MALFORMED) {
-            chosen = i;
-            break;
-        }
-    }
-    if (chosen < 0)
-        chosen = first;                       /* all matches malformed: take first */
-    if (chosen < 0)
-        return 0;
-
-    if (startFrameOut)
-        *startFrameOut = chosen;
-    return 1;
+    return Seq_StartFrameForState(state, startFrameOut);
 }
 
 int Anim_FrameAtFrame(int state, float elapsedSeconds,

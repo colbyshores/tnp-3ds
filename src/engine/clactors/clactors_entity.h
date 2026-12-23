@@ -40,6 +40,23 @@ void Clactors_EntityDestroyed(ClactorsArray *a, int slot);
 void Clactors_SyncEntity(ClactorsArray *a, const Entity *e, int slot);
 void Clactors_SyncAll(ClactorsArray *a, const EntityPool *pool);
 
+/*
+ * The whole retail record as CL_ReadEntityDelta fills it (0x41b8d0), for playing a remote
+ * stream. Offsets: +0x00 origin, +0x0c yaw, +0x10 pitch, +0x14 roll, +0x24 frame index or
+ * polyobj, +0x28 flags, +0x2c sprite type (byte), +0x2d tint (byte), +0x30 radius,
+ * +0x34 height, +0x38/+0x3c scales, +0x40 centre (+0xe4), +0x44 +0x14c, +0x48 +0x150,
+ * +0x4c..+0x5c the five floats at +0x178, +0x60 short of +0x18c, +0x62 short of +0x1b8,
+ * +0x70 origin as last received. `wire` holds the received fields at their actor
+ * offsets (net/entity_delta.h). The derived velocity (+0x18..+0x20) is not written:
+ * nothing reads it and +0x20 is this module's back-pointer.
+ */
+void Clactors_FromWire(ClactorsArray *a, int slot, const Entity *wire);
+
+/* The reverse, for a renderer that reads actors: *out is overwritten. The client has no
+ * animation state; +0x04 becomes 1 for a sprite record with a frame so that the view
+ * draws exactly its cursor. */
+void Clactors_ToEntity(const ClactorsArray *a, int slot, Entity *out);
+
 /* EngineAudioRenderFlagsFn-compatible provider (user is a ClactorsArray). */
 uint32_t Clactors_RenderFlagsProvider(int emitterIndex, void *user);
 

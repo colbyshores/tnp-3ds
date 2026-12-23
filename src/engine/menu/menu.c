@@ -4,6 +4,9 @@
  */
 #include "menu.h"
 
+#include "pal.h"
+#include "resource/resource.h"
+
 #include <stdio.h>
 #include <string.h>
 
@@ -15,7 +18,10 @@ typedef enum {
     MENU_OPTIONS,
     MENU_CONTROLS,
     MENU_AUDIO,
-    MENU_VIDEO
+    MENU_VIDEO,
+    MENU_SAVE,
+    MENU_LOAD,
+    MENU_CREDITS
 } menu_screen;
 
 /*
@@ -53,7 +59,10 @@ typedef struct {
 static const menu_item k_main[] = {
     { "Single Player", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
     { "Multiplayer",   "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Save Game",     "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Load Game",     "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
     { "Options",       "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    { "Credits",       "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
     ACT("Quit", "QUIT")
 };
 static const menu_item k_skill[] = {
@@ -130,17 +139,44 @@ static const menu_item k_video[] = {
     ACT("Back", "")
 };
 
+enum { MAIN_SINGLE, MAIN_MULTI, MAIN_SAVE, MAIN_LOAD, MAIN_OPTIONS, MAIN_CREDITS, MAIN_QUIT };
+
+/*
+ * Save Game (0x4F5BE0) and Load Game (0x4F7BB8) are filled when they open (0x443440,
+ * 0x443740): slots 1..8, "Empty Slot" for a free one, which Load greys out. A Save item is
+ * a text entry (type 3, 32 characters). Load has the quicksave as a ninth row (PORT: retail
+ * reaches it with F8 only, and the 3DS has no F8).
+ */
+#define SAVE_ROWS  8
+#define LOAD_ROWS  9
+#define ENTRY_MAX  31               /* item value 0x20 with the NUL */
+static menu_item g_slot[LOAD_ROWS];
+static char      g_slotText[LOAD_ROWS][ENTRY_MAX + 1];
+static char      g_slotCmd[LOAD_ROWS][24];
+static int       g_slotUsed[LOAD_ROWS];
+static MenuHost  g_host;
+
+static int       g_typing;          /* a Save item is being written */
+static char      g_entry[ENTRY_MAX + 1];
+
+/* TEXT\\CREDITS.TXT (0x5119B0: no items, it only scrolls). */
+#define CREDIT_LINES 160
+static char  *g_credits;            /* the file, cut into strings */
+static const char *g_creditLine[CREDIT_LINES];
+static int    g_creditCount, g_creditTop;
+
 static menu_screen g_screen = MENU_CLOSED;
 static int         g_sel;
 static int         g_skill;
 static MenuAction  g_action;
-static char        g_pending_cmd[64];
+static char        g_pending_cmd[96];
 static int         g_pending_type;
 static float       g_pending_value;
 static int         g_pending_has_value;
-static char        g_taken_cmd[64];
+static char        g_taken_cmd[96];
 static TextFont    g_font;
 static int         g_font_ok;
+static uint8_t    *g_cells;             /* g_font's glyphs on their 8x8 cells */
 
 /* The lane's copy of each value item's current value. Retail keeps these in the
  * cvars (and re-seeds Blit Overlays from the renderer globals when the Video
@@ -160,6 +196,8 @@ static const menu_item *items(int *count)
     case MENU_CONTROLS: *count = NELEMS(k_controls); return k_controls;
     case MENU_AUDIO:    *count = NELEMS(k_audio);   return k_audio;
     case MENU_VIDEO:    *count = NELEMS(k_video);   return k_video;
+    case MENU_SAVE:     *count = SAVE_ROWS;         return g_slot;
+    case MENU_LOAD:     *count = LOAD_ROWS;         return g_slot;
     default:            *count = 0; return NULL;
     }
 }
@@ -198,6 +236,183 @@ static void set_pending(const char *cmd, int type)
     g_pending_has_value = 0;
 }
 
+/* Retail prints scifnt.sfd with a fixed advance of 8, each glyph placed by its origin
+ * (DR_DrawFont 0x438f10, e.g. from 0x4211f0). Text_Draw advances by the glyph's width and
+ * ignores origins, so the glyphs are redrawn once as whole 8x8 cells. */
+#define CELL 8
+static void font_to_cells(TextFont *f)
+{
+    int i, x, y;
+
+    PAL_Mem_Free(g_cells);
+    g_cells = (uint8_t *)PAL_Mem_Alloc((size_t)f->count * CELL * CELL);
+    if (g_cells == NULL)
+        return;
+    for (i = 0; i < f->count; i++) {
+        TextGlyph *g = &f->glyphs[i];
+        uint8_t   *cell = g_cells + (size_t)i * CELL * CELL;
+
+        for (y = 0; y < g->height; y++)
+            for (x = 0; x < g->width; x++) {
+                int cx = x - g->originX, cy = y - g->originY;
+                if (cx >= 0 && cx < CELL && cy >= 0 && cy < CELL)
+                    cell[cy * CELL + cx] = g->pixels[y * g->width + x];
+            }
+        g->pixels = cell;
+        g->width = g->height = CELL;
+        g->originX = g->originY = 0;
+    }
+    f->lineHeight = CELL;
+}
+
+/* ---- retail art ------------------------------------------------------------- */
+
+enum { ART_FONT, ART_GREY, ART_LINE, ART_LOGO, ART_COUNT };
+#define CREDIT_ROWS 14
+static TextFont g_art[ART_COUNT];
+static int      g_artOk;
+
+static void art_free(void)
+{
+    int i;
+
+    for (i = 0; i < ART_COUNT; i++)
+        Text_FontFree(&g_art[i]);
+    memset(g_art, 0, sizeof g_art);
+    g_artOk = 0;
+}
+
+static void art_load(void)
+{
+    static const char *const name[ART_COUNT] = {
+        "fonts\\menufont.sfd", "fonts\\menugray.sfd", "fonts\\undrline.sfd", "fonts\\tnplogo.sfd"
+    };
+    int i;
+
+    g_artOk = 1;
+    for (i = 0; i < ART_COUNT; i++)
+        if (!Text_FontLoad(name[i], 0x20, &g_art[i]) || g_art[i].count < 1)
+            g_artOk = 0;
+}
+
+static int glyph_blit(uint8_t *fb, int w, int h, const TextGlyph *g, int x, int y, float scale)
+{
+    int dw = (int)((float)g->width * scale), dh = (int)((float)g->height * scale);
+    int i, k, n = 0;
+
+    x -= (int)((float)g->originX * scale);
+    y -= (int)((float)g->originY * scale);
+    for (k = 0; k < dh; k++) {
+        for (i = 0; i < dw; i++) {
+            uint8_t v = g->pixels[(k * g->height / dh) * g->width + i * g->width / dw];
+
+            if (v != 0u && x + i >= 0 && x + i < w && y + k >= 0 && y + k < h) {
+                fb[(y + k) * w + x + i] = v;
+                n++;
+            }
+        }
+    }
+    return n;
+}
+
+/* DR_DrawFont 0x438f10, flags 1|2|8: centred on x, a glyph advances by its width plus
+ * the given -2 (one wider than that when it is under two pixels), a space by 6. */
+static int big_text(uint8_t *fb, int w, int h, int x, int y, const char *s,
+                    const TextFont *f, float scale)
+{
+    float pen = 0.0f;
+    int   pass, i, n = 0;
+
+    for (pass = 0; pass < 2; pass++) {
+        if (pass == 1)
+            pen = (float)x - pen * 0.5f;
+        for (i = 0; s[i] != '\0'; i++) {
+            int              c = (unsigned char)s[i] - f->firstChar, adv = 6;
+            const TextGlyph *g = c >= 0 && c < f->count ? &f->glyphs[c] : NULL;
+
+            if (g != NULL && s[i] != ' ' && s[i] != '|')
+                adv = g->width - 2 + (g->width < 2);
+            if (pass == 1 && g != NULL)
+                n += glyph_blit(fb, w, h, g, (int)pen, y, scale);
+            pen += (float)adv * scale;
+        }
+    }
+    return n;
+}
+
+/* ---- slots, credits ---------------------------------------------------------- */
+
+void Menu_SetHost(const MenuHost *host)
+{
+    memset(&g_host, 0, sizeof g_host);
+    if (host != NULL)
+        g_host = *host;
+}
+
+static int in_game(void) { return g_host.inGame == NULL || g_host.inGame(); }
+
+static void slots_fill(void)
+{
+    int i;
+
+    for (i = 0; i < LOAD_ROWS; i++) {
+        g_slotUsed[i] = g_host.slotText != NULL &&
+                        g_host.slotText(i + 1, g_slotText[i], sizeof g_slotText[i]);
+        if (!g_slotUsed[i])
+            snprintf(g_slotText[i], sizeof g_slotText[i], "%s",
+                     i < SAVE_ROWS ? "Empty Slot" : "Quicksave");
+        g_slotCmd[i][0] = '\0';
+        if (g_screen == MENU_LOAD && g_slotUsed[i])
+            snprintf(g_slotCmd[i], sizeof g_slotCmd[i], "loadgame %d", i + 1);
+        memset(&g_slot[i], 0, sizeof g_slot[i]);
+        g_slot[i].name = g_slotText[i];
+        g_slot[i].cmd = g_slotCmd[i];
+        g_slot[i].type = g_screen == MENU_SAVE ? 3 : 0;
+    }
+}
+
+/* `<id> "<text>"` per line, ';' comments. */
+static void credits_load(void)
+{
+    void  *file = NULL;
+    size_t n = 0;
+    char  *p;
+
+    if (g_credits != NULL || Resource_LoadFile("TEXT\\CREDITS.TXT", &file, &n) != RESOURCE_OK ||
+        file == NULL)
+        return;
+    g_credits = (char *)PAL_Mem_Alloc(n + 1u);
+    if (g_credits != NULL) {
+        memcpy(g_credits, file, n);
+        for (p = g_credits; *p != '\0' && g_creditCount < CREDIT_LINES; ) {
+            char *end = p + strcspn(p, "\r\n"), *open = p, *close;
+            int   last = *end == '\0';
+
+            *end = '\0';
+            if (*p != ';' && (open = strchr(p, '"')) != NULL &&
+                (close = strrchr(open + 1, '"')) != NULL) {
+                *close = '\0';
+                g_creditLine[g_creditCount++] = open + 1;
+            }
+            p = last ? end : end + 1;
+        }
+    }
+    Resource_Free(file);
+}
+
+static void open_screen(menu_screen s)
+{
+    g_screen = s;
+    g_sel = 0;
+    g_typing = 0;
+    if (s == MENU_SAVE || s == MENU_LOAD)
+        slots_fill();
+    if (s == MENU_CREDITS) {
+        credits_load();
+        g_creditTop = 0;
+    }
+}
+
 void Menu_Init(void)
 {
     if (g_font_ok) {
@@ -211,6 +426,10 @@ void Menu_Init(void)
     set_pending(NULL, 0);
     seed_values();
     g_font_ok = Text_FontLoad("fonts\\scifnt.sfd", 0x20, &g_font);
+    if (g_font_ok)
+        font_to_cells(&g_font);
+    art_free();
+    art_load();
 }
 
 void Menu_Shutdown(void)
@@ -219,18 +438,24 @@ void Menu_Shutdown(void)
         Text_FontFree(&g_font);
         g_font_ok = 0;
     }
+    art_free();
+    PAL_Mem_Free(g_cells);
+    g_cells = NULL;
+    PAL_Mem_Free(g_credits);
+    g_credits = NULL;
+    g_creditCount = 0;
+    g_typing = 0;
     g_screen = MENU_CLOSED;
 }
 
 void Menu_Open(void)
 {
-    g_screen = MENU_MAIN;
-    g_sel = 0;
+    open_screen(MENU_MAIN);
     g_action = MENU_ACT_NONE;
     set_pending(NULL, 0);
 }
 
-void Menu_Close(void) { g_screen = MENU_CLOSED; }
+void Menu_Close(void) { g_screen = MENU_CLOSED; g_typing = 0; }
 int  Menu_IsOpen(void) { return g_screen != MENU_CLOSED; }
 int  Menu_Skill(void) { return g_skill; }
 
@@ -249,6 +474,9 @@ const char *Menu_Title(void)
     case MENU_CONTROLS: return "CONTROLS";
     case MENU_AUDIO:    return "AUDIO";
     case MENU_VIDEO:    return "VIDEO";
+    case MENU_SAVE:     return "SAVE GAME";
+    case MENU_LOAD:     return "LOAD GAME";
+    case MENU_CREDITS:  return "CREDITS";
     default:            return "";
     }
 }
@@ -265,6 +493,36 @@ const char *Menu_ItemName(int index)
     int n = 0;
     const menu_item *v = items(&n);
     return (v != NULL && index >= 0 && index < n) ? v[index].name : "";
+}
+
+/* The retail flag bit 0: drawn grey, does nothing (0x443420, 0x443440, 0x443740). */
+int Menu_ItemGreyed(int index)
+{
+    if (g_screen == MENU_MAIN)
+        return index == MAIN_SAVE && !in_game();
+    if (g_screen == MENU_SAVE)
+        return !in_game();
+    if (g_screen == MENU_LOAD)
+        return index >= 0 && index < LOAD_ROWS && !g_slotUsed[index];
+    return 0;
+}
+
+int Menu_Typing(void) { return g_typing; }
+const char *Menu_EntryText(void) { return g_typing ? g_entry : ""; }
+
+void Menu_TypeChar(int c)
+{
+    size_t n = strlen(g_entry);
+
+    if (!g_typing)
+        return;
+    if (c == 8 || c == 127) {
+        if (n > 0u)
+            g_entry[n - 1u] = '\0';
+    } else if (c >= ' ' && c < 127 && c != '"' && c != ';' && n < ENTRY_MAX) {
+        g_entry[n] = (char)c;       /* '"' and ';' would end the console command */
+        g_entry[n + 1u] = '\0';
+    }
 }
 
 int Menu_Selected(void) { return g_sel; }
@@ -353,7 +611,12 @@ void Menu_Move(int delta)
 {
     int n = Menu_ItemCount();
     set_pending(NULL, 0);
-    if (n <= 0)
+    if (g_screen == MENU_CREDITS) {
+        g_creditTop += delta;
+        if (g_creditTop > g_creditCount - CREDIT_ROWS) g_creditTop = g_creditCount - CREDIT_ROWS;
+        if (g_creditTop < 0) g_creditTop = 0;
+    }
+    if (n <= 0 || g_typing)
         return;
     g_sel = (g_sel + delta) % n;
     if (g_sel < 0)
@@ -382,15 +645,41 @@ void Menu_Activate(void)
     set_pending(NULL, 0);
     switch (g_screen) {
     case MENU_MAIN:
-        if (g_sel == 0) { g_screen = MENU_SKILL; g_sel = 0; }
-        else if (g_sel == 1) { g_screen = MENU_MULTI; g_sel = 0; }
-        else if (g_sel == 2) { g_screen = MENU_OPTIONS; g_sel = 0; }
+        if (Menu_ItemGreyed(g_sel))
+            break;
+        if (g_sel == MAIN_SINGLE)       open_screen(MENU_SKILL);
+        else if (g_sel == MAIN_MULTI)   open_screen(MENU_MULTI);
+        else if (g_sel == MAIN_SAVE)    open_screen(MENU_SAVE);
+        else if (g_sel == MAIN_LOAD)    open_screen(MENU_LOAD);
+        else if (g_sel == MAIN_OPTIONS) open_screen(MENU_OPTIONS);
+        else if (g_sel == MAIN_CREDITS) open_screen(MENU_CREDITS);
         else {
             /* Retail Quit item command string is "QUIT" (menu-ui.md §4.2). */
             set_pending("QUIT", 0);
             g_action = MENU_ACT_QUIT;
             g_screen = MENU_CLOSED;
         }
+        break;
+    case MENU_SAVE:
+        if (Menu_ItemGreyed(g_sel))
+            break;
+        if (!g_typing) {                /* a used slot offers its old text for editing */
+            g_typing = 1;
+            snprintf(g_entry, sizeof g_entry, "%s", g_slotUsed[g_sel] ? g_slotText[g_sel] : "");
+        } else {                        /* 0x443550: no text means the level's title */
+            char buf[64];
+            if (g_entry[0] == '\0' && g_host.levelTitle != NULL)
+                snprintf(g_entry, sizeof g_entry, "%s", g_host.levelTitle());
+            snprintf(buf, sizeof buf, "SAVEGAME %d \"%s\"", g_sel + 1, g_entry);
+            set_pending(buf, 0);
+            Menu_Close();
+        }
+        break;
+    case MENU_LOAD:
+        if (Menu_ItemGreyed(g_sel))
+            break;
+        set_pending(g_slotCmd[g_sel], 0);
+        Menu_Close();
         break;
     case MENU_SKILL:
         if (g_sel < 4) {
@@ -408,13 +697,13 @@ void Menu_Activate(void)
         }
         break;
     case MENU_MULTI:
-        if (g_sel == 2) { g_screen = MENU_MAIN; g_sel = 1; }
+        if (g_sel == 2) { g_screen = MENU_MAIN; g_sel = MAIN_MULTI; }
         break;                       /* Host/Join parked until netcode */
     case MENU_OPTIONS:
         if (g_sel == 0) { g_screen = MENU_CONTROLS; g_sel = 0; }
         else if (g_sel == 1) { g_screen = MENU_AUDIO; g_sel = 0; }
         else if (g_sel == 2) { g_screen = MENU_VIDEO; g_sel = 0; }
-        else { g_screen = MENU_MAIN; g_sel = 2; }
+        else { g_screen = MENU_MAIN; g_sel = MAIN_OPTIONS; }
         break;
     case MENU_CONTROLS:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 0; }   /* Back */
@@ -532,10 +821,17 @@ const char *Menu_TakePendingCommand(void)
 void Menu_Back(void)
 {
     set_pending(NULL, 0);
+    if (g_typing) {
+        g_typing = 0;
+        return;
+    }
     switch (g_screen) {
-    case MENU_SKILL:    g_screen = MENU_MAIN;    g_sel = 0; break;
-    case MENU_MULTI:    g_screen = MENU_MAIN;    g_sel = 1; break;
-    case MENU_OPTIONS:  g_screen = MENU_MAIN;    g_sel = 2; break;
+    case MENU_SKILL:    g_screen = MENU_MAIN;    g_sel = MAIN_SINGLE; break;
+    case MENU_MULTI:    g_screen = MENU_MAIN;    g_sel = MAIN_MULTI; break;
+    case MENU_SAVE:     g_screen = MENU_MAIN;    g_sel = MAIN_SAVE; break;
+    case MENU_LOAD:     g_screen = MENU_MAIN;    g_sel = MAIN_LOAD; break;
+    case MENU_CREDITS:  g_screen = MENU_MAIN;    g_sel = MAIN_CREDITS; break;
+    case MENU_OPTIONS:  g_screen = MENU_MAIN;    g_sel = MAIN_OPTIONS; break;
     case MENU_CONTROLS: g_screen = MENU_OPTIONS; g_sel = 0; break;
     case MENU_AUDIO:    g_screen = MENU_OPTIONS; g_sel = 1; break;
     case MENU_VIDEO:    g_screen = MENU_OPTIONS; g_sel = 2; break;
@@ -550,6 +846,60 @@ MenuAction Menu_TakeAction(void)
     return a;
 }
 
+/* What the slot row or value item shows after its name. */
+static void row_text(int i, char *line, size_t cap)
+{
+    char val[32];
+
+    if (g_typing && i == g_sel) {
+        snprintf(line, cap, "%s_", g_entry);
+        return;
+    }
+    snprintf(line, cap, "%s", Menu_ItemName(i));
+    /* Retail shows a type-4 choice as text inside the label and a type-2 slider as a
+     * bar; the port prints both as text (menu.h). */
+    if (Menu_ItemValueText(i, val, sizeof val) && val[0] != '\0') {
+        strncat(line, " ", cap - strlen(line) - 1u);
+        strncat(line, val, cap - strlen(line) - 1u);
+    }
+}
+
+/* The retail look, 0x4423a0 (320x200 space, centred): the logo or the title with its
+ * underline, then the items in menufont, a grey one in menugray, and all but the selected
+ * one at three quarters. PORT: no drop shadow, no spinning marker beside the selection. */
+static int draw_art(uint8_t *fb, int w, int h)
+{
+    int n = Menu_ItemCount(), i, y, step, drawn = 0, cx = w / 2, sy = h / 200 > 0 ? h / 200 : 1;
+
+    if (g_screen == MENU_MAIN)
+        drawn += glyph_blit(fb, w, h, &g_art[ART_LOGO].glyphs[0], cx, 31 * sy, 1.0f);
+    else {
+        drawn += big_text(fb, w, h, cx, 5 * sy, Menu_Title(), &g_art[ART_FONT], 1.0f);
+        drawn += glyph_blit(fb, w, h, &g_art[ART_LINE].glyphs[0],
+                            cx - g_art[ART_LINE].glyphs[0].width / 2 +
+                            g_art[ART_LINE].glyphs[0].originX,
+                            26 * sy + g_art[ART_LINE].glyphs[0].originY, 1.0f);
+    }
+    if (g_screen == MENU_CREDITS) {
+        for (i = 0; i < CREDIT_ROWS && g_creditTop + i < g_creditCount; i++) {
+            const char *s = g_creditLine[g_creditTop + i];
+            drawn += Text_Draw(fb, w, h, cx - Text_Measure(s, &g_font) / 2,
+                               (54 + i * 10) * sy, s, &g_font, -1);
+        }
+        return drawn;
+    }
+    step = n > 0 ? (h - 59 * sy) / n : 0;
+    if (step > 20 * sy) step = 20 * sy;
+    for (i = 0, y = 54 * sy; i < n; i++, y += step) {
+        char line[96];
+
+        row_text(i, line, sizeof line);
+        drawn += big_text(fb, w, h, cx, y, line, &g_art[Menu_ItemGreyed(i) ? ART_GREY : ART_FONT],
+                          i == g_sel ? 1.0f : 0.75f);
+    }
+    return drawn;
+}
+
 int Menu_Draw(uint8_t *fb, int w, int h, const TextFont *font, int ink)
 {
     const TextFont *f = font != NULL ? font : Menu_Font();
@@ -559,23 +909,19 @@ int Menu_Draw(uint8_t *fb, int w, int h, const TextFont *font, int ink)
     if (fb == NULL || w <= 0 || h <= 0)
         return 0;
     memset(fb, 0, (size_t)w * (size_t)h);
+    if (g_artOk && g_font_ok && f == &g_font)
+        return draw_art(fb, w, h);
     if (f == NULL || f->count == 0)
         return 0;
 
     drawn += Text_Draw(fb, w, h, 16, 12, Menu_Title(), f, ink);
     y = 12 + f->lineHeight + 8;
     for (i = 0; i < n; i++) {
-        char line[96];
-        char val[32];
-        line[0] = '\0';
+        char line[96] = "", row[92];
+
+        row_text(i, row, sizeof row);
         strncat(line, (i == g_sel) ? "> " : "  ", sizeof(line) - 1);
-        strncat(line, Menu_ItemName(i), sizeof(line) - strlen(line) - 1);
-        /* Retail shows a type-4 choice as text inside the label and a type-2
-         * slider as a bar; the port prints both as text (menu.h). */
-        if (Menu_ItemValueText(i, val, sizeof(val)) && val[0] != '\0') {
-            strncat(line, " ", sizeof(line) - strlen(line) - 1);
-            strncat(line, val, sizeof(line) - strlen(line) - 1);
-        }
+        strncat(line, row, sizeof(line) - strlen(line) - 1);
         drawn += Text_Draw(fb, w, h, 16, y, line, f, ink);
         y += f->lineHeight + 4;
     }

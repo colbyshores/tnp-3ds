@@ -134,6 +134,40 @@ int main(void)
     Clactors_SyncEntity(&arr, NULL, CLACTORS_MAX_SLOTS);
     check(1, "bad sync arguments are inert");
 
+    /* A received record in the retail layout (0x41b8d0) and back. */
+    {
+        Entity         in, out;
+        const uint8_t *r = arr.slots[9].bytes;
+        float          f;
+        int16_t        h;
+        memset(&in, 0, sizeof in);
+        Entity_SetOrigin(&in, 10.0f, -20.0f, 30.0f);
+        Entity_SetAngles(&in, 1.0f, 0.5f, 0.25f);
+        Entity_SetInt(&in, 0x08 / 4u, 2965);
+        Entity_SetFlags(&in, 0x88000025u);
+        Entity_SetFloat(&in, 0xe0 / 4u, 48.0f);
+        Entity_SetFloat(&in, 0x128 / 4u, 1.25f);
+        in.bytes[0x130] = 3;
+        in.bytes[0x170] = 7;
+        Entity_SetFloat(&in, 0x188 / 4u, 9.5f);
+        Entity_SetFloat(&in, 0x18c / 4u, -12.0f);
+        in.bytes[0x1b8] = in.bytes[0x1b9] = 0xff;
+        Clactors_FromWire(&arr, 9, &in);
+        memcpy(&f, r + 0x34, 4);
+        memcpy(&h, r + 0x60, 2);
+        check(f == 48.0f && h == -12 && r[0x2c] == 3 && r[0x2d] == 7 && r[0x62] == 0xff &&
+              Clactors_GetModelHandle(&arr, 9) == 2965 && Clactors_GetAngleYaw(&arr, 9) == 1.0f &&
+              memcmp(r, r + 0x70, 12) == 0, "wire record has the retail field offsets");
+        Clactors_ToEntity(&arr, 9, &out);
+        Entity_SetInt(&in, 0x04 / 4u, 1);        /* the drawable marker */
+        Entity_SetKVIndex(&in, -1);
+        check(memcmp(&in, &out, sizeof in) == 0, "wire record converts back to an actor");
+        Entity_OrFlags(&in, ENTITY_FLAG_POLYOBJ);
+        Clactors_FromWire(&arr, 9, &in);
+        Clactors_ToEntity(&arr, 9, &out);
+        check(Entity_GetInt(&out, 0x04 / 4u) == 0, "a brush record gets no animation state");
+    }
+
     EntityPool_SetEventCallbacks(&pool, NULL, NULL, NULL);
     printf("\nclactors_entity: %d checks, %d failures\n", checks, failures);
     return failures != 0;

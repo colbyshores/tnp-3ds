@@ -46,13 +46,6 @@ static float ent_bits_to_float(uint32_t bits)
     return f;
 }
 
-static uint32_t ent_float_to_bits(float f)
-{
-    uint32_t bits;
-    memcpy(&bits, &f, sizeof bits);
-    return bits;
-}
-
 /* ------------------------------------------------------------------ */
 /* Small string helpers (no libc strcasecmp: it is not portable)       */
 /* ------------------------------------------------------------------ */
@@ -246,166 +239,11 @@ int Entity_MemberOffset(unsigned memberIndex, size_t *outOffset)
     return ENTITY_OK;
 }
 
-uint32_t Entity_GetRaw(const Entity *e, unsigned memberIndex)
-{
-    size_t off;
-
-    if (e == NULL || Entity_MemberOffset(memberIndex, &off) != ENTITY_OK) {
-        return 0;
-    }
-    return ent_rd32(e->bytes + off);
-}
-
-int Entity_SetRaw(Entity *e, unsigned memberIndex, uint32_t bits)
-{
-    size_t off;
-
-    if (e == NULL) {
-        return ENTITY_ERR_ARG;
-    }
-    if (Entity_MemberOffset(memberIndex, &off) != ENTITY_OK) {
-        return ENTITY_ERR_RANGE;
-    }
-    ent_wr32(e->bytes + off, bits);
-    return ENTITY_OK;
-}
-
-float Entity_GetFloat(const Entity *e, unsigned memberIndex)
-{
-    return ent_bits_to_float(Entity_GetRaw(e, memberIndex));
-}
-
-int Entity_SetFloat(Entity *e, unsigned memberIndex, float value)
-{
-    return Entity_SetRaw(e, memberIndex, ent_float_to_bits(value));
-}
-
-int32_t Entity_GetInt(const Entity *e, unsigned memberIndex)
-{
-    return (int32_t)Entity_GetRaw(e, memberIndex);
-}
-
-int Entity_SetInt(Entity *e, unsigned memberIndex, int32_t value)
-{
-    return Entity_SetRaw(e, memberIndex, (uint32_t)value);
-}
-
 /* ------------------------------------------------------------------ */
 /* Typed accessors for the pinned fields                               */
 /* ------------------------------------------------------------------ */
 
 #define ENT_MEMBER(byteOff) ((unsigned)((byteOff) / 4u))
-
-void Entity_SetOrigin(Entity *e, float x, float y, float z)
-{
-    if (e == NULL) {
-        return;
-    }
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_ORIGIN_X), x);
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_ORIGIN_Y), y);
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_ORIGIN_Z), z);
-}
-
-void Entity_GetOrigin(const Entity *e, float out[3])
-{
-    if (e == NULL || out == NULL) {
-        return;
-    }
-    out[0] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_ORIGIN_X));
-    out[1] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_ORIGIN_Y));
-    out[2] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_ORIGIN_Z));
-}
-
-void Entity_SetVelocity(Entity *e, float x, float y, float z)
-{
-    if (e == NULL) {
-        return;
-    }
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_VELOCITY_X), x);
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_VELOCITY_Y), y);
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_VELOCITY_Z), z);
-}
-
-void Entity_GetVelocity(const Entity *e, float out[3])
-{
-    if (e == NULL || out == NULL) {
-        return;
-    }
-    out[0] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_VELOCITY_X));
-    out[1] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_VELOCITY_Y));
-    out[2] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_VELOCITY_Z));
-}
-
-void Entity_SetAngles(Entity *e, float yaw, float pitch, float roll)
-{
-    if (e == NULL) {
-        return;
-    }
-    /* Pinned order: +0xa4 yaw, +0xa8 pitch, +0xac roll (entity-axis.md §0). */
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_YAW),   yaw);
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_PITCH), pitch);
-    Entity_SetFloat(e, ENT_MEMBER(ENTITY_O_ROLL),  roll);
-}
-
-void Entity_GetAngles(const Entity *e, float out[3])
-{
-    if (e == NULL || out == NULL) {
-        return;
-    }
-    out[0] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_YAW));
-    out[1] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_PITCH));
-    out[2] = Entity_GetFloat(e, ENT_MEMBER(ENTITY_O_ROLL));
-}
-
-int32_t Entity_Health(const Entity *e)
-{
-    return Entity_GetInt(e, ENT_MEMBER(ENTITY_O_HEALTH));
-}
-
-void Entity_SetHealth(Entity *e, int32_t health)
-{
-    Entity_SetInt(e, ENT_MEMBER(ENTITY_O_HEALTH), health);
-}
-
-int32_t Entity_KVIndex(const Entity *e)
-{
-    return Entity_GetInt(e, ENT_MEMBER(ENTITY_O_KV_INDEX));
-}
-
-void Entity_SetKVIndex(Entity *e, int32_t worldActorIndex)
-{
-    Entity_SetInt(e, ENT_MEMBER(ENTITY_O_KV_INDEX), worldActorIndex);
-}
-
-uint32_t Entity_Flags(const Entity *e)
-{
-    return Entity_GetRaw(e, ENT_MEMBER(ENTITY_O_FLAGS));
-}
-
-int Entity_HasFlag(const Entity *e, uint32_t mask)
-{
-    return (Entity_Flags(e) & mask) != 0u;
-}
-
-void Entity_OrFlags(Entity *e, uint32_t mask)
-{
-    Entity_SetRaw(e, ENT_MEMBER(ENTITY_O_FLAGS), Entity_Flags(e) | mask);
-}
-
-void Entity_AndFlags(Entity *e, uint32_t mask)
-{
-    Entity_SetRaw(e, ENT_MEMBER(ENTITY_O_FLAGS), Entity_Flags(e) & mask);
-}
-
-void Entity_SetFlags(Entity *e, uint32_t flags)
-{
-    Entity_SetRaw(e, ENT_MEMBER(ENTITY_O_FLAGS), flags);
-}
-
-int Entity_IsPresent(const Entity *e)
-{
-    return Entity_HasFlag(e, ENTITY_FLAG_IN_USE);
-}
 
 float Entity_DegToRad(float degrees)
 {
@@ -736,29 +574,6 @@ void Entity_Destroy(EntityPool *pool, int slot)
     }
     if (pool->destroyObserver != NULL)
         pool->destroyObserver(pool->observerUser, slot);
-}
-
-Entity *Entity_At(EntityPool *pool, int slot)
-{
-    if (pool == NULL || slot < 0 || slot >= ENTITY_MAX_SLOTS) {
-        return NULL;
-    }
-    return &pool->slots[slot];
-}
-
-const Entity *Entity_ConstAt(const EntityPool *pool, int slot)
-{
-    if (pool == NULL || slot < 0 || slot >= ENTITY_MAX_SLOTS) {
-        return NULL;
-    }
-    return &pool->slots[slot];
-}
-
-int Entity_IsLive(const EntityPool *pool, int slot)
-{
-    const Entity *e = Entity_ConstAt(pool, slot);
-
-    return (e != NULL) ? Entity_IsPresent(e) : 0;
 }
 
 void *Entity_VMSelf(EntityPool *pool, int slot)

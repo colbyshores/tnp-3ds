@@ -379,8 +379,9 @@ static int handle_multitransition(NetDispatch *d, SizeBuf *sb)
     return NET_DISPATCH_OK;
 }
 
-/* 0x36 ACTIVEPULSE (CL_ActivePulse @ 0x41b6b0): MSG_RB(0x48) raw block. The
- * retail baseline-reset effect is not ported. */
+/* 0x36 ACTIVEPULSE (CL_ActivePulse @ 0x41b6b0): MSG_RB(0x48) raw block. The reset it
+ * asks for is NetDispatch_ApplyActivePulse, left to the receiver because in the
+ * single-player loopback `pool` is the server's own. */
 static int handle_activepulse(NetDispatch *d, SizeBuf *sb)
 {
     NetEvent ev;
@@ -391,6 +392,22 @@ static int handle_activepulse(NetDispatch *d, SizeBuf *sb)
     memcpy(ev.raw, d->activePulse, sizeof ev.raw);
     push_event(d, &ev);
     return NET_DISPATCH_OK;
+}
+
+int NetDispatch_ApplyActivePulse(NetDispatch *d, const uint8_t *raw)
+{
+    int i, cleared = 0;
+
+    if (d == NULL || d->pool == NULL || d->baselines == NULL || raw == NULL)
+        return 0;
+    for (i = 0; i < ENTITY_MAX_SLOTS; i++) {
+        if (raw[i >> 3] >> (i & 7) & 1u)
+            continue;
+        cleared += Entity_IsPresent(&d->pool->slots[i]) != 0;
+        NetEntityDelta_Defaults(&d->pool->slots[i]);
+        NetBaseline_FromEntity(&d->baselines[i], &d->pool->slots[i]);
+    }
+    return cleared;
 }
 
 static int handle_stat(NetDispatch *d, SizeBuf *sb)

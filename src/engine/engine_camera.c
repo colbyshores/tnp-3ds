@@ -18,6 +18,7 @@
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "pal.h"
+#include "world/world_level.h"
 #include "world/world.h"
 #include "world/world_players.h"
 
@@ -62,7 +63,7 @@ static void drop_cameras(EntityPool *pool, World *w)
         for (slot = 0; r != NULL && slot < ENTITY_MAX_SLOTS; slot++)
             if (Entity_IsLive(pool, slot) &&
                 (uint32_t)Entity_GetInt(Entity_ConstAt(pool, slot), 0x60u / 4u) == r->codeAddr)
-                Entity_Destroy(pool, slot);
+                World_DestroyActor(w, pool, slot);
     }
 }
 

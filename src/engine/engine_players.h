@@ -49,12 +49,16 @@ typedef struct EnginePddSection {
     int count;
     int current;                          /* index into page[], the last one added */
     int page[ENGINE_PDD_PAGES_MAX];
+    uint8_t seen[ENGINE_PDD_PAGES_MAX];   /* page was read (retail 0x6e7508) */
 } EnginePddSection;
 
 typedef struct EnginePdd {
     EnginePddSection maps, notes;
     int              openSection;         /* section to show, -1 = closed */
 } EnginePdd;
+
+/* As a new game starts: only the area map of San Antonio (0x41c1e0). */
+void EnginePlayers_PddReset(void);
 
 /* Live store. A UI may write `current` and close it by setting openSection = -1. */
 EnginePdd *EnginePlayers_Pdd(void);
@@ -63,5 +67,8 @@ EnginePdd *EnginePlayers_Pdd(void);
 
 /* Song number last requested by playMusic, 0 = none. */
 int EnginePlayers_Song(void);
+
+/* A saved game goes on: its camera target and its song (0 = leave the music alone). */
+void EnginePlayers_Resume(int cameraTarget, int song);
 
 #endif /* TNP_ENGINE_PLAYERS_H */

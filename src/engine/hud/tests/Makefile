@@ -30,6 +30,7 @@ TEXT    := hud_text_test
 FRAMES  := hud_frames_test
 GLYPHS  := hud_glyphs_test
 STATBAR := hud_statbar_test
+PDD     := hud_pdd_test
 
 # Sources every binary that calls Hud_Draw must link (the text composition).
 TEXTLINK := $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c ../../text/text.c text_stubs.c
@@ -107,8 +108,14 @@ $(STATBAR): hud_statbar_test.c $(HUDDIR)/hud_statbar.c $(HUDDIR)/hud_statbar.h \
 	$(CC) $(CSTD) $(WARN) $(TEXTINC) -I../../render -I../../../pal hud_statbar_test.c $(HUDDIR)/hud_statbar.c \
 		$(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c $(TEXTLINK) -o $@
 
-check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS) $(STATBAR)
+# hud_pdd_test stubs the art, the text files and the Translate* services.
+$(PDD): hud_pdd_test.c $(HUDDIR)/hud_pdd.c $(HUDDIR)/hud_pdd.h ../../world/world_players.c
+	$(CC) $(CSTD) $(WARN) $(TEXTINC) -I../../../pal hud_pdd_test.c $(HUDDIR)/hud_pdd.c \
+		../../world/world_players.c -lm -o $@
+
+check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS) $(STATBAR) $(PDD)
 	./$(BIN)
+	@./$(PDD)
 	@echo
 	@./$(STATBAR)
 	@echo
@@ -127,4 +134,4 @@ check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS) $(STATBA
 	else echo; echo "hud_frames real tier skipped (no SCRIPTS.RPC/ANIMS.SEQ at $(RPC))"; fi
 
 clean:
-	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS) $(STATBAR)
+	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS) $(STATBAR) $(PDD)

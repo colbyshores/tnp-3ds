@@ -116,3 +116,19 @@ What I could confirm against retail/decomp:
 - Did not verify the multi-player/network (`netId`, teams, 33-player loops) paths: the port implements one local player record (PD-EP1), so retail's 33-record loops in 0x474090/0x497620 and the `netgame_*` server gates (`_DAT_006c188c`) are not exercised; in particular the port spawns and filters non-poly actors unconditionally (world_level.c:193), whereas retail gates actor creation on `_DAT_006c188c != 0.0` at 0x497620:125970 and on `DAT_0068e6a4` in the filter; I did not establish `_DAT_006c188c`'s normal value from the decomp, so I did not raise this as a finding.
 - Did not verify `engine_script.c` against actual PAL framebuffer dimensions or `--script` runs; only static bounds checks were reviewed.
 - Did not verify `input.h` `INPUT_CMD_*` bit values against the `PlayerThink` script's actual tests, only against the `FUN_0043d520` flag-setter bits; a mismatch between port constants and script expectations would show up only at runtime.
+
+---
+
+## Resolution (coordinator, 2026-12-22)
+
+| Finding | Outcome |
+|---|---|
+| F1 | Partly refuted: the grid is rebuilt from flags before each use, so stale links are never followed. The real defect, actors a script had unlinked being relinked after a load, is fixed |
+| F2 | Fixed: returning to a saved level no longer runs the spawn services (341 script runs, now 14) |
+| F4 | Fixed: all destroys go through `World_DestroyActor`, before the slot is freed |
+| F5, F6, F7, F8, F10, F11, F12, F13 | F11: open. The others fixed |
+| F3 | Documented deviation (retail places the player at the origin, in solid space) |
+| F9 | Open (comment in `engine_frame.c`) |
+
+Missed by this audit, found by comparing with a retail recording: `World_QueryService` read `AMsgParm1`
+where retail reads `AMsg` (0x47de48), so single-player levels spawned multiplayer-only actors.

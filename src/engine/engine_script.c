@@ -24,6 +24,8 @@ static pal_key key_named(const char *k)
         { "up", PAL_KEY_UP }, { "down", PAL_KEY_DOWN }, { "left", PAL_KEY_LEFT },
         { "right", PAL_KEY_RIGHT }, { "space", PAL_KEY_SPACE }, { "ctrl", PAL_KEY_LCTRL },
         { "shift", PAL_KEY_LSHIFT }, { "enter", PAL_KEY_ENTER }, { "esc", PAL_KEY_ESCAPE },
+        { "tab", PAL_KEY_TAB }, { "[", PAL_KEY_LBRACKET }, { "]", PAL_KEY_RBRACKET },
+        { "f6", PAL_KEY_F6 }, { "f8", PAL_KEY_F8 },
     };
     size_t i;
     if (k[0] != '\0' && k[1] == '\0') {
@@ -156,12 +158,12 @@ void EngineScript_Input(int frame)
         pal_key     k = key_named(g_line[i].arg);
         const char *op = g_line[i].op;
         if (strcmp(op, "tap") == 0) {
-            if (g_line[i].frame == frame) Input_HandleKey(k, 1);
-            if (g_line[i].frame + 2 == frame) Input_HandleKey(k, 0);
+            if (g_line[i].frame == frame) Engine_HandleKey(k, 1);
+            if (g_line[i].frame + 2 == frame) Engine_HandleKey(k, 0);
         }
         if (g_line[i].frame != frame) continue;
-        if (strcmp(op, "down") == 0) Input_HandleKey(k, 1);
-        else if (strcmp(op, "up") == 0) Input_HandleKey(k, 0);
+        if (strcmp(op, "down") == 0) Engine_HandleKey(k, 1);
+        else if (strcmp(op, "up") == 0) Engine_HandleKey(k, 0);
         else if (strcmp(op, "cmd") == 0) Console_StuffCmd(g_line[i].arg, 0);
         else if (strcmp(op, "warp") == 0 && Engine_FindPlayerSlot() >= 0) {
             const char *q = g_line[i].arg;

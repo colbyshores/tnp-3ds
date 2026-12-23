@@ -3,6 +3,7 @@
  * Port tooling; no retail counterpart. One directive per line, sorted by frame:
  *   <frame> down <key>      <frame> up <key>        key: a-z 0-9 up down left right
  *   <frame> tap <key>       (down, then up 2 frames later)     space ctrl shift enter esc
+ *                                                   tab [ ] f6 f8
  *   <frame> cmd <console command...>
  *   <frame> shot <path.ppm>        the presented frame
  *   <frame> state                  log the player's position, health and level

@@ -4,7 +4,9 @@ WARN    := -Wall -Wextra -Wno-unused-parameter
 ENGINE  := ../..
 CPPFLAGS := $(CSTD) $(WARN) -I$(ENGINE)
 LDLIBS   := -lm
-BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test stat_live_test stat_write_test dispatch_test net_effects_test net_live_test net_recv_test net_peer_test udp_transport_test net_udp_swap_test
+BINS := huffman_test sizebuf_test transport_test reliable_test entity_delta_test stat_test stat_live_test stat_write_test dispatch_test net_effects_test net_live_test net_recv_test net_peer_test udp_transport_test net_udp_swap_test demo_test
+# Recordings to decode in full, e.g. DEMOS="/path/TC/DEMO1.DEM /path/TC/DEMO2.DEM"
+DEMOS ?=
 .PHONY: all test clean
 all: $(BINS)
 huffman_test: huffman_test.c ../huffman.c ../huffman.h
@@ -41,6 +43,8 @@ udp_transport_test: udp_transport_test.c ../udp_transport.c ../udp_transport.h .
 # link set plus the UDP driver and the PAL UDP seam (pal_udp.c).
 net_udp_swap_test: net_udp_swap_test.c ../net_live.c ../net_live.h ../net_recv.c ../dispatch.c ../dispatch.h ../stat.c ../entity_delta.c ../sizebuf.c ../transport.c ../udp_transport.c ../udp_transport.h ../../entity/entity.c ../../../pal/desktop/pal_udp.c ../../../pal/pal.h
 	$(CC) $(CPPFLAGS) -I../../../pal -I../../entity -I../../zone -I../../map net_udp_swap_test.c ../net_live.c ../net_recv.c ../dispatch.c ../stat.c ../entity_delta.c ../sizebuf.c ../transport.c ../udp_transport.c ../../entity/entity.c ../../../pal/desktop/pal_udp.c $(LDLIBS) -o $@
+demo_test: demo_test.c ../demo.c ../demo.h ../dispatch.c ../dispatch.h ../stat.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c
+	$(CC) $(CPPFLAGS) -I../../entity -I../../zone -I../../map demo_test.c ../demo.c ../dispatch.c ../stat.c ../entity_delta.c ../sizebuf.c ../../entity/entity.c $(LDLIBS) -o $@
 test: $(BINS)
 	@./huffman_test
 	@echo
@@ -71,5 +75,7 @@ test: $(BINS)
 	@./udp_transport_test
 	@echo
 	@./net_udp_swap_test
+	@echo
+	@./demo_test $(DEMOS)
 clean:
 	rm -f $(BINS)

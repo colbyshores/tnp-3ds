@@ -17,6 +17,19 @@ static int            g_spot_count;
 static int (*g_poly_claim)(int slot);
 void World_SetPolyClaim(int (*fn)(int slot)) { g_poly_claim = fn; }
 
+static void (*g_destroy_hook)(int slot);
+void World_SetDestroyHook(void (*fn)(int slot)) { g_destroy_hook = fn; }
+
+void World_DestroyActor(World *w, EntityPool *pool, int slot)
+{
+    if (!Entity_IsLive(pool, slot))
+        return;
+    if (g_destroy_hook != NULL)
+        g_destroy_hook(slot);
+    World_ClearMessages(w, slot);
+    Entity_Destroy(pool, slot);
+}
+
 static int lower(int c) { return (c >= 'A' && c <= 'Z') ? c + 32 : c; }
 
 /* Case-insensitive compare of a fixed 32-byte map field with a C string. */
@@ -53,15 +66,16 @@ static int wa_has(const Map *map, const MapWorldActor *wa, const char *key,
 int World_QueryService(World *w, const char *service, float a1, float a2,
                        float a3, float a4)
 {
-    float r = 0.0f;
+    float r = a1;       /* also the answer of an object without these naturals */
 
     (void)World_SetNatural(w, "AMsgParm1", a1);
     (void)World_SetNatural(w, "AMsgParm2", a2);
     (void)World_SetNatural(w, "AMsgParm3", a3);
     (void)World_SetNatural(w, "AMsgParm4", a4);
-    /* A missing service leaves AMsgParm1 = a1, which retail then returns. */
-    (void)World_RunService(w, 0, service);
-    (void)World_GetNatural(w, "AMsgParm1", &r);
+    /* PINNED 0x47de48: the answer is AMsg (fld ds:0x6d494c). PORT DECISION: a missing
+     * service echoes a1; retail returns whatever AMsg last held. All shipped ones exist. */
+    if (World_RunService(w, 0, service) != WORLD_ERR_NOTFOUND)
+        (void)World_GetNatural(w, "AMsg", &r);
     return (int)lrintf(r);
 }
 
@@ -208,6 +222,7 @@ int World_SpawnLevelEx(World *w, Map *map, EntityPool *pool, const char *level,
             if (!actor_allowed(map, wa, &f)) { local.filtered++; continue; }
             if (field_is(type, "startspot")) { add_start_spot(map, wa); continue; }
         }
+        if ((flags & WORLD_SPAWN_NO_ACTORS) != 0u) continue;
 
         slot = Entity_Spawn(pool, wa->origin[0], wa->origin[1], wa->origin[2],
                             0.0f, 0.0f, 0.0f);
@@ -241,7 +256,7 @@ int World_SpawnLevelEx(World *w, Map *map, EntityPool *pool, const char *level,
                 /* PINNED order: a filtered polyobj still runs its services (they set
                  * up the geometry) and is destroyed afterwards. */
                 if (!actor_allowed(map, wa, &f)) {
-                    Entity_Destroy(pool, slot);
+                    World_DestroyActor(w, pool, slot);
                     local.filtered++;
                 } else if (g_poly_claim != NULL) {
                     (void)g_poly_claim(slot);      /* InitializeServerPolyobjData */
@@ -288,6 +303,6 @@ void World_LevelNameFromPath(const char *path, char out[WORLD_LEVEL_NAME])
     for (p = path; p != NULL && *p != '\0'; p++)
         if (*p == '\\' || *p == '/') b = p + 1;
     for (; b != NULL && *b != '\0' && *b != '.' && n < WORLD_LEVEL_NAME - 1; b++)
-        out[n++] = *b;
+        out[n++] = (char)((*b >= 'a' && *b <= 'z') ? *b - 32 : *b);
     out[n] = '\0';
 }

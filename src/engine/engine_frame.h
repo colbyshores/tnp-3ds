@@ -41,4 +41,9 @@ long Engine_FrameCount(void);
  * stat line (--trace-player). Off by default. */
 void Engine_Frame_SetPlayerTrace(int on);
 
+/* --profile: time every phase of the frame (engine_prof.h); a "PROF" line per 60 frames
+ * and one over the whole run (without its first 60 frames) from Engine_ProfileReport. */
+void Engine_ProfileStart(void);
+void Engine_ProfileReport(void);
+
 #endif /* TNP_ENGINE_FRAME_H */

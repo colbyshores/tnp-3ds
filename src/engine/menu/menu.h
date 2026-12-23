@@ -7,7 +7,10 @@
  * set. This slice covers the boot menu path the single-player game actually
  * needs:
  *
- *   Main: Single Player / Multiplayer / Options / Quit
+ *   Main: Single Player / Multiplayer / Save Game / Load Game / Options /
+ *         Credits / Quit                         (0x4F1C30, retail order)
+ *   Save Game / Load Game: slots 1..8 (0x4F5BE0, 0x4F7BB8), Load also the quicksave
+ *   Credits: TEXT\CREDITS.TXT, scrolled with up/down
  *   Single Player: Recruit / Mercenary / Commando / Legionnaire / Back
  *   Multiplayer: Host Game / Join Game / Back        (parked: netcode)
  *   Options: Controls / Audio / Video / Back
@@ -27,12 +30,11 @@
  * below) and its pinned value set (menu-values.md §3); the lane never calls the
  * console. Out of scope and parked as explicit no-op items where the entry item
  * is pinned: Remap Controls (0x509A50, 30 bind rows) and Video Modes / Choose
- * Mode (0x50F9D8, runtime-populated). Main's Save/Load/Credits and
- * Multiplayer's Dedicated Server/Choose Protocol are likewise not implemented
- * (not needed for the single-player path).
+ * Mode (0x50F9D8, runtime-populated). Multiplayer's Dedicated Server/Choose
+ * Protocol are likewise not implemented (not needed for the single-player path).
  *
- * The rendering is text over a solid palette index using the text lane's
- * scifnt.sfd font, not the retail background art (documented port choice).
+ * The rendering uses the retail logo and menu fonts over black (retail: over the
+ * game); without them it falls back to plain text in the caller's font.
  * Retail draws a type-2 slider as a proportional bar (FUN_00443050); this lane
  * has no bar renderer and prints the value with %.2f instead — a disclosed
  * substitution for the bar, not retail output (menu-values.md §6.2).
@@ -63,6 +65,22 @@ typedef enum {
 
 void Menu_Init(void);       /* reset state, seed values; loads the font best-effort */
 void Menu_Shutdown(void);
+
+/* What the menu has to ask the game. Any member may be NULL. */
+typedef struct MenuHost {
+    int         (*inGame)(void);                             /* something to save */
+    int         (*slotText)(int slot, char *out, size_t cap); /* 1 = used; slot 1..9 */
+    const char *(*levelTitle)(void);                         /* default description */
+} MenuHost;
+void Menu_SetHost(const MenuHost *host);
+
+int  Menu_ItemGreyed(int index);
+
+/* A Save row being written: Enter starts it, printable characters and backspace (8) go to
+ * Menu_TypeChar, Enter commits (no text = the level's title), Escape gives up. */
+int         Menu_Typing(void);
+void        Menu_TypeChar(int c);
+const char *Menu_EntryText(void);
 
 void Menu_Open(void);
 void Menu_Close(void);

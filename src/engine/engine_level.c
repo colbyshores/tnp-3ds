@@ -7,7 +7,9 @@
  * answer to an exit 0x419c20 / server case 0x49.
  *
  * PORT DECISIONS
- *   PD-EL1 Saves live in memory, one per visited level plus the respawn snapshot.
+ *   PD-EL1 The running game keeps its visited levels and the respawn snapshot in memory
+ *          (retail: files in the directory of slot 0). A saved game is all of them at
+ *          once in one file (save/save.h).
  *   PD-EL2 A level's save also keeps the flags and textures of its world faces. Retail
  *          does not save them. Faces of moving brushes are left to WorldEffects, which
  *          derives them from the actor.
@@ -45,20 +47,13 @@
 #include "pal.h"
 #include "pcode/prims_player.h"
 #include "physics/physics.h"
+#include "pcode/prims.h"
+#include "save/save.h"
 #include "world/world.h"
 #include "world/world_effects.h"
 #include "world/world_level.h"
+#include "world/world_script.h"
 #include "zone/zone.h"
-
-/* World_SpawnLevelEx(..., flags, stats): WORLD_SPAWN_NO_POST suppresses common_post and
- * <level>_post, as retail does when it is about to load actors over the fresh ones
- * (0x6c174c bit 1). Until world_level.h has it the post services run here too; their
- * actors and globals are overwritten, a cut scene they start is not. */
-#ifndef WORLD_SPAWN_NO_POST
-#define WORLD_SPAWN_NO_POST 2u
-#define World_SpawnLevelEx(w, m, p, l, f, flags, s) \
-    ((void)(flags), World_SpawnLevel((w), (m), (p), (l), (f), (s)))
-#endif
 
 #define NAME_CAP      WORLD_LEVEL_NAME
 #define FIRST_LEVEL   "COMPANY"
@@ -88,27 +83,8 @@
 
 #define FL_PLAYER     0x04000000u
 #define FL_CAMERA     0x40000000u
+#define FL_SUBACTOR   0x20000000u
 #define FL2_PROCESS   0x00000001u
-
-typedef struct LevelSave {
-    char           name[NAME_CAP];  /* "" = unused */
-    float          time;
-    Entity         slots[ENTITY_MAX_SLOTS];
-    uint32_t       cursor, liveCount;
-    WorldMsg       msgs[WORLD_MSG_MAX];
-    WorldCoroutine procs[WORLD_COROUTINE_MAX];
-    uint32_t       faceCount;       /* faces[] entries, 0 = not kept */
-    uint32_t      *faceFlags;
-    uint16_t      *faceTexture;
-} LevelSave;
-
-typedef struct Respawn {
-    LevelSave *level;               /* NULL = none taken */
-    char       from[NAME_CAP];
-    int        player;              /* its slot in level->slots, -1 none */
-    PcodeValue globals[PC_GLOBALS_MAX];
-    EnginePdd  pdd;
-} Respawn;
 
 typedef struct CarriedActor {
     Entity          e;
@@ -125,7 +101,7 @@ typedef struct Carried {
     PcodeValue   globals[PC_GLOBALS_MAX];
 } Carried;
 
-typedef enum { REQ_NONE, REQ_WARP, REQ_MAP, REQ_RELOAD } Request;
+typedef enum { REQ_NONE, REQ_WARP, REQ_MAP, REQ_RELOAD, REQ_SAVE, REQ_LOAD } Request;
 
 static const unsigned k_list[CARRY_LISTS]  = { O_ITEMS, O_WEAPONS, O_SUBACTORS };
 static const unsigned k_selected[2]        = { O_ITEMS + 4u, O_WEAPONS + 4u };
@@ -136,8 +112,10 @@ static struct {
     char             target[NAME_CAP];
     int              choice[CHOICES_MAX], choices, selected;
     int              disconnected;
-    LevelSave       *saves[WORLD_LEVEL_COUNT + 8];
-    Respawn          respawn;
+    int              slot;              /* REQ_SAVE / REQ_LOAD */
+    char             description[SAVE_DESC_MAX];
+    SaveLevel       *saves[SAVE_LEVELS_MAX];
+    SaveRespawn      respawn;
     char             queue[24][96];     /* flic / command queue */
     int              queued;
 } L;
@@ -241,15 +219,6 @@ static void text_show(void)
 
 /* ---- saving ---------------------------------------------------------------- */
 
-static void save_free(LevelSave *s)
-{
-    if (s == NULL)
-        return;
-    PAL_Mem_Free(s->faceFlags);
-    PAL_Mem_Free(s->faceTexture);
-    PAL_Mem_Free(s);
-}
-
 /* Mark the faces that belong to moving brushes. */
 static int brush_face(const Map *map, uint32_t face)
 {
@@ -263,9 +232,9 @@ static int brush_face(const Map *map, uint32_t face)
 }
 
 /* The world as it stands, under the current level's name. NULL when out of memory. */
-static LevelSave *save_take(World *w, EntityPool *pool)
+static SaveLevel *save_take(World *w, EntityPool *pool)
 {
-    LevelSave *s = (LevelSave *)PAL_Mem_Alloc(sizeof *s);
+    SaveLevel *s = (SaveLevel *)PAL_Mem_Alloc(sizeof *s);
     const Map *map = Engine_Map();
     uint32_t   i;
 
@@ -273,6 +242,9 @@ static LevelSave *save_take(World *w, EntityPool *pool)
         PAL_Log("LEVEL: out of memory, level not saved");
         return NULL;
     }
+    /* Actors created since the last tick are not in the grid yet; retail links an actor
+     * the moment it exists, and unlinked_restore reads the flag that way. */
+    WorldEffects_Tick(0.0f);
     copy_name(s->name, Engine_LevelName());
     s->time = w->time;
     memcpy(s->slots, pool->slots, sizeof s->slots);
@@ -294,9 +266,37 @@ static LevelSave *save_take(World *w, EntityPool *pool)
     return s;
 }
 
+/* Retail links an actor again after a load only when it was linked (0x4000, 0x473b00).
+ * WorldEffects links every actor it meets for the first time, so what a script had taken
+ * out of the grid is taken out once more. */
+static void unlinked_restore(EntityPool *pool)
+{
+    uint8_t    out[ENTITY_MAX_SLOTS] = { 0 };
+    PcodePrim *unlink = PcodePrims_FindByName("unlinkActor");
+    int        slot;
+
+    if (unlink == NULL)
+        return;
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++)
+        out[slot] = live(pool, slot) != NULL &&
+                    ((uint32_t)geti(live(pool, slot), O_FLAGS) &
+                     (ENTITY_FLAG_GRID_LINKED | FL_SUBACTOR)) == 0u;
+    WorldEffects_Tick(0.0f);
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+        PcodeValue a, ret;
+
+        if (!out[slot])
+            continue;
+        memset(&a, 0, sizeof a);
+        a.tag = (uint8_t)PCV_ENTITY;
+        a.v.i = slot;
+        (void)PcodePrim_Call(unlink, &Engine_World()->vm, &a, 1, &ret);
+    }
+}
+
 /* Put a save over the freshly spawned level: 0x472500 after the map load, then the
  * per-actor fix-ups of 0x473b00. */
-static void save_apply(const LevelSave *s, World *w, EntityPool *pool)
+static void save_apply(const SaveLevel *s, World *w, EntityPool *pool)
 {
     Map     *map = Engine_Map();
     uint32_t i;
@@ -337,9 +337,10 @@ static void save_apply(const LevelSave *s, World *w, EntityPool *pool)
             setf(e, O_HEIGHT, height);
             setf(e, O_E4, top);
         } else if ((flags & FL_CAMERA) != 0u) {
-            Entity_Destroy(pool, slot);     /* the view creates its own again */
+            World_DestroyActor(w, pool, slot);      /* the view creates its own again */
         }
     }
+    unlinked_restore(pool);
     Engine_SyncClactors();
 }
 
@@ -401,12 +402,12 @@ static void carry_capture(World *w, EntityPool *pool, int player, Carried *c)
 }
 
 /* Actor_Destroy 0x402660: an actor takes its item lists and subactors with it. */
-static void destroy_tree(World *w, EntityPool *pool, int slot, int depth)
+static void destroy_tree(World *w, EntityPool *pool, int slot)
 {
     Entity *e = live(pool, slot);
     int     l, at, next, guard;
 
-    if (e == NULL || depth > 4)
+    if (e == NULL)
         return;
     for (l = 0; l < CARRY_LISTS; l++) {
         at = geti(e, k_list[l]);
@@ -415,13 +416,11 @@ static void destroy_tree(World *w, EntityPool *pool, int slot, int depth)
              guard++) {
             next = geti(live(pool, at), k_list[l]);
             seti(live(pool, at), k_list[l], NO_ACTOR);
-            destroy_tree(w, pool, at, depth + 1);
+            destroy_tree(w, pool, at);      /* every link is cut before it is followed */
             at = next;
         }
     }
-    World_ClearMessages(w, slot);
-    WorldEffects_OnDestroy(slot);
-    Entity_Destroy(pool, slot);
+    World_DestroyActor(w, pool, slot);
 }
 
 static void destroy_players(World *w, EntityPool *pool)
@@ -430,7 +429,7 @@ static void destroy_players(World *w, EntityPool *pool)
 
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++)
         if (live(pool, slot) != NULL && is_player(live(pool, slot)))
-            destroy_tree(w, pool, slot, 0);
+            destroy_tree(w, pool, slot);
 }
 
 /* Give a carried process a home in the new level. */
@@ -500,6 +499,22 @@ static void player_adopt(EntityPool *pool, int slot)
     Engine_SetPlayerSlot(slot);
     EnginePlayers_OnPlayerSpawned(slot);
     EngineCamera_Spawn(slot);          /* CAM_Init: last step of P_SpawnPlayer */
+}
+
+/* Give a loaded game its player and camera back exactly as they were: player_adopt marks
+ * the actor as if it had just arrived, which would raise a dead player. */
+static void player_restore(EntityPool *pool, const SaveGame *g)
+{
+    const Entity *was = g->current->slots;
+
+    if (g->camera >= 0)
+        pool->cursor = (uint32_t)g->camera;         /* the new camera takes this slot */
+    player_adopt(pool, g->player);
+    seti(Entity_At(pool, g->player), O_FLAGS, geti(&was[g->player], O_FLAGS));
+    seti(Entity_At(pool, g->player), O_FLAGS2, geti(&was[g->player], O_FLAGS2));
+    if (g->camera >= 0 && EngineCamera_Slot() == g->camera)
+        *Entity_At(pool, g->camera) = was[g->camera];
+    pool->cursor = g->current->cursor;
 }
 
 static int carry_recreate(World *w, EntityPool *pool, const Carried *c,
@@ -632,7 +647,7 @@ static char g_from[NAME_CAP];           /* the level the player came here from *
 
 static void respawn_take(World *w, EntityPool *pool)
 {
-    save_free(L.respawn.level);
+    Save_LevelFree(L.respawn.level);
     L.respawn.level = save_take(w, pool);
     copy_name(L.respawn.from, g_from);
     L.respawn.player = Engine_FindPlayerSlot();
@@ -647,17 +662,17 @@ static void saves_forget(void)
     size_t i;
 
     for (i = 0; i < sizeof L.saves / sizeof L.saves[0]; i++) {
-        save_free(L.saves[i]);
+        Save_LevelFree(L.saves[i]);
         L.saves[i] = NULL;
     }
-    save_free(L.respawn.level);
+    Save_LevelFree(L.respawn.level);
     L.respawn.level = NULL;
 }
 
 /* The save slot for a level; a free one when it has none. NULL when all are taken. */
-static LevelSave **save_slot(const char *name)
+static SaveLevel **save_slot(const char *name)
 {
-    LevelSave **unused = NULL;
+    SaveLevel **unused = NULL;
     size_t      i;
 
     for (i = 0; i < sizeof L.saves / sizeof L.saves[0]; i++) {
@@ -724,7 +739,7 @@ static int swap_map(World *w, const char *name)
 
 /* Load a map and populate it, from `save` when there is one (0x472500). */
 static int enter_level(World *w, EntityPool *pool, const char *name, const char *from,
-                       const LevelSave *save)
+                       const SaveLevel *save)
 {
     WorldLevelStats stats;
 
@@ -737,7 +752,8 @@ static int enter_level(World *w, EntityPool *pool, const char *name, const char 
     if (!swap_map(w, name))
         return 0;
     (void)World_SpawnLevelEx(w, Engine_Map(), pool, Engine_LevelName(), g_from,
-                             save != NULL ? WORLD_SPAWN_NO_POST : 0u, &stats);
+                             save != NULL ? WORLD_SPAWN_NO_POST | WORLD_SPAWN_NO_ACTORS : 0u,
+                             &stats);
     if (save != NULL)
         save_apply(save, w, pool);
     return 1;
@@ -759,7 +775,7 @@ static void do_warp(World *w, EntityPool *pool, const char *target)
 {
     char           from[NAME_CAP];
     Carried       *c;
-    LevelSave    **slot;
+    SaveLevel    **slot;
     WorldStartSpot spot;
     int            player = Engine_FindPlayerSlot();
 
@@ -781,8 +797,10 @@ static void do_warp(World *w, EntityPool *pool, const char *target)
 
     slot = save_slot(from);
     if (slot != NULL) {
-        save_free(*slot);
+        Save_LevelFree(*slot);
         *slot = save_take(w, pool);
+    } else {
+        note("no room to remember ", from);
     }
 
     slot = save_slot(target);
@@ -808,12 +826,13 @@ static void do_map(World *w, EntityPool *pool, const char *name)
 {
     if (!EnginePlayers_LevelAvailable(name)) {
         PAL_Log("Not a valid map");
+        if (L.disconnected)
+            stop_playing();             /* no game to go back to: the menu, not a retry */
         return;
     }
     saves_forget();
     memset(w->vm.globals, 0, sizeof w->vm.globals);
-    memset(EnginePlayers_Pdd(), 0, sizeof(EnginePdd));
-    EnginePlayers_Pdd()->openSection = -1;
+    EnginePlayers_PddReset();
     copy_name(g_from, "");
     Engine_SetFromLevel("");
     if (!swap_map(w, name))
@@ -831,7 +850,7 @@ static void do_map(World *w, EntityPool *pool, const char *name)
 /* `reload`, 0x473db0 -> 0x4727c0. No post services. */
 static void do_reload(World *w, EntityPool *pool)
 {
-    const Respawn *r = &L.respawn;
+    const SaveRespawn *r = &L.respawn;
 
     if (r->level == NULL) {
         do_map(w, pool, Engine_LevelName());
@@ -850,6 +869,158 @@ static void do_reload(World *w, EntityPool *pool)
     *EnginePlayers_Pdd() = r->pdd;
     note("reloaded ", Engine_LevelName());
 }
+
+static void set_rule(const char *name, float value)
+{
+    ConsoleCvar *v = Console_FindVariable(name);
+
+    if (v == NULL)
+        v = Console_AddVariable(name, value, 0.0f, 256.0f, 0, NULL, NULL);
+    if (v != NULL)
+        (void)Console_SetFloat(v, value);
+}
+
+/* ---- saved games ------------------------------------------------------------ */
+
+static void tell(const char *text)
+{
+    PAL_Log(text);
+    Hud_Effects_PushCenterprint(text, 3.0f, 0xff);
+}
+
+/* `savegame`, 0x472c30. */
+static void do_save(World *w, EntityPool *pool)
+{
+    SaveGame    *g;
+    WorldPlayer *p = &EnginePlayers_Table()->p[0];
+    SaveResult   r;
+    uint32_t     hi;
+    int          i;
+
+    (void)World_RunService(w, 0, "saving_pre");     /* leaves vehicles, drops item effects */
+    g = (SaveGame *)PAL_Mem_Alloc(sizeof *g);
+    if (g != NULL)
+        g->current = save_take(w, pool);
+    if (g == NULL || g->current == NULL) {
+        Save_GameFree(g);
+        tell("Game not saved: out of memory");
+        return;
+    }
+    strncpy(g->description, L.description, sizeof g->description - 1u);
+    copy_name(g->from, g_from);
+    /* The other levels and the respawn snapshot are lent to the writer, not copied. */
+    for (i = 0; i < SAVE_LEVELS_MAX; i++)
+        if (L.saves[i] != NULL && !EngineLevel_SameName(L.saves[i]->name, g->current->name))
+            g->levels[i] = L.saves[i];
+    g->respawn = L.respawn;
+    memcpy(g->globals, w->vm.globals, sizeof g->globals);
+    g->pdd = *EnginePlayers_Pdd();
+    for (i = 0; i < SAVE_RULES; i++)
+        g->rule[i] = Console_GetFloat(Save_RuleName(i), 0.0f);
+    g->player = Engine_FindPlayerSlot();
+    g->camera = EngineCamera_Slot();
+    g->cameraTarget = EnginePlayers_CameraTarget();
+    g->song = EnginePlayers_Song();
+    g->powers = p->powers;
+    g->playerFlags = p->flags;
+    g->enterTime = p->enterTime;
+    g->score = p->score;
+    /* The random stream starts over from a drawn number, here and in the loaded game. */
+    hi = PcodePrims_Rand();
+    g->randSeed = hi << 16 | PcodePrims_Rand();
+    World_SeedRand(g->randSeed);
+
+    r = Save_Write(L.slot, g, w->object);
+    memset(g->levels, 0, sizeof g->levels);
+    memset(&g->respawn, 0, sizeof g->respawn);
+    Save_GameFree(g);
+    if (r == SAVE_OK) {
+        char line[SAVE_DESC_MAX + 16] = "Game '";       /* 0x517d9c */
+
+        strncat(line, L.description, SAVE_DESC_MAX);
+        strncat(line, "' Saved", 8u);
+        tell(line);
+    } else {
+        tell("Game not saved:");
+        tell(Save_ResultText(r));
+    }
+}
+
+/* `loadgame`, 0x473670. The game being played is given up only for a sound save. */
+static void do_load(World *w, EntityPool *pool)
+{
+    SaveGame    *g = NULL;
+    SaveResult   r = Save_Read(L.slot, w->object, pool, &g);
+    WorldPlayer *p;
+    int          i;
+
+    if (r == SAVE_OK && !EnginePlayers_LevelAvailable(g->current->name))
+        r = SAVE_WRONG_VERSION;
+    if (r != SAVE_OK) {
+        Save_GameFree(g);
+        if (L.disconnected)
+            stop_playing();             /* there is only the menu to go back to */
+        if (r == SAVE_NOT_FOUND) {
+            tell(L.slot == SAVE_SLOT_QUICK ? "'Quicksave' Not Found" : "Saved game not found");
+        } else {
+            tell("Couldn't load game:");
+            tell(Save_ResultText(r));
+        }
+        return;
+    }
+    if (!L.disconnected)
+        (void)World_RunService(w, 0, "loading_pre");
+    for (i = 0; i < SAVE_RULES; i++)
+        set_rule(Save_RuleName(i), g->rule[i]);
+    saves_forget();
+    memcpy(L.saves, g->levels, sizeof L.saves);     /* the game owns them now */
+    memset(g->levels, 0, sizeof g->levels);
+    L.respawn = g->respawn;
+    memset(&g->respawn, 0, sizeof g->respawn);
+
+    if (enter_level(w, pool, g->current->name, g->from, g->current)) {
+        L.disconnected = 0;
+        if (live(pool, g->player) != NULL)
+            player_restore(pool, g);
+        memcpy(w->vm.globals, g->globals, sizeof w->vm.globals);
+        *EnginePlayers_Pdd() = g->pdd;
+        p = &EnginePlayers_Table()->p[0];
+        p->powers = g->powers;
+        p->flags = g->playerFlags;
+        p->enterTime = g->enterTime;
+        p->score = g->score;
+        EnginePlayers_Resume(g->cameraTarget, g->song);
+        World_SeedRand(g->randSeed);
+        if (Menu_IsOpen())
+            Menu_Close();
+        note("loaded ", Engine_LevelName());
+    }
+    Save_GameFree(g);
+}
+
+void EngineLevel_Save(int slot, const char *description)
+{
+    if (Engine_Map() == NULL || L.disconnected || Engine_FindPlayerSlot() < 0) {
+        PAL_Log("No game server!");             /* 0x473a80 */
+        return;
+    }
+    if (slot < SAVE_SLOT_FIRST || slot > SAVE_SLOT_QUICK) {
+        PAL_Log("LEVEL: no such save slot");
+        return;
+    }
+    L.request = REQ_SAVE;
+    L.slot = slot;
+    memset(L.description, 0, sizeof L.description);
+    strncpy(L.description, description, sizeof L.description - 1u);
+}
+
+void EngineLevel_Load(int slot)
+{
+    L.request = REQ_LOAD;
+    L.slot = slot;
+}
+
+int EngineLevel_InGame(void) { return Engine_Map() != NULL && !L.disconnected; }
 
 void EngineLevel_Frame(void)
 {
@@ -874,6 +1045,16 @@ void EngineLevel_Frame(void)
     }
     memcpy(target, L.target, sizeof target);
     L.request = REQ_NONE;
+    if (req == REQ_SAVE) {              /* does not answer a pending exit */
+        do_save(w, pool);
+        return;
+    }
+    if (req == REQ_LOAD) {
+        text_clear();
+        L.state = ENGINE_LEVEL_RUNNING;
+        do_load(w, pool);
+        return;
+    }
     L.state = ENGINE_LEVEL_RUNNING;
     text_clear();
     if (req == REQ_WARP)
@@ -901,14 +1082,18 @@ static void request(Request req, const char *name)
 
 void EngineLevel_OfferChoice(const int *levels, int count)
 {
-    int i;
+    int         valid[CHOICES_MAX] = { 0 }, i, n = 0;
+    const char *name;
 
-    L.choices = 0;
-    for (i = 0; i < count && L.choices < CHOICES_MAX; i++)
-        if (World_LevelName(levels[i]) != NULL)
-            L.choice[L.choices++] = levels[i];
-    if (L.choices == 0)
-        return;
+    for (i = 0; i < count && n < CHOICES_MAX; i++) {
+        name = World_LevelName(levels[i]);      /* level 0 is "" */
+        if (name != NULL && name[0] != '\0')
+            valid[n++] = levels[i];
+    }
+    if (n == 0)
+        return;                         /* an offer already on screen stays */
+    memcpy(L.choice, valid, sizeof L.choice);
+    L.choices = n;
     L.selected = L.choices - 1;
     L.state = ENGINE_LEVEL_CHOICE;
     text_show();
@@ -944,6 +1129,15 @@ void EngineLevel_Select(int delta)
         return;
     L.selected = ((L.selected + delta) % L.choices + L.choices) % L.choices;
     text_show();
+}
+
+int EngineLevel_Choices(const int **levels, int *selected)
+{
+    if (L.state != ENGINE_LEVEL_CHOICE)
+        return 0;
+    *levels = L.choice;
+    *selected = L.selected;
+    return L.choices;
 }
 
 int EngineLevel_Selected(void)
@@ -997,6 +1191,48 @@ static void cmd_reload(int argc, char **argv)
     (void)argc; (void)argv;
     if (Engine_Map() != NULL && !L.disconnected)
         L.request = REQ_RELOAD;
+}
+
+static int slot_arg(const char *s)
+{
+    return s[0] >= '0' && s[0] <= '9' && s[1] == '\0' ? s[0] - '0' : -1;
+}
+
+static void cmd_savegame(int argc, char **argv)
+{
+    char text[SAVE_DESC_MAX] = "";
+    int  i;
+
+    if (argc < 3) {
+        PAL_Log("Usage:  savegame slot description");
+        return;
+    }
+    for (i = 2; i < argc; i++) {
+        if (i > 2)
+            strncat(text, " ", sizeof text - strlen(text) - 1u);
+        strncat(text, argv[i], sizeof text - strlen(text) - 1u);
+    }
+    EngineLevel_Save(slot_arg(argv[1]), text);
+}
+
+static void cmd_loadgame(int argc, char **argv)
+{
+    if (argc < 2)
+        PAL_Log("Usage:  loadgame slot");
+    else
+        EngineLevel_Load(slot_arg(argv[1]));
+}
+
+static void cmd_quicksave(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    EngineLevel_Save(SAVE_SLOT_QUICK, "Quicksave");
+}
+
+static void cmd_quickload(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    EngineLevel_Load(SAVE_SLOT_QUICK);
 }
 
 static void cmd_disconnect(int argc, char **argv)
@@ -1084,16 +1320,6 @@ static void cmd_midiunpause(int argc, char **argv)
     PAL_MIDI_Pause(0);
 }
 
-static void set_rule(const char *name, float value)
-{
-    ConsoleCvar *v = Console_FindVariable(name);
-
-    if (v == NULL)
-        v = Console_AddVariable(name, value, 0.0f, 256.0f, 0, NULL, NULL);
-    if (v != NULL)
-        (void)Console_SetFloat(v, value);
-}
-
 void EngineLevel_Init(void)
 {
     static const struct { const char *name; ConsoleCmdFn fn; } cmds[] = {
@@ -1102,7 +1328,10 @@ void EngineLevel_Init(void)
         { "endingflics", cmd_endingflics },   { "queueclear", cmd_queueclear },
         { "queueflic", cmd_queueflic },       { "queuecommand", cmd_queuecommand },
         { "queuestart", cmd_queuestart },     { "queuedemoloop", cmd_queuedemoloop },
-        { "con_off", cmd_con_off },           { "midiunpause", cmd_midiunpause }
+        { "con_off", cmd_con_off },           { "midiunpause", cmd_midiunpause },
+        { "savegame", cmd_savegame },         { "loadgame", cmd_loadgame },
+        { "quicksave", cmd_quicksave },       { "quickload", cmd_quickload },
+        { "save", cmd_savegame },             { "load", cmd_loadgame }
     };
     size_t i;
 

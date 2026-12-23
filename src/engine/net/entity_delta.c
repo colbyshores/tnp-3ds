@@ -17,11 +17,11 @@
 #define OFF_SCALE_X  0x124
 #define OFF_SCALE_Y  0x128
 #define OFF_FRAME    0x130
-#define OFF_COUNTER  0x14c
+#define OFF_COUNTER  0x14c    /* an INT in the actor: the writer converts it with fild */
 #define OFF_V150     0x150
 #define OFF_F178     0x178
 #define OFF_SUB      0x170
-#define OFF_V18C     0x18c
+#define OFF_V18C     0x18c    /* a FLOAT in the actor, truncated to a short on the wire */
 #define OFF_V1B8     0x1b8
 
 #define M_REMOVE     0x00000001u
@@ -39,6 +39,7 @@
 #define M_COUNTER    0x00004000u
 #define M_F5         0x00010000u
 #define M_V150       0x00200000u
+#define M_IGNORED    0x00008000u   /* read as a long and dropped, 0x41b8d0 */
 #define M_V1B8       0x20000000u
 #define M_V18C       0x40000000u
 #define M_FLOAT_RAD  0x00400000u
@@ -85,11 +86,11 @@ void NetBaseline_FromEntity(NetEntityBaseline *b, const Entity *e)
     b->scale[0] = getf(e, OFF_SCALE_X);
     b->scale[1] = getf(e, OFF_SCALE_Y);
     b->scale[2] = getf(e, OFF_SCALE_Z);
-    b->counter = getf(e, OFF_COUNTER);
+    b->counter = (float)(uint32_t)geti(e, OFF_COUNTER);
     b->v150 = geti(e, OFF_V150);
     for (int i = 0; i < 5; i++)
         b->f178[i] = getf(e, OFF_F178 + i * 4);
-    b->v18c = (int16_t)get16(e, OFF_V18C);
+    b->v18c = (int16_t)getf(e, OFF_V18C);
     b->v1b8 = (int16_t)get16(e, OFF_V1B8);
 }
 
@@ -120,18 +121,22 @@ static void baseline_apply(NetEntityBaseline *b, const Entity *e, uint32_t mask)
         b->frame = (uint8_t)(geti(e, OFF_FRAME) & 7);
         b->sub   = (uint8_t)(getsb(e, OFF_SUB) & 0x1F);
     }
-    if (mask & M_COUNTER) b->counter = getf(e, OFF_COUNTER);
+    if (mask & M_COUNTER) b->counter = (float)(uint32_t)geti(e, OFF_COUNTER);
     if (mask & M_V150)    b->v150 = geti(e, OFF_V150);
     for (i = 0; i < 5; i++)
         if (mask & (M_F5 << i))
             b->f178[i] = getf(e, OFF_F178 + 4 * i);
-    if (mask & M_V18C) b->v18c = (int16_t)get16(e, OFF_V18C);
+    if (mask & M_V18C) b->v18c = (int16_t)getf(e, OFF_V18C);
     if (mask & M_V1B8) b->v1b8 = (int16_t)get16(e, OFF_V1B8);
 }
 
-static void remove_defaults(Entity *e)
+/* The record of an empty slot, 0x416f60: every field a delta does not carry has one of
+ * these values, on both sides, from the moment the level is loaded (0x416fa0). */
+void NetEntityDelta_Defaults(Entity *e)
 {
     memset(e->bytes, 0, sizeof e->bytes);
+    setf(e, OFF_RADIUS, 2.0f);
+    setf(e, OFF_HEIGHT, 2.0f);
     setf(e, OFF_SCALE_Z, 0.5f);
     setf(e, OFF_SCALE_X, 1.0f);
     setf(e, OFF_SCALE_Y, 1.0f);
@@ -154,8 +159,11 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
     if (!(flags & ENTITY_FLAG_IN_USE)) {
         Msg_WriteLong(sb, (int32_t)M_REMOVE);
         Msg_WriteShort(sb, index);
-        remove_defaults(e);
-        NetBaseline_FromEntity(base, e);   /* respawn baseline starts clean */
+        {   /* Only the client's mirror is reset, never the actor (0x47abb0). */
+            Entity blank;
+            NetEntityDelta_Defaults(&blank);
+            NetBaseline_FromEntity(base, &blank);
+        }
         return M_REMOVE;
     }
 
@@ -201,12 +209,12 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
             (uint8_t)(sub & 0x1F) != base->sub)
             mask |= M_FRAME;
     }
-    if (getf(e, OFF_COUNTER) != base->counter) mask |= M_COUNTER;
+    if ((float)(uint32_t)geti(e, OFF_COUNTER) != base->counter) mask |= M_COUNTER;
     if (geti(e, OFF_V150) != base->v150)       mask |= M_V150;
     for (i = 0; i < 5; i++)
         if (getf(e, OFF_F178 + 4 * i) != base->f178[i])
             mask |= M_F5 << i;
-    if ((int16_t)get16(e, OFF_V18C) != base->v18c) mask |= M_V18C;
+    if (getf(e, OFF_V18C) != (float)base->v18c) mask |= M_V18C;
     if ((int16_t)get16(e, OFF_V1B8) != base->v1b8) mask |= M_V1B8;
 
     if (mask != 0 && is_own)
@@ -248,12 +256,12 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
         int sub = getsb(e, OFF_SUB);
         Msg_WriteByte(sb, ((sub & 0x1F) << 3) | (frame & 7));
     }
-    if (mask & M_COUNTER) Msg_WriteRatio8(sb, getf(e, OFF_COUNTER), 16.0f);
+    if (mask & M_COUNTER) Msg_WriteRatio8(sb, (float)(uint32_t)geti(e, OFF_COUNTER), 16.0f);
     if (mask & M_V150)    Msg_WriteLong(sb, geti(e, OFF_V150));
     for (i = 0; i < 5; i++)
         if (mask & (M_F5 << i))
             Msg_WriteFloat(sb, getf(e, OFF_F178 + 4 * i));
-    if (mask & M_V18C) Msg_WriteShort(sb, get16(e, OFF_V18C));
+    if (mask & M_V18C) Msg_WriteShort(sb, (int)(int16_t)getf(e, OFF_V18C));
     if (mask & M_V1B8) Msg_WriteShort(sb, get16(e, OFF_V1B8));
 
     baseline_apply(base, e, mask);
@@ -280,15 +288,13 @@ int NetEntityDelta_Read(SizeBuf *sb, int *outIndex, Entity *e,
     index = Msg_ReadShort(sb);
     if (sb->underread)
         return 0;
-    if (mask & 0x00008000u)
-        return -1;                       /* §6.4 asymmetry: position unpinned */
     if (outIndex != NULL) *outIndex = index;
     tmp  = *e;
     btmp = *base;
     e    = &tmp;                         /* roll back on a truncated record */
     base = &btmp;
     if (mask & M_REMOVE) {
-        remove_defaults(&tmp);
+        NetEntityDelta_Defaults(&tmp);
         NetBaseline_FromEntity(&btmp, &tmp);
         *oe = tmp;
         *ob = btmp;
@@ -315,7 +321,7 @@ int NetEntityDelta_Read(SizeBuf *sb, int *outIndex, Entity *e,
     if (mask & M_PITCH) setf(e, OFF_PITCH, (mask & M_ANGLE16) ? Msg_ReadAngle16(sb) : Msg_ReadAngle(sb));
     if (mask & M_YAW)   setf(e, OFF_YAW,   (mask & M_ANGLE16) ? Msg_ReadAngle16(sb) : Msg_ReadAngle(sb));
 
-    if (mask & M_MODEL) set16(e, OFF_MODEL, Msg_ReadShort(sb));
+    if (mask & M_MODEL) seti(e, OFF_MODEL, Msg_ReadShort(sb));   /* the whole word */
     if (mask & M_RADIUS) {
         if (mask & M_FLOAT_RAD) {
             setf(e, OFF_RADIUS, Msg_ReadFloat(sb));
@@ -336,12 +342,13 @@ int NetEntityDelta_Read(SizeBuf *sb, int *outIndex, Entity *e,
         seti(e, OFF_FRAME, v & 7);
         seti(e, OFF_SUB, (geti(e, OFF_SUB) & ~0xFF) | ((v >> 3) & 0x1F));
     }
-    if (mask & M_COUNTER) setf(e, OFF_COUNTER, Msg_ReadRatio8(sb, 16.0f));
+    if (mask & M_COUNTER) seti(e, OFF_COUNTER, (int32_t)Msg_ReadRatio8(sb, 16.0f));
     if (mask & M_V150)    seti(e, OFF_V150, Msg_ReadLong(sb));
     for (i = 0; i < 5; i++)
         if (mask & (M_F5 << i))
             setf(e, OFF_F178 + 4 * i, Msg_ReadFloat(sb));
-    if (mask & M_V18C) set16(e, OFF_V18C, Msg_ReadShort(sb));
+    if (mask & M_V18C) setf(e, OFF_V18C, (float)Msg_ReadShort(sb));
+    if (mask & M_IGNORED) (void)Msg_ReadLong(sb);
     if (mask & M_V1B8) set16(e, OFF_V1B8, Msg_ReadShort(sb));
     if (sb->underread)
         return 0;

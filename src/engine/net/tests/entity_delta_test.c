@@ -189,7 +189,7 @@ int main(void)
     Entity_Init(&cur);
     NetBaseline_FromEntity(&base, &cur);
     pre = base;
-    set16(&cur, 0x18c, 1234);
+    set_f(&cur, 0x18c, 1234.75f);
     set16(&cur, 0x1b8, -7);
     Msg_Init(&sb, buf, sizeof buf);
     mask = NetEntityDelta_Write(&sb, 9, &cur, &base, 0, 1.0f, 0, 0.0f);
@@ -197,7 +197,7 @@ int main(void)
     Entity_Init(&dst);
     Msg_StartRead(&sb);
     NetEntityDelta_Read(&sb, &idx, &dst, &pre);
-    check((int)((uint32_t)I(&dst, 0x18c) & 0xFFFF) == 1234, "+0x18c round-trip");
+    check(F(&dst, 0x18c) == 1234.0f, "+0x18c is a float sent as a truncated short");
     check((int16_t)((uint32_t)I(&dst, 0x1b8) & 0xFFFF) == -7, "+0x1b8 round-trip");
 
     /* Ownership marker. */
@@ -297,14 +297,41 @@ int main(void)
               ix == 0 ? "index 0 round-trips" : "index 511 round-trips");
     }
 
-    /* Unsupported 0x8000 is rejected, not misparsed. */
+    /* 0x8000 is a long between +0x18c and +0x1b8 that the reader drops (0x41b8d0). */
     Msg_Init(&sb, buf, sizeof buf);
-    Msg_WriteLong(&sb, 0x8000);
+    Msg_WriteLong(&sb, 0x40000000 | 0x8000 | 0x20000000);
     Msg_WriteShort(&sb, 1);
+    Msg_WriteShort(&sb, 77);
+    Msg_WriteLong(&sb, 0x12345678);
+    Msg_WriteShort(&sb, 5);
     Msg_StartRead(&sb);
-    idx = 99;
-    check(NetEntityDelta_Read(&sb, &idx, &dst, &base) == -1 && idx == 99,
-          "mask 0x8000 rejected without publishing the index");
+    check(NetEntityDelta_Read(&sb, &idx, &dst, &base) == 1 && sb.readPos == sb.len &&
+          F(&dst, 0x18c) == 77.0f && (int16_t)I(&dst, 0x1b8) == 5,
+          "mask 0x8000 skips a long at its retail position");
+
+    /* An empty slot, and the counter as an int in steps of 16. */
+    NetEntityDelta_Defaults(&dst);
+    check(F(&dst, 0xdc) == 2.0f && F(&dst, 0xe0) == 2.0f && F(&dst, 0xe4) == 0.5f &&
+          F(&dst, 0x124) == 1.0f && (int16_t)I(&dst, 0x1b8) == -1,
+          "empty slot has the 0x416f60 defaults");
+    Entity_Init(&cur);
+    NetBaseline_FromEntity(&base, &cur);
+    pre = base;
+    set_i(&cur, 0x14c, 100);
+    Msg_Init(&sb, buf, sizeof buf);
+    mask = NetEntityDelta_Write(&sb, 9, &cur, &base, 0, 1.0f, 0, 0.0f);
+    Msg_StartRead(&sb);
+    check(mask == 0x4000u && NetEntityDelta_Read(&sb, &idx, &dst, &pre) == 1 &&
+          I(&dst, 0x14c) == 96, "+0x14c is an int sent in steps of 16");
+
+    /* The server's actor survives its own remove record. */
+    Entity_Init(&cur);
+    Entity_AndFlags(&cur, ~0x80000000u);
+    set_f(&cur, 0x68, 640.0f);
+    Msg_Init(&sb, buf, sizeof buf);
+    NetEntityDelta_Write(&sb, 4, &cur, &base, 0, 1.0f, 0, 0.0f);
+    check(F(&cur, 0x68) == 640.0f && base.origin[0] == 0.0f && base.radius == 2.0f,
+          "remove resets the client's mirror, not the actor");
 
     printf("\nentity_delta: %d checks, %d failures\n", checks, failures);
     return failures != 0;
