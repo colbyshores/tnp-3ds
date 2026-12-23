@@ -380,14 +380,15 @@ Work happens on `phase3-gameplay`. Details per subsystem: `docs/CONFORMANCE.md`.
 
 | Item | State |
 |---|---|
-| 3.2.1 platform layer | done for desktop and 3DS; AVI and CD are stubs |
-| 3.2.2 subsystems | all present; largest gaps: translucent faces, default camera view, multiplayer |
-| 3.2.3 differential tests | done against the three shipped recordings (`research/notes/PARITY-REPORT.md`); no golden traces from the running original |
+| 3.2.1 platform layer | done for desktop and 3DS, movies included; CD music on the desktop only |
+| 3.2.2 subsystems | all present except multiplayer; gaps: moving lights, sound priorities, random particle looks |
+| 3.2.3 differential tests | done against the three shipped recordings (`research/notes/PARITY-REPORT.md`): level start, speeds, timing. No golden traces from the running original |
 | 3.2.4 asset tools | done except the 3ds Max exporter and MnuGen (`tools/assets/README.md`) |
-| 3.2.5 known defects | done in `audio/` and `map/`, corrected by default; the console variable `snd_wav16` and the option `--no-map-check` still have to be connected in two engine files (patch) |
+| 3.2.5 known defects | done: `snd_wav16` and `--no-map-check`, corrected by default |
 | 3.3 conformance report | `docs/CONFORMANCE.md` |
-| 3.4 exit criteria | **not met**: no level has been shown to be finished; see the table at the end of the report |
-| 4.2 port | runs in the emulator, not yet on a console; frame time above the target (`docs/PORT-3DS.md`) |
+| 3.4 exit criteria | **not met**: a bot plays COMPANY to GENERATE, but parity over a whole level is not shown and the ending is not reached; see the table at the end of the report |
+| 4.2 port | runs in the emulator, not yet on a console; 26 to 48 ms per frame there, target 33.3 (`docs/PORT-3DS.md`) |
+| 4.4 exit criteria | **not met**: the first one asks for Old 3DS hardware |
 
 ### Completed
 - REA disabled in project Kilo config; retrokit selected and its workflow/docs reviewed.

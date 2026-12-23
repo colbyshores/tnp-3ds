@@ -50,7 +50,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
 | `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store + default audio provider (PLAY/STOP; -1 all, negative restart) | `net/dispatch.c`, `audio/net_effects_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_0045a330`…`FUN_0046b4d0` (ten) | camera-path prim set | copy/angle/dot/cross/findActor/spawn/visibility prims registered with pinned semantics; spawn/visibility host seams | `pcode/prims.c` | `camera-prims.md` PASS |
-| `FUN_00415330` | `CAM_UpdatePosition` | runs the script service `CameraUpdatePosition` on the camera actor every frame (since `ac93461`); the arguments' command bit 28 is off by default where retail has it on | `engine_camera.c` `EngineCamera_Frame` | `camera-wiring.md`, `camera-pcode-service.md` |
+| `FUN_00415330` | `CAM_UpdatePosition` | runs the script service `CameraUpdatePosition` on the camera actor every frame (since `ac93461`); command bit 28 (`looktoggle`) is on from the start as in retail | `engine_camera.c` `EngineCamera_Frame` | `camera-wiring.md`, `camera-pcode-service.md` |
 | `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | COPY_ONLY view pitch/yaw; port spawns a camera entity and reads its dedicated present|camera CLACTORS record | `engine_frame.c` `phase_render` | `camera-actor-record.md` |
 | `FUN_0046f1b0` | entity angle slew | constant-rate camera-actor angle slew; source still synthesized | `camera/camera.c` `Camera_AngleSlewAxis` | `camera-angle-v2.md`, `camera-transport.md` |
 | `FUN_00480a10` | `VP_Frame` | actor tick → camera → view → render order | `engine_frame.c` frame loop | `camera-escalation.md` |
@@ -115,8 +115,21 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `0x482350` | palette through gamma, brightness, contrast | `tex/tex.c` | `render-surface-mapping.md` F6 |
 | `0x4a13f0`, `0x4a15dc`, `0x4a1750`, `0x4a188a`; mip choice in `0x48d890` | light blitters per mip, mip by depth | `render/munge/munge.c` | `render/munge/README.md` |
 | `0x4a67a0` | `DS_LoadSound`, fixed 8-bit format | `audio/audio.c`, `Audio_SetWav16` | `audio-audit.md`, `audio/tests` |
+| `0x43c7c0`, end of `IN_Init` | `looktoggle`, on at start | `input/input.c` | recordings, `CONFORMANCE.md` Camera |
+| `0x493970`, `0x4934c0` | see-through faces, drawers with holes | `scene/scene.c`, `render/span.c` | `see-through-faces.md` |
+| `0x4860c0`, `0x499780` | warped and scrolling liquids, picture sequences (`LIQUID.TXT`) | `tex/liquid.c` | `see-through-faces.md` F-13 |
+| `0x460da7`-`0x460de0` | contact with a damaging liquid | `world/world_collide.c` | `see-through-faces.md` F-12 |
+| `0x4856b0`, `0x48fc10` | near clip at 20 units | `render/project/project.c` | `1a48511` |
+| `0x415570` to `0x415fb0`, `0x416200`, `0x416290` | queue of movies and commands, demo loop, endings | `engine_flic.c` | `cutscenes.md` |
+| `0x404c40`, `0x414660` to `0x414e60`, `0x40a2f0` | movie player | `pal/common/avi_play.c`, `engine_flic.c` | `cutscenes.md`, ffmpeg comparison |
+| `0x4a25d0`, `0x41b010` | CD pause and resume, choice of MIDI or CD | `engine_players.c`, `pal/desktop/pal_cd.c` | `cutscenes.md` F-01, F-07 |
+| `0x43b4d0`, `0x43b7a0`, `0x4f0760`, `0x445150`, `0x444390` | bindings, key names, remapping | `input/bind.c` | tests; `menu-options-bindings.md` (open) |
+| `0x43dba0`, `0x43da50` | item and weapon keys | `input/inventory.c` | tests; `menu-options-bindings.md` (open) |
+| `0x416fa0` during playback | level change in a recording | `engine_demo.c` `next_level` | `demo-parity.md` F9 |
 
 ## Frontier — referenced but not lifted
+
+Moving lights (`0x6b82e0`) have no counterpart in the port; `scene.c` marks the place ("PORT GAP").
 
 These are anchors used in port comments but whose behavior is not (fully) ported. They are the
 next naming/lifting candidates; keep the row even if the name is still a `FUN_*`.
@@ -127,8 +140,6 @@ next naming/lifting candidates; keep the row even if the name is still a `FUN_*`
 | `FUN_00401170` | `a_momentummax` registration | `engine_frame.c`, `camera.h` | referenced (value pinned) |
 | `FUN_00401310` | entity pool indexing | `entity/entity.h` | referenced |
 | `FUN_00401560` | `moveActor` origin write | `pcode/prims.c` | referenced |
-| `FUN_0043c7c0`, end of `IN_Init` | `looktoggle`, on at start | `input/input.c` `Input_LookHeld` | **not lifted**: default is off in the port |
-| `FUN_00493970` | `R_DrawTranslucentFaces` | none; `scene.c` skips these faces | **not lifted** |
 | `FUN_00402f10` / `FUN_00402fe0` | link / offset prims | `pcode/prims.h` | referenced |
 | `FUN_0043e510` | float to int, rounds to nearest (an earlier row called it truncation) | `pcode/values.c` `Pcode_FloatToInt` | lifted (`a309f4d`) |
 | `FUN_0043e720` / `FUN_00484640` | view/frustum matrix | `render/view` | partial |

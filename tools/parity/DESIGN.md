@@ -72,30 +72,29 @@ So the honest statement is:
 | **Demo sibling build** | `research/bin/tnp_demo_extract/tnp.exe` (1,196,032 B, sha256 `c8f95768…`) | Independent build; different size, same formats. Cross-build corroboration so a loader validated only on retail is not falsely confirmed | present |
 | Loose demo assets | `data32/tnp/` from `research/artifacts/TNP_DEMO_I.ISO` | 379 `.SFD`, 247 `.TEX`, 2 `.RPC`, 1 `.SEQ`, 2 `.VBM`, 226 `.WAV` — **uncompressed, no VPK, no RLE**. Cleanest format ground truth available | present (ISO extraction, `/tmp/kilo`) |
 | Retail VPKs | `TC/TNP.VPK` (2169 entries), `TC/MAPS.VPK` (23) | The shipped, RLE-compressed corpus | present |
-| `.DEM` recordings | `TC/DEMO1-3.DEM` (identical copies in `research/bin/tnp_z_extract/demo1-3.dem`, sha256 verified) | Recorded VCR transport stream. **Header only is pinned** — see §4.4 | present |
+| `.DEM` recordings | `TC/DEMO1-3.DEM` (identical copies in `research/bin/tnp_z_extract/demo1-3.dem`, sha256 verified) | Messages of the retail server to its client, §2.1 | present |
 | Golden `.tnptrace` | to be produced | Entity state, damage, script results per tick | **does not exist yet** |
 
 **No game content is bundled.** Every path above is passed in via `--assets` or read
 from the research tree; the harness contains no asset bytes and no hashes of asset
 bytes beyond the format constants.
 
-### 2.1 The `.DEM` header, as measured
+### 2.1 The `.DEM` format
 
-All three shipped recordings agree byte-for-byte on this skeleton:
+Read from the recorder `0x476d30`/`0x477120` and checked on all three recordings, which decode to the
+last byte. Authority: `research/notes/formats/dem.md`; code: `parity/demo_stream.py`, `src/engine/net/demo.c`.
 
 ```
-+0x00  char[8]   "VAMPDEMO"
-+0x08  u32       0
-+0x0c  u32       0x3f000000  (constant; unexplained)
-+0x10  float     duration in seconds (DEMO1 768.5 s, DEMO2 524.2 s, DEMO3 1606.8 s)
-+0x14  u32       Unix-style timestamp (DEMO1 0x441e48e5 = 1997-09-09, matches mtime)
-+0x18  48 B      zero
-+0x48  u32       0x3b (constant across all three; unexplained)
-+0x4c  ...       body
++0x00  char[12]  "VAMPDEMO", zero-filled
++0x0c  float     0.5   version
++0x10  s32       0x43  protocol
++0x14  float     the server's clock when recording began (633.1, 2079.8, 1604.4 s)
++0x18  44 B      zero
++0x44  records: float time, u32 length, then `length` bytes: class, type, message
 ```
 
-`check dem` validates this and then **refuses to interpret the body**, emitting a
-WARN that says why (§4.4).
+An earlier version of this section read the protocol as a duration, the clock as a time stamp and the
+first record's length (0x3b at +0x48) as a constant.
 
 ---
 
@@ -295,11 +294,8 @@ and much of the flag word never reach the wire. Both checks are needed.
 Being explicit about the gaps, because silently skipping them is how a harness starts
 lying:
 
-- **`.DEM` body framing.** The VCR driver (vtable `0x515030`, 2048-byte buffer,
-  `GetMaxMessageSize() = 2048`, `GetTimeoutMs() = 1000`) records the Huffman-coded
-  transport stream, but neither the block header nor the per-tick framing is
-  documented in `netcode.md`. Until it is, `.DEM` files cannot be replayed and the
-  harness says so per file rather than guessing.
+- **`.DEM` body framing** - resolved, see §2.1. `asset_checks.py` still looks at the header with the
+  old offsets and gives a WARN per file.
 - **`Entity +0xa4 / +0xa8 / +0xac` axis assignment — RESOLVED.** `analysis/entity-axis.md`
   settles `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}` from the forward-vector construction in
   `PC_Prim_thrustPitch` (`v = (cos a4·cos a8, sin a4·cos a8, sin a8)`), corroborated by the
@@ -337,7 +333,7 @@ scanned" otherwise looks identical to success.
 | `seq` | `.seq` v4; all four tables tile to the next table's offset and the anim table lands on EOF; 999 ascending starts tile all 3922 frames; **every frame visited exactly once across the 999 chains (partition)**; runtime 206 loops / 793 one-shots | `seq.md` — retail 397/464/999/3922 | **yes** |
 | `rpc` | `RCC-OBJ\0`; major **must** be 2 (hard error in engine); minor 17 exact, else warn; `infoTableOffset` in range; **full six-sub-table + tail walk lands exactly on EOF (FAIL on a short walk)** | `rcc-pcode.md`, `scripting.md` §2.2 | **yes** |
 | `vbm` | `"VBM "` magic, v10.5, header `fileSize == actual`, `collDataOffset == -1` | `validation.md` §2.1 — 23/23 | **yes** (header only) |
-| `dem` | `VAMPDEMO` header, plausible duration, constant tag | §2.1 above | **header only**; body pending |
+| `dem` | `VAMPDEMO` header, with offsets that are out of date | §2.1 above | the records are read by `demo_parity.py --verify`, not here |
 
 ### 5.1 Two findings this harness produced while being built
 
@@ -492,8 +488,8 @@ What must exist before this runs, none of which is in this lane:
    entity array base, the `444`-byte stride, and the three grid heads — all known
    addresses, but the hook itself is engine work.
 2. **The same hook in the port**, writing the identical format.
-3. **`.DEM` body framing** (§4.4), if the recordings rather than fresh captures are
-   to drive the replay.
+3. ~~`.DEM` body framing~~ (§2.1). The recordings hold what the server sent, not the player's
+   input, so they cannot drive a replay.
 4. **A pinned config** so cvars are identical across the two runs.
 
 Until those exist, `parity trace-diff` is exercised on synthetic traces by
@@ -543,5 +539,5 @@ It does **not** prove anything about the engine, and is not presented as doing s
   RIFF-tagged and lower value than the ones implemented; adding them is mechanical.
 - The ULP and drift budgets are reasoned, not measured. They must be recalibrated
   against the first real golden trace, and the recalibration recorded here.
-- `.DEM` header fields `+0x0c` (`0x3f000000`) and `+0x48` (`0x3b`) are observed
-  constants with no explanation. The check asserts them and does not interpret them.
+- The `dem` check predates §2.1: it takes the protocol for a duration and the first record's length
+  for a constant.

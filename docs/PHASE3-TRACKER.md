@@ -11,20 +11,23 @@ What matches retail, how that is known and what is missing: `docs/CONFORMANCE.md
 
 | Area | State | Evidence |
 |---|---|---|
-| Assets, maps, textures, animation tables | done | shipped files load and rebuild; `tools/assets` `make verify` |
+| Assets, maps, textures, animation tables | done | shipped files load and rebuild; `assettool verify` |
 | Scripts, message pump, level start | done; no script fault in 200 frames on any of the 23 maps | `message-pump.md`, `script-prims.md`, `script-names-stack.md` |
-| Actors, collision, motion | done; 404 of 407 compared actors equal to retail at level start | `actor-physics.md`, `PARITY-REPORT.md` |
+| Actors, collision, motion | done; 405 of 408 compared actors equal to retail at level start | `actor-physics.md`, `PARITY-REPORT.md` |
 | Level changes, saved games, menus, PDD | done | `level-players-camera.md`, `save-menu-pdd.md` |
-| Playback of retail recordings | done; level change during playback open | `demo-parity.md` |
-| World renderer | opaque faces match retail in the one pose compared; **translucent faces are not drawn** | `render-surface-mapping.md`, `CONFORMANCE.md` |
-| Camera | retail's scripts run; **the default view is wrong** (patch exists) | `CONFORMANCE.md` |
-| Sound, music | work; volume option without effect; never compared with retail by ear | `audio-*.md`, `pal-n3ds-mds.md` |
-| Authoring tools | done except MnuGen and the 3ds Max exporter | `authoring-tools.md` |
-| Known original defects (3.2.5) | done, switchable; the lines in two engine files wait for a patch | `CONFORMANCE.md`, Maps and Sound effects |
-| Provenance per file (3.4) | 75 files wait for a patch; RLE codec has a licence question | `tools/provenance_check.py` |
-| 3DS | runs in the emulator; frame time above the target; no console run | `PORT-3DS.md` |
-| Finishing a level | not shown yet; a playthrough bot is in work | - |
-| Multiplayer, cutscenes, key remapping, video modes | missing | `CONFORMANCE.md` |
+| Key bindings, working options, saved settings | done; 17 audit findings open | `2268ac8`, `settings_selftest`, `menu-options-bindings.md` |
+| Playback of retail recordings, demo loop | done, level change included | `demo-parity.md`, `engine_demo_selftest` |
+| World renderer | done with see-through faces, holes and liquids; moving lights missing; compared with retail in one view | `see-through-faces.md`, `render-surface-mapping.md` |
+| Camera | done; the start view equals retail's | `CONFORMANCE.md` |
+| Sound, music, CD tracks | done; no sound priorities; never compared with retail by ear | `audio-*.md`, `pal-n3ds-mds.md` |
+| Cutscenes | done; decoding equals ffmpeg's | `cutscenes.md` |
+| Authoring tools, pack codec | done except MnuGen and the 3ds Max exporter | `authoring-tools.md`, `rle-codec-similarity.md`, `level-tools-similarity.md` |
+| Known original defects (3.2.5) | done, switchable | `CONFORMANCE.md`, Maps and Sound effects |
+| Provenance per file (3.4) | done: 411 files | `tools/provenance_check.py` |
+| All tests in one command | done: 45 suites | `tools/run_tests.sh` |
+| 3DS | runs in the emulator, 26 to 48 ms per frame; no console run | `PORT-3DS.md` |
+| Playing it through | a bot's keys go from COMPANY to GENERATE on Recruit; ending, five side levels and higher skills open | `tools/playthrough/README.md` |
+| Multiplayer, video modes | missing | `CONFORMANCE.md` |
 
 ---
 
@@ -320,6 +323,11 @@ Independent deepseek audits of the previously coordinator-only renderer work:
 
 ## Log
 
+- 2026-12-23 (later) — **The gaps of the conformance report closed.** Camera default, see-through faces and
+  liquids (`96ce32a`), menu options, bindings and `userdef.cfg` (`2268ac8`), a pack codec without the Raven
+  source (`9b583c3`), cutscenes and CD music (`f89a043`), demo loop (`1513d55`), near clip (`1a48511`), and a
+  bot that plays from COMPANY to GENERATE (`9fcedc9`). `CONFORMANCE.md` rewritten and measured again on
+  `9fcedc9`; frame times of all 23 maps in `PORT-3DS.md`. Exit criterion 3.4 stays open.
 - 2026-12-23 — **Conformance report and loose ends of 3.2 to 3.4.** `docs/CONFORMANCE.md` written, every
   cheap test run again. Found on the way: the default camera view is wrong (retail starts with
   `looktoggle` on), translucent faces are never drawn, nine menu options do nothing, and the RLE codec
