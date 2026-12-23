@@ -10,6 +10,7 @@
 
 #include "entity/entity.h"
 #include "map/map.h"
+#include "pal.h"
 #include "pcode/prims.h"
 #include "world.h"
 
@@ -22,10 +23,33 @@ void World_SetPolyClaim(int (*fn)(int slot)) { g_poly_claim = fn; }
 static void (*g_destroy_hook)(int slot);
 void World_SetDestroyHook(void (*fn)(int slot)) { g_destroy_hook = fn; }
 
+/* What an actor carries goes with it, weapons and then items (0x402660, line 1132). The
+ * template of a spawner, for one, is created, armed and removed again. */
+static void destroy_carried(World *w, EntityPool *pool, int slot, unsigned chain)
+{
+    Entity *e = Entity_At(pool, slot);
+    int     item;
+
+    while ((item = Entity_GetInt(e, chain / 4u)) != -1) {
+        Entity *it = Entity_At(pool, item);
+
+        if (item == slot || !Entity_IsLive(pool, item)) {       /* the first: PORT GUARD */
+            Entity_SetInt(e, chain / 4u, -1);
+            PAL_Log("inventory: inactive item");
+            break;
+        }
+        Entity_SetInt(e, chain / 4u, Entity_GetInt(it, chain / 4u));
+        Entity_SetInt(it, chain / 4u, -1);
+        World_DestroyActor(w, pool, item);
+    }
+}
+
 void World_DestroyActor(World *w, EntityPool *pool, int slot)
 {
     if (!Entity_IsLive(pool, slot))
         return;
+    destroy_carried(w, pool, slot, ENTITY_O_WEAPON_CHAIN);
+    destroy_carried(w, pool, slot, ENTITY_O_ITEM_CHAIN);
     if (g_destroy_hook != NULL)
         g_destroy_hook(slot);
     World_ClearMessages(w, slot);

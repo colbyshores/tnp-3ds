@@ -1348,6 +1348,9 @@ static void order(void)
             n = T.world.grids->polyobjs.counts[c];
             if (n == 2u) { t = cell[0]; cell[0] = cell[1]; cell[1] = t; }
         }
+        ok(!WorldCollide_BrushFirst(&T.world.grids->polyobjs, &T.map, 0, 0, 1, 1) &&
+           WorldCollide_BrushFirst(&T.world.grids->polyobjs, &T.map, 0, 0, 1 - k, k),
+           "a brush is not before itself");
         a = actor(NULL, 0, 0, 10, MOVER);
         step(8);
         ok(Entity_GetInt(a, WC_O_RIDING / 4u) == (k == 0 ? bs : as),

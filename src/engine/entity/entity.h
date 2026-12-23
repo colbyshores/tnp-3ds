@@ -553,6 +553,12 @@ typedef struct EntityPool {
     uint32_t liveCount;   /* slots currently carrying ENTITY_FLAG_IN_USE          */
     uint32_t highWater;   /* port diagnostic: most slots ever live at once         */
     uint32_t exhausted;   /* port diagnostic: times a spawn found no free slot     */
+    /* When each actor was last linked into the grid, for the order in which traces and
+     * finders meet actors (retail: 0x402980 puts the actor at the head of its cell's list).
+     * Set by Entity_Spawn and Entity_Linked. EntityPool_Init, that is every level, starts
+     * the clock again, so it does not wrap: 2^32 is over a year of 100 links a second. */
+    uint32_t linkClock;
+    uint32_t linkedAt[ENTITY_MAX_SLOTS];
     EntityPoolSpawnFn   spawnObserver;   /* optional, may be NULL */
     EntityPoolDestroyFn destroyObserver; /* optional, may be NULL */
     void               *observerUser;
@@ -582,10 +588,16 @@ int Entity_Spawn(EntityPool *pool,
                  float yaw, float pitch, float roll);
 
 /* Release a slot: clears the in-use bit and the grid-linked bit and decrements
- * the live count. The original also drains the message queue and destroys the
- * +0x138/+0x140 inventory chains, which belong to later slices; that is not
- * approximated here. */
+ * the live count. What else 0x402660 does (messages, inventory, subactors, brush) is
+ * World_DestroyActor's: use that for an actor of the running game. */
 void Entity_Destroy(EntityPool *pool, int slot);
+
+/* The actor was linked just now: created, moved, pushed or linked by a script. */
+static inline void Entity_Linked(EntityPool *pool, int slot)
+{
+    if (pool != NULL && (unsigned)slot < (unsigned)ENTITY_MAX_SLOTS)
+        pool->linkedAt[slot] = ++pool->linkClock;
+}
 
 /* Borrowed pointer to a slot, NULL when out of range. The pointer stays valid
  * for the pool's lifetime (slots are never moved). */

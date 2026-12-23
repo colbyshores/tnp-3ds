@@ -18,7 +18,7 @@
  *          intrusive cell lists: the grid-linked flag, and the actor's cell lying within
  *          one of the sweep's cells, stand in for list membership. The scan is in slot
  *          order; where retail's order shows, it is restored from the time of linking and
- *          the order of the brush cells (world_collide.h, WorldCollide_Linked): which
+ *          the order of the brush cells (world_collide.h, WorldCollide_ActorKey): which
  *          triggers a sweep touches before a solid brush cuts it short, who gets a tie, and
  *          which of several actors underfoot is the floor (the last one met).
  *   PD-WC2 The port keeps vertices in disk order and retail reverses them on loading (line
@@ -546,40 +546,24 @@ static int actor_in_way(const WorldMove *m, int slot, const Entity *e)
              (m->spawner == spawner && spawner != -1));
 }
 
-static uint32_t g_linkedAt[ENTITY_MAX_SLOTS], g_linkClock;
-
-void WorldCollide_Linked(int slot)
+static uint64_t actor_key(const EntityPool *pool, uint32_t cell, int slot)
 {
-    if (slot >= 0 && slot < ENTITY_MAX_SLOTS)
-        g_linkedAt[slot] = ++g_linkClock;
-}
-
-void WorldCollide_LinkNew(int slot)
-{
-    if (slot >= 0 && slot < ENTITY_MAX_SLOTS)
-        g_linkedAt[slot] = UINT32_MAX;
-}
-
-uint32_t WorldCollide_LinkedAt(int slot) { return g_linkedAt[slot]; }
-uint32_t WorldCollide_LinkClock(void) { return g_linkClock; }
-
-static uint64_t actor_key(uint32_t cell, int slot)
-{
-    return ((uint64_t)cell << 41) | ((uint64_t)(UINT32_MAX - g_linkedAt[slot]) << 9) |
+    return ((uint64_t)cell << 41) | ((uint64_t)(UINT32_MAX - pool->linkedAt[slot]) << 9) |
            (uint64_t)(ENTITY_MAX_SLOTS - 1 - slot);
 }
 
-uint64_t WorldCollide_ActorKey(const PhysGrid *g, const Entity *e, int slot)
+uint64_t WorldCollide_ActorKey(const PhysGrid *g, const EntityPool *pool, int slot)
 {
-    const int col = cell_of(getf(e, ENTITY_O_ORIGIN_X), g->originX, g->cols, 1);
-    const int row = cell_of(getf(e, ENTITY_O_ORIGIN_Y), g->originY, g->rows, 1);
+    const Entity *e = &pool->slots[slot];
+    const int     col = cell_of(getf(e, ENTITY_O_ORIGIN_X), g->originX, g->cols, 1);
+    const int     row = cell_of(getf(e, ENTITY_O_ORIGIN_Y), g->originY, g->rows, 1);
 
-    return actor_key((uint32_t)row * g->cols + (uint32_t)col, slot);
+    return actor_key(pool, (uint32_t)row * g->cols + (uint32_t)col, slot);
 }
 
 int WorldCollide_BrushFirst(const PhysGrid *g, const Map *map, int col, int row, int a, int b)
 {
-    const int       pi[2] = { a, b };
+    const int       pi[2] = { a, b };       /* the same one is not before itself */
     int             at[2][2], i;
     uint32_t        n = 0u;
     const uint32_t *list;
@@ -599,7 +583,7 @@ int WorldCollide_BrushFirst(const PhysGrid *g, const Map *map, int col, int row,
     list = Phys_CellEntries(g, (uint32_t)at[0][0] * g->cols + (uint32_t)at[0][1], &n);
     while (list != NULL && n-- > 0u) {
         if (list[n] == (uint32_t)a)
-            return 1;
+            return a != b;
         if (list[n] == (uint32_t)b)
             return 0;
     }
@@ -707,8 +691,6 @@ void WorldCollide_Reset(void)
 {
     heights_free();
     memset(&L, 0, sizeof L);
-    memset(g_linkedAt, 0, sizeof g_linkedAt);
-    g_linkClock = 0u;
     memset(&g_worldFaces, 0, sizeof g_worldFaces);
 }
 
@@ -730,7 +712,10 @@ static Near near_cells(const PhysGrid *g, const Cells *c)
 }
 
 static uint64_t near_key(const PhysGrid *g, int i)      /* as WorldCollide_ActorKey, of L.actor[i] */
-{ return actor_key((uint32_t)(int)L.y[i] * g->cols + (uint32_t)(int)L.x[i], L.actor[i]); }
+{
+    return actor_key(L.world->pool, (uint32_t)(int)L.y[i] * g->cols + (uint32_t)(int)L.x[i],
+                     L.actor[i]);
+}
 
 static inline int is_near(const Near *n, float x, float y)
 { return x >= n->x0 && x < n->x1 && y >= n->y0 && y < n->y1; }
@@ -1882,7 +1867,7 @@ static float shove(World *w, int brush, int slot, const float d[3], float dt, Wo
         Entity_SetOrigin(e, m->origin[0], m->origin[1], m->origin[2]);
         lists_moved(w, slot);
         if (!Entity_HasFlag(e, WC_F_NO_GRID))
-            WorldCollide_Linked(slot);                                  /* line 92577 */
+            Entity_Linked(w->pool, slot);                               /* line 92577 */
         Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, flags1_of(e) & ~WC_F1_RESTING);
         far = len3(went);
     }
@@ -1919,7 +1904,7 @@ static int push_note(const World *w, int n, int slot, float dist, const float de
     Pushed p;
     int    k;
 
-    p.key = WorldCollide_ActorKey(&w->grids->faces, &w->pool->slots[slot], slot);
+    p.key = WorldCollide_ActorKey(&w->grids->faces, w->pool, slot);
     p.slot = slot;
     p.dist = dist;
     memcpy(p.delta, delta, sizeof p.delta);

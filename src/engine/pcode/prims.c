@@ -2207,11 +2207,10 @@ static int prim_find_all_actors_named(PcodeVm *vm, const PcodeValue *args, int a
 }
 
 /* moveActor(entity, x, y, z) — 0x46a890/FUN_00401560: write the origin
- * (+0x68/6c/70), set +0x11c bit 0x08000000, clear +0x120 bit 0x20000. Retail also
- * unlinks/relinks the ENTITY actor grid and moves the player's separate camera
- * entity; both belong to the not-yet-modelled render-object/actor-grid lanes and
- * are documented port gaps here (the follow camera reads the player origin, so the
- * visual camera still tracks). */
+ * (+0x68/6c/70), set +0x11c bit 0x08000000, clear +0x120 bit 0x20000, all between
+ * taking the actor out of the grid and linking it again. Retail also moves the player's
+ * separate camera entity; that is a port gap (the follow camera reads the player origin,
+ * so the visual camera still tracks). */
 static int prim_move_actor(PcodeVm *vm, const PcodeValue *args, int argc,
                            PcodeValue *ret)
 {
@@ -2231,6 +2230,8 @@ static int prim_move_actor(PcodeVm *vm, const PcodeValue *args, int argc,
     for (i = 0; i < 3; i++)
         (void)arg_as_float(&args[i + 1], &o[i]);
     base = (uint8_t *)vm->entityPoolBase + (size_t)idx * PC_ENTITY_SIZE_BYTES;
+    if (g_actor_grid_fn != NULL)
+        (void)g_actor_grid_fn(g_actor_grid_user, idx, 0);
     memcpy(base + 0x68u, o, sizeof o);
     memcpy(&flags, base + 0x11cu, sizeof flags);
     flags |= 0x08000000u;
@@ -2238,6 +2239,8 @@ static int prim_move_actor(PcodeVm *vm, const PcodeValue *args, int argc,
     memcpy(&pcsav, base + 0x120u, sizeof pcsav);
     pcsav &= 0xfffdffffu;
     memcpy(base + 0x120u, &pcsav, sizeof pcsav);
+    if (g_actor_grid_fn != NULL)
+        (void)g_actor_grid_fn(g_actor_grid_user, idx, 1);
     return PCODE_PRIM_OK;
 }
 

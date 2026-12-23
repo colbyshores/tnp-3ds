@@ -151,7 +151,7 @@ static void relink(const World *w, Entity *e, int slot)
     Entity_GetOrigin(e, o);
     if (!Entity_HasFlag(e, WC_F_NO_GRID) && Phys_CellIndex(&w->grids->faces, o[0], o[1]) >= 0) {
         Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
-        WorldCollide_Linked(slot);
+        Entity_Linked(w->pool, slot);
     }
 }
 

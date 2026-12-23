@@ -10,8 +10,7 @@
  *   PD-WE3  Retail ORs FF_COLORZERO (0x80000) into polyobj faces. It is not set here: the
  *           scene treats texel 0 of any brush face as a hole anyway, and can draw a texture
  *           that has none as an opaque face.
- *   PD-WE4  The actor grid is rebuilt from the "linked" flags before each use, because
- *           other port lanes move entities without unlinking them first.
+ *   PD-WE4  The actor grid is a flag and a time of linking per actor, no lists.
  *   PD-WE5  SEQ calls on a polyobj are a Sys_Error in retail; here they are ignored
  *           (+0x08 holds the polyobj index, a frame number would corrupt it).
  *
@@ -115,12 +114,10 @@ static struct {
     int32_t          *nodeParent;       /* bspCount: -1 at the root */
     int32_t          *faceNode;         /* faceCount: BSP node that lists the face, or -1 */
     int8_t           *nodeSide;         /* bspCount, see merge_path */
-    EntityGrid        grid;
-    int32_t          *gridHeads;
     float             lastPos[ENTITY_MAX_SLOTS][2];
     uint8_t           wasLive[ENTITY_MAX_SLOTS];
     uint8_t           scriptUnlinked[ENTITY_MAX_SLOTS];
-    uint32_t          linkClock;        /* WorldCollide_LinkClock at the last upkeep */
+    uint32_t          linkClock;        /* the pool's at the last upkeep */
     WorldEffectsStats stats;
 } S;
 
@@ -177,40 +174,34 @@ static float dist2(const float a[3], const float b[3])
 
 /* ---- actor grid (0x402980 / 0x402a60) ----------------------------------- */
 
-static void grid_insert(int slot, Entity *e)
+/* The port keeps no lists, only the flag that retail sets on a linked actor and the time of
+ * linking (EntityPool.linkedAt). An actor outside the grid cannot be linked. */
+static const PhysGrid *actor_grid(void)
 {
-    Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
-    (void)Entity_GridLink(&S.grid, S.pool, slot);   /* itself refuses 0x10000 */
+    const PhysGrids *g = (S.world != NULL && S.pool != NULL) ? S.world->grids : NULL;
+
+    return g != NULL && g->built && g->faces.cols != 0u && g->faces.rows != 0u ? &g->faces : NULL;
 }
 
-static void grid_rebuild(void)
+static void grid_flag(const PhysGrid *g, Entity *e, int link)
 {
-    uint32_t cells = S.grid.cols * S.grid.rows;
-    int      slot;
-
-    if (S.gridHeads == NULL || S.pool == NULL)
-        return;
-    memset(S.gridHeads, 0xff, (size_t)cells * sizeof *S.gridHeads);
-    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
-        Entity *e = live(slot);
-        if (e != NULL && Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED))
-            grid_insert(slot, e);
-    }
+    if (link && !Entity_HasFlag(e, ENTITY_FLAG_BLOCK_GRID) &&
+        Phys_CellIndex(g, getf(e, ENTITY_O_ORIGIN_X), getf(e, ENTITY_O_ORIGIN_Y)) >= 0)
+        Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
+    else
+        Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
 }
 
 static void grid_set(int slot, int link)
 {
-    Entity *e = live(slot);
+    const PhysGrid *g = actor_grid();
+    Entity         *e = live(slot);
 
-    if (e == NULL || S.gridHeads == NULL)
+    if (e == NULL || g == NULL)
         return;
-    grid_rebuild();                                              /* PD-WE4 */
-    if (link) {
-        if (!Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED | ENTITY_FLAG_BLOCK_GRID))
-            WorldCollide_Linked(slot);
-        grid_insert(slot, e);
-    } else
-        (void)Entity_GridUnlink(&S.grid, S.pool, slot);
+    if (link && !Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED | ENTITY_FLAG_BLOCK_GRID))
+        Entity_Linked(S.pool, slot);
+    grid_flag(g, e, link);
     S.scriptUnlinked[slot] = (uint8_t)!link;
 }
 
@@ -218,39 +209,34 @@ static void grid_set(int slot, int link)
  * unlinkActor() lasts until the actor next moves. Subactors are taken out each frame. */
 static void grid_upkeep(void)
 {
-    int slot;
+    const PhysGrid *g = actor_grid();
+    int             slot;
 
-    if (S.gridHeads == NULL)
+    if (g == NULL)
         return;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         Entity *e = live(slot);
         float   x, y;
-        int     fresh;
 
         if (e == NULL) {
             S.wasLive[slot] = 0u;
-            WorldCollide_LinkNew(slot);
             continue;
         }
         x = getf(e, ENTITY_O_ORIGIN_X);
         y = getf(e, ENTITY_O_ORIGIN_Y);
-        fresh = !S.wasLive[slot] || WorldCollide_LinkedAt(slot) == UINT32_MAX;
-        if (fresh || x != S.lastPos[slot][0] || y != S.lastPos[slot][1]) {
+        if (!S.wasLive[slot] || x != S.lastPos[slot][0] || y != S.lastPos[slot][1]) {
             S.scriptUnlinked[slot] = 0u;
-            /* new, or put elsewhere by a script (0x401560); a mover has seen to it itself */
-            if (fresh || WorldCollide_LinkedAt(slot) <= S.linkClock)
-                WorldCollide_Linked(slot);
+            /* Whoever creates or moves an actor has linked it by now. Left are the actors of
+             * a loaded game, in slot order as in 0x473b00, and what the port moves itself. */
+            if (S.pool->linkedAt[slot] <= S.linkClock)
+                Entity_Linked(S.pool, slot);
         }
         S.wasLive[slot] = 1u;
         S.lastPos[slot][0] = x;
         S.lastPos[slot][1] = y;
-        if (Entity_HasFlag(e, F_SUBACTOR) || S.scriptUnlinked[slot])
-            Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
-        else
-            Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
+        grid_flag(g, e, !Entity_HasFlag(e, F_SUBACTOR) && !S.scriptUnlinked[slot]);
     }
-    S.linkClock = WorldCollide_LinkClock();
-    grid_rebuild();
+    S.linkClock = S.pool->linkClock;
 }
 
 /* ---- polyobj transform -------------------------------------------------- */
@@ -805,7 +791,7 @@ static void poly_move(int slot, Entity *e, float dt)
         setf(e, O_HEADING, wrap_pi(getf(e, ENTITY_O_YAW)));
     }
     if (!Entity_HasFlag(e, ENTITY_FLAG_BLOCK_GRID))
-        WorldCollide_Linked(slot);              /* 0x462920 links every mover again */
+        Entity_Linked(S.pool, slot);            /* 0x462920 links every mover again */
 }
 
 /* ---- subactors ---------------------------------------------------------- */
@@ -1427,11 +1413,7 @@ void WorldEffects_OnDestroy(int slot)
             if (geti(&S.pool->slots[guard], ENTITY_O_1B4) == slot)
                 seti(&S.pool->slots[guard], ENTITY_O_1B4, -1);
     }
-    if (S.gridHeads != NULL) {
-        grid_rebuild();
-        (void)Entity_GridUnlink(&S.grid, S.pool, slot);
-    }
-    WorldCollide_LinkNew(slot);
+    Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
 }
 
 void WorldEffects_Tick(float dt)
@@ -1485,14 +1467,13 @@ void WorldEffects_Uninstall(void)
     PcodePrimsMotion_SetProvider(NULL, NULL);
     for (i = 0; S.polys != NULL && i < S.map->polyobjCount; i++)
         poly_restore(i);
-    for (slot = 0; S.gridHeads != NULL && S.pool != NULL && slot < ENTITY_MAX_SLOTS; slot++)
+    for (slot = 0; S.pool != NULL && slot < ENTITY_MAX_SLOTS; slot++)
         Entity_AndFlags(&S.pool->slots[slot], ~ENTITY_FLAG_GRID_LINKED);
     PAL_Mem_Free(S.polys);
     PAL_Mem_Free(S.faceScratch);
     PAL_Mem_Free(S.nodeParent);
     PAL_Mem_Free(S.faceNode);
     PAL_Mem_Free(S.nodeSide);
-    PAL_Mem_Free(S.gridHeads);
     memset(&S, 0, sizeof S);
 }
 
@@ -1522,18 +1503,8 @@ static void merge_index(const Map *map)
 
 static int install_map(Map *map)
 {
-    uint32_t cols = map->faceGrid.cols, rows = map->faceGrid.rows, i;
+    uint32_t i;
 
-    if (cols != 0u && rows != 0u) {
-        S.gridHeads = (int32_t *)PAL_Mem_Alloc((size_t)cols * rows * sizeof *S.gridHeads);
-        if (S.gridHeads == NULL)
-            return -1;
-        S.grid.cols    = cols;
-        S.grid.rows    = rows;
-        S.grid.originX = map->faceGrid.originX;
-        S.grid.originY = map->faceGrid.originY;
-        S.grid.heads   = S.gridHeads;           /* emptied by grid_rebuild() */
-    }
     if (map->polyobjCount == 0u || map->polyobjMins == NULL || map->polyobjMaxs == NULL)
         return 0;
     S.polys = (Poly *)PAL_Mem_Alloc((size_t)map->polyobjCount * sizeof *S.polys);

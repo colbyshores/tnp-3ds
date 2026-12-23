@@ -21,7 +21,7 @@
  *          Slots carrying +0x11c bit 0x10000, which 0x402980 refuses to link, are
  *          left out.
  *   PD-WQ2 Within a cell actors and brushes count in retail's order, most recently
- *          linked first (world_collide.h, WorldCollide_Linked). The port scans the slots
+ *          linked first (world_collide.h, WorldCollide_ActorKey). The port scans the slots
  *          and looks at the order only where it shows: between hits at the same distance,
  *          and in the list a gather returns.
  *   PD-WQ3 A polyobj is read from the map's own face, plane and bounds records. They
@@ -403,8 +403,7 @@ static int wq_ray_cylinder(const float from[3], const float dir[3], const float 
 
 static uint64_t wq_actor_key(int slot)
 {
-    return WorldCollide_ActorKey(&g_wq.world->grids->faces, Entity_ConstAt(g_wq.pool, slot),
-                                 slot);
+    return WorldCollide_ActorKey(&g_wq.world->grids->faces, g_wq.pool, slot);
 }
 
 /* One actor candidate — the actor branch of 0x463bd0 (decomp 90209). `*here`: the actor
@@ -1197,7 +1196,7 @@ static int wq_gather_now(void *user, int self, const float center[3], float radi
                 continue;
         }
         /* by cell, then PD-WQ2; without a grid by slot alone, last first */
-        key[n++] = g != NULL ? WorldCollide_ActorKey(&g->faces, e, slot)
+        key[n++] = g != NULL ? WorldCollide_ActorKey(&g->faces, g_wq.pool, slot)
                              : (uint64_t)(ENTITY_MAX_SLOTS - 1 - slot);
     }
     wq_sort(key, n);

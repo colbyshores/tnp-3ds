@@ -625,6 +625,25 @@ static void test_link_order(void)
     moved(b, -890, 541, 0);
     NEAR_ME("and has its place from then on", b, d, c);
 
+    /* What happens between two ticks counts in the order it happens, whatever the slots. */
+    CALL("moveActor", E_(c), F(-890), F(562), F(0));
+    CALL("moveActor", E_(d), F(-890), F(522), F(0));
+    CALL("moveActor", E_(b), F(-890), F(542), F(0));
+    NEAR_ME("three moved by one script", b, d, c);
+    WorldEffects_Tick(0.0f);
+    NEAR_ME("the tick leaves that alone", b, d, c);
+    CALL("moveActor", E_(c), F(-890), F(562), F(0));
+    NEAR_ME("moved to where it was", c, b, d);
+    Entity_Destroy(&g_pool, d);
+    Entity_Destroy(&g_pool, b);
+    g_pool.cursor = (uint32_t)b;
+    b = spawn(-890, 542, 0, 0, 5, 40);
+    g_pool.cursor = (uint32_t)d;
+    d = spawn(-890, 522, 0, 0, 5, 40);
+    CHECK(d < b, "slots in the other order");
+    WorldEffects_Tick(0.0f);
+    NEAR_ME("two spawned in one tick", d, b, c);
+
     /* Of two actors in the same place a trace hits the first. */
     reset();
     me = spawn(-900, 500, 0.25f, 0, 5, 40);

@@ -657,7 +657,7 @@ static void test_actor_grid(void)
     /* Init empties every cell head to the -1 sentinel. */
     check(heads[0] == -1 && heads[15] == -1, "EntityGrid_Init empties the heads", NULL);
 
-    /* Cell arithmetic: (coord - origin) / 256, truncated toward zero. */
+    /* Cell arithmetic: the floor of (coord - origin) / 256. */
     a = Entity_Spawn(&pool, 100.0f, 100.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == 0,
           "origin (100,100) maps to cell (0,0)", NULL);
@@ -668,10 +668,13 @@ static void test_actor_grid(void)
     grid_set_origin(&pool, a, 1100.0f, 0.0f);
     check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == -1,
           "x=1100 (cx=4) is outside a 4-wide grid", NULL);
-    /* Faithful truncation-toward-zero: a small negative offset truncates to 0. */
+    /* floor() at 0x4ad270: just below the corner is outside, not cell 0. */
     grid_set_origin(&pool, a, -10.0f, 0.0f);
+    check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == -1,
+          "x=-10 is outside the grid", NULL);
+    grid_set_origin(&pool, a, 255.9f, 0.0f);
     check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == 0,
-          "x=-10 truncates toward zero into cell 0 (retail quirk)", NULL);
+          "x=255.9 is in cell 0, not rounded into 1", NULL);
     grid_set_origin(&pool, a, -300.0f, 0.0f);
     check(Entity_GridCell(&g, Entity_ConstAt(&pool, a)) == -1,
           "x=-300 (cx=-1) is outside the grid", NULL);

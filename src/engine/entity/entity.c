@@ -489,6 +489,8 @@ void EntityPool_Init(EntityPool *pool)
     pool->liveCount       = 0;
     pool->highWater       = 0;
     pool->exhausted       = 0;
+    pool->linkClock       = 0;
+    memset(pool->linkedAt, 0, sizeof pool->linkedAt);
     pool->spawnObserver   = NULL;
     pool->destroyObserver = NULL;
     pool->observerUser    = NULL;
@@ -545,6 +547,7 @@ int Entity_Spawn(EntityPool *pool,
 
         pool->cursor = (slot + 1u) % ENTITY_MAX_SLOTS;
         pool->liveCount++;
+        Entity_Linked(pool, (int)slot);     /* tail of 0x401370 */
         if (pool->liveCount > pool->highWater) {
             pool->highWater = pool->liveCount;
         }
@@ -568,9 +571,6 @@ void Entity_Destroy(EntityPool *pool, int slot)
     if ((Entity_Flags(e) & ENTITY_FLAG_IN_USE) == 0u) {
         return;                              /* already free: idempotent */
     }
-    /* The original also drains the pcode message queue and destroys the
-     * +0x138/+0x140 inventory chains here; those belong to later slices and are
-     * not approximated. */
     Entity_AndFlags(e, ~(uint32_t)(ENTITY_FLAG_IN_USE | ENTITY_FLAG_GRID_LINKED
                                    | ENTITY_FLAG_PENDING_DESTROY));
     if (pool->liveCount > 0) {
@@ -794,26 +794,24 @@ void EntityGrid_Init(EntityGrid *g, uint32_t cols, uint32_t rows,
 
 int Entity_GridCell(const EntityGrid *g, const Entity *e)
 {
-    int cx, cy;
-    float ox, oy;
+    float x, y;
 
     if (g == NULL || e == NULL || g->heads == NULL ||
         g->cols == 0u || g->rows == 0u) {
         return -1;
     }
-    /* PINNED cell arithmetic (Actor_GridLink FUN_00402980): (coord - origin) *
-     * 0.00390625, truncated toward zero to an int. The retail widens the float to
-     * a double before truncating (FUN_004ad270 + FUN_0043e510); the widening does
-     * not change the truncation result, so the port truncates the float directly. */
-    ox = ent_bits_to_float(Entity_GetRaw(e, ENT_MEMBER(ENTITY_O_ORIGIN_X)));
-    oy = ent_bits_to_float(Entity_GetRaw(e, ENT_MEMBER(ENTITY_O_ORIGIN_Y)));
-    cx = (int)((ox - g->originX) * ENTITY_GRID_CELL_SCALE);
-    cy = (int)((oy - g->originY) * ENTITY_GRID_CELL_SCALE);
-    if (cx < 0 || (uint32_t)cx >= g->cols ||
-        cy < 0 || (uint32_t)cy >= g->rows) {
-        return -1;
+    /* PINNED cell arithmetic (Actor_GridLink FUN_00402980): the floor of (coord - origin) *
+     * 0.00390625. 0x4ad270 is the C library's floor(), and 0x43e510, which would round,
+     * only turns its whole number into an int. Inside the grid the cast is the floor;
+     * just below its corner it is not, hence the test before it. */
+    x = (ent_bits_to_float(Entity_GetRaw(e, ENT_MEMBER(ENTITY_O_ORIGIN_X))) - g->originX) *
+        ENTITY_GRID_CELL_SCALE;
+    y = (ent_bits_to_float(Entity_GetRaw(e, ENT_MEMBER(ENTITY_O_ORIGIN_Y))) - g->originY) *
+        ENTITY_GRID_CELL_SCALE;
+    if (!(x >= 0.0f && x < (float)g->cols && y >= 0.0f && y < (float)g->rows)) {
+        return -1;                          /* a NaN too */
     }
-    return cy * (int)g->cols + cx;
+    return (int)y * (int)g->cols + (int)x;
 }
 
 int Entity_GridLink(EntityGrid *g, EntityPool *pool, int slot)

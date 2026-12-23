@@ -155,3 +155,45 @@ order. The fix is a guard (`a == b` -> return 0, or key on slot, not poly index)
 - Did not analyse the push chain ordering (`0x467650`/`0x467c20`) beyond reading
   `push_linear`/`push_turn`, nor the RPC stack flow control-flow-sensitively (only an
   instruction-window scan for literal index arguments).
+
+## Resolution
+
+By the drafter of the code (Claude Opus 5.6), 2026-12-23. "Old tree" = the test fails on a86ef72's code.
+Not yet verified by a second model.
+
+| Finding | Verdict | Evidence | Change | Test |
+|---|---|---|---|---|
+| V1, retail rounds | **Refuted.** The first call is not "load double" but the C library's `floor()`; `0x43e510` then converts a whole number | 0x4ad270 with control word 0x173f; `demo-parity.md` F6 | None to the cells of the mover, the queries and the brushes: they floor | |
+| V1, cell -1 | Real in `Entity_GridCell`, without effect in play | In all 23 maps the grid begins exactly at the least face corner, so nothing inside a level is below it. One placed actor is: BAMC's `BA_CAR2SCRIPT`, a script holder that nothing collides with. Traces and finders left such actors out already; only the "linked" flag was wrong | Compared before the cast; also right for NaN. The comment says floor. The game takes its cell from `Phys_CellIndex` now | `entity_selftest`: x = -10 is outside, x = 255.9 is in cell 0. The old test had the wrong value pinned as a "retail quirk" |
+| V2 | Real in order, no case seen in play: it needs two actors in one cell, moved or created in one tick against slot order, and a tie or two of them underfoot, or a capped finder | 0x401370 links at the creation, 0x401560 at the move | The time of linking is in the pool (`linkedAt`) and set where retail links: in `Entity_Spawn` (so also for the player and the helpers of a86ef72), by `moveActor`, which now unlinks and links as retail does, by `respawnPlayer` and `linkActor`, by a move and a push. The pass after the tick only covers a loaded game | `prims_query_selftest`: three moved by one script, two spawned in one tick with the slots the other way round (2 checks fail on the old tree); `prims_selftest`: `moveActor` |
+| V3 | No guard, with reason | The special value `UINT32_MAX` is gone. The clock starts again with every level (`EntityPool_Init`). All 512 slots linking 30 times a second would need 78 hours in one level, and then a few ties would go the other way | | |
+| V4 | Real as a contract, harmless: no two actors share a brush | No polyobj has two actors in any of the 23 maps, and `poly_claim` keeps one owner | `a == b` gives 0 | `world_collide_selftest`: 2 checks fail on the old tree |
+
+The actor lists of the grid were filled and never read; they are gone, and with them a rebuild every tick.
+
+### The shifted slot numbers in the recordings
+
+**A bug: what a destroyed actor carried stayed in the pool.** A spawner creates its monster once as
+a template, arms it (`giveWeapon`, `giveItem`) and removes it. Retail's `0x402660` destroys both
+inventories with the actor (+0x140, then +0x138, lines 1132 to 1156). The port did not, so the
+weapons stayed, invisible, in slots that are free in retail: 3 on MISSION (slots 173, 176, 302), 11 on BAMC,
+24 on COMPANY and 22 on MALL (after 30 s), and more with every armed monster a script removed.
+`World_DestroyActor` does it now (`world_script_selftest`: 6 checks fail on the old tree).
+
+| At the start | Retail | Port before | Port now |
+|---|---|---|---|
+| MISSION, live | 279 | 282 | 279, and the same 30 free slots |
+| BAMC, live | 326 | 335 | 324 |
+| PRISON, live | 301 | 302 | 302 |
+
+What is left is chance. `BeretsAI`'s set-up gives a soldier a gas mask, goggles or a flare with
+`rand 6` and `rand 12`, and other classes do likewise, so the slots after him move by one. Retail
+seeds `rand` with the time (0x43e230). Over 40 seeds the port now has 278 to 288 live actors on
+MISSION and 319 to 332 on BAMC, with retail's 279 and 326 inside; before it was 281 to 290 and 331 to
+344, with retail's outside. The "same slot number" count (251 and 100) therefore says little on these two
+levels: with other seeds it runs from 201 to 267 and from 14 to 193. The first shift on BAMC is at slot
+15 or 16 (one more item in retail), on MISSION between 194 and 207. PRISON's one extra actor comes with some seeds and not
+with others.
+
+`routes/company_generate.keys` no longer gets past PRISON, on a86ef72's code as well as on this one: the
+player dies there in both, with the same 66734 thinks and no script fault. It has to be recorded again.

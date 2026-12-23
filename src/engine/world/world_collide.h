@@ -144,22 +144,16 @@ void WorldCollide_ListsMoved(const World *w, int slot);
 /*
  * The order in which retail meets things. Its cells are lists, and whoever is linked goes to
  * the head: an actor on every move (0x402980), a brush only into cells it was not in yet
- * (0x4022f0). For actors the port keeps the time of linking instead, a brush's order is that
- * of the cells of PhysGrids.polyobjs, read from the end (world_effects.c files them that way).
- * A trace goes through its cells row by row. After a level start or a load the order is that
- * of the slots, highest first, in retail (0x473b00) and here.
+ * (0x4022f0). For actors the port keeps the time of linking instead (EntityPool.linkedAt), a
+ * brush's order is that of the cells of PhysGrids.polyobjs, read from the end
+ * (world_effects.c files them that way). A trace goes through its cells row by row. After a
+ * level start or a load the order is that of the slots, highest first, in retail (0x473b00)
+ * and here.
  *
- *   _Linked     the actor was linked just now
- *   _LinkNew    nobody has said yet when the slot's next owner is linked: newest of all
- *   _LinkedAt   for comparing with an earlier _LinkClock: has it been linked since?
  *   _ActorKey   ascending = the order in which a trace over all cells meets actors
  *   _BrushFirst 1 = polyobj a is met before b by a trace whose first cell is (col, row)
  */
-void     WorldCollide_Linked(int slot);
-void     WorldCollide_LinkNew(int slot);
-uint32_t WorldCollide_LinkedAt(int slot);
-uint32_t WorldCollide_LinkClock(void);
-uint64_t WorldCollide_ActorKey(const struct PhysGrid *g, const Entity *e, int slot);
+uint64_t WorldCollide_ActorKey(const struct PhysGrid *g, const EntityPool *pool, int slot);
 int      WorldCollide_BrushFirst(const struct PhysGrid *g, const Map *map, int col, int row,
                                  int a, int b);
 

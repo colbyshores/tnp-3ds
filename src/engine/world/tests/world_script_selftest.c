@@ -135,6 +135,26 @@ int main(void)
     a[0].v.i = -1;
     CHECK(call("spawn", 0, 1, a).v.i == -1, "no such spawner");
 
+    /* 0x402660: what an actor carries goes with it, weapons (+0x140) and items (+0x138), and
+     * what those carry; an item it has lost stays. The slots are free for the next actors. */
+    {
+        int s[6], k;
+
+        before = (int)EntityPool_LiveCount(&pool);
+        for (k = 0; k < 6; k++) s[k] = Entity_Spawn(&pool, 0, 0, 0, 0, 0, 0);
+        Entity_SetInt(Entity_At(&pool, s[0]), 0x140 / 4, s[1]);     /* two weapons */
+        Entity_SetInt(Entity_At(&pool, s[1]), 0x140 / 4, s[2]);
+        Entity_SetInt(Entity_At(&pool, s[0]), 0x138 / 4, s[3]);     /* an item with an item */
+        Entity_SetInt(Entity_At(&pool, s[3]), 0x140 / 4, s[4]);
+        World_DestroyActor(&w, &pool, s[0]);
+        for (k = 0; k < 5; k++) CHECK(!Entity_IsLive(&pool, s[k]), "carried actors go too");
+        CHECK(Entity_IsLive(&pool, s[5]) && (int)EntityPool_LiveCount(&pool) == before + 1, "nobody else");
+        Entity_SetInt(Entity_At(&pool, s[5]), 0x138 / 4, s[4]);     /* not in use any more */
+        Entity_SetInt(Entity_At(&pool, s[5]), 0x140 / 4, s[5]);     /* itself */
+        World_DestroyActor(&w, &pool, s[5]);
+        CHECK((int)EntityPool_LiveCount(&pool) == before, "a broken chain ends there");
+    }
+
     /* CRT rand: the documented MSVC sequence from seed 1 is 41, 18467, 6334 */
     World_SeedRand(1u);
     CHECK(PcodePrims_Rand() == 41 && PcodePrims_Rand() == 18467 && PcodePrims_Rand() == 6334, "CRT rand sequence");
