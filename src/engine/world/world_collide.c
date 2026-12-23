@@ -20,7 +20,8 @@
  *          slot order, which matters only where retail lets the last actor win (standing
  *          on two actors at once).
  *   PD-WC2 Edge planes are oriented away from the face's centre rather than by winding,
- *          because the port keeps vertices in disk order and retail reverses them.
+ *          because the port keeps vertices in disk order and retail reverses them (line
+ *          124178). Where the order itself matters, corners are visited last to first.
  *   PD-WC3 Fixed-size lists: a move keeps up to WC_MAX_TOUCH touched triggers and
  *          WC_MAX_EVENT events. Retail shares a pool of 256 touches between all moves and
  *          dies on event overflow; the port drops the excess.
@@ -96,17 +97,28 @@ static void vertex(const MapFace *f, uint32_t i, double v[3])
     v[0] = (double)a->x; v[1] = (double)a->y; v[2] = (double)a->z;
 }
 
+/* The corners a face is clipped by: its convex outline (Map_ConvexOutline) where the
+ * loader dropped some, else all of them. Only the clip planes use it, as in 0x46d6a0. */
+static uint32_t corner_count(const MapFace *f)
+{ return (f->expandedCount > 2u) ? f->expandedCount - 2u : f->vertexCount; }
+
+static void corner(const MapFace *f, uint32_t i, double v[3])
+{
+    i %= corner_count(f);
+    vertex(f, (f->expandedCount > 2u) ? f->expandedIndices[i] : i, v);
+}
+
 static void face_centre(const MapFace *f, double mid[3])
 {
-    uint32_t i;
+    uint32_t i, n = corner_count(f);
     int      k;
     double   v[3];
 
     mid[0] = mid[1] = mid[2] = 0.0;
-    for (i = 0; i < f->vertexCount; i++) {
-        vertex(f, i, v);
+    for (i = 0; i < n; i++) {
+        corner(f, i, v);
         for (k = 0; k < 3; k++)
-            mid[k] += v[k] / (double)f->vertexCount;
+            mid[k] += v[k] / (double)n;
     }
 }
 
@@ -118,8 +130,8 @@ static int edge_plane(const MapFace *f, uint32_t i, const double n[3], const dou
     double b[3], e[3], l;
     int    k;
 
-    vertex(f, i, a);
-    vertex(f, i + 1u, b);
+    corner(f, i, a);
+    corner(f, i + 1u, b);
     for (k = 0; k < 3; k++)
         e[k] = b[k] - a[k];
     m[0] = e[1] * n[2] - e[2] * n[1];
@@ -180,47 +192,109 @@ static int clip_plane(Clip *k, const double n[3], double w)
     return !(k->limit < k->t);
 }
 
-/* 0x465f40: the plane through the hull's surface that faces the point of the face
- * nearest to the hull's middle. `wf` is the face plane's own w. */
-static void nearest_plane(const Clip *k, const MapFace *f, const double nf[3], double wf,
-                          const double mid[3], double n[3], double *w)
+/* 0x467430: is point p of the face's plane inside the face? Signed crossings, seen along
+ * the normal's largest axis, over ALL corners: right for non-convex faces too. */
+static int inside_face(const MapFace *f, const double nf[3], const double p[3])
 {
-    double   p[3], q[3] = { 0.0, 0.0, 0.0 }, m[3], a[3], b[3], e[3], v[3], s = 1.0;
-    double   above = dot(nf, k->c) + wf, best = 1e60, l;
-    uint32_t i;
-    int      c, inside = 1;
+    uint32_t i, n = f->vertexCount;
+    int      k = 0, u, v, sum = 0;
+    double   a[3], b[3];
+
+    if (fabs(nf[0]) <= fabs(nf[2]))
+        k = (fabs(nf[1]) <= fabs(nf[2])) ? 2 : 1;
+    else if (fabs(nf[0]) <= fabs(nf[1]))
+        k = 1;
+    u = (nf[k] >= 0.0) ? (k + 1) % 3 : (k + 2) % 3;
+    v = (nf[k] >= 0.0) ? (k + 2) % 3 : (k + 1) % 3;
+    for (i = 0; i < n; i++) {
+        int d;
+        vertex(f, 2u * n - 1u - i, a);              /* retail's order, see PD-WC2 */
+        vertex(f, 2u * n - 2u - i, b);
+        d = (p[u] < b[u]) - (p[u] < a[u]);
+        if (d == 0)
+            continue;
+        if ((p[v] < b[v]) == (p[v] < a[v])
+                ? a[v] <= p[v]
+                : (b[v] - a[v]) * (p[u] - a[u]) * d <= (b[u] - a[u]) * (p[v] - a[v]) * d)
+            sum += d;
+    }
+    return sum != 0;
+}
+
+/* The point of the face's outline that 0x465f40 takes as nearest to c. It walks all
+ * corners in order and stops at the first one c lies beyond in both directions; otherwise
+ * it is the nearest of the edges c lies alongside. 0 = neither, there is no such point.
+ * On a convex face that is simply the nearest point. */
+static int outline_point(const MapFace *f, const double c[3], double q[3])
+{
+    uint32_t i, n = f->vertexCount;
+    double   a[3] = { 0.0 }, b[3], first[3], d[3] = { 0.0 }, t = 0.0, l = 0.0, t0 = 0.0, best = 1e30;
+    int      k, found = 0;
+
+    vertex(f, 2u * n - 1u, first);
+    /* Step i looks at corner i, then at the edge leading to it; step n is corner 0. */
+    for (i = 0; i <= n; i++) {
+        double foot[3], far = 0.0, tPrev = t, lPrev = l, prev[3];
+        memcpy(prev, d, sizeof prev);
+        if (i < n) {
+            memcpy(b, a, sizeof b);
+            vertex(f, 2u * n - 1u - i, a);
+            vertex(f, 2u * n - 2u - i, d);
+            for (l = 0.0, k = 0; k < 3; k++) {
+                d[k] -= a[k];
+                l += d[k] * d[k];
+            }
+            l = (double)sqrtf((float)l);
+            for (t = 0.0, k = 0; k < 3; k++) {
+                d[k] = (l > 1e-6) ? d[k] / l : 0.0;
+                t += d[k] * (c[k] - a[k]);
+            }
+            if (i == 0) {
+                t0 = t;
+                continue;
+            }
+        } else {
+            memcpy(b, a, sizeof b);
+            memcpy(a, first, sizeof a);
+            t = t0;
+        }
+        if (tPrev > lPrev && t < 0.0) {
+            memcpy(q, a, sizeof a);
+            return 1;
+        }
+        if (!(tPrev > 0.0 && tPrev < lPrev))
+            continue;
+        for (k = 0; k < 3; k++) {
+            foot[k] = b[k] + prev[k] * tPrev;
+            far += (c[k] - foot[k]) * (c[k] - foot[k]);
+        }
+        if (far < best) {
+            best = far;
+            found = 1;
+            memcpy(q, foot, sizeof foot);
+        }
+    }
+    return found;
+}
+
+/* 0x465f40: the plane through the hull's surface that faces the point of the face
+ * nearest to the hull's middle. `wf` is the face plane's own w. 0 = there is none. */
+static int nearest_plane(const Clip *k, const MapFace *f, const double nf[3], double wf,
+                         double n[3], double *w)
+{
+    double p[3], q[3], s = 1.0, above = dot(nf, k->c) + wf, l;
+    int    c;
 
     for (c = 0; c < 3; c++)
         p[c] = k->c[c] - nf[c] * above;
-    for (i = 0; i < f->vertexCount && inside; i++)
-        if (edge_plane(f, i, nf, mid, m, a) && dot(m, p) > dot(m, a))
-            inside = 0;
-    if (inside) {
+    if (inside_face(f, nf, p)) {
         memcpy(n, nf, 3u * sizeof *n);
         memcpy(q, p, sizeof q);
         if (above < -0.0001)
             s = -1.0;
     } else {
-        for (i = 0; i < f->vertexCount; i++) {
-            double t, d2;
-            vertex(f, i, a);
-            vertex(f, i + 1u, b);
-            for (c = 0; c < 3; c++) {
-                e[c] = b[c] - a[c];
-                v[c] = k->c[c] - a[c];
-            }
-            l = dot(e, e);
-            t = (l > 1e-12) ? dot(e, v) / l : 0.0;
-            t = (t < 0.0) ? 0.0 : (t > 1.0) ? 1.0 : t;
-            for (c = 0; c < 3; c++)
-                v[c] -= e[c] * t;
-            d2 = dot(v, v);
-            if (d2 < best) {
-                best = d2;
-                for (c = 0; c < 3; c++)
-                    q[c] = a[c] + e[c] * t;
-            }
-        }
+        if (!outline_point(f, k->c, q))
+            return 0;
         for (c = 0; c < 3; c++)
             n[c] = k->c[c] - q[c];
         l = (double)sqrtf((float)dot(n, n));
@@ -229,6 +303,7 @@ static void nearest_plane(const Clip *k, const MapFace *f, const double nf[3], d
     }
     *w = -(n[0] * (q[0] + s * n[0] * k->r) + n[1] * (q[1] + s * n[1] * k->r) +
            n[2] * (q[2] + s * n[2] * k->half));
+    return 1;
 }
 
 /*
@@ -248,12 +323,11 @@ static int clip_face(Clip *k, const MapFace *f, const double nf[3], double wf, i
     if (!clip_plane(k, nf, -(dot(nf, v0) + s)) || !clip_plane(k, back, dot(nf, v0) - s))
         return 0;
     face_centre(f, mid);
-    for (i = 0; i < f->vertexCount; i++)
+    for (i = 0; i < corner_count(f); i++)
         if (edge_plane(f, i, nf, mid, m, a) &&
             !clip_plane(k, m, -(dot(m, a) + reach(k, m))))
             return 0;
-    if (round) {
-        nearest_plane(k, f, nf, wf, mid, n, &w);
+    if (round && nearest_plane(k, f, nf, wf, n, &w)) {
         vd = dot(n, k->d);
         t  = dot(n, k->c) + w;
         if (fabs(vd) < 1e-6) {
@@ -952,7 +1026,7 @@ static float ledge_angle(const WorldMove *probe, const float from[3], const floa
     clip_begin(&k, probe->origin, probe->radius, probe->height, d, 0.0);
     (void)face_plane(probe->floor.face, n);
     face_centre(probe->floor.face, mid);
-    for (i = 0; i < probe->floor.face->vertexCount; i++) {
+    for (i = 0; i < corner_count(probe->floor.face); i++) {
         double vd, t, at[3] = { (double)from[0], (double)from[1], (double)from[2] };
         if (!edge_plane(probe->floor.face, i, n, mid, m, a))
             continue;

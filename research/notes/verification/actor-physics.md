@@ -103,9 +103,25 @@ means the test was run against the old or the proposed code and failed there.
 | AP-05 | **Accepted, fixed.** `WorldCollide_Finish` reports speed 0 when `dt <= 0`; `ledge_angle` tests `vd` before dividing (no change in result). | "no time, no speed (not inf)": fails without |
 | AP-06 | **Holds, fixed.** `PD-WM1`, the motion section and hook comment in `world.h`, and the `WorldCollide_Move` contract describe the code as it is. | comments only |
 
-**Found while checking AP-02, not fixed.** Retail's loader drops every reflex vertex (corner
-product below -0.01, lines 124232-124290) from the edge list the hull tests use, so faces are
-clipped as convex polygons. The port clips against all vertices. 2-7% of the faces with four
-or more corners are affected on the six checked maps (COMPANY 638 of 8603, ZOO 616 of 9025,
-RIVER 625 of 9630, MALL 223 of 9969, PRISON 284 of 9067, BAMC 270 of 10338). How far the
-collision shape differs on them has not been measured.
+**Found while checking AP-02, since fixed: the collision outline.** Retail's loader
+(`0x494aec`-`0x494c74`, lines 124218-124290) drops reflex corners (turn below -0.01, starting
+over after each one, never below three corners) from the list the hull tests clip against
+(face `+0x7d` / `+0x80`, read by `0x46d6a0`). The port clipped against every corner. The
+loader now stores the reduced list (`Map_ConvexOutline`), only for faces that lose a corner:
+1.3-3.3 KB per map. `vertices[]`, which the renderer uses, is untouched. A player's rounding
+(`0x465f40`, `0x467430`) keeps using every corner, as in retail, and now handles non-convex
+faces: crossing-number inside test and retail's edge walk.
+
+Measured on COMPANY, ZOO, RIVER, BAMC, MALL and PRISON:
+
+- *Walks.* The same 950-frame scripted walk, old and new code run on every trace: 581266
+  traces, 48480 hits, 3190 of them on reduced faces. **0** gained or lost a hit or moved it by
+  more than 0.01; 3 hit a different face at the same distance. Final states are identical.
+  Control: an old hull one unit fatter shows up at once (168 of 171 player sweep hits in 300
+  frames of COMPANY).
+- *Direct probes.* 64 random probes at every reduced solid world face, as a player and as
+  another actor: 47 of 307072 differ by more than 0.25 (one gained hit, none lost), worst
+  31.7 units, on 15 face/hull combinations.
+
+Tests: "face outlines" in `world_collide_selftest.c`; "the loader stores the reduced collision
+outlines" in `world_motiontest.c` (needs a pack).

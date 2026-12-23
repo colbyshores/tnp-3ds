@@ -102,6 +102,47 @@ static int quad(const float a[3], const float u[3], const float v[3], uint32_t f
     return i;
 }
 
+/* A level face through n corners given counter-clockwise from above, which is retail's
+ * order in memory; the file, and so the port, has them the other way round. Loaded as
+ * parse_faces would, outline included when `outlined`. Occupies up to two quads' room. */
+static uint8_t g_kept[16];
+
+static int polygon(const float (*c)[2], int n, float z, int outlined)
+{
+    int      i = (int)T.map.faceCount, k, x;
+    MapFace *f = &T.face[i];
+
+    T.map.faceCount += 2u;
+    for (k = 0; k < n; k++) {
+        T.vert[i * 4 + k].x = c[n - 1 - k][0];
+        T.vert[i * 4 + k].y = c[n - 1 - k][1];
+        T.vert[i * 4 + k].z = z;
+        T.ptr[i * 4 + k] = &T.vert[i * 4 + k];
+    }
+    T.plane[i].normal[2] = 1.0f;
+    T.plane[i].dist = z;
+    f->plane = &T.plane[i];
+    f->vertices = &T.ptr[i * 4];
+    f->vertexCount = (uint16_t)n;
+    face_box(i);
+    for (k = 4; k < n; k++)
+        for (x = 0; x < 3; x++) {
+            const float v = (x == 0) ? T.vert[i * 4 + k].x : (x == 1) ? T.vert[i * 4 + k].y : z;
+            if (v < f->mins[x]) f->mins[x] = v;
+            if (v > f->maxs[x]) f->maxs[x] = v;
+        }
+    f[1] = *f;                              /* the spare slot: same face, never solid */
+    f[1].flags = MAP_FF_NOCLIP;
+    if (outlined) {
+        uint32_t kept = Map_ConvexOutline(f, g_kept, sizeof g_kept);
+        if (kept != 0u && kept < (uint32_t)n) {
+            f->expandedIndices = g_kept;
+            f->expandedCount = (uint8_t)(kept + 2u);
+        }
+    }
+    return i;
+}
+
 static int floor_at(float x0, float y0, float x1, float y1, float z, uint32_t flags)
 {
     const float a[3] = { x0, y0, z }, u[3] = { x1 - x0, 0, 0 }, v[3] = { 0, y1 - y0, 0 };
@@ -682,6 +723,65 @@ static void ledge_edges(void)
     ok(m != NULL && fabsf(fabsf(m->p[3]) - PI) < 1e-3f, "0x10 picks the edge the hull crosses first");
 }
 
+static int keeps(const float (*c)[2], int n, const char *want)
+{
+    uint8_t  out[16];
+    uint32_t k, kept;
+    int      i;
+
+    reset();
+    i = polygon(c, n, 0, 0);
+    kept = Map_ConvexOutline(&T.face[i], out, sizeof out);
+    if (kept != (uint32_t)strlen(want))
+        return 0;
+    for (k = 0; k < kept; k++)              /* corner numbers in the order of c[] */
+        if (n - 1 - (int)out[k] != want[k] - '0')
+            return 0;
+    return 1;
+}
+
+/* Loader 0x494aec: which corners collision keeps, and what that does to a floor. */
+static void outlines(void)
+{
+    static const float notch[5][2] = { { -100, -100 }, { 100, -100 }, { 0, 0 }, { 100, 100 }, { -100, 100 } };
+    static const float square[4][2] = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 0, 10 } };
+    /* corner 3 is convex until corner 4 is gone: only starting over finds it */
+    static const float twice[6][2] = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 7, 9.5f }, { 5, 5 }, { 0, 10 } };
+    /* a dent of d in a 10 long side measures 10 d */
+    static const float shallow[5][2] = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 5, 9.9995f }, { 0, 10 } };
+    static const float deeper[5][2] = { { 0, 0 }, { 10, 0 }, { 10, 10 }, { 5, 9.998f }, { 0, 10 } };
+    Entity *e[4];
+    int     i;
+
+    printf("face outlines\n");
+    ok(keeps(square, 4, "0123"), "a convex face keeps its corners, in retail's order");
+    ok(keeps(notch, 5, "0134"), "an inward corner is dropped");
+    ok(keeps(twice, 6, "0125"), "and one that turns inward because of that");
+    ok(keeps(shallow, 5, "01234"), "a turn of -0.005 stays");
+    ok(keeps(deeper, 5, "0124"), "one of -0.02 goes");
+    reset();
+    i = polygon(notch, 5, 0, 0);
+    T.plane[i].normal[2] = -1.0f;
+    T.face[i].flags = MAP_FF_DISAGREE;
+    ok(Map_ConvexOutline(&T.face[i], g_kept, sizeof g_kept) == 4u, "measured against the visible side");
+    ok(Map_ConvexOutline(&T.face[i], g_kept, 4u) == 0u, "no room: every corner counts");
+
+    reset();
+    i = polygon(notch, 5, 0, 1);
+    start();
+    e[0] = actor(NULL, -50, -80, 10, MOVER);
+    e[1] = actor(NULL, 60, 0, 10, MOVER);
+    e[2] = actor(NULL, -50, 60, 10, MOVER | WC_F_PLAYER);
+    e[3] = actor(NULL, 60, 30, 10, MOVER | WC_F_PLAYER);
+    for (i = 0; i < 4; i++)
+        Entity_AndFlags(e[i], ~WC_F_SOLID);
+    step(15);
+    near_(pos(e[0], 2), 0.25f, 1e-3f, "the floor carries beside the notch");
+    near_(pos(e[1], 2), 0.25f, 1e-3f, "and, to all but players, across it");
+    near_(pos(e[2], 2), 0.25f, 1e-3f, "a player stands on the floor too");
+    ok(pos(e[3], 2) < -100.0f, "but falls through the notch: his rounding uses every corner");
+}
+
 static void ceilings(void)
 {
     const float     a[3] = { -400, -400, 100 }, u[3] = { 0, 800, 0 }, v[3] = { 800, 0, 0 };
@@ -902,6 +1002,7 @@ int main(void)
     riding();
     ledge();
     ledge_edges();
+    outlines();
     ceilings();
     turning();
     hooks();

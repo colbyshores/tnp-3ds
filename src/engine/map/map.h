@@ -391,9 +391,11 @@ typedef struct MapFace {
                                     * stamp (types/backing-audit.md corrected
                                     * the earlier "void* owner" reading)        */
     uint8_t     pad_7c;            /* +0x7c                                    */
-    uint8_t     expandedCount;     /* +0x7d UNRESOLVED — left 0, see PD-11     */
+    uint8_t     expandedCount;     /* +0x7d corners kept + 2 (front and back
+                                    * plane); 0 here = all of them, see PD-11  */
     uint8_t     pad_7e[2];         /* +0x7e                                    */
-    uint8_t    *expandedIndices;   /* +0x80 UNRESOLVED — left NULL, see PD-11  */
+    uint8_t    *expandedIndices;   /* +0x80 the corners kept for collision, as
+                                    * indices into vertices[]; NULL = all      */
     uint32_t    zeroed_84;         /* +0x84 written 0 by the loader            */
 } MapFace;
 
@@ -679,6 +681,17 @@ size_t Map_BytesAllocated(const Map *map);
 uint32_t          Map_FaceCount(const Map *map);
 uint32_t          Map_VertexCount(const Map *map);
 const MapFace    *Map_FaceAt(const Map *map, uint32_t index);
+
+/*
+ * The convex outline collision clips a face against (loader, 0x494aec-0x494c74): while
+ * more than three corners are left, the first whose turn, measured as the triple product
+ * of its two edges with the visible normal, is below -0.01 is dropped and the scan starts
+ * over. Writes the kept corners to out[] as indices into face->vertices, in retail's
+ * order (the reverse of the file's, line 124178), and returns how many.
+ * Returns 0, "use every corner", for a face with more than 255 corners or more than `cap`:
+ * retail stores the indices in bytes and would wrap.
+ */
+uint32_t Map_ConvexOutline(const MapFace *face, uint8_t *out, uint32_t cap);
 const MapVertex  *Map_VertexAt(const Map *map, uint32_t index);
 const MapPlane   *Map_PlaneAt(const Map *map, uint32_t index);
 

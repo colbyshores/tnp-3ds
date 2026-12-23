@@ -346,6 +346,32 @@ static void run_real(const char *mapName)
         check(0, "Map_Load", Map_LastError());
         return;
     }
+    /* The collision outline: only where corners went, and convex by the loader's measure. */
+    {
+        uint32_t f, k, reduced = 0, bad = 0;
+
+        for (f = 0; f < map->faceCount; f++) {
+            const MapFace *a = &map->faces[f];
+            uint8_t        again[255];
+
+            if (a->expandedCount == 0u)
+                continue;
+            reduced++;
+            if (a->expandedIndices == NULL || a->expandedCount - 2u >= a->vertexCount ||
+                a->expandedCount < 5u ||
+                Map_ConvexOutline(a, again, sizeof again) != a->expandedCount - 2u ||
+                memcmp(again, a->expandedIndices, a->expandedCount - 2u) != 0) {
+                bad++;
+                continue;
+            }
+            for (k = 0; k < a->expandedCount - 2u; k++)
+                if (a->expandedIndices[k] >= a->vertexCount)
+                    bad++;
+        }
+        snprintf(detail, sizeof detail, "%u of %u faces", reduced, map->faceCount);
+        check(reduced > 0u && bad == 0u, "the loader stores the reduced collision outlines", detail);
+    }
+
     EntityPool_Init(&pool);
     if (Entity_World_Spawn(&pool, map, NULL) <= 0) {
         check(0, "Entity_World_Spawn spawned entities", NULL);

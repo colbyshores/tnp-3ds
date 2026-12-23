@@ -1494,6 +1494,43 @@ static int parse_bspnodes(Map *map, MapReader *r)
     return 1;
 }
 
+uint32_t Map_ConvexOutline(const MapFace *face, uint8_t *out, uint32_t cap)
+{
+    uint32_t n = face->vertexCount;
+    uint32_t i;
+    double sign = (face->flags & MAP_FF_DISAGREE) != 0u ? -1.0 : 1.0;
+
+    /* 253: the count is stored plus 2, in a byte. */
+    if (n > 255u || n > cap || face->plane == NULL || face->vertices == NULL) {
+        return 0u;
+    }
+    for (i = 0; i < n; i++) {
+        out[i] = (uint8_t) (n - 1u - i);
+    }
+    for (i = 0; n > 3u && i < n;) {
+        const MapVertex *c = face->vertices[out[i]];
+        const MapVertex *a = face->vertices[out[(i + n - 1u) % n]];
+        const MapVertex *b = face->vertices[out[(i + 1u) % n]];
+        const float *pn = face->plane->normal;
+        double ax = (double) a->x - (double) c->x, bx = (double) b->x - (double) c->x;
+        double ay = (double) a->y - (double) c->y, by = (double) b->y - (double) c->y;
+        double az = (double) a->z - (double) c->z, bz = (double) b->z - (double) c->z;
+        double turn = sign * ((by * az - bz * ay) * (double) pn[0]
+                              + (bz * ax - bx * az) * (double) pn[1]
+                              + (bx * ay - by * ax) * (double) pn[2]);
+
+        if (turn < -0.01) {
+            for (n--; i < n; i++) {
+                out[i] = out[i + 1u];
+            }
+            i = 0u;
+        } else {
+            i++;
+        }
+    }
+    return (n <= 253u) ? n : 0u;
+}
+
 /*
  * Faces — the variable-length record confirmed at the loader
  * (loader-validation.md §1.2):
@@ -1628,6 +1665,23 @@ static int parse_faces(Map *map, MapReader *r, MapArena *aVerts, MapArena *aColo
                 face->triangleIndices[k * 3] = 0u;
                 face->triangleIndices[k * 3 + 1] = (uint8_t) (k + 1);
                 face->triangleIndices[k * 3 + 2] = (uint8_t) (k + 2);
+            }
+        }
+
+        /* Collision outline (+0x7d / +0x80). Retail stores it for every face; the port
+         * only where a corner went, which is a few KB per map instead of some 45, and
+         * takes the bytes from the triangle arena rather than open one more. */
+        {
+            uint8_t  keep[255];
+            uint32_t kept = Map_ConvexOutline(face, keep, (uint32_t) sizeof keep);
+
+            if (kept != 0u && kept < nV) {
+                face->expandedIndices = (uint8_t *) arena_alloc(map, aTris, kept);
+                if (face->expandedIndices == NULL) {
+                    return 0;
+                }
+                map_copy(face->expandedIndices, keep, kept);
+                face->expandedCount = (uint8_t) (kept + 2u);
             }
         }
 
