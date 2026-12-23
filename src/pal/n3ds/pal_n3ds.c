@@ -94,7 +94,7 @@ void PAL_FatalError(const char *msg)
     exit(1);
 }
 
-void *PAL_Mem_Alloc(size_t n)           { return malloc(n); }
+void *PAL_Mem_Alloc(size_t n)           { return calloc(1, n); }   /* contract: zeroed */
 void *PAL_Mem_Realloc(void *p, size_t n) { return realloc(p, n); }
 void  PAL_Mem_Free(void *p)             { free(p); }
 
