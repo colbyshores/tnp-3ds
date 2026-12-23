@@ -19,6 +19,7 @@
 #include "config/config.h"
 #include "config/userdef.h"
 #include "console/console.h"
+#include "engine_flic.h"
 #include "engine_frame.h"
 #include "engine_level.h"
 #include "engine_players.h"
@@ -192,9 +193,10 @@ static void test_file(void)
     CHECK(strcmp(Bind_Get(PAL_KEY_J), "echo one;echo two") == 0 && Bind_Get(PAL_KEY_W)[0] == '\0');
     CHECK(strcmp(Bind_Get(PAL_KEY_U), "a#b") == 0 && strcmp(Bind_Get(PAL_KEY_MOUSE3), "x;y") == 0);
     CHECK(Scene_ScreenSizeIndex() == 0 && Scene_BlitOverlayIndex() == 2);
-    Engine_Frame();
-    EngineLevel_NewGame();                              /* ends the demo loop behind the menu */
     Engine_SetFixedStep(dt);
+    i = 0;
+    do Engine_Frame(); while (Engine_FlicBusy() && ++i < 9000);     /* the intro, with the CD's files */
+    EngineLevel_NewGame();                              /* ends the demo loop behind the menu */
     for (i = 0; i < 40; i++) Engine_Frame();
     CHECK(Ren_ScreenScale() == 0.5f);                   /* and the picture follows */
     Console_StuffCmd("sizedown;sizeup;sizedown", 0);    /* 0 is full: up does nothing */
