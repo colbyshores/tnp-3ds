@@ -168,6 +168,7 @@ typedef struct ProjFar {
     uint8_t *open;                           /* [rows * tiles] pixels still missing; the    */
     float   *least;                          /* caller sets these to the run's length, a    */
     float   *tile;                           /* huge number and 0                           */
+    float    all;                            /* smallest 1/w of any pixel drawn, edges too  */
 } ProjFar;
 typedef struct ProjCover {
     ProjFar     *far;                        /* NULL (Proj_CoverInit) = not wanted */

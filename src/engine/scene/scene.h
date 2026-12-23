@@ -161,6 +161,13 @@ void Scene_FollowCamera(Scene_Camera *out, const Scene_FollowRig *rig);
 void Scene_FlushMungeCache(void);
 
 /*
+ * Scene_SetBakeBudget — how many texels of lit surfaces one frame may bake before faces that
+ * still lack theirs are drawn from a coarser mip until a later frame. 0, the default unless
+ * SCENE_BAKE_BUDGET says otherwise at build time, is no limit, and always the exact picture.
+ */
+void Scene_SetBakeBudget(uint32_t texelsPerFrame);
+
+/*
  * Scene_RenderMapToIndex8 — render one view of `map` into an INDEX8 buffer.
  *
  *   map        a loaded map (read-only). Its BSP is traversed from the root.

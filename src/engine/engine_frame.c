@@ -1233,11 +1233,11 @@ static void phase_after_blit(void) { }
 
 /* --- profile (--profile) ------------------------------------------------- */
 
-static double   prof_total[PROF_COUNT];
+static double   prof_total[PROF_COUNT], prof_worst;
 static unsigned prof_frames, prof_calls[PROF_COUNT], prof_bakes, prof_reloads;
 
 static void profile_line(const char *what, const double *sec, const unsigned *calls,
-                         unsigned bakes, unsigned reloads, unsigned n)
+                         unsigned bakes, unsigned reloads, double worst, unsigned n)
 {
     static const char *const name[PROF_COUNT] = {
         "other", "input", "scripts", "motion", "effects", "query", "walk", "faces",
@@ -1252,8 +1252,8 @@ static void profile_line(const char *what, const double *sec, const unsigned *ca
         return;
     for (i = 0; i < PROF_COUNT; i++)
         sum += sec[i];
-    at = (size_t)snprintf(line, sizeof line, "PROF %s n=%u ms/frame total=%.2f", what, n,
-                          sum * 1000.0 / n);
+    at = (size_t)snprintf(line, sizeof line, "PROF %s n=%u ms/frame total=%.2f worst=%.1f", what,
+                          n, sum * 1000.0 / n, worst * 1000.0);
     for (i = 0; i < PROF_COUNT && at < sizeof line; i++)
         at += (size_t)snprintf(line + at, sizeof line - at, " %s=%.2f", name[i],
                                sec[i] * 1000.0 / n);
@@ -1274,15 +1274,17 @@ void Engine_ProfileStart(void)
  * frames load textures and bake surfaces, so the final line leaves out the first 60. */
 static void profile_frame(void)
 {
-    static double   sec[PROF_COUNT];
+    static double   sec[PROF_COUNT], worst;
     static unsigned calls[PROF_COUNT], n, bakes, reloads;
     char            what[24];
+    double          frame = 0.0;
     int             i;
 
     if (g_prof.clock == NULL)
         return;
     Prof_Leave(PROF_OTHER);
     for (i = 0; i < PROF_COUNT; i++) {
+        frame += g_prof.sec[i];
         sec[i] += g_prof.sec[i];
         calls[i] += g_prof.enters[i];
         if (fr.frame_count > 60) {
@@ -1292,6 +1294,10 @@ static void profile_frame(void)
         g_prof.sec[i] = 0.0;
         g_prof.enters[i] = 0u;
     }
+    if (frame > worst)
+        worst = frame;
+    if (fr.frame_count > 60 && frame > prof_worst)
+        prof_worst = frame;
     bakes += g_prof.bakes;
     reloads += g_prof.reloads;
     if (fr.frame_count > 60) {
@@ -1302,7 +1308,8 @@ static void profile_frame(void)
     g_prof.bakes = g_prof.reloads = 0u;
     if (++n == 60u) {
         (void)snprintf(what, sizeof what, "f%ld", fr.frame_count);
-        profile_line(what, sec, calls, bakes, reloads, n);
+        profile_line(what, sec, calls, bakes, reloads, worst, n);
+        worst = 0.0;
         memset(sec, 0, sizeof sec);
         memset(calls, 0, sizeof calls);
         n = bakes = reloads = 0u;
@@ -1312,7 +1319,8 @@ static void profile_frame(void)
 void Engine_ProfileReport(void)
 {
     if (g_prof.clock != NULL)
-        profile_line("all>60", prof_total, prof_calls, prof_bakes, prof_reloads, prof_frames);
+        profile_line("all>60", prof_total, prof_calls, prof_bakes, prof_reloads, prof_worst,
+                     prof_frames);
 }
 
 /* --- public ------------------------------------------------------------ */

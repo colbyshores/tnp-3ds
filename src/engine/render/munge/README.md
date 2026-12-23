@@ -47,37 +47,35 @@ reproduces the floor and wall colours within about 2 levels.
 ```
 row = (0xff - clamp(light, MINLIGHT, 0xff)) >> 2      ; 64 rows
 light = decoded[ly*su + lx]                           ; the stored sample, not doubled
-out[sy*outW + sx] = colormap[row*256 + mip0[((sy+offV)%texH)*texW + (sx+offU)%texW]]
+out[sy*w + sx] = colormap[row*256 + tex[((sy+offV)%texH)*texW + (sx+offU)%texW]]
 ```
 
-Light samples sit on the corners of the 16-texel cells: each is turned into a row in 8.8
-first and the row is interpolated along both cell axes; the last sample column and row
-have no neighbour, so the surface's last 16 texels hold them.
+`tex` is the texture's mip `m`, and light samples sit on the corners of cells of
+`s = 16 >> m` texels, so the surface has `(su-1)*s x (sv-1)*s` texels. Each sample is turned
+into a row in 8.8 first. Down a cell the row starts at the upper sample; across it the LAST
+texel has the right-hand sample's row and the others step away from it, because the
+blitters (0x4a13f0, 0x4a15dc, 0x4a1750, 0x4a188a, one per mip) run from the right.
 
-Geometry (renderer.md §8): the mip-0 surface is `(0x10>>0) * lightWidth` by
-`(0x10>>0) * lightHeight` = **16·su × 16·sv**, i.e. the lightmap upscaled 16×, which
-is the face's texture-space extent (one lightmap sample per 16×16 texture texels).
-The raw mip0 is wrapped into that surface; each surface texel is shaded by the
-lightmap texel that covers it. Because the surface width equals the face's
-texture-space extent, the texture-space UVs `Proj_Face` already produces index it
-directly with the raw last-texel-inclusive clamp.
+**Which mip** (`Munge_MipForDepth`, R_DrawFace 0x48d890, decomp 119904): by the depth of the
+face's nearest corner on the screen against `vp_mipdist` = 250, or `vp_mipdistwall` = 160 for
+faces flagged `FF_ISWALL`: 1 from once, 2 from twice, 3 beyond four times the distance;
+liquids stay at 0. The game camera is over 400 units up, so nearly everything in a normal
+frame is drawn from mip 1 or 2. Checked on the retail capture `company_spawn_t00s.png`: on
+the lit floor the mean difference per channel falls from 3.5 (mip 0 throughout) to 1.3
+levels, and the contrast (standard deviation 5.9) becomes retail's (6.0).
 
 ## 3. PORT DECISIONS (where the notes are silent or unpinned)
 
 - **MINLIGHT (DAT_006b61d0) = 0x20**, its compiled default (`vp_ambientlight`,
   decomp 114918). The console variable that can change it is not wired.
-- **Surface scale 16× (mip 0).** Pinned by renderer.md §8 (`0x10 >> mip`).
-- **Lightmap→texture spatial alignment.** The exact basis is **unpinned**
-  (types/vbm.md open question 3: the texSys six-float meaning is not recovered).
-  The bake uses the faithful-to-geometry 16× upscale with the mip0 wrapped modulo
-  its own size. This is an approximation of the mapping, not a recovered one; it is
-  correct wherever the lightmap aligns to the texture grid and approximate
-  otherwise.
+- **`vp_mipdist`, `vp_mipdistwall`** are the compiled defaults (decomp 114924); the console
+  variables are not wired.
+- **One sample.** Retail bakes nothing for a face with a single light sample on an axis; the
+  port gives it one cell of that light.
 - **Oversized textures.** `texH * (texW + 16) > 0x16900` (`MUNGE_STAGING_LIMIT`) is the
   size of retail's staging copy of the TEXTURE; retail stops with an error, the port falls
   back to the raw mip0. It is not a limit on the baked surface, which only has the sanity
-  bound of 256 light samples per axis (4096 x 4096 texels at most, one allocation that may
-  be refused).
+  bound of 256 light samples per axis.
 - **Allocation.** The bake itself allocates nothing; `scene.c` keeps the surfaces in an
   LRU cache with a platform-set byte budget.
 

@@ -21,16 +21,16 @@ int Munge_LightToRow(int light)
     return (0xff - v) >> 2;
 }
 
-/* Surface size in texels: 16 per light sample on each axis. The 0x16900 limit belongs
- * to the source-texture staging copy (Munge_Bake), NOT to the surface: applying it here
- * left every floor larger than 304x304 unlit. Only a sanity bound applies. */
-int Munge_SurfaceDims(int su, int sv, int *outW, int *outH)
+/* The cells between the light samples, 16 >> mip texels each way; a single sample gets one
+ * cell of its own (retail bakes nothing for it). */
+int Munge_SurfaceDims(int su, int sv, int mip, int *outW, int *outH)
 {
-    if (su <= 0 || sv <= 0 || su > 256 || sv > 256) {
+    if (su <= 0 || sv <= 0 || su > MUNGE_MAX_SAMPLES || sv > MUNGE_MAX_SAMPLES ||
+        mip < 0 || mip >= MUNGE_MIPS) {
         return 0;
     }
-    if (outW != NULL) { *outW = su * MUNGE_SURFACE_SCALE; }
-    if (outH != NULL) { *outH = sv * MUNGE_SURFACE_SCALE; }
+    if (outW != NULL) { *outW = (su > 1 ? su - 1 : 1) * (MUNGE_SURFACE_SCALE >> mip); }
+    if (outH != NULL) { *outH = (sv > 1 ? sv - 1 : 1) * (MUNGE_SURFACE_SCALE >> mip); }
     return 1;
 }
 
@@ -42,54 +42,65 @@ int Munge_StoredToLight(int stored)
     return stored < 0 ? 0 : stored > 255 ? 255 : stored;
 }
 
-int Munge_Bake(const uint8_t *decoded, int su, int sv,
-               const uint8_t *mip0, int texW, int texH,
-               int offU, int offV,
-               const uint8_t *colormap,
-               uint8_t *out, int outW, int outH)
+int Munge_MipForDepth(float depth, int wall)
 {
-    int sx, sy;
+    const float d = wall ? MUNGE_MIPDIST_WALL : MUNGE_MIPDIST;
 
-    if (decoded == NULL || mip0 == NULL || colormap == NULL || out == NULL) {
+    return d * 4.0f < depth ? 3 : d + d <= depth ? 2 : d <= depth ? 1 : 0;
+}
+
+int Munge_Bake(const uint8_t *decoded, int su, int sv,
+               const uint8_t *tex, int texW, int texH,
+               int offU, int offV,
+               const uint8_t *colormap, int mip, uint8_t *out)
+{
+    int top[MUNGE_MAX_SAMPLES + 1], drop[MUNGE_MAX_SAMPLES + 1];
+    int w, h, scale, cells, sy, i;
+
+    if (decoded == NULL || tex == NULL || colormap == NULL || out == NULL ||
+        texW <= 0 || texH <= 0 || !Munge_SurfaceDims(su, sv, mip, &w, &h)) {
         return 0;
     }
-    if (su <= 0 || sv <= 0 || texW <= 0 || texH <= 0 || outW <= 0 || outH <= 0) {
-        return 0;
-    }
-    /* PINNED (decomp: `0x16900 < H * (16 + W)`): the staging copy is the texture with
-     * 16 wrapped columns. (Reading it as W*(W+H) refused every 256x128 wall.) */
-    if ((size_t) texH * ((size_t) texW + MUNGE_SURFACE_SCALE) > MUNGE_STAGING_LIMIT) {
+    scale = MUNGE_SURFACE_SCALE >> mip;
+    /* PINNED (decomp: `0x16900 < H * (16 + W)`, 16 >> mip there): the staging copy is the
+     * texture with one cell of wrapped columns. (Reading it as W*(W+H) refused every
+     * 256x128 wall.) */
+    if ((size_t) texH * ((size_t) texW + (size_t) scale) > MUNGE_STAGING_LIMIT) {
         return 0;
     }
     offU = ((offU % texW) + texW) % texW;
     offV = ((offV % texH) + texH) % texH;
+    cells = w / scale;
 
-    /* PINNED (MungeTexture 0x4a05e0): samples sit on 16-texel cell CORNERS; each is
-     * turned into a colormap row in 8.8 first, and the row is then interpolated along
-     * both cell axes. The last sample column/row has no cell to its right/below, so
-     * the surface's last 16 texels simply hold it. */
-    for (sy = 0; sy < outH; sy++) {
-        int            ly = sy / MUNGE_SURFACE_SCALE, fy = sy % MUNGE_SURFACE_SCALE;
-        int            ly1;
-        const uint8_t *texRow = mip0 + (size_t) ((sy + offV) % texH) * (size_t) texW;
-        uint8_t       *dst = out + (size_t) sy * (size_t) outW;
+    /* PINNED (MungeTexture 0x4a05e0 and its blitters 0x4a13f0, 0x4a15dc, 0x4a1750,
+     * 0x4a188a, one per mip): samples sit on cell CORNERS; each is turned into a colormap
+     * row in 8.8 first. Down the cell the row starts at the upper sample; across it the
+     * LAST texel has the right-hand sample's row and the others step away from it. Every
+     * division is exact: the values are multiples of 256. */
+    for (sy = 0; sy < h; sy++) {
+        const int      fy = sy % scale;
+        const uint8_t *texRow = tex + (size_t) ((sy + offV) % texH) * (size_t) texW;
         int            tx = offU;
 
-        if (ly >= sv) { ly = sv - 1; }
-        ly1 = (ly + 1 < sv) ? ly + 1 : ly;
-        for (sx = 0; sx < outW; sx += MUNGE_SURFACE_SCALE) {
-            int lx = sx / MUNGE_SURFACE_SCALE, lx1, a, b, c, d, left, step, k;
+        if (fy == 0) {
+            const uint8_t *upper = decoded + (size_t) (sy / scale) * (size_t) su;
+            const uint8_t *lower = (sy / scale + 1 < sv) ? upper + su : upper;
 
-            if (lx >= su) { lx = su - 1; }
-            lx1 = (lx + 1 < su) ? lx + 1 : lx;
-            a = Munge_LightToRow(Munge_StoredToLight(decoded[ly * su + lx])) << 8;
-            b = Munge_LightToRow(Munge_StoredToLight(decoded[ly * su + lx1])) << 8;
-            c = Munge_LightToRow(Munge_StoredToLight(decoded[ly1 * su + lx])) << 8;
-            d = Munge_LightToRow(Munge_StoredToLight(decoded[ly1 * su + lx1])) << 8;
-            left = a + (c - a) * fy / MUNGE_SURFACE_SCALE;
-            step = (b + (d - b) * fy / MUNGE_SURFACE_SCALE - left) / MUNGE_SURFACE_SCALE;
-            /* rows are 256 entries, so the 8.8 row without its fraction is an offset */
-            k = (outW - sx < MUNGE_SURFACE_SCALE) ? outW - sx : MUNGE_SURFACE_SCALE;
+            for (i = 0; i <= cells; i++) {
+                const int lx = i < su ? i : su - 1;
+
+                top[i]  = Munge_LightToRow(Munge_StoredToLight(upper[lx])) << 8;
+                drop[i] = ((Munge_LightToRow(Munge_StoredToLight(lower[lx])) << 8) - top[i]) /
+                          scale;
+            }
+        }
+        for (i = 0; i < cells; i++) {
+            const int right = top[i + 1] + drop[i + 1] * fy;
+            const int step = (right - (top[i] + drop[i] * fy)) / scale;
+            int       row = right - (scale - 1) * step, k = scale;
+
+            /* a colormap row is 256 entries, so the 8.8 row without its fraction is the
+             * offset of the row */
             while (k > 0) {
                 int            run = (texW - tx < k) ? texW - tx : k;
                 const uint8_t *src = texRow + tx;
@@ -97,8 +108,8 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
                 k -= run;
                 tx = (tx + run == texW) ? 0 : tx + run;
                 for (; run > 0; run--) {
-                    *dst++ = colormap[(left & ~0xff) + *src++];
-                    left += step;
+                    *out++ = colormap[(row & ~0xff) + *src++];
+                    row += step;
                 }
             }
         }

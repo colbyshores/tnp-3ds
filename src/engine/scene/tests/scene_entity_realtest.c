@@ -412,6 +412,38 @@ int main(int argc, char **argv)
               g_stats.live, g_stats.drawn, g_stats.listed);
     }
 
+    /* --- a bake budget only delays the exact picture ---------------------- */
+    {
+        uint8_t *want = (uint8_t *) PAL_Mem_Alloc(sizeof g_fb);
+        int      frames = 0, first = 0, k, faces = 0, now = 0;
+
+        if (want != NULL) {
+            Scene_FlushMungeCache();
+            (void) Scene_RenderMapToIndex8Camera(map, FB_W, FB_H, want, &faces, &cam);
+            Scene_FlushMungeCache();
+            Scene_SetBakeBudget(20000u);
+            for (frames = 0; frames < 60; frames++) {
+                int off = 0;
+
+                (void) Scene_RenderMapToIndex8Camera(map, FB_W, FB_H, fb, &now, &cam);
+                CHECK(now == faces, "a budget changed which faces are drawn: %d, not %d",
+                      now, faces);
+                for (k = 0; k < FB_W * FB_H; k++)
+                    off += fb[k] != want[k];
+                if (frames == 0)
+                    first = off;
+                if (off == 0)
+                    break;
+            }
+            Scene_SetBakeBudget(0u);
+            CHECK(first > 1000, "a budget of 20000 texels changed only %d pixels", first);
+            CHECK(frames > 1 && frames < 60, "the exact picture took %d frames", frames);
+            printf("bake budget: %d pixels off at first, exact after %d frames\n", first,
+                   frames);
+            PAL_Mem_Free(want);
+        }
+    }
+
     /* --- bad arguments are refused, not crashed -------------------------- */
     CHECK(Scene_RenderMapToIndex8Entities(map, FB_W, FB_H, NULL, &n, &cam,
                                           NULL, 0, &g_pool, &g_stats) == -1,

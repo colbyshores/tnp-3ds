@@ -74,22 +74,37 @@ int main(void)
     check_eq(Munge_LightToRow(-5), 55, "row(light<MINLIGHT) = ambient row 55");
     check_eq(Munge_LightToRow(300), 0, "row(light>255 clamps to 0)");
 
-    /* --- 2. surface dims ----------------------------------------------- */
+    /* --- 2. surface dims: the cells between the samples ----------------- */
     {
-        int w = 0, h = 0;
+        int w = 0, h = 0, m;
 
-        check_eq(Munge_SurfaceDims(2, 3, &w, &h), 1, "dims(2,3) ok");
-        check_eq(w, 32, "dims(2,3).w");
-        check_eq(h, 48, "dims(2,3).h");
-        check_eq(Munge_SurfaceDims(0, 4, &w, &h), 0, "dims(0,4) rejected");
-        /* 16*16 = 256x256 = 65536 <= 0x16900 (92416) -> accepted. */
-        check_eq(Munge_SurfaceDims(16, 16, &w, &h), 1, "dims(16,16)=256x256 ok");
-        check_eq(w, 256, "dims(16,16).w");
-        /* 34x33 samples = 544x528: a normal floor, far over the texture cap. */
-        check_eq(Munge_SurfaceDims(34, 33, &w, &h), 1, "large floors are lit");
-        check_eq(w * 1000 + h, 544528, "dims(34,33)");
-        check_eq(Munge_SurfaceDims(0, 5, &w, &h), 0, "dims reject 0");
+        check_eq(Munge_SurfaceDims(3, 4, 0, &w, &h), 1, "dims(3,4) ok");
+        check_eq(w * 1000 + h, 32048, "dims(3,4) = 2 x 3 cells of 16");
+        for (m = 1; m < 4; m++) {
+            check_eq(Munge_SurfaceDims(3, 4, m, &w, &h), 1, "dims at a mip");
+            check_eq(w * 1000 + h, 32000 / (1 << m) + 48 / (1 << m), "cells of 16 >> mip");
+        }
+        check_eq(Munge_SurfaceDims(1, 1, 0, &w, &h), 1, "one sample gets one cell");
+        check_eq(w * 1000 + h, 16016, "dims(1,1)");
+        /* a normal floor, far over the texture cap */
+        check_eq(Munge_SurfaceDims(35, 34, 0, &w, &h), 1, "large floors are lit");
+        check_eq(w * 1000 + h, 544528, "dims(35,34)");
+        check_eq(Munge_SurfaceDims(0, 5, 0, &w, &h), 0, "dims reject 0");
+        check_eq(Munge_SurfaceDims(257, 5, 0, &w, &h), 0, "dims reject 257");
+        check_eq(Munge_SurfaceDims(2, 2, 4, &w, &h), 0, "dims reject mip 4");
+        check_eq(Munge_SurfaceDims(2, 2, -1, &w, &h), 0, "dims reject mip -1");
     }
+
+    /* --- 2b. mip by distance (0x48d9a0): <, <=, <= as retail compares ---- */
+    check_eq(Munge_MipForDepth(249.9f, 0), 0, "floor, near");
+    check_eq(Munge_MipForDepth(250.0f, 0), 1, "floor at vp_mipdist");
+    check_eq(Munge_MipForDepth(499.9f, 0), 1, "floor below twice");
+    check_eq(Munge_MipForDepth(500.0f, 0), 2, "floor at twice");
+    check_eq(Munge_MipForDepth(1000.0f, 0), 2, "floor at four times is still 2");
+    check_eq(Munge_MipForDepth(1000.1f, 0), 3, "floor beyond");
+    check_eq(Munge_MipForDepth(159.0f, 1), 0, "wall, near");
+    check_eq(Munge_MipForDepth(160.0f, 1), 1, "wall at vp_mipdistwall");
+    check_eq(Munge_MipForDepth(640.5f, 1), 3, "wall beyond four times");
 
     /* --- 3a. one sample: constant row, texture wrap and offset ---------- */
     {
@@ -97,49 +112,81 @@ int main(void)
         uint8_t mip0[4] = { 10, 20, 30, 40 };  /* 2x2 */
         uint8_t out[16 * 16];
 
-        check_eq(Munge_Bake(decoded, 1, 1, mip0, 2, 2, 0, 0, cm, out, 16, 16), 1, "bake 1x1 ok");
+        check_eq(Munge_Bake(decoded, 1, 1, mip0, 2, 2, 0, 0, cm, 0, out), 1, "bake 1x1 ok");
         check_eq(out[0], (3 * 38 + 10) & 0xff, "1x1 out[0]");
         check_eq(out[1], (3 * 38 + 20) & 0xff, "1x1 out[1]");
         check_eq(out[17], (3 * 38 + 40) & 0xff, "1x1 out[17]");
-        Munge_Bake(decoded, 1, 1, mip0, 2, 2, 1, 0, cm, out, 16, 16);
+        Munge_Bake(decoded, 1, 1, mip0, 2, 2, 1, 0, cm, 0, out);
         check_eq(out[0], (3 * 38 + 20) & 0xff, "offU shifts the texture");
-        Munge_Bake(decoded, 1, 1, mip0, 2, 2, 0, 1, cm, out, 16, 16);
+        Munge_Bake(decoded, 1, 1, mip0, 2, 2, 0, 1, cm, 0, out);
         check_eq(out[0], (3 * 38 + 30) & 0xff, "offV shifts the texture");
     }
 
-    /* --- 3b. rows interpolate between cell corners ---------------------- */
+    /* --- 3b. rows between cell corners, at every mip --------------------- *
+     * Upper samples 127->row 32, 63->row 48; lower both row 32. Down the cell the row
+     * starts at the upper sample; across it the last texel has the right-hand row and the
+     * others step away from it (blitter 0x4a13f0 writes texel 15 first, from the right). */
     {
-        /* rows: 127->32, 63->48 across the top; 127->32, 127->32 below */
         uint8_t decoded[4] = { 127, 63, 127, 127 };
         uint8_t mip0[1] = { 1 };
-        uint8_t out[32 * 32];
+        uint8_t out[16 * 16];
+        int     m, x, y;
 
-        check_eq(Munge_Bake(decoded, 2, 2, mip0, 1, 1, 0, 0, cm, out, 32, 32), 1, "bake 2x2 ok");
-        check_eq(out[0],      (3 * 32 + 1) & 0xff, "corner row 32");
-        check_eq(out[8],      (3 * 40 + 1) & 0xff, "halfway across: row 40");
-        check_eq(out[15],     (3 * 47 + 1) & 0xff, "15/16 across: row 47");
-        check_eq(out[16],     (3 * 48 + 1) & 0xff, "next corner: row 48");
-        check_eq(out[8 * 32 + 8], (3 * 36 + 1) & 0xff, "cell centre: row 36");
-        check_eq(out[16 * 32 + 8], (3 * 32 + 1) & 0xff, "bottom edge: row 32");
+        for (m = 0; m < 4; m++) {
+            const int s = 16 >> m;
+
+            check_eq(Munge_Bake(decoded, 2, 2, mip0, 1, 1, 0, 0, cm, m, out), 1, "bake 2x2 ok");
+            for (y = 0; y < s; y++)
+                for (x = 0; x < s; x++) {
+                    const int right = 48 * 256 - 16 * 256 / s * y, left = 32 * 256;
+                    const int row = (right - (s - 1 - x) * ((right - left) / s)) / 256;
+
+                    check_eq(out[y * s + x], (3 * row + 1) & 0xff, "interpolated row");
+                }
+        }
+        Munge_Bake(decoded, 2, 2, mip0, 1, 1, 0, 0, cm, 0, out);
+        check_eq(out[0],      (3 * 33 + 1) & 0xff, "first texel: a step off row 32");
+        check_eq(out[7],      (3 * 40 + 1) & 0xff, "half way: row 40");
+        check_eq(out[15],     (3 * 48 + 1) & 0xff, "last texel: row 48");
+        check_eq(out[8 * 16 + 15], (3 * 40 + 1) & 0xff, "half way down the right: row 40");
+    }
+
+    /* --- 3b'. cells follow each other, packed --------------------------- */
+    {
+        uint8_t decoded[6] = { 255, 127, 63, 255, 127, 63 };    /* rows 0, 32, 48 */
+        uint8_t mip3[4] = { 1, 2, 3, 4 };
+        uint8_t out[4 * 2 + 1];
+
+        out[8] = 0xA5;
+        check_eq(Munge_Bake(decoded, 3, 2, mip3, 4, 1, 0, 0, cm, 3, out), 1, "bake 3x2 at mip 3");
+        check_eq(out[0], (3 * 16 + 1) & 0xff, "cell 0, texel 0: row 16");
+        check_eq(out[1], (3 * 32 + 2) & 0xff, "cell 0, texel 1: row 32");
+        check_eq(out[2], (3 * 40 + 3) & 0xff, "cell 1, texel 0: row 40");
+        check_eq(out[3], (3 * 48 + 4) & 0xff, "cell 1, texel 1: row 48");
+        check_eq(out[4], out[0], "second line");
+        check_eq(out[8], 0xA5, "nothing behind the surface");
     }
 
     /* --- 3d. the staging cap is H*(W+16) -------------------------------- */
     {
         static uint8_t big[256 * 512], o[16 * 16];
         uint8_t d[1] = { 64 };
-        check_eq(Munge_Bake(d, 1, 1, big, 256, 128, 0, 0, cm, o, 16, 16), 1, "256x128 wall accepted");
-        check_eq(Munge_Bake(d, 1, 1, big, 256, 512, 0, 0, cm, o, 16, 16), 0, "256x512 refused");
+        check_eq(Munge_Bake(d, 1, 1, big, 256, 128, 0, 0, cm, 0, o), 1, "256x128 wall accepted");
+        check_eq(Munge_Bake(d, 1, 1, big, 256, 512, 0, 0, cm, 0, o), 0, "256x512 refused");
+        check_eq(Munge_Bake(d, 1, 1, big, 256, 350, 0, 0, cm, 0, o), 0, "350*(256+16) refused");
+        check_eq(Munge_Bake(d, 1, 1, big, 256, 350, 0, 0, cm, 1, o), 1, "350*(256+8) accepted");
     }
 
     /* --- 3c. bad args rejected ----------------------------------------- */
     {
         uint8_t d[1] = { 0 };
         uint8_t m[1] = { 0 };
-        uint8_t o[16];
+        uint8_t o[16 * 16];
 
-        check_eq(Munge_Bake(NULL, 1, 1, m, 1, 1, 0, 0, cm, o, 16, 16), 0, "bake null decoded");
-        check_eq(Munge_Bake(d, 0, 1, m, 1, 1, 0, 0, cm, o, 16, 16), 0, "bake su=0");
-        check_eq(Munge_Bake(d, 1, 1, m, 1, 1, 0, 0, NULL, o, 16, 16), 0, "bake null cm");
+        check_eq(Munge_Bake(NULL, 1, 1, m, 1, 1, 0, 0, cm, 0, o), 0, "bake null decoded");
+        check_eq(Munge_Bake(d, 0, 1, m, 1, 1, 0, 0, cm, 0, o), 0, "bake su=0");
+        check_eq(Munge_Bake(d, 1, 1, m, 1, 1, 0, 0, NULL, 0, o), 0, "bake null cm");
+        check_eq(Munge_Bake(d, 1, 1, m, 0, 1, 0, 0, cm, 0, o), 0, "bake empty texture");
     }
 
     if (failures == 0) {

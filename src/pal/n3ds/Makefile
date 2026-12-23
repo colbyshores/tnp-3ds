@@ -23,6 +23,8 @@ E       := $(SRC)/engine
 INCS    := -I$(E) -I$(E)/render -I$(E)/resource -I$(E)/zone -I$(E)/map -I$(E)/tex -I$(SRC)/asset \
            -I$(E)/render/view -I$(E)/render/world -I$(E)/render/project -I$(SRC)/pal
 # Memory budgets for the 64 MB Old 3DS (measured: ~30 MB resident on the heaviest maps).
+# A frame may bake roughly 10 ms worth of surfaces; the rest shows a coarser mip until then.
+CFLAGS  += -DSCENE_BAKE_BUDGET="(64u*1024u)"
 CFLAGS  += -DSCENE_MUNGE_CACHE_BYTES="(8u*1024u*1024u)" -DSPRITE_CACHE_BYTES="(4u*1024u*1024u)"
 ENGINE  := $(foreach f,$(wildcard $(E)/*.c $(E)/*/*.c $(E)/render/*/*.c),$(if $(findstring /tests/,$(f)),,$(f)))
 SRCS    := $(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c) $(wildcard *.c)

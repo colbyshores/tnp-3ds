@@ -350,12 +350,15 @@ const uint8_t *Sprite_Colormap(void) { return g_colormap; }
  */
 #define SPRITE_NEAR_W 0.001f
 
+#define SPR_Z_SCALE  85943240704.0f
+#define SPR_Z_OFFSET 2686504.25f
+
 /* 0x499c3b: z = invDepth * 85943240704 - 2686504.25 as 16.16, i.e. retail's Z16 is
  * about 1311390/depth - 41, larger when nearer and full at 20 units. Stored here as
  * its complement so that the port's "smaller is nearer" clear and tests hold. */
 uint16_t Sprite_Z16(float invDepth)
 {
-    float z = (invDepth * 85943240704.0f - 2686504.25f) / 65536.0f;
+    float z = (invDepth * SPR_Z_SCALE - SPR_Z_OFFSET) / 65536.0f;
 
     if (!(z > 0.0f))
         return 0xFFFFu;
@@ -471,6 +474,30 @@ typedef struct {
     int            blend;
 } SprPaint;
 
+/* The texel and depth of one pixel of a span: this is the definition. */
+static int spr_sample(const SprSVert *L, const SprSVert *R, float span, int x,
+                      const Ren_Texture *tex, int *tu, int *tv, uint16_t *z)
+{
+    float t = (span > 0.0f) ? ((float)x - L->x) / span : 0.0f;
+    float r = spr_lerp(L->r, R->r, t);
+    float u, v;
+
+    if (!(r > 0.0f))
+        return 0;
+    u = spr_lerp(L->au, R->au, t) / r;
+    v = spr_lerp(L->av, R->av, t) / r;
+
+    /* Clamp in float before the int cast: casting NaN/inf/huge is UB. */
+    if (!(u >= 0.0f)) u = 0.0f;
+    else if (u > (float) (tex->width - 1)) u = (float) (tex->width - 1);
+    if (!(v >= 0.0f)) v = 0.0f;
+    else if (v > (float) (tex->height - 1)) v = (float) (tex->height - 1);
+    *tu = (int)u;
+    *tv = (int)v;
+    *z = Sprite_Z16(r);
+    return 1;
+}
+
 /*
  * The local sprite scanline filler: one screen row of the quad. Interpolates
  * the perspective attributes across the span, samples the frame, applies
@@ -478,64 +505,83 @@ typedef struct {
  * sprite path reads the colormap per pixel, unlike the baked world spans),
  * skips the transparent index, and honours the `z <= zbuf` stage.
  * Returns the number of pixels written.
+ *
+ * spr_sample costs three divisions. The loop gets by with one, by multiplying with
+ * reciprocals, and calls it only where that could name another texel or depth: when the
+ * value lies within a slack of a whole number. The slack covers a dozen float roundings
+ * (6e-8 each) of numbers up to the texture size, doubled for the ratio of the depths at the
+ * ends; spans with a larger ratio take the definition throughout.
  */
 static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
                          const SprSVert *L, const SprSVert *R,
                          const Ren_Texture *tex, const SprPaint *paint)
 {
-    const uint8_t *cm = g_colormap;
-    float span = R->x - L->x;
+    const uint8_t *cm = g_colormap != NULL ? g_colormap + (size_t)paint->row * SPRITE_COLORMAP_COLS
+                                           : NULL;
+    const float    span = R->x - L->x, inv = 1.0f / span;
+    const float    dr = R->r - L->r, du = R->au - L->au, dv = R->av - L->av;
+    const float    slackU = 3.0e-5f + 3.0e-6f * (float)tex->width;
+    const float    slackV = 3.0e-5f + 3.0e-6f * (float)tex->height;
+    const int      quick = span > 0.01f && L->r > 0.0f && R->r > 0.0f && L->r <= 2.0f * R->r &&
+                           R->r <= 2.0f * L->r && tex->width <= 4096 && tex->height <= 4096;
+    const uint16_t *zrow = ds->zbuf != NULL && ds->zTest
+                               ? ds->zbuf + (size_t)y * (size_t)ds->zstride : NULL;
+    uint16_t       *zout = ds->zbuf != NULL && ds->zWrite && paint->blend == SPRITE_BLEND_NONE
+                               ? ds->zbuf + (size_t)y * (size_t)ds->zstride : NULL;
+    uint8_t        *row = ds->fb->pixels + (size_t)y * (size_t)ds->fb->stride;
     int wrote = 0;
     int x;
 
     for (x = x0; x <= x1; x++) {
-        float t = (span > 0.0f) ? ((float)x - L->x) / span : 0.0f;
-        float r = spr_lerp(L->r, R->r, t);
-        float u, vv;
-        int tu, tv;
-        uint8_t texel, color;
-        uint8_t *dst;
-        uint16_t z;
+        int      tu = 0, tv = 0, sure = 0;
+        uint8_t  texel, color;
+        uint16_t z = 0;
 
-        if (!(r > 0.0f))
+        if (quick) {
+            const float t = ((float)x - L->x) * inv;
+            const float r = L->r + dr * t, w = 1.0f / r;
+            const float u = (L->au + du * t) * w, v = (L->av + dv * t) * w;
+            const float depth = (r * SPR_Z_SCALE - SPR_Z_OFFSET) * (1.0f / 65536.0f);
+
+            /* outside this range something would be clamped: leave it to spr_sample */
+            if (u > slackU && v > slackV && u < 65536.0f && v < 65536.0f &&
+                depth > 1.0f && depth < 65000.0f) {
+                const float slackZ = 7.0e-4f + 1.3e-6f * depth;
+                float       fu, fv, fz;
+
+                tu = (int)u;
+                tv = (int)v;
+                fu = u - (float)tu;
+                fv = v - (float)tv;
+                fz = depth - (float)(int)depth;
+                z = (uint16_t)(65535 - (int)depth);
+                sure = fu > slackU && fu < 1.0f - slackU && fv > slackV && fv < 1.0f - slackV &&
+                       fz > slackZ && fz < 1.0f - slackZ;
+                if (tu > tex->width - 1) tu = tex->width - 1;
+                if (tv > tex->height - 1) tv = tex->height - 1;
+            }
+        }
+        if (!sure && !spr_sample(L, R, span, x, tex, &tu, &tv, &z))
             continue;
-        u = spr_lerp(L->au, R->au, t) / r;
-        vv = spr_lerp(L->av, R->av, t) / r;
-
-        /* Clamp in float before the int cast: casting NaN/inf/huge is UB. */
-        if (!(u >= 0.0f)) u = 0.0f;
-        else if (u > (float) (tex->width - 1)) u = (float) (tex->width - 1);
-        if (!(vv >= 0.0f)) vv = 0.0f;
-        else if (vv > (float) (tex->height - 1)) vv = (float) (tex->height - 1);
-        tu = (int)u;
-        tv = (int)vv;
-        if (tu < 0) tu = 0;
-        if (tv < 0) tv = 0;
-        if (tu > tex->width - 1) tu = tex->width - 1;
-        if (tv > tex->height - 1) tv = tex->height - 1;
 
         texel = tex->pixels[(size_t)tv * (size_t)tex->stride + (size_t)tu];
         if (texel == SPRITE_TRANS_INDEX)
             continue;                       /* transparent: no colour, no Z */
-
-        z = Sprite_Z16(r);
-        if (ds->zbuf && ds->zTest &&
-            z > ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x])
+        if (zrow != NULL && z > zrow[x])
             continue;
         if (paint->tint)
             texel = paint->tint[texel];
-        color = cm ? cm[(size_t)paint->row * SPRITE_COLORMAP_COLS + texel] : texel;
-        dst = &ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x];
+        color = cm ? cm[texel] : texel;
         switch (paint->blend) {
-        case SPRITE_BLEND_OVER:   color = paint->trans[((size_t)color << 8) | *dst]; break;
-        case SPRITE_BLEND_UNDER:  color = paint->trans[((size_t)*dst << 8) | color]; break;
-        case SPRITE_BLEND_SHADOW: color = paint->trans[((size_t)1 << 8) | *dst];     break;
+        case SPRITE_BLEND_OVER:   color = paint->trans[((size_t)color << 8) | row[x]]; break;
+        case SPRITE_BLEND_UNDER:  color = paint->trans[((size_t)row[x] << 8) | color]; break;
+        case SPRITE_BLEND_SHADOW: color = paint->trans[((size_t)1 << 8) | row[x]];     break;
         default:                  break;
         }
-        *dst = color;
+        row[x] = color;
         wrote++;
-        if (ds->zbuf && ds->zWrite && paint->blend == SPRITE_BLEND_NONE)
-            ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x] = z;
+        if (zout != NULL)
+            zout[x] = z;
     }
     return wrote;
 }
@@ -580,7 +626,7 @@ static int spr_fill_convex(Ren_DrawState *ds, const SprSVert *v, int n,
 
     for (y = yStart; y <= yEnd; y++) {
         float cy = (float)y;
-        SprSVert L, R;
+        SprSVert L = v[0], R = v[0];
         int have = 0;
         float xL = 0.0f, xR = 0.0f;
 

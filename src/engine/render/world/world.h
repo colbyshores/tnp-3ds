@@ -251,6 +251,13 @@ int World_Subtrees(const World_Subtree **out);
 const World_Stats *World_LastStats(void);
 
 /*
+ * World_SetFarLimit — leave out what lies wholly beyond this view depth in the collections
+ * that follow; 0 (the start value) = no limit. Retail has no such plane: the caller has to
+ * make sure that nothing beyond could have been seen (see scene.c).
+ */
+void World_SetFarLimit(float depth);
+
+/*
  * World_BoxVisible — 0 when the box lies wholly beyond a screen edge of the view the last
  * World_CollectFaces was given, else 1. Also 1 when that view had another eye, or none:
  * the answer is only ever used to skip work. For the polyobj brushes, which are in no BSP

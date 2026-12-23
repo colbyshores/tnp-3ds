@@ -117,12 +117,15 @@ typedef struct {
 static int clip_plane(ProjViewVert *out, int cap, const ProjViewVert *in, int n,
                       const float p[3])
 {
-    int i, m = 0;
+    const ProjViewVert *a = &in[0];
+    double              da = (double)p[0] * a->rx + (double)p[1] * a->ry + (double)p[2] * a->w;
+    const double        first = da;
+    int                 i, m = 0;
 
     for (i = 0; i < n; i++) {
-        const ProjViewVert *a = &in[i], *b = &in[i + 1 < n ? i + 1 : 0];
-        const double da = (double)p[0] * a->rx + (double)p[1] * a->ry + (double)p[2] * a->w;
-        const double db = (double)p[0] * b->rx + (double)p[1] * b->ry + (double)p[2] * b->w;
+        const ProjViewVert *b = &in[i + 1 < n ? i + 1 : 0];
+        const double        db = i + 1 < n ? (double)p[0] * b->rx + (double)p[1] * b->ry +
+                                             (double)p[2] * b->w : first;
 
         if (da >= 0.0 && m < cap)
             out[m++] = *a;
@@ -135,6 +138,8 @@ static int clip_plane(ProjViewVert *out, int cap, const ProjViewVert *in, int n,
             o->u  = a->u + t * (b->u - a->u);
             o->v  = a->v + t * (b->v - a->v);
         }
+        a = b;
+        da = db;
     }
     return m;
 }
@@ -220,10 +225,10 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
                      int wantUv)
 {
     ProjViewVert src[PROJ_MAX_FACE_VERTS];
-    ProjViewVert clip[2 * PROJ_MAX_FACE_VERTS];
+    ProjViewVert buf[2][2 * PROJ_MAX_FACE_VERTS];
     const ProjViewVert *poly = src;
     unsigned all = 0x1fu, any = 0u;       /* outside near / left / right / top / bottom */
-    int n, i, m;
+    int n, i, m, sameX, sameY;
 
     if (!v || !f || !out || maxOut < 3)
         return PROJ_ERR_ARG;
@@ -234,13 +239,15 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
     if (n > PROJ_MAX_FACE_VERTS)
         return PROJ_ERR_TOOMANY;          /* §6: vertexCount > 61 -> return */
     screen_setup(v);
+    sameX = g_scr.plane[0][2] == g_scr.plane[1][2];
+    sameY = g_scr.plane[2][2] == g_scr.plane[3][2];
 
     for (i = 0; i < n; i++) {
         const MapVertex *mv = f->vertices[i];
         ProjViewVert    *s = &src[i];
         Ren_Vec3         d;
         unsigned         code = 0u;
-        double           a, b;
+        double           a, c;
 
         if (!mv)
             return PROJ_ERR_ARG;
@@ -248,15 +255,23 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
         s->rx = Ren_V3Dot(d, v->right);
         s->ry = Ren_V3Dot(d, v->up);
         s->w  = Ren_V3Dot(d, v->forward);
-        /* The same sums clip_plane forms; its zero coefficients drop out. */
+        /* The signs of the sums clip_plane forms. The products of two floats are exact in
+         * a double, so comparing them says the same as adding them, and one look at |a|
+         * settles both edges of the usual vertex. */
         if (!(s->w >= PROJ_NEAR_W))
             code |= 1u;
         a = (double)g_scr.plane[1][0] * s->rx;
-        if (!((double)g_scr.plane[0][2] * s->w - a >= 0.0)) code |= 2u;
-        if (!((double)g_scr.plane[1][2] * s->w + a >= 0.0)) code |= 4u;
-        b = (double)g_scr.plane[3][1] * s->ry;
-        if (!((double)g_scr.plane[2][2] * s->w - b >= 0.0)) code |= 8u;
-        if (!((double)g_scr.plane[3][2] * s->w + b >= 0.0)) code |= 16u;
+        c = (double)g_scr.plane[0][2] * s->w;
+        if (!(c >= (a < 0.0 ? -a : a)) || !sameX) {
+            if (!(c >= a)) code |= 2u;
+            if (!((double)g_scr.plane[1][2] * s->w >= -a)) code |= 4u;
+        }
+        a = (double)g_scr.plane[3][1] * s->ry;
+        c = (double)g_scr.plane[2][2] * s->w;
+        if (!(c >= (a < 0.0 ? -a : a)) || !sameY) {
+            if (!(c >= a)) code |= 8u;
+            if (!((double)g_scr.plane[3][2] * s->w >= -a)) code |= 16u;
+        }
         all &= code;
         any |= code;
     }
@@ -298,29 +313,31 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
     }
 
     m = n;
-    if (any != 0u) {
-        /*
-         * Near-plane clip (port decision, PD-3): §6 is silent and §14.5 leaves the
-         * clipped rasteriser FUN_0048e520 unresolved, so the polygon is clipped
-         * against w >= PROJ_NEAR_W to keep the divisor away from zero and the result
-         * at >= 3 vertices.
-         */
-        ProjViewVert tmp[2 * PROJ_MAX_FACE_VERTS];
-        int          k;
-
-        m = clip_near(clip, (int)(sizeof(clip) / sizeof(clip[0])), src, n, PROJ_NEAR_W);
+    /*
+     * Near-plane clip (port decision, PD-3): §6 is silent and §14.5 leaves the
+     * clipped rasteriser FUN_0048e520 unresolved, so the polygon is clipped
+     * against w >= PROJ_NEAR_W to keep the divisor away from zero and the result
+     * at >= 3 vertices.
+     */
+    if ((any & 1u) != 0u) {
+        m = clip_near(buf[0], (int)(sizeof(buf[0]) / sizeof(buf[0][0])), src, n, PROJ_NEAR_W);
         if (m < 3)
             return PROJ_REJECT;
-        /* Then against the four screen edges, still in view space where u/v are linear.
-         * Without this the per-vertex clamp below moved a vertex but kept its u/v, which
-         * smeared the texture of every face that crosses the screen border. */
-        for (k = 0; k < 4; k++) {
-            m = clip_plane(tmp, 2 * PROJ_MAX_FACE_VERTS, clip, m, g_scr.plane[k]);
-            if (m < 3)
-                return PROJ_REJECT;
-            memcpy(clip, tmp, (size_t)m * sizeof clip[0]);
-        }
-        poly = clip;
+        poly = buf[0];
+        any = 0x1fu;                      /* the cut has new corners: try every edge */
+    }
+    /* Then against the screen edges some vertex is beyond, still in view space where u/v are
+     * linear. Without this the per-vertex clamp below moved a vertex but kept its u/v, which
+     * smeared the texture of every face that crosses the screen border. */
+    for (i = 0; i < 4; i++) {
+        ProjViewVert *to = poly == buf[0] ? buf[1] : buf[0];
+
+        if ((any & (2u << i)) == 0u)
+            continue;
+        m = clip_plane(to, 2 * PROJ_MAX_FACE_VERTS, poly, m, g_scr.plane[i]);
+        if (m < 3)
+            return PROJ_REJECT;
+        poly = to;
     }
     if (m > maxOut)
         return PROJ_ERR_SMALL;
@@ -595,6 +612,10 @@ static void far_note(ProjFar *f, const SpanGrad *g, int y, int a, int b, int sur
     float z0, z1, least;
     int   t;
 
+    z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
+    z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
+    if (z0 < f->all) f->all = z0;
+    if (z1 < f->all) f->all = z1;
     if (a < sure0) a = sure0;
     if (b > sure1) b = sure1;
     if (a > b)

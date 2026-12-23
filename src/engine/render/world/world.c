@@ -81,11 +81,14 @@ typedef struct {
 typedef struct {
     int      count;         /* 0 = no culling */
     Ren_Vec3 eye;
-    float    n[5][4];
-    float    size[5];
-    int      far[5][3];
+    float    n[6][4];
+    float    size[6];
+    int      far[6][3];
 } World_Cull;
 static World_Cull g_cull;
+static float      g_farLimit;       /* 0 = none */
+
+void World_SetFarLimit(float depth) { g_farLimit = depth; }
 
 /* Which stretch of the last list each node's subtree filled (World_Subtrees). */
 static World_Subtree g_sub[WORLD_MAX_SUBTREES];
@@ -129,8 +132,8 @@ static void world_stop(World_Ctx *c, int reasonCap)
 
 static void world_cull_setup(World_Cull *c, const Ren_View *v)
 {
-    float fx, fy, cx, cy, e[5][3];
-    int   i, k;
+    float fx, fy, cx, cy, e[6][3];
+    int   i, k, count = 5;
 
     c->count = 0;
     if (v == NULL || v->width <= 0 || v->height <= 0 ||
@@ -144,7 +147,11 @@ static void world_cull_setup(World_Cull *c, const Ren_View *v)
     e[2][0] = 0.0f; e[2][1] = -fy; e[2][2] = cy;
     e[3][0] = 0.0f; e[3][1] =  fy; e[3][2] = (float) v->height - cy;
     e[4][0] = 0.0f; e[4][1] = 0.0f; e[4][2] = 1.0f;
-    for (i = 0; i < 5; i++) {
+    if (g_farLimit > 0.0f) {
+        e[5][0] = 0.0f; e[5][1] = 0.0f; e[5][2] = -1.0f;
+        count = 6;
+    }
+    for (i = 0; i < count; i++) {
         float *n = c->n[i];
         n[0] = e[i][0] * v->right.x + e[i][1] * v->up.x + e[i][2] * v->forward.x;
         n[1] = e[i][0] * v->right.y + e[i][1] * v->up.y + e[i][2] * v->forward.y;
@@ -152,12 +159,12 @@ static void world_cull_setup(World_Cull *c, const Ren_View *v)
         c->size[i] = fabsf(n[0]) + fabsf(n[1]) + fabsf(n[2]);
         n[3] = -(n[0] * v->origin.x + n[1] * v->origin.y + n[2] * v->origin.z);
         /* rounding margin: the test must never lose a face that covers a pixel edge */
-        n[3] += 0.01f * c->size[i];
+        n[3] += 0.01f * c->size[i] + (i == 5 ? g_farLimit : 0.0f);
         for (k = 0; k < 3; k++)
             c->far[i][k] = n[k] >= 0.0f ? 3 : 0;
     }
     c->eye = v->origin;
-    c->count = 5;
+    c->count = count;
 }
 
 /*

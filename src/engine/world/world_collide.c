@@ -562,6 +562,7 @@ static struct {
     int          kept;                          /* a motion pass holds them open */
     int          valid;
     int          actors, brushes;
+    float        roof, crest;                   /* no brush reaches higher; no actor does */
     uint32_t     cursor, live;                  /* the pool's, when built */
     float        x[ENTITY_MAX_SLOTS], y[ENTITY_MAX_SLOTS];
     int16_t      actor[ENTITY_MAX_SLOTS];
@@ -573,9 +574,13 @@ static void lists_place(const World *w, int i)
 {
     const PhysGrid *g = &w->grids->faces;
     const Entity   *e = &w->pool->slots[L.actor[i]];
+    float           top;
 
     L.x[i] = (getf(e, ENTITY_O_ORIGIN_X) - g->originX) * PHYS_CELL_SCALE;
     L.y[i] = (getf(e, ENTITY_O_ORIGIN_Y) - g->originY) * PHYS_CELL_SCALE;
+    top = getf(e, ENTITY_O_ORIGIN_Z) + fabsf(getf(e, ENTITY_O_HEIGHT));
+    if (!(top <= L.crest))                      /* only ever raised; a NaN: as far as can be */
+        L.crest = top == top ? top : 3.4028235e+38f;
 }
 
 static void lists_build(const World *w)
@@ -584,6 +589,7 @@ static void lists_build(const World *w)
 
     L.world = w;
     L.actors = L.brushes = 0;
+    L.roof = L.crest = -3.4028235e+38f;
     L.cursor = w->pool->cursor;
     L.live = w->pool->liveCount;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
@@ -599,6 +605,8 @@ static void lists_build(const World *w)
 
             if (brush_of(w->map, e, &n, &b->lo, &b->hi) != NULL) {
                 b->slot = slot;
+                if (!(b->hi[2] <= L.roof))
+                    L.roof = b->hi[2];
                 L.brushes++;
             }
         } else if ((fl & WC_F_SOLID) != 0u) {
@@ -1045,6 +1053,14 @@ static void trace_faces(World *w, WorldMove *m, int kind, const Cells *c, WorldH
     }
 }
 
+/* Is the whole trace higher than `top`, with more to spare than any test's tolerance (one
+ * unit, or half the hull in the sweep against actors)? Things that rise for ever, as the
+ * items a monster will drop do until it dies, then cost next to nothing. */
+static int above(const WorldMove *m, float top)
+{
+    return m->mins[2] - fabsf(m->height) - 4.0f > top;
+}
+
 /* 0x45fec0: the sweep along m->delta; brushes, then world, then actors, nearest wins. */
 static void sweep(World *w, WorldMove *m)
 {
@@ -1068,7 +1084,7 @@ static void sweep(World *w, WorldMove *m)
     near = near_cells(g, &c);
     lists_need(w);
     lists_check(w, m, &c);
-    if ((m->mask & M_POLYOBJS) != 0u)
+    if ((m->mask & M_POLYOBJS) != 0u && !above(m, L.roof))
         for (i = 0; i < L.brushes; i++) {
             const ListBrush *b = &L.brush[i];
             const Entity    *e;
@@ -1084,7 +1100,7 @@ static void sweep(World *w, WorldMove *m)
         }
     if ((m->mask & M_FACES) != 0u)
         trace_faces(w, m, SWEEP, &c, &m->wall);
-    if ((m->mask & M_ACTORS) != 0u)
+    if ((m->mask & M_ACTORS) != 0u && !above(m, L.crest))
         for (i = 0; i < L.actors; i++) {
             const int     slot = L.actor[i];
             const Entity *e = &w->pool->slots[slot];
@@ -1115,7 +1131,7 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
     near = near_cells(g, &c);
     lists_need(w);
     lists_check(w, m, &c);
-    if ((m->mask & M_POLYOBJS) != 0u)
+    if ((m->mask & M_POLYOBJS) != 0u && !above(m, L.roof))
         for (j = 0; j < L.brushes; j++) {
             const int      slot = L.brush[j].slot;
             const Entity  *e;
@@ -1140,7 +1156,7 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
         }
     if ((m->mask & M_FACES) != 0u)
         trace_faces(w, m, kind, &c, out);
-    if ((m->mask & M_ACTORS) != 0u)
+    if ((m->mask & M_ACTORS) != 0u && !above(m, L.crest))
         for (i = 0; i < L.actors; i++) {
             const int     slot = L.actor[i];
             const Entity *e = &w->pool->slots[slot];
