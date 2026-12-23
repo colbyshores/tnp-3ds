@@ -26,10 +26,12 @@ void image_free(image_t *im);
 int  pal_nearest(const uint8_t pal[PAL_BYTES], int r, int g, int b);
 
 /* Turn `im` into indices of `pal` (in place; rgba is dropped).
- *   - an indexed image whose palette equals `pal`, or keep != 0: untouched
- *   - otherwise every pixel gets the nearest colour, never index 0, except
- *     that alpha < 128 and pixels equal to key (0xRRGGBB, or -1 for none)
- *     become index 0, the transparent one. */
+ *   - an indexed image whose palette equals `pal`, or keep != 0, keeps its
+ *     indices
+ *   - otherwise every pixel gets the nearest colour, never index 0
+ *   - in both cases alpha < 128 and pixels of the colour key (0xRRGGBB in the
+ *     picture's own palette, or -1 for none) become index 0, the transparent
+ *     one. */
 int  image_to_palette(image_t *im, const uint8_t pal[PAL_BYTES], int keep,
                       long key, tool_err err);
 

@@ -108,10 +108,12 @@ static int seq_text(const uint8_t *d, size_t n, names_t *snd, names_t *sfd,
                              s, start, expect);
         for (last = start; last + 1 < frames && rds32(fr + 24 * (size_t)last + 12) == last + 1; last++) {}
         at = rds32(fr + 24 * (size_t)last + 12);
-        if (at != -1 && at != start)
+        /* The engine stops at any link below 1, so 0 ends a chain too, even
+         * where it leads back to the chain's own start. */
+        if (at > 0 && at != start)
             return tool_fail(err, "animation \"%s\" continues at frame %d; the text form holds only "
                              "'once' and 'loop'", s, at);
-        ob_printf(o, "anim \"%s\" %s\n", s, at == -1 ? "once" : "loop");
+        ob_printf(o, "anim \"%s\" %s\n", s, at == -1 ? "once" : at == 0 ? "once 0" : "loop");
         for (at = start; at <= last; at++) {
             const uint8_t *q = fr + 24 * (size_t)at;
             int32_t sheet = rds32(q), sound = rds32(q + 8);
@@ -146,7 +148,8 @@ typedef struct {
     names_t  snd, sfd, anim;
     outbuf_t bsnd, bsfd, bframe, banim;
     int32_t  frames, start;          /* start of the open animation */
-    int      open, loop;
+    int      open;
+    int32_t  end;                    /* link of the open animation's last frame */
 } build_t;
 
 static int get_ref(const names_t *t, const lexer_t *lx, int k, const char *what,
@@ -168,7 +171,7 @@ static int close_anim(build_t *b, int line, tool_err err)
     if (!b->open) return 0;
     if (b->frames == b->start) return tool_fail(err, "line %d: the animation before this has no frame", line);
     ob_patch32(&b->bframe, 24 * (size_t)(b->frames - 1) + 12,
-               (uint32_t)(b->loop ? b->start : -1));
+               (uint32_t)b->end);
     b->open = 0;
     return 0;
 }
@@ -205,16 +208,20 @@ static int seq_line(build_t *b, const lexer_t *lx, tool_err err)
         return 0;
     }
     if (strcmp(kw, "anim") == 0) {
+        int loop = lx->n == 3 && strcmp(lx->tok[2], "loop") == 0;
+        int zero = lx->n == 4 && strcmp(lx->tok[3], "0") == 0;
         if (close_anim(b, lx->line, err) != 0 || need_name(lx, err) != 0) return -1;
-        if (lx->n != 3 || (strcmp(lx->tok[2], "once") != 0 && strcmp(lx->tok[2], "loop") != 0))
+        if (!loop && ((lx->n != 3 && !zero) || strcmp(lx->tok[2], "once") != 0))
             return tool_fail(err, "line %d: anim \"name\" once|loop", lx->line);
+        if (loop && b->frames == 0)
+            return tool_fail(err, "line %d: the first animation cannot loop, a link to frame 0 ends it", lx->line);
         if (names_find(&b->anim, lx->tok[1]) >= 0)
             return tool_fail(err, "line %d: animation \"%.63s\" is defined twice", lx->line, lx->tok[1]);
         if (names_add(&b->anim, lx->tok[1]) != 0) return tool_fail(err, "out of memory");
         ob_put(&b->banim, lx->tok[1], strlen(lx->tok[1]) + 1);
         ob_u32(&b->banim, (uint32_t)b->frames);
         b->start = b->frames;
-        b->loop = lx->tok[2][0] == 'l';
+        b->end = loop ? b->frames : zero ? 0 : -1;
         b->open = 1;
         return 0;
     }

@@ -282,6 +282,23 @@ int parse_f32(const char *s, float *out)
     return 0;
 }
 
+int parse_floats(const char *s, float *out, int n)
+{
+    char *end;
+    for (; n > 0; n--, s = end, out++) {
+        *out = strtof(s, &end);
+        if (end == s || !isfinite(*out) || (*end != '\0' && *end != ' ' && *end != '\t')) return -1;
+    }
+    while (*s == ' ' || *s == '\t') s++;
+    return *s == '\0' ? 0 : -1;
+}
+
+int text_clean(const char *s)
+{
+    for (; *s; s++) if ((unsigned char)*s < 32 || *s == 127 || *s == '"') return 0;
+    return 1;
+}
+
 int str_ieq(const char *a, const char *b)
 {
     for (; *a || *b; a++, b++) {

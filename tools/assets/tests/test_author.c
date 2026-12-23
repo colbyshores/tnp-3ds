@@ -7,10 +7,14 @@
 #include "../src/level.h"
 #include "../src/mid2strm.h"
 #include "../src/mipgen.h"
+#include "../src/safepath.h"
 #include "../src/seqman.h"
 #include "../src/sprclip.h"
 #include "../src/formats.h"
 #include "../src/tri.h"
+#include "../src/vpk.h"
+
+#include <math.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +46,8 @@ static void fuzz(const char *what, const uint8_t *good, size_t n, parse_fn fn, i
 {
     size_t i, step = n > 4000 ? n / 2000 : 1;
     int    k, rejected = 0, cut = 0;
+    CHECK(n > 0, "%s: nothing to corrupt", what);
+    if (n == 0) return;
     for (i = 0; i < n; i += step) {
         uint8_t *c = (uint8_t *)malloc(i ? i : 1);
         memcpy(c, good, i);
@@ -121,6 +127,17 @@ static void t_image(void)
               "remap gave %d %d %d %d %d", im.idx[0], im.idx[4], im.idx[5], im.idx[6], im.idx[7]);
         image_free(&im);
     }
+    /* -k counts whether or not the palettes are equal, and with --keep. */
+    for (k = 0; k < 3; k++) {
+        uint8_t other[PAL_BYTES];
+        long    key = (long)pal[3 * 200] << 16 | (long)pal[3 * 200 + 1] << 8 | pal[3 * 200 + 2];
+        memcpy(other, pal, sizeof other);
+        other[3 * 5] ^= 1;
+        CHECK(image_decode(bmp.p, bmp.n, &im, e) == 0, "%s", e);
+        CHECK(image_to_palette(&im, k == 0 ? pal : other, k == 2, key, e) == 0, "%s", e);
+        CHECK(im.idx[0] == 0 && im.idx[11] == 0 && im.idx[12] == 84, "key, case %d: %d %d %d", k, im.idx[0], im.idx[11], im.idx[12]);
+        image_free(&im);
+    }
     fuzz("BMP", bmp.p, bmp.n, p_image, 3000);
     fuzz("PCX", pcx.p, pcx.n, p_image, 3000);
     fuzz("TGA", tga.p, tga.n, p_image, 3000);
@@ -186,9 +203,23 @@ static int p_sfd(const uint8_t *d, size_t n)
 static int p_clip(const uint8_t *d, size_t n)
 {
     sfd_t s; tool_err e;
-    int r = sfd_from_script((const char *)d, n, "", pal, 0, -1, &s, e);
+    int r = sfd_from_script((const char *)d, n, sfd_image_file, NULL, pal, 0, -1, &s, e);
     if (r == 0) sfd_free(&s);
     return r;
+}
+
+/* Hands out a copy of one image, whatever the name. */
+static int given_image(void *user, const char *name, image_t *im, tool_err err)
+{
+    const image_t *from = (const image_t *)user;
+    size_t px = (size_t)from->w * (size_t)from->h;
+    (void)name;
+    *im = *from;
+    im->rgba = NULL;
+    im->idx = (uint8_t *)malloc(px);
+    if (im->idx == NULL) return tool_fail(err, "out of memory");
+    memcpy(im->idx, from->idx, px);
+    return 0;
 }
 
 static void t_sprclip(void)
@@ -212,6 +243,25 @@ static void t_sprclip(void)
           "empty frame: %dx%d origin %d,%d", s.f[1].w, s.f[1].h, s.f[1].ox, s.f[1].oy);
     CHECK(sfd_add(&s, &im, 0, 0, 16, 12, 0, 0, 0, e) == 0 && s.f[2].w == 16, "notrim");
     CHECK(sfd_add(&s, &im, 9, 0, 8, 1, 0, 0, 0, e) != 0, "rectangle outside the image accepted");
+    {   /* an empty frame has no pixels to place but keeps its record */
+        sfd_t    z = { 0 }, back;
+        image_t  sheet;
+        outbuf_t txt = { 0 }, a = { 0 }, b = { 0 };
+        CHECK(sfd_add(&z, &im, 0, 0, 0, 5, 3, -4, 0, e) == 0 && sfd_add(&z, &im, 5, 3, 2, 2, 0, 0, 0, e) == 0, "%s", e);
+        CHECK(sfd_add(&z, &im, 0, 0, 0, 5, 3, -4, 1, e) != 0, "an empty rectangle was trimmed");
+        CHECK(sfd_to_script(&z, "s", &sheet, &txt, e) == 0, "%s", e);
+        CHECK(sfd_from_script((const char *)txt.p, txt.n, given_image, &sheet, pal, 1, -1, &back, e) == 0, "%s", e);
+        CHECK(sfd_encode(&z, &a, e) == 0 && sfd_encode(&back, &b, e) == 0 && a.n == b.n && memcmp(a.p, b.p, a.n) == 0,
+              "empty frame round trip");
+        sfd_free(&z); sfd_free(&back); image_free(&sheet); ob_free(&txt); ob_free(&a); ob_free(&b);
+    }
+    {   /* the image name is not cut to fit */
+        char     name[1300], dir[] = "d";
+        image_t  none;
+        memset(name, 'x', sizeof name);
+        name[sizeof name - 1] = 0;
+        CHECK(sfd_image_file(dir, name, &none, e) != 0 && strstr(e, "too long"), "long name: %s", e);
+    }
     /* marked frame: box (1,1)-(9,8), origin marks at x=4 below and y=6 right */
     for (i = 1; i <= 9; i++) px[16 + i] = px[8 * 16 + i] = 255;
     for (i = 1; i <= 8; i++) px[i * 16 + 1] = px[i * 16 + 9] = 255;
@@ -237,7 +287,7 @@ static const char seqtxt[] =
     "seq 4\n"
     "sound \"swim2\" 5 5 2\nsound \"hum\" 1 2 1\nsound \"HUM\" 1 2 3\n"
     "sheet \"Expl_1\"   # comment\nsheet \"Fx\"\n"
-    "anim \"-NIL-\" loop\n  frame default 0 1\n"
+    "anim \"-NIL-\" once 0\n  frame default 0 1\n"
     "anim \"boom\" once\n"
     "  frame \"Expl_1\" 0 0.05 sound \"swim2\"\n"
     "  frame Expl_1 1 0.0590000004 flags 0x42 type 9\n"
@@ -264,6 +314,7 @@ static void t_seqman(void)
     static const char *const bad[] = {
         "", "seq 3\n", "seq 4\n", "seq 4\nframe default 0 1\n", "seq 4\nanim \"a\" once\n",
         "seq 4\nanim \"a\" twice\nframe default 0 1\n",
+        "seq 4\nanim \"a\" loop\nframe default 0 1\n", "seq 4\nanim \"a\" once 1\nframe default 0 1\n",
         "seq 4\nanim \"a\" once\nframe \"none\" 0 1\n", "seq 4\nanim \"a\" once\nframe @0 0 1\n",
         "seq 4\nanim \"a\" once\nframe default 0 nan\n", "seq 4\nanim \"a\" once\nframe default -1 1\n",
         "seq 4\nanim \"a\" once\nframe default 0 1 flags 70000\n", "seq 4\nsound \"x\" 1 2\n",
@@ -285,6 +336,37 @@ static void t_seqman(void)
         outbuf_t o = { 0 };
         CHECK(seq_from_text(bad[i], strlen(bad[i]), &o, e) != 0, "bad text %zu accepted", i);
         ob_free(&o);
+    }
+    {   /* a chain may end in 0 as well as in -1, and both stay as they are */
+        static const char two[] = "seq 4\nanim \"a\" once\nframe default 0 1\nanim \"b\" once 0\nframe default 0 1\n";
+        outbuf_t x = { 0 }, y = { 0 }, z = { 0 };
+        CHECK(seq_from_text(two, sizeof two - 1, &x, e) == 0, "%s", e);
+        CHECK(x.n > 100 && rds32(x.p + 52 + 12) == -1 && rds32(x.p + 76 + 12) == 0, "chain ends");
+        CHECK(seq_validate(x.p, x.n, &r) == 0 && strstr(r.msg, "2 one-shot, 0 looping"), "%s", r.msg);
+        CHECK(seq_to_text(x.p, x.n, &y, e) == 0, "%s", e);
+        CHECK(seq_from_text((const char *)y.p, y.n, &z, e) == 0 && z.n == x.n && memcmp(x.p, z.p, x.n) == 0, "round trip");
+        ob_free(&x); ob_free(&y); ob_free(&z);
+    }
+    {   /* table offsets before, inside the header and past the end, which add up */
+        static const int32_t off[][4] = {                /* sounds, sheets, frames, names */
+            { -180, -180, -180, 60 }, { 0, 0, 0, 24 }, { 1 << 30, 1 << 30, 1 << 30, (1 << 30) + 240 },
+            { INT32_MAX, INT32_MAX, INT32_MAX, INT32_MIN }, { 61, 61, 61, 61 },
+        };
+        for (i = 0; i < sizeof off / sizeof off[0]; i++) {
+            outbuf_t x = { 0 };
+            uint8_t *raw;
+            ob_put(&x, ".seq", 4); ob_u32(&x, 4);
+            ob_u32(&x, (uint32_t)off[i][0]); ob_u32(&x, 0); ob_u32(&x, 0);
+            ob_u32(&x, (uint32_t)off[i][1]); ob_u32(&x, 0); ob_u32(&x, 0);
+            ob_u32(&x, (uint32_t)off[i][3]); ob_u32(&x, 0); ob_u32(&x, 0);
+            ob_u32(&x, (uint32_t)off[i][2]); ob_u32(&x, i == 1 ? 1 : i == 4 ? 0 : 10);
+            ob_u32(&x, 0); ob_u32(&x, 0);
+            raw = (uint8_t *)malloc(x.n);
+            memcpy(raw, x.p, x.n);
+            CHECK(p_seq(raw, x.n) != 0, "table offsets %zu accepted", i);
+            free(raw);
+            ob_free(&x);
+        }
     }
     fuzz("SEQ", a.p, a.n, p_seq, 10000);
     fuzz("SEQ text", (const uint8_t *)seqtxt, sizeof seqtxt - 1, p_seqtxt, 10000);
@@ -315,8 +397,8 @@ static void t_midi(void)
      * change after a note, a note-off 200 ticks on (two-byte delta). */
     static const uint8_t mid[] = {
         'M','T','h','d', 0,0,0,6, 0,1, 0,2, 0,96,
-        'M','T','r','k', 0,0,0,18,
-          0, 0xff,0x51,3, 0x07,0xa1,0x20,  0, 0xf0,2, 1,0xf7,  0, 0xff,0x2f,0, 0, 0,
+        'M','T','r','k', 0,0,0,21,
+          0, 0xff,0x51,3, 0x07,0xa1,0x20,  0, 0xf0,2, 1,0xf7,  0, 0xff,0x03,1, 'a', 0, 0xff,0x2f,0,
         'M','T','r','k', 0,0,0,18,
           0, 0x90,60,100,  10, 64,101,  0, 0xc1,5,  0x81,0x48, 0x80,60,64,  0, 0xff,0x2f,
     };
@@ -328,13 +410,13 @@ static void t_midi(void)
     SECTION("mid2strm");
     memcpy(good, mid, sizeof mid);
     good[sizeof mid] = 0;                      /* length byte of the last meta event */
-    good[14 + 8 + 18 + 7] = 19;
+    good[14 + 8 + 21 + 7] = 19;
     CHECK(mds_from_midi(good, sizeof good, &o, &st, e) == 0, "%s", e);
     if (o.n >= 44 + 8 + 5 * 12) {
         const uint8_t *q = o.p + 40;
         CHECK(rd32(o.p + 4) == o.n - 8 && rd32(o.p + 20) == 96 && rd32(o.p + 24) == 4096 &&
               rd32(o.p + 36) == o.n - 40, "chunk headers");
-        CHECK(st.events == 5 && st.blocks == 1 && st.ticks == 210 && st.dropped_sysex == 1,
+        CHECK(st.events == 5 && st.blocks == 1 && st.ticks == 210 && st.dropped_sysex == 1 && st.dropped_meta == 1,
               "stats %u %u %u %u", st.events, st.blocks, st.ticks, st.dropped_sysex);
         CHECK(rd32(q) == 1 && rd32(q + 4) == 0 && rd32(q + 8) == 60, "block header");
         q += 12;
@@ -367,6 +449,39 @@ static void t_blocks(void)
     CHECK(st.blocks == 2 && rd32(o.p + 48) == 4092 && rd32(o.p + 52 + 4092) == 341 &&
           rd32(o.p + 56 + 4092) == 59 * 12, "blocks %u, sizes %u", st.blocks, rd32(o.p + 48));
     ob_free(&m); ob_free(&o);
+}
+
+/* --- names, sizes, numbers ------------------------------------------------ */
+
+static void t_names(void)
+{
+    static const char *const good[] = { "A", "TEXTURES\\ACID01.TEX", "a/b c/d-e_f.g", "X..Y", "$~" };
+    static const char *const bad[] = { "", "..", ".", "..\\X", "A\\..\\..\\X", "A/../X", "\\X", "/X", "A\\\\B", "A\\",
+        "C:\\X", "C:X", "A\\X:S", "X.", "X ", "A.\\B", "A\\.. \\X", "A\nB", "\x7f", "\xc3\xa9" };
+    float        f[3];
+    const char  *why;
+    vpk_writer_t w;
+    vpk_err      ve;
+    size_t       i;
+
+    SECTION("names and limits");
+    for (i = 0; i < sizeof good / sizeof good[0]; i++) CHECK(entry_name_check(good[i], &why) == 0, "'%s' refused: %s", good[i], why);
+    for (i = 0; i < sizeof bad / sizeof bad[0]; i++) CHECK(entry_name_check(bad[i], &why) != 0, "'%s' accepted", bad[i]);
+    CHECK(entry_name_cmp("a/B.tex", "A\\b.TEX") == 0 && entry_name_cmp("a", "b") < 0 && entry_name_cmp("ab", "a") > 0, "order of names");
+    CHECK(parse_floats("1 -2.5  3 ", f, 3) == 0 && f[1] == -2.5f, "three numbers");
+    CHECK(parse_floats("1 2 3 junk", f, 3) != 0 && parse_floats("1 2", f, 3) != 0 && parse_floats("1 2 nan", f, 3) != 0 &&
+          parse_floats("1 2 3x", f, 3) != 0, "bad numbers accepted");
+    /* A pack ends before 2 GB. The totals are set by hand; writing them would
+     * take a disk. */
+    memset(&w, 0, sizeof w);
+    w.f = tmpfile();
+    CHECK(w.f != NULL, "no temporary file");
+    if (w.f == NULL) return;
+    w.total_bytes = 0x7fffffffu - VPK_HEADER_SIZE - VPK_INDEX_SIZE - 3;
+    CHECK(vpk_writer_add(&w, "A", (const uint8_t *)"abcd", 4, 0, ve) != 0 && strstr(ve, "2 GB"), "a pack over 2 GB accepted");
+    CHECK(vpk_writer_add(&w, "A", (const uint8_t *)"abc", 3, 0, ve) == 0, "%s", ve);
+    CHECK(vpk_writer_add(&w, "B", (const uint8_t *)"", 0, 0, ve) != 0, "no room for the index, and accepted");
+    vpk_writer_abort(&w);
 }
 
 /* --- levels --------------------------------------------------------------- */
@@ -492,10 +607,91 @@ static long floor_light(const level_t *lv)
     return sum;
 }
 
+/* A .ra3 as the original writes it: texture vectors of any length, not marked
+ * bad. They must come out at unit length. */
+static void t_unscaled(const outbuf_t *ra3, const outbuf_t *rb3, const level_t *want)
+{
+    outbuf_t o = { 0 };
+    level_t  lv;
+    tool_err e;
+    const char *p = (const char *)ra3->p, *end = p + ra3->n, *nl;
+    int      in = 0, i, k, off = 0;
+    for (; p < end; p = nl + 1) {
+        int    row, bad;
+        double m[6];
+        nl = memchr(p, '\n', (size_t)(end - p));
+        if (nl == NULL) break;
+        if (strncmp(p, "table ", 6) == 0) in = strncmp(p, "table texture_systems", 21) == 0;
+        if (in && sscanf(p, " %d %d %*d %*d %*d %*d %*d %lf %lf %lf %lf %lf %lf", &row, &bad, m, m + 1, m + 2, m + 3, m + 4, m + 5) == 8 && row > 0)
+            ob_printf(&o, " %d 0 0 0 0 0 0 %.9g %.9g %.9g %.9g %.9g %.9g 0 0 0\n", row, m[0] / 64, m[1] / 64, m[2] / 64,
+                      m[3] * 3, m[4] * 3, m[5] * 3);
+        else
+            ob_put(&o, p, (size_t)(nl + 1 - p));
+    }
+    CHECK(ra3_decode((const char *)o.p, o.n, rb3->p, rb3->n, &lv, e) == 0, "%s", e);
+    for (i = 0; i < want->ntexsys && i < lv.ntexsys; i++)
+        for (k = 0; k < 3; k++)
+            off += fabs((double)lv.texsys[i].m[k] - want->texsys[i].m[k]) > 1e-6 ||
+                   fabs((double)lv.texsys[i].n[k] - want->texsys[i].n[k]) > 1e-6;
+    CHECK(lv.ntexsys == want->ntexsys && off == 0, "%d components differ", off);
+    level_free(&lv);
+    ob_free(&o);
+}
+
+/* Triangles that cut through each other: the pieces must add up to the area
+ * that went in, so nothing overlaps and nothing is lost. */
+static void t_cuts(void)
+{
+    static const bsp_opts_t keep = { 1, 0 };
+    outbuf_t     o = { 0 }, ra2 = { 0 };
+    bsp_stats_t  st;
+    tool_err     e;
+    tri_t        t;
+    const tri_entity_t *b;
+    const tri_table_t  *tab;
+    double       in = 0.0, out = 0.0;
+    int          i, k;
+    ob_printf(&o, "{\n\"classname\" \"maxexport\"\n\"version\" \"3\"\n}\n{\n\"classname\" \"world\"\n{\ntable vertices 90 4 index x y z\n");
+    for (i = 0; i < 30; i++) {
+        double p[3][3], a[3], c[3], x[3];
+        for (k = 0; k < 9; k++) p[k / 3][k % 3] = (double)(rnd() % 800) - 400;
+        for (k = 0; k < 3; k++) {
+            ob_printf(&o, " %d %g %g %g\n", 3 * i + k, p[k][0], p[k][1], p[k][2]);
+            a[k] = p[1][k] - p[0][k];
+            c[k] = p[2][k] - p[0][k];
+        }
+        x[0] = a[1] * c[2] - a[2] * c[1]; x[1] = a[2] * c[0] - a[0] * c[2]; x[2] = a[0] * c[1] - a[1] * c[0];
+        in += sqrt(x[0] * x[0] + x[1] * x[1] + x[2] * x[2]) / 2;
+    }
+    ob_printf(&o, "}\n{\ntable faces 30 8 index vert0 vert1 vert2 nx ny nz texture\n");
+    for (i = 0; i < 30; i++) ob_printf(&o, " %d %d %d %d 0 0 0 T\n", i, 3 * i, 3 * i + 1, 3 * i + 2);
+    ob_printf(&o, "}\n}\n");
+    CHECK(bsp_build((const char *)o.p, o.n, &keep, &ra2, &st, e) == 0, "%s", e);
+    CHECK(st.bad == 0 && st.splits > 100, "%d bad, %d cuts", st.bad, st.splits);
+    CHECK(tri_parse((const char *)ra2.p, ra2.n, &t, e) == 0, "%s", e);
+    for (b = t.first; b && b->table == NULL; b = b->next) {}
+    tab = b ? tri_table(b, "triangles") : NULL;
+    for (i = 0; tab && i < tab->rows; i++) {
+        float f = 0;
+        CHECK(tri_flt(tab, i, tri_column(tab, "area"), 0, &f, e) == 0, "%s", e);
+        out += (double)f;
+    }
+    CHECK(fabs(in - out) < in * 1e-4, "area %.1f went in, %.1f came out", in, out);
+    tri_free(&t);
+    ob_free(&o); ob_free(&ra2);
+}
+
 static void t_level(void)
 {
     static const char *const bad[] = {
-        "", "{\n", "{\n}\n", "{\n\"classname\" \"maxexport\"\n\"version\" \"2\"\n}\n",
+        "", "{\n", "{\n}\n",
+        /* vertex numbers whose difference does not fit an int */
+        "{\n\"classname\" \"maxexport\"\n\"version\" \"3\"\n}\n{\n\"classname\" \"world\"\n{\ntable vertices 1 4 index x y z\n -2147483648 0 0 0\n}\n"
+        "{\ntable faces 1 8 index vert0 vert1 vert2 nx ny nz texture\n 0 2147483647 0 0 0 0 1 T\n}\n}\n",
+        "{\n\"classname\" \"maxexport\"\n\"version\" \"3\"\n}\n{\n\"classname\" \"world\"\n{\ntable vertices 3 4 index x y z\n 0 0 0 0\n 1 9 0 0\n 2 0 9 0\n}\n"
+        "{\ntable faces 1 8 index vert0 vert1 vert2 nx ny nz texture\n 0 0 1 2 0 0 1 \"T\tT\"\n}\n}\n",
+        "{\n\"classname\" \"maxexport\"\n\"version\" \"3\"\n}\n{\n\"classname\" \"actor\"\nna\"me x\n}\n{\n\"classname\" \"world\"\n{\ntable vertices 3 4 index x y z\n 0 0 0 0\n 1 9 0 0\n 2 0 9 0\n}\n"
+        "{\ntable faces 1 8 index vert0 vert1 vert2 nx ny nz texture\n 0 0 1 2 0 0 1 T\n}\n}\n", "{\n\"classname\" \"maxexport\"\n\"version\" \"2\"\n}\n",
         "{\n\"classname\" \"maxexport\"\n\"version\" \"3\"\n}\n",
         "{\n\"classname\" \"maxexport\"\n\"version\" \"3\"\n}\n{\n\"classname\" \"world\"\n{\ntable vertices 2 1 x\n 1\n}\n}\n",
     };
@@ -543,6 +739,16 @@ static void t_level(void)
         CHECK(with < without, "the pillar throws no shadow: %ld, %ld", with, without);
         level_free(&shade);
         ob_free(&b2); ob_free(&c2); ob_free(&d2); ob_free(&v2);
+    }
+    t_unscaled(&c, &d, &lv);
+    /* A name that would end its string in the text form is refused. */
+    for (i = 0; i < 2; i++) {
+        uint8_t *q = v.p + (i ? rd32(v.p + 92) + 4 : 108), was = q[1];
+        for (j = 0; j < 3; j++) {
+            q[1] = (uint8_t)("\"\n\x7f"[j]);
+            CHECK(p_vbm(v.p, v.n) != 0, "name %d with byte %02x accepted", i, q[1]);
+        }
+        q[1] = was;
     }
     CHECK(vbm_decode(v.p, v.n, &back, e) == 0, "%s", e);
     CHECK(vbm_encode(&back, &y, e) == 0 && y.n == v.n && memcmp(y.p, v.p, v.n) == 0, ".VBM round trip differs");
@@ -604,7 +810,7 @@ static int fixtures(const char *dir)
     ob_printf(&o, "image \"ball.pcx\"\nframe 0 0 32 32 15 31\nframe 32 0 32 32 15 31\n");
     bad |= put_file(dir, "ball.txt", &o);
     o.n = 0;
-    ob_printf(&o, "seq 4\nsound \"boing\" 5 2 0\nsheet \"ball\"\nanim \"-NIL-\" loop\n"
+    ob_printf(&o, "seq 4\nsound \"boing\" 5 2 0\nsheet \"ball\"\nanim \"-NIL-\" once 0\n"
               "  frame default 0 1\nanim \"bounce\" loop\n  frame \"ball\" 0 0.1 sound \"boing\"\n"
               "  frame \"ball\" 1 0.1\n");
     bad |= put_file(dir, "anims.txt", &o);
@@ -626,8 +832,46 @@ static int fixtures(const char *dir)
     return bad != 0;
 }
 
+/* Packs that no tool here would write, for tests/run_pack_tests.sh and
+ * `make repro-engine-seq`. */
+static int hostile(const char *dir)
+{
+    static const char *const name[] = { "OK.TXT", "..\\PWN1.TXT", "A\\..\\..\\PWN2.TXT", "\\PWN3.TXT", "C:\\PWN4.TXT", "C:PWN5.TXT",
+        "A\\\\PWN6.TXT", "A\\.\\PWN7.TXT", "PWN8.TXT.", "DUP.TXT", "DUP.TXT", "LINKDIR\\PWN9.TXT", "LINKFILE.TXT", "HARD.TXT",
+        "SUB\\DEEP\\OK.TXT" };
+    char         path[1024], body[32];
+    vpk_writer_t w;
+    vpk_err      e;
+    size_t       i;
+    int          k, bad;
+
+    snprintf(path, sizeof path, "%s/hostile.vpk", dir);
+    bad = vpk_writer_begin(&w, path, "t", 0, e);
+    for (i = 0; !bad && i < sizeof name / sizeof name[0]; i++) {
+        snprintf(body, sizeof body, "entry %zu\n", i);
+        bad = vpk_writer_add(&w, name[i], (const uint8_t *)body, strlen(body), 0, e);
+    }
+    if (!bad) bad = vpk_writer_finish(&w, e);
+    /* ANIMS.SEQ with a sound table (0) or a frame table (1) past the end. */
+    for (k = 0; !bad && k < 2; k++) {
+        outbuf_t o = { 0 };
+        ob_put(&o, ".seq", 4); ob_u32(&o, 4);
+        ob_u32(&o, k ? 52 : 1 << 20); ob_u32(&o, !k); ob_u32(&o, 0);
+        ob_u32(&o, k ? 52 : (1 << 20) + 64); ob_u32(&o, 0); ob_u32(&o, 0);
+        ob_u32(&o, 52); ob_u32(&o, 1); ob_u32(&o, 6);
+        ob_u32(&o, k ? 1 << 20 : 52); ob_u32(&o, 1);
+        ob_put(&o, "a", 2); ob_u32(&o, 0);
+        snprintf(path, sizeof path, "%s/seq%d.vpk", dir, k);
+        bad = vpk_writer_begin(&w, path, "t", 0, e) || vpk_writer_add(&w, "ANIMS.SEQ", o.p, o.n, 0, e) || vpk_writer_finish(&w, e);
+        ob_free(&o);
+    }
+    if (bad) fprintf(stderr, "%s\n", e);
+    return bad != 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 3 && strcmp(argv[1], "--hostile") == 0) return hostile(argv[2]);
     if (argc == 3 && strcmp(argv[1], "--fixtures") == 0) { make_pal(); return fixtures(argv[2]); }
     printf("authoring tool tests (synthetic, no game assets)\n");
     make_pal();
@@ -637,6 +881,8 @@ int main(int argc, char **argv)
     t_seqman();
     t_midi();
     t_blocks();
+    t_names();
+    t_cuts();
     t_level();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

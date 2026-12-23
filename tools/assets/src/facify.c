@@ -6,7 +6,6 @@
 #include "tri.h"
 
 #include <float.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,6 +16,7 @@
 #define ASPECT_MAX  20            /* a longer light map is cut                */
 #define UV_TOL      (1.0 / 128.0) /* half a texel of a 64-texel texture       */
 #define SHADE_NEAR  6.0           /* a caster closer than this is ignored     */
+#define AREA_MIN    0.1           /* a smaller face covers no pixel           */
 #define EDGE_TOL    0.01          /* distance of a vertex that lies on an edge */
 #define COLOR_REACH 250.0         /* samples that count for a vertex colour   */
 #define CHANNEL_MAX 240.0f
@@ -206,6 +206,21 @@ static int store_face(fac_t *f, const face_t *proto, const pt_t *p, int n)
     return 0;
 }
 
+/* Area by the fan from the first corner. */
+static double face_area(const pt_t *p, int n)
+{
+    double sum[3] = { 0, 0, 0 };
+    int    i;
+    for (i = 1; i + 1 < n; i++) {
+        double a[3], b[3], x[3];
+        v_sub(p[i].at, p[0].at, a);
+        v_sub(p[i + 1].at, p[0].at, b);
+        v_cross(a, b, x);
+        v_mad(sum, 0.5, x, sum);
+    }
+    return v_len(sum);
+}
+
 static void light_grid(const fac_t *f, face_t *a);
 
 /* Remove corners that coincide after welding. */
@@ -225,7 +240,7 @@ static int emit_face(fac_t *f, const face_t *proto, const pt_t *p, int n, int de
     int          limit, side, i, w;
     double       axis[3], cut;
 
-    if (n < 3) { f->st->dropped++; return 0; }
+    if (n < 3 || face_area(p, n) < AREA_MIN) { f->st->dropped++; return 0; }
     a.pt = (pt_t *)(uintptr_t)p;                    /* read only from here on */
     a.npt = n;
     light_grid(f, &a);
@@ -716,9 +731,9 @@ static int table_of(const tri_entity_t *e, const char *title, const tri_table_t 
 static int read_vec(const tri_entity_t *e, const char *key, double v[3])
 {
     const char *s = tri_value(e, key);
-    float       a, b, c;
-    if (s == NULL || sscanf(s, "%f %f %f", &a, &b, &c) != 3 || !isfinite(a + b + c)) return -1;
-    v[0] = a; v[1] = b; v[2] = c;
+    float       f[3];
+    if (s == NULL || parse_floats(s, f, 3) != 0) return -1;
+    v[0] = f[0]; v[1] = f[1]; v[2] = f[2];
     return 0;
 }
 
@@ -736,17 +751,17 @@ static int read_light(fac_t *f, const tri_entity_t *e, int omni, tool_err err)
     static const char dim[] = "dim_";
     light_t     l;
     const char *s = tri_value(e, "attenuation"), *name = tri_value(e, "name");
-    float       a, b;
+    float       reach[2];
     int         i;
 
     memset(&l, 0, sizeof l);
     l.omni = omni;
     l.dimmer = -1;
     if (read_vec(e, "origin", l.at) != 0 || read_vec(e, "color", l.color) != 0 ||
-        read_num(e, "intensity", &l.intensity) != 0 || s == NULL || sscanf(s, "%f %f", &a, &b) != 2 || !isfinite(a + b))
+        read_num(e, "intensity", &l.intensity) != 0 || s == NULL || parse_floats(s, reach, 2) != 0)
         return tool_fail(err, "line %d: a light needs origin, color, intensity and attenuation", e->line);
-    l.start = a;
-    l.end = b;
+    l.start = reach[0];
+    l.end = reach[1];
     if (!l.omni) {
         /* A spot light without its cone shines all round, as in the original. */
         if (read_vec(e, "direction", l.dir) != 0 || v_unit(l.dir) == 0.0 || read_num(e, "hotspot", &l.hot) != 0 ||

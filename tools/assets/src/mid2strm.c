@@ -121,6 +121,8 @@ static int convert(track_t *tr, int ntrk, stream_t *s, mds_stats_t *st, tool_err
                 continue;
             } else if (type < 0) {
                 st->dropped_sysex++;
+            } else {
+                st->dropped_meta++;
             }
             t->p += len;
         } else {

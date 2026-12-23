@@ -83,6 +83,12 @@ int  lex_line(lexer_t *lx, tool_err err);
 /* Strict number parsing: the whole token must be consumed. 0 / -1. */
 int  parse_i32(const char *s, int32_t lo, int32_t hi, int32_t *out);
 int  parse_f32(const char *s, float *out);
+/* Exactly n finite numbers with blanks between them. */
+int  parse_floats(const char *s, float *out, int n);
+
+/* 1 when `s` can stand between quotes in the text formats: no quote and no
+ * control character. */
+int  text_clean(const char *s);
 
 int  str_ieq(const char *a, const char *b);
 

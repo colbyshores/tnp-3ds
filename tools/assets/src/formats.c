@@ -136,9 +136,9 @@ int sfd_validate(const uint8_t *d, size_t n, fmt_result_t *r)
         FAIL("frameCount %d needs %lu bytes of offset table, file is %lu",
              count, (unsigned long)(4 + 4 * (size_t)count), (unsigned long)n);
 
-    if (rd32s(d + 4) != 4 + 4 * count)
-        FAIL("frameOffset[0] is %d, expected %d (immediately after the table)",
-             rd32s(d + 4), 4 + 4 * count);
+    if ((int64_t)rd32s(d + 4) != 4 + 4 * (int64_t)count)
+        FAIL("frameOffset[0] is %d, expected %ld (immediately after the table)",
+             rd32s(d + 4), (long)(4 + 4 * (int64_t)count));
 
     for (i = 0; i < count; i++) {
         int32_t off = rd32s(d + 4 + 4 * i);
@@ -303,13 +303,13 @@ int vbm_validate(const uint8_t *d, size_t n, fmt_result_t *r)
         su = rd16s(d + q + 2);
         sv = rd16s(d + q + 4);
         if (su < 0 || sv < 0) VFAIL("face %d has negative lightmap samples %dx%d", i, su, sv);
-        if (lmTex >= texCount)
-            VFAIL("face %d lightmap texture index %d is >= textureCount %d",
+        if (lmTex < 0 || lmTex >= texCount)
+            VFAIL("face %d lightmap texture index %d is outside 0..%d - 1",
                  i, lmTex, texCount);
         q += 6 + 20 + 4;
-        if (q - base != (size_t)(42 + 5 * nV + 3 * nV * nD))
-            VFAIL("face %d sized %lu, expected %d", i,
-                 (unsigned long)(q - base), 42 + 5 * nV + 3 * nV * nD);
+        if ((int64_t)(q - base) != 42 + 5 * (int64_t)nV + 3 * (int64_t)nV * nD)
+            VFAIL("face %d sized %lu, expected 42 + 5*%d + 3*%d*%d", i,
+                 (unsigned long)(q - base), nV, nV, nD);
         lmSize[i] = (uint32_t)su * (uint32_t)sv;
         lmTotal += lmSize[i];
         faceBytes += (long)(q - base);
@@ -412,6 +412,13 @@ int seq_validate(const uint8_t *d, size_t n, fmt_result_t *r)
     pcCount = rd32s(d + 0x30);
     if (sndCount < 0 || sfdCount < 0 || animCount < 0 || pcCount < 0)
         FAIL("a table count is negative");
+    /* Every table lies between the header and the end; the walks below rely on
+     * it before they turn an offset into a pointer. */
+    if (sndOff < 52 || sfdOff < 52 || pcOff < 52 || animOff < 52 ||
+        (size_t)sndOff > n || (size_t)sfdOff > n || (size_t)pcOff > n ||
+        (size_t)animOff > n)
+        FAIL("a table offset (%d, %d, %d, %d) is outside the %lu-byte file",
+             sndOff, sfdOff, pcOff, animOff, (unsigned long)n);
 
     p = (size_t)sndOff;
     for (i = 0; i < sndCount; i++) {

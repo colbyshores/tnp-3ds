@@ -45,7 +45,7 @@ static int usage(void)
 "  facify    [-i] [-l N] [-L N] [-f X] IN.RA2 OUT.RA3    (writes OUT.RB3 too)\n"
 "  bspbin    IN.RA3 OUT.VBM    (reads IN.RB3 beside it)\n"
 "  vbm2ra3   IN.VBM OUT.RA3    (writes OUT.RB3 beside it)\n"
-"  verify    PACK.VPK [-v]     decode and re-encode everything in a pack\n\n"
+"  verify    [-p PAL] [-v] PACK.VPK     decode and re-encode everything in a pack\n\n"
 "IMAGE is BMP, PCX or TGA. PAL is the 768-byte game palette (VAMPIRE.PAL).\n"
 "-k makes one colour transparent; --keep takes palette indices as they are.\n", stderr);
     return 2;
@@ -199,7 +199,7 @@ static int cmd_sprclip(const opts_t *o, tool_err err)
     else dir[0] = '\0';
     if (cut == dir) snprintf(dir, sizeof dir, "/.");
     if (need_pal(o, pal, err) == 0 && file_read(o->arg[0], &txt, &n, err) == 0 &&
-        sfd_from_script((const char *)txt, n, dir, pal, o->keep, o->key, &s, err) == 0 &&
+        sfd_from_script((const char *)txt, n, sfd_image_file, dir, pal, o->keep, o->key, &s, err) == 0 &&
         sfd_encode(&s, &out, err) == 0)
         r = file_write(o->arg[1], out.p, out.n, err);
     if (r == 0) printf("%s: %d frame(s), %zu bytes\n", o->arg[1], s.n, out.n);
@@ -243,6 +243,7 @@ static int conv_mid(const uint8_t *d, size_t n, outbuf_t *out, tool_err err)
     if (mds_from_midi(d, n, out, &st, err) != 0) return -1;
     printf("%u events in %u block(s), %u ticks", st.events, st.blocks, st.ticks);
     if (st.dropped_sysex) printf(", %u SysEx message(s) left out", st.dropped_sysex);
+    if (st.dropped_meta) printf(", %u text or signature event(s) left out", st.dropped_meta);
     printf("\n");
     return 0;
 }
@@ -431,41 +432,67 @@ typedef struct { int same, files; } tally_t;
 static int same_bytes(const outbuf_t *o, const uint8_t *d, size_t n)
 { return !o->oom && o->n == n && memcmp(o->p, d, n) == 0; }
 
-/* Through the sheet and the description, exactly as the command line goes. */
-static int verify_sfd(const uint8_t *d, size_t n, const uint8_t pal[PAL_BYTES],
-                      long trimmed[2], tool_err err)
+typedef struct { const outbuf_t *bmp; int opened; } sheet_t;
+
+static int sheet_image(void *user, const char *name, image_t *im, tool_err err)
 {
-    sfd_t    s = { 0 }, t = { 0 };
-    image_t  sheet = { 0 }, back = { 0 };
+    sheet_t *s = (sheet_t *)user;
+    if (strcmp(name, "sheet.bmp") != 0) return tool_fail(err, "asked for '%.60s'", name);
+    s->opened++;
+    return image_decode(s->bmp->p, s->bmp->n, im, err);
+}
+
+/* Is `t` the frame `f` with nothing visible lost or moved, and no clear border
+ * left? Worked out from the pixels alone. */
+static int trimmed_well(const sfd_frame_t *f, const sfd_frame_t *t)
+{
+    int dx = f->ox - t->ox, dy = f->oy - t->oy, x, y, seen = 0, edge[4] = { 0, 0, 0, 0 };
+    for (y = 0; y < f->h; y++)
+        for (x = 0; x < f->w; x++) {
+            int p = f->px[(size_t)y * (size_t)f->w + (size_t)x], tx = x - dx, ty = y - dy;
+            int in = tx >= 0 && ty >= 0 && tx < t->w && ty < t->h;
+            if (in ? t->px[(size_t)ty * (size_t)t->w + (size_t)tx] != p : p != 0) return 0;
+            if (p == 0) continue;
+            seen = 1;
+            edge[0] |= tx == 0; edge[1] |= ty == 0; edge[2] |= tx == t->w - 1; edge[3] |= ty == t->h - 1;
+        }
+    return seen ? edge[0] && edge[1] && edge[2] && edge[3] : t->w == 1 && t->h == 1 && t->px[0] == 0;
+}
+
+/* What `sfd2img` and `sprclip` do, with the sheet kept in memory; then the same
+ * description without its "notrim" words. trim: frames, trimmed correctly, and
+ * left as they were. */
+static int verify_sfd(const uint8_t *d, size_t n, const uint8_t pal[PAL_BYTES],
+                      long trim[3], tool_err err)
+{
+    sfd_t    s = { 0 }, t = { 0 }, u = { 0 };
+    image_t  sheet = { 0 };
     outbuf_t txt = { 0 }, bmp = { 0 }, out = { 0 };
-    lexer_t  lx;
+    sheet_t  open;
+    char    *p;
     int      r = -1, i;
 
-    if (sfd_decode(d, n, &s, err) != 0 || sfd_to_script(&s, "sheet", &sheet, &txt, err) != 0 ||
+    open.bmp = &bmp;
+    open.opened = 0;
+    if (sfd_decode(d, n, &s, err) != 0 || sfd_to_script(&s, "sheet.bmp", &sheet, &txt, err) != 0 ||
         image_encode_bmp(sheet.idx, sheet.w, sheet.h, pal, &bmp, err) != 0 ||
-        image_decode(bmp.p, bmp.n, &back, err) != 0 ||
-        image_to_palette(&back, pal, 0, -1, err) != 0)
+        sfd_from_script((const char *)txt.p, txt.n, sheet_image, &open, pal, 0, -1, &t, err) != 0 ||
+        sfd_encode(&t, &out, err) != 0) goto done;
+    r = open.opened == 1 && same_bytes(&out, d, n);
+    ob_u8(&txt, 0);
+    for (p = txt.oom ? NULL : strstr((char *)txt.p, " notrim"); p; p = strstr(p, " notrim")) memset(p, ' ', 7);
+    if (txt.oom || sfd_from_script((const char *)txt.p, txt.n - 1, sheet_image, &open, pal, 0, -1, &u, err) != 0) {
+        r = -1;
         goto done;
-    lex_init(&lx, (const char *)txt.p, txt.n);
-    while ((r = lex_line(&lx, err)) == 1) {
-        int32_t v[6];
-        if (strcmp(lx.tok[0], "frame") != 0) continue;
-        for (i = 0; i < 6; i++) if (parse_i32(lx.tok[i + 1], -32768, 32767, &v[i]) != 0) break;
-        if (i < 6 || sfd_add(&t, &back, v[0], v[1], v[2], v[3], v[4], v[5], 0, err) != 0) { r = -1; break; }
-        /* Does the original's trimming leave this frame as it is? */
-        trimmed[1]++;
-        {
-            sfd_t u = { 0 };
-            if (sfd_add(&u, &back, v[0], v[1], v[2], v[3], v[4], v[5], 1, err) == 0 &&
-                u.f[0].w == v[2] && u.f[0].h == v[3]) trimmed[0]++;
-            sfd_free(&u);
-        }
     }
-    if (r == 0) r = sfd_encode(&t, &out, err);
-    if (r == 0) r = same_bytes(&out, d, n) ? 1 : 0;
+    for (i = 0; i < s.n && i < u.n; i++) {
+        trim[0]++;
+        trim[1] += trimmed_well(&s.f[i], &u.f[i]);
+        trim[2] += s.f[i].w == u.f[i].w && s.f[i].h == u.f[i].h;
+    }
 done:
-    sfd_free(&s); sfd_free(&t);
-    image_free(&sheet); image_free(&back);
+    sfd_free(&s); sfd_free(&t); sfd_free(&u);
+    image_free(&sheet);
     ob_free(&txt); ob_free(&bmp); ob_free(&out);
     return r;
 }
@@ -486,7 +513,7 @@ static int cmd_verify(const opts_t *o, tool_err err)
     uint32_t i;
     uint8_t  pal[PAL_BYTES], *p = NULL;
     size_t   n;
-    long     mip_px = 0, mip_ok = 0, trimmed[2] = { 0, 0 };
+    long     mip_px = 0, mip_ok = 0, trim[3] = { 0, 0, 0 };
     int      have_pal = 0, k, bad = 0;
 
     memset(t, 0, sizeof t);
@@ -527,7 +554,7 @@ static int cmd_verify(const opts_t *o, tool_err err)
                 }
             }
         } else if (kind == V_SFD) {
-            r = verify_sfd(p, n, pal, trimmed, err) == 1;
+            r = verify_sfd(p, n, pal, trim, err) == 1;
         } else if (kind == V_SEQ) {
             r = seq_to_text(p, n, &a, err) == 0 &&
                 seq_from_text((const char *)a.p, a.n, &b, err) == 0 && same_bytes(&b, p, n);
@@ -549,7 +576,7 @@ static int cmd_verify(const opts_t *o, tool_err err)
     for (k = 0; k < V_N; k++)
         if (t[k].files) printf("%-44s %d/%d identical\n", what[k], t[k].same, t[k].files);
     if (mip_px) printf("     recomputed mip texels equal: %ld/%ld\n", mip_ok, mip_px);
-    if (trimmed[1]) printf("     frames already trimmed as SPRCLIP would: %ld/%ld\n", trimmed[0], trimmed[1]);
+    if (trim[0]) printf("     frames trimmed without loss: %ld/%ld, of which trimmed already: %ld\n", trim[1], trim[0], trim[2]);
     return bad ? tool_fail(err, "%d file(s) did not survive the round trip", bad) : 0;
 }
 

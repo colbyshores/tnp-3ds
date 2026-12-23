@@ -147,7 +147,11 @@ seq_result Seq_Init(void)
     if (sndCount < 0 || sfdCount < 0 || animCount < 0 || frameCount < 0 ||
         sndOff < SEQ_HEADER_SIZE || sfdOff < SEQ_HEADER_SIZE ||
         animOff < SEQ_HEADER_SIZE || frameOff < SEQ_HEADER_SIZE ||
-        (size_t)frameCount * SEQ_FRAME_STRIDE > size) {
+        /* every table inside the file, in the order the walks below rely on */
+        (size_t)animOff > size || (size_t)frameOff > size ||
+        sndOff > sfdOff || sfdOff > frameOff ||
+        (size_t)sndCount > size || (size_t)sfdCount > size || (size_t)animCount > size ||
+        (size_t)frameCount > (size - (size_t)frameOff) / SEQ_FRAME_STRIDE) {
         Resource_Free(blob);
         seq_seterr("SEQ header counts/offsets out of range");
         return SEQ_ERR_FORMAT;

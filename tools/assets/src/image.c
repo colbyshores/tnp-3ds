@@ -310,11 +310,11 @@ int image_to_palette(image_t *im, const uint8_t pal[PAL_BYTES], int keep,
     if (im->idx) {
         uint8_t map[256];
         int     c;
-        if (keep || memcmp(im->pal, pal, PAL_BYTES) == 0) return 0;
+        int     same = keep || memcmp(im->pal, pal, PAL_BYTES) == 0;
         for (c = 0; c < 256; c++) {
             const uint8_t *q = im->pal + 3 * c;
             long rgb = (long)q[0] << 16 | (long)q[1] << 8 | q[2];
-            map[c] = (uint8_t)(rgb == key ? 0 : pal_nearest_opaque(pal, q[0], q[1], q[2]));
+            map[c] = (uint8_t)(rgb == key ? 0 : same ? c : pal_nearest_opaque(pal, q[0], q[1], q[2]));
         }
         for (i = 0; i < px; i++) im->idx[i] = map[im->idx[i]];
         memcpy(im->pal, pal, PAL_BYTES);

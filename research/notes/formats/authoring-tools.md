@@ -36,6 +36,8 @@ did not already say, or said wrongly. "Shipped" means `TC/TNP.VPK` and
 - The shipped tables are strictly sequential: animation k starts where k-1 ends,
   and every frame's link is the next record, -1, or the animation's start. The
   text form relies on this and refuses a file where it does not hold.
+- The first animation, `-NIL-`, links to frame 0, its own first frame. The engine
+  ends a chain at any link below 1, so it plays once.
 - Two names occur twice when case is ignored (sound `feet2`, sheet `fx`).
 
 ## 4. MDS event stream
@@ -59,6 +61,8 @@ event   u32 delta      ticks since the event before, across blocks
 - A program change or channel pressure message has one data byte. Its third byte
   is not zero but that of the last message before it that had two. All 21 files
   come back identical under this rule.
+- The leftover byte is kept across tracks here. Whether the original does that when
+  it merges several tracks cannot be seen in its output alone.
 - The end of a track is not stored, so silence after the last event is lost.
 
 ## 5. MnuGen

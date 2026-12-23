@@ -51,8 +51,14 @@ int level_check(const level_t *lv, tool_err err)
                          "the file holds %d of each", lv->nvert, lv->nplane, lv->ntexsys, lv->nface,
                          lv->nnode, IDX_MAX + 1);
     for (i = 0; i < lv->ntex; i++)
-        if (bad_name(lv->tex[i], LV_NAME - 1))
-            return tool_fail(err, "texture %d needs a name of 1 to %d characters", i, LV_NAME - 2);
+        if (bad_name(lv->tex[i], LV_NAME - 1) || !text_clean(lv->tex[i]))
+            return tool_fail(err, "texture %d needs a name of 1 to %d plain characters", i, LV_NAME - 2);
+    for (i = 0; i < lv->ndimmer; i++)
+        if (bad_name(lv->dimmer[i].name, LV_NAME - 1) || !text_clean(lv->dimmer[i].name))
+            return tool_fail(err, "dimmer %d needs a name of 1 to %d plain characters", i, LV_NAME - 2);
+    for (i = 0; i < lv->nkv; i++)
+        if (!text_clean(lv->kv[i].key) || !text_clean(lv->kv[i].value))
+            return tool_fail(err, "key/value pair %d holds a quote or a control character", i);
     for (i = 0; i < lv->nface; i++) {
         const lv_face_t *f = &lv->face[i];
         if (f->plane < 0 || f->plane >= lv->nplane || f->texsys < 0 || f->texsys >= lv->ntexsys ||
@@ -373,6 +379,7 @@ int ra3_encode(const level_t *lv, const char *bin_name, outbuf_t *o, outbuf_t *b
     int      i, j, k, blobs = 0, *used;
 
     if (level_check(lv, err) != 0) return -1;
+    if (!text_clean(bin_name)) return tool_fail(err, "the file name holds a quote or a control character");
     used = (int *)calloc((size_t)lv->nface, sizeof *used);
     if (used == NULL) return NOMEM(err);
     ob_printf(o, "{\n    \"classname\" \"bsp-faces-light\"\n    \"version\" \"3\"\n");
@@ -485,8 +492,6 @@ int ra3_encode(const level_t *lv, const char *bin_name, outbuf_t *o, outbuf_t *b
         if (a->poly >= 0) ob_printf(o, "    \"polyentityindex\" \"%d\"\n", a->poly);
         for (j = 0; j < a->nkv; j++) {
             const lv_kv_t *kv = &lv->kv[a->kv[j]];
-            if (strchr(kv->key, '"') || strchr(kv->value, '"') || strchr(kv->value, '\n') || strchr(kv->key, '\n'))
-                return tool_fail(err, "actor %d: \"%s\" cannot be written as text", i, kv->key);
             ob_printf(o, "    \"%s\" \"%s\"\n", kv->key, kv->value);
         }
         ob_printf(o, "}\n");
@@ -592,8 +597,7 @@ int level_actors(level_t *lv, const tri_entity_t *first, tool_err err)
                 return tool_fail(err, "line %d: polyentity without a valid polyentityindex", e->line);
         }
         v = tri_value(e, "origin");
-        if (v == NULL || sscanf(v, "%f %f %f", &a->origin[0], &a->origin[1], &a->origin[2]) != 3 ||
-            !isfinite(a->origin[0] + a->origin[1] + a->origin[2]))
+        if (v == NULL || parse_floats(v, a->origin, 3) != 0)
             return tool_fail(err, "line %d: %s without a valid origin", e->line, c);
         for (k = e->kv; k; k = k->next) count++;
         a->kv = NEW(lv, count, int);

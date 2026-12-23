@@ -114,6 +114,7 @@ static int read_faces(bsp_t *b, const tri_entity_t *e, const btri_t *proto, tool
         float   f[3], uv[3][2] = { { 0 } };
         double  e1[3], e2[3], given[3];
         int     v[3], col = c[3], sg = 0;
+        int64_t row;
         const char *name;
 
         if (b->ntri >= TRI_MAX) return tool_fail(err, "more than %d triangles", TRI_MAX);
@@ -122,10 +123,11 @@ static int read_faces(bsp_t *b, const tri_entity_t *e, const btri_t *proto, tool
         *t = *proto;
         for (j = 0; j < 3; j++) {
             if (tri_int(ft, i, c[j], 0, &v[j], err) != 0) return -1;
-            if (v[j] < first || v[j] - first >= vt->rows)
+            row = (int64_t)v[j] - first;
+            if (row < 0 || row >= vt->rows)
                 return tool_fail(err, "line %d: face %d uses vertex %d, which is not in the entity", e->line, i, v[j]);
             for (k = 0; k < 3; k++) {
-                if (tri_flt(vt, v[j] - first, x[k], 0, &f[k], err) != 0) return -1;
+                if (tri_flt(vt, (int)row, x[k], 0, &f[k], err) != 0) return -1;
                 if (fabs(f[k]) > COORD_MAX) return tool_fail(err, "line %d: vertex %d is out of range", e->line, v[j]);
                 t->c[j].at[k] = f[k];
             }
@@ -134,7 +136,7 @@ static int read_faces(bsp_t *b, const tri_entity_t *e, const btri_t *proto, tool
         }
         if (col >= ft->row[i + 1] - ft->row[i]) return tool_fail(err, "line %d: face %d has no texture", e->line, i);
         name = ft->cell[ft->row[i] + col];
-        if (name[0] == '\0' || strlen(name) > 30 || strchr(name, ' '))
+        if (name[0] == '\0' || strlen(name) > 30 || strchr(name, ' ') || !text_clean(name))
             return tool_fail(err, "line %d: face %d: bad texture name \"%.40s\"", e->line, i, name);
         if (str_ieq(name, "bsphint")) t->hint = 1;
         if ((t->tex = intern(&b->tex, &b->ntex, &b->captex, name)) < 0) return nomem(err);
@@ -204,6 +206,10 @@ static int read_ra1(bsp_t *b, const tri_t *in, tool_err err)
             if (read_faces(b, e, &t, err) != 0) return -1;
         }
         if (pass) {
+            const tri_kv_t *kv;
+            for (kv = e->kv; kv; kv = kv->next)
+                if (!text_clean(kv->key) || !text_clean(kv->value))
+                    return tool_fail(err, "line %d: a key or value holds a quote or a control character", e->line);
             if (array_room((void **)&b->pass, b->npass, &b->cappass, sizeof *b->pass) != 0 ||
                 array_room((void **)&b->pass_index, b->npass, &b->cappass2, sizeof *b->pass_index) != 0) return nomem(err);
             b->pass[b->npass] = e;
@@ -284,44 +290,58 @@ static void repair_mapping(bsp_t *b, btri_t *t)
     b->st->repaired++;
 }
 
-typedef struct { double x; int tri, k; } cref_t;
-
-static int by_x(const void *a, const void *b)
+static uint32_t cell_of(const double at[3], int dx, int dy, int dz)
 {
-    const cref_t *p = a, *q = b;
-    if (p->x != q->x) return p->x < q->x ? -1 : 1;
-    if (p->tri != q->tri) return p->tri < q->tri ? -1 : 1;
-    return p->k - q->k;
+    uint32_t h = (uint32_t)((int)floor(at[0]) + dx) * 73856093u ^ (uint32_t)((int)floor(at[1]) + dy) * 19349663u ^
+                 (uint32_t)((int)floor(at[2]) + dz) * 83492791u;
+    return h ^ h >> 16;
 }
 
 /* Corner normals: the mean over the corners at the same place whose faces share
- * a smoothing group (or both have none) and differ by less than about 60 deg. */
+ * a smoothing group (or both have none) and differ by less than about 60 deg.
+ * Corners are found through a hash of one-unit cells. */
 static int smooth_normals(bsp_t *b, tool_err err)
 {
-    cref_t *r = (cref_t *)malloc((size_t)b->ntri * 3 * sizeof *r);
-    int     n = 0, i, j, s;
-    if (r == NULL) return nomem(err);
-    for (i = 0; i < b->ntri; i++)
-        for (j = 0; j < 3; j++) { r[n].x = b->tri[i].c[j].at[0]; r[n].tri = i; r[n++].k = j; }
-    qsort(r, (size_t)n, sizeof *r, by_x);
+    uint32_t mask = 1;
+    int      n = b->ntri * 3, i, j, x;
+    int     *head, *next;
+
+    while (mask < (uint32_t)n) mask *= 2;
+    head = (int *)malloc((size_t)mask * sizeof *head);
+    next = (int *)malloc((size_t)n * sizeof *next);
+    if (head == NULL || next == NULL) { free(head); free(next); return nomem(err); }
+    for (i = 0; i < (int)mask; i++) head[i] = -1;
+    mask--;
+    for (i = n - 1; i >= 0; i--) {
+        uint32_t h = cell_of(b->tri[i / 3].c[i % 3].at, 0, 0, 0) & mask;
+        next[i] = head[h];
+        head[h] = i;
+    }
     for (i = 0; i < n; i++) {
-        btri_t *t = &b->tri[r[i].tri];
-        double  sum[3] = { 0, 0, 0 };
-        for (s = -1; s <= 1; s += 2) {
-            for (j = s < 0 ? i : i + 1; j >= 0 && j < n && fabs(r[j].x - r[i].x) <= EPS_WORLD; j += s) {
-                const btri_t *o = &b->tri[r[j].tri];
+        btri_t  *t = &b->tri[i / 3];
+        double   sum[3] = { 0, 0, 0 };
+        uint32_t seen[27];
+        int      ns = 0;
+        for (x = 0; x < 27; x++) {
+            uint32_t h = cell_of(t->c[i % 3].at, x % 3 - 1, x / 3 % 3 - 1, x / 9 - 1) & mask;
+            for (j = 0; j < ns && seen[j] != h; j++) {}
+            if (j < ns) continue;                  /* two cells, one chain */
+            seen[ns++] = h;
+            for (j = head[h]; j >= 0; j = next[j]) {
+                const btri_t *o = &b->tri[j / 3];
                 double e[3];
+                v_sub(o->c[j % 3].at, t->c[i % 3].at, e);
+                if (v_dot(e, e) > EPS_WORLD * EPS_WORLD) continue;
                 if ((t->smooth | o->smooth) != 0 && (t->smooth & o->smooth) == 0) continue;
                 if (v_dot(t->normal, o->normal) < 0.49) continue;
-                v_sub(o->c[r[j].k].at, t->c[r[i].k].at, e);
-                if (v_dot(e, e) > EPS_WORLD * EPS_WORLD) continue;
                 v_mad(sum, 1.0, o->normal, sum);
             }
         }
         if (v_unit(sum) < 1e-4) memcpy(sum, t->normal, sizeof sum);
-        memcpy(t->c[r[i].k].n, sum, sizeof sum);
+        memcpy(t->c[i % 3].n, sum, sizeof sum);
     }
-    free(r);
+    free(head);
+    free(next);
     return 0;
 }
 

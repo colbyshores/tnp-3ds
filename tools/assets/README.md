@@ -6,7 +6,7 @@ path is a command-line argument; nothing in `src/` names a file on disk.
 ```
 make                      # build build/vpktool and build/test_core
 make test                 # synthetic checks, no assets needed
-make asan                 # the authoring tests under address + undefined sanitizers
+make asan                 # the authoring and pack tests under address + undefined sanitizers
 make author               # made-up inputs -> every tool -> a pack -> the engine's readers
 make verify PACK=x.vpk    # decode and re-encode a real pack, compare bytes
 make assets ASSETS=/dir   # oracles against user-supplied .VPK archives
@@ -25,9 +25,21 @@ vpktool repack        <in.vpk> <out.vpk> [--keep-title] [--no-compress] [-v]
 vpktool pack          <dir> <out.vpk> [--no-compress]
 ```
 
-`pack` stores every file below a directory under its relative path, in name
-order; files and directories starting with `.` are left out. A pack made this
-way loads in the engine next to, or in front of, the shipped ones.
+`pack` stores every plain file below a directory under its relative path, in the
+order of the stored names (upper case, `\` between directories). Files and
+directories that start with `.` are left out. Symbolic links and special files
+are skipped with a message. It stops at an empty file, at a pack over 2 GB, at
+two names that differ only in case, at a file named like a directory, and at a
+name that `extract` would refuse. A pack made this way loads in the engine next
+to, or in front of, the shipped ones.
+
+`extract` writes only below the output directory. It refuses names that are
+absolute, hold a drive letter, a `..`, an empty part, a part that ends in a dot
+or blank, or anything but printable ASCII. Of entries that would be one file the
+first is written and the others are refused, which is also what the game's lookup
+does. A symbolic link below the output directory is never followed, and an
+existing file is replaced, not written through. Everything else in the pack is
+still extracted; the exit code is then 1. On Windows only the name rules apply.
 
 `EXT` filters are bare extensions (`-e TEX -e SFD`). `validate` decompresses in
 memory, so it works on archives whose entries are still RLE-packed — unlike the
@@ -44,7 +56,8 @@ frames first.
 A picture whose palette equals the game's keeps its indices. Any other picture
 is matched to the nearest palette colour, never to index 0, which is the
 transparent one: `-k RRGGBB` (or alpha below half in a 32-bit TGA) selects what
-becomes transparent. `--keep` takes the indices of a foreign palette as they are.
+becomes transparent, whatever the palette. `--keep` takes the indices of a foreign
+palette as they are.
 
 | original | command | state |
 | --- | --- | --- |
@@ -59,8 +72,11 @@ becomes transparent. `--keep` takes the indices of a foreign palette as they are
 | VMDEXP | none | a 3ds Max plug-in; its output, `.ra1`, is the way in: `research/notes/formats/ra1.md` |
 | MnuGen | none | not built: neither the source nor the output format is known, and the game reads no `.mnu` (`research/notes/formats/authoring-tools.md` section 5) |
 
-Round trips over the shipped packs (`make verify`), and the same packs through
-the engine's readers:
+### What has been checked, and what that shows
+
+`make verify` decodes every file of the shipped packs with these tools, encodes
+it again and compares bytes. Then `engine_check` loads the pack with the engine's
+readers.
 
 ```
 TEX  container rebuilt from its four mips    1033/1033 identical
@@ -70,9 +86,31 @@ SEQ  through text                            1/1 identical
 MDS  through a MIDI file                     21/21 identical
 VBM  through .ra3 + .rb3                     23/23 identical
      recomputed mip texels equal: 3758160/3995397
-     frames already trimmed as SPRCLIP would: 6714/6730
+     frames trimmed without loss: 6730/6730, of which trimmed already: 6714
 engine loads .TEX 1033/1033   .SFD 650/650   .SEQ 1/1   .MDS 21/21   .VBM 23/23
 ```
+
+An identical round trip shows that nothing in the shipped files is lost and that
+the writer lays a file out as the original did. It does not show that a field
+means what these tools say: reader and writer come from one hand, and a shared
+misreading would cancel out. In detail:
+
+| line | shows | does not show |
+| --- | --- | --- |
+| TEX, four mips | offsets and layout | anything about making mips |
+| TEX, mip 0 alone | the averaging, against the original's own output | why 820 files differ |
+| SFD | layout, the clip-description parser, BMP writer and reader; trimming, checked on the pixels | the `marked` form, tested on made-up pictures only |
+| SEQ | the text form holds all of the one shipped file | what flags and types do |
+| MDS | layout, block filling, the leftover byte rule | files with stream ids or long events; none ships |
+| VBM | the text form holds all of a compiled map | light and geometry; for those see `make demo` |
+| engine loads | the engine's checks of size, range and structure pass | how it looks or sounds |
+
+Independent of these tools are the comparison with the original's `DEMO1.VBM`
+(below) and one manual run of the port with a made-up level: it loaded, placed the
+player and drew the level textured, lit and with shadows. The picture formats were
+also checked once against the Pillow library, both ways, on 42 of the shipped
+textures (378 of 378 comparisons equal). No picture was compared with the original
+game, and no MIDI file was opened in another program.
 
 The 820 textures whose smaller mips differ do so in 5.9 % of all smaller-mip
 texels. The likely cause is that MIPGEN averaged with the palette of the
@@ -94,11 +132,12 @@ A clip description is a text file; `#` starts a comment:
 image "ball.pcx"               # used by the lines below it
 frame 0 0 32 32 15 31          # x y width height, then the anchor inside it
 frame 32 0 32 32 15 31 notrim  # keep the transparent border
-marked                         # the original's way, see below
+marked                         # the original's way, one box per picture; see below
 ```
 
 Transparent borders are cut and the anchor moved with them, so an anchor can
-become negative. `marked` finds the frame in the picture as SPRCLIP did: a
+become negative. With `notrim` a frame may be empty. Images are looked up relative
+to the description, or by absolute path. `marked` finds the frame in the picture as SPRCLIP did: a
 one-pixel box in colour 255, one more such pixel directly below its lower edge
 (anchor x) and one directly right of its right edge (anchor y).
 
@@ -111,7 +150,7 @@ this project's own:
 seq 4
 sound "boing" 5 2 0            # priority, instances, flags (1 = loop)
 sheet "ball"                   # sprites\ball.sfd
-anim "bounce" loop             # or once
+anim "bounce" loop             # or once, or once 0
   frame "ball" 0 0.1 sound "boing"
   frame "ball" 1 0.1 flags 0x40 type 9
 ```
@@ -119,10 +158,17 @@ anim "bounce" loop             # or once
 `frame` takes a sheet (or `default`), a frame number and seconds. Numbering
 follows file order. Where two records share a name, `@N` picks one by number.
 
+The engine ends a chain at any link below 1. `once` writes -1; `once 0` writes 0
+and exists because the shipped file uses it. The first animation cannot `loop`, as its
+first frame has number 0. A file whose animations are not stored one after the
+other is refused.
+
 ### mid2strm
 
-Reads format 0 and 1 files with ticks-per-quarter timing. SysEx is left out, as
-in the original, and counted.
+Reads format 0 and 1 files with ticks-per-quarter timing; format 2 and SMPTE timing
+are refused. SysEx, names, signatures and markers are left out and counted.
+`strm2mid` drops stream ids, block limits and the unused third byte of short
+messages. Only files that `mid2strm` could have written come back unchanged.
 
 ### Levels
 
@@ -133,8 +179,8 @@ tnp_engine --vpk yard.vpk --vpk TNP.VPK --map maps/yard.vbm
 ```
 
 Options: `-l N` and `-L N` limit the light samples of a face and of a floor
-(1000, which is also the largest found in the shipped maps), `-f X` sets the
-brightness (512), `-i` lights with blended corner normals, `--keep-down` keeps
+(1000, which is also the largest found in the shipped maps), `-f X` is FACIFY's own
+`-f`, the light multiplier (512), `-i` lights with blended corner normals, `--keep-down` keeps
 world faces that look down (dropped by default, since the camera is above),
 `-b` prefers an even tree. Texture names in the `.ra1` are file names without
 `.tex`. The game draws one texel per unit: of the texture coordinates only the
@@ -151,6 +197,19 @@ Where the result differs from the original tools on purpose:
   The two options of `FINAL.BAT` that matter are `-i` and the sample limits.
 - Texture vectors are written at unit length and marked `bad` in the `.ra3`, so
   BSPBIN does not scale them again. The `.ra3` carries only what BSPBIN reads.
+
+Limits, most of them the original's:
+
+- Vertices are joined within 1 unit, and a cut leaves a corner that is within 1
+  unit of the plane where it is. Surfaces can therefore be up to 1 unit off.
+- Gaps on edges are closed only between faces of one plane, and only for vertices
+  within 0.01 unit of the edge. Elsewhere a hairline can show.
+- A cut may leave a thin triangle; it is kept so that no hole opens, and usually
+  merges with its neighbour. Finished faces under 0.1 square unit are dropped.
+- Planes and nodes are searched one by one, so time grows with the square of the
+  level. `DEMO1` takes about a second; a hostile file near the limit of a million
+  triangles would run for hours.
+- A level without a start spot compiles.
 
 The one level that survives in source form, MageSlayer's `DEMO1.RA1`, with its
 original compilation `DEMO1.VBM` (`make demo DEMO1=/dir/with/both`):
@@ -228,8 +287,9 @@ Three behaviours are load-bearing and are pinned by unit tests:
 - Compression is applied only to `.SFD`/`.TEX`, and only when it saves strictly
   more than 25 % (`VPACK.CPP:420-421`, integer arithmetic). `.VBM` is stored
   even when its payload is 8192 identical bytes.
-- An empty input is refused rather than emitted: the original codec cannot
-  round-trip a zero-length stream.
+- The compressor refuses an empty input: the original codec cannot round-trip a
+  zero-length stream. The container can hold an empty entry, and `repack` keeps
+  one; `pack` does not make them.
 - The decoder is **output-driven**, like the original. `CCompressor::Decompress`
   (`VPACK.CPP:865-910`) loops while the *output* pointer is short of
   `sptr + oSize`, then tests `(input[n] != 0x97) || (ptr != sptr + oSize)`. Both
@@ -298,6 +358,7 @@ src/vpk.h      src/vpk.c        container, RLE codec, reader, writer
 src/formats.h  src/formats.c    the five validators
 src/vpktool.c                  CLI
 src/assettool.c                CLI of the authoring tools
+src/safepath.*                 entry names as paths below a directory
 src/common.*   src/image.*     buffers, text lines; BMP, PCX, TGA and palettes
 src/mipgen.*   src/sprclip.*   .TEX, .SFD
 src/seqman.*   src/mid2strm.*  .SEQ, .MDS
@@ -306,6 +367,7 @@ src/bsp.*      src/facify.*    .ra1 to .ra2; merging and lighting
 src/level.*                    a compiled level: .ra3 + .rb3 and .VBM, both ways
 tests/test_core.c              synthetic unit tests (no assets)
 tests/test_author.c            the same for the authoring tools, with corrupted input
+tests/run_pack_tests.sh        pack and extract against hostile names and links
 tests/engine_check.c           loads a pack with the engine's own readers
 tests/run_author_tests.sh      new content end to end
 tests/compare_levels.py        two compilations of one level, side by side

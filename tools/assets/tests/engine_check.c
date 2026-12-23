@@ -77,7 +77,10 @@ static int check(int kind, const char *name, char *why, size_t cap)
         return ok;
     }
     if (kind == K_SEQ) {
-        int ok = Seq_Init() == SEQ_OK && Seq_AnimCount() > 0;
+        int      ok = Seq_Init() == SEQ_OK && Seq_AnimCount() > 0, i;
+        SeqFrame f;
+        for (i = 0; ok && i < Seq_FrameCount(); i++)
+            ok = Seq_FrameAt(i, &f) && f.next < Seq_FrameCount();
         if (ok) snprintf(why, cap, "%d animations, %d frames, %d sounds", Seq_AnimCount(),
                          Seq_FrameCount(), Seq_SoundCount());
         else snprintf(why, cap, "%s", Seq_LastError());

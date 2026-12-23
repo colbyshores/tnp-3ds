@@ -24,7 +24,8 @@ table NAME ROWS COLUMNS column column ...
 ```
 
 `ROWS` may be -1. There are no comments and no way to write a `"` inside a value.
-Keys and values hold at most 31 characters, names of textures 30.
+Keys and values of actors and polyentities hold at most 31 characters, names of
+textures 30. Control characters are refused in both.
 
 ## Entities
 
@@ -39,8 +40,8 @@ The sample also has `numpoly`, `xDelta`, `yDelta` and `zDelta`; nothing reads th
 | `thing` | with `thingtype` `OMNILIGHT` or `SPOTLIGHT`, a light; anything else is ignored |
 
 All other keys of `actor` and `polyentity` reach the scripts as they are, except
-`origin`, `classname`, `cast_shadows` and `rcv_shadows`. A level needs an actor
-whose `actortype` is `startspot`.
+`origin`, `classname`, `cast_shadows` and `rcv_shadows`. To be playable a
+level needs an actor whose `actortype` is `startspot`; the compiler does not check.
 
 Keys on `world` and `polyentity`:
 

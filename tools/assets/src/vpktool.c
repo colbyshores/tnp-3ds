@@ -12,6 +12,7 @@
  * No game asset path is compiled in: every asset path is an argument.
  */
 #include "formats.h"
+#include "safepath.h"
 #include "vpk.h"
 
 #include <ctype.h>
@@ -253,56 +254,77 @@ static int write_out(const char *dest, const uint8_t *data, size_t len)
     return 0;
 }
 
+typedef struct { const char *name; uint32_t index; } picked_t;
+
+static int by_entry(const void *a, const void *b)
+{
+    const picked_t *p = a, *q = b;
+    int c = entry_name_cmp(p->name, q->name);
+    return c != 0 ? c : p->index < q->index ? -1 : 1;
+}
+
+/* Entry names are data from the pack: a bad one is refused and the rest are
+ * still extracted. Of names that would be one file the first counts, as it does
+ * when the game looks a name up. */
 static int cmd_extract(vpk_t *v, const char *outdir, const ext_filter_t *flt,
                        const char *only_name, int raw)
 {
-    uint32_t i;
+    picked_t *pick = (picked_t *)malloc(((size_t)v->count + 1) * sizeof(*pick));
+    uint8_t *skip = (uint8_t *)calloc((size_t)v->count + 1, 1);
+    uint32_t i, n = 0, hit = 0;
     long done = 0, failed = 0;
-    char dest[1400];
 
+    if (pick == NULL || skip == NULL) {
+        fprintf(stderr, "out of memory\n");
+        free(pick);
+        free(skip);
+        return 1;
+    }
+    if (only_name != NULL && vpk_find(v, only_name, &hit) != 0) hit = v->count;
+    for (i = 0; i < v->count; i++) {
+        const char *name = v->entries[i].name, *why;
+        skip[i] = 1;
+        if (only_name != NULL ? i != hit : !ext_allowed(flt, name)) continue;
+        if (entry_name_check(name, &why) != 0) {
+            fprintf(stderr, "REFUSED entry %u: its name has %s\n", i, why);
+            failed++;
+            continue;
+        }
+        skip[i] = 0;
+        pick[n].name = name;
+        pick[n++].index = i;
+    }
+    qsort(pick, n, sizeof(*pick), by_entry);
+    for (i = 1; i < n; i++) {
+        if (entry_name_cmp(pick[i].name, pick[i - 1].name) != 0) continue;
+        fprintf(stderr, "REFUSED entry %u: a second '%s'\n", pick[i].index, pick[i].name);
+        skip[pick[i].index] = 1;
+        failed++;
+    }
+    if (mkdir_p(outdir) != 0) {
+        fprintf(stderr, "cannot create directory '%s'\n", outdir);
+        free(pick);
+        free(skip);
+        return 1;
+    }
     for (i = 0; i < v->count; i++) {
         const vpk_entry_t *e = &v->entries[i];
         uint8_t *data = NULL;
         size_t len = 0;
         vpk_err err;
-        char *slash;
 
-        if (only_name != NULL) {
-            uint32_t hit;
-            if (vpk_find(v, only_name, &hit) != 0 || hit != i) continue;
-        } else if (!ext_allowed(flt, e->name)) {
-            continue;
-        }
-        if (vpk_read_blob(v, i, raw ? 0 : 1, &data, &len, err) != 0) {
+        if (skip[i]) continue;
+        if (vpk_read_blob(v, i, raw ? 0 : 1, &data, &len, err) != 0 ||
+            write_below(outdir, e->name, data, len, err, sizeof(err)) != 0) {
             fprintf(stderr, "FAIL %s: %s\n", e->name, err);
             failed++;
-            continue;
-        }
-        snprintf(dest, sizeof(dest), "%s/%s", outdir, e->name);
-        for (slash = dest + strlen(outdir) + 1; *slash; slash++)
-            if (*slash == '\\') *slash = '/';
-        {
-            char *last = strrchr(dest, '/');
-            if (last != NULL) {
-                *last = '\0';
-                if (mkdir_p(dest) != 0) {
-                    fprintf(stderr, "FAIL %s: cannot create directory '%s'\n",
-                            e->name, dest);
-                    free(data);
-                    failed++;
-                    continue;
-                }
-                *last = '/';
-            }
-        }
-        if (write_out(dest, data, len) != 0) {
-            free(data);
-            failed++;
-            continue;
+        } else {
+            done++;
         }
         free(data);
-        done++;
     }
+    free(pick);
+    free(skip);
     printf("extracted %ld entries (%s) to %s, %ld failed\n", done,
            raw ? "raw stored bytes" : "decompressed", outdir, failed);
     return failed ? 1 : 0;
@@ -480,7 +502,11 @@ static int walk_dir(const char *dir, const ext_filter_t *flt, int verbose,
         if (strcmp(de->d_name, ".") == 0 || strcmp(de->d_name, "..") == 0)
             continue;
         snprintf(path, sizeof(path), "%s/%s", dir, de->d_name);
-        if (stat(path, &st) != 0) continue;
+        if (lstat(path, &st) != 0) continue;
+        if (S_ISLNK(st.st_mode)) {
+            fprintf(stderr, "skipped symbolic link '%s'\n", path);
+            continue;
+        }
         if (S_ISDIR(st.st_mode)) {
             walk_dir(path, flt, verbose, failures);
             continue;
@@ -592,8 +618,9 @@ static int cmd_pack(const char *dir, const char *dst, int allow_compress)
 #else
 typedef struct { char **v; size_t n, cap; } paths_t;
 
-/* Paths of the regular files below `root`, relative to it. Names starting with
- * '.' are left out. */
+/* Paths of the regular files below `root`, relative to it. Names that start
+ * with '.' are left out. Symbolic links are never followed, so nothing from
+ * outside the directory gets in and a link cannot make a loop. */
 static int collect(const char *root, const char *rel, paths_t *out)
 {
     char path[1400];
@@ -609,6 +636,7 @@ static int collect(const char *root, const char *rel, paths_t *out)
     }
     while (rc == 0 && (de = readdir(d)) != NULL) {
         char sub[1024];
+        const char *why = "a '\\', which separates directories in a pack";
         struct stat st;
         if (de->d_name[0] == '.') continue;
         if (snprintf(sub, sizeof(sub), "%s%s%s", rel, rel[0] ? "/" : "",
@@ -616,12 +644,22 @@ static int collect(const char *root, const char *rel, paths_t *out)
             snprintf(path, sizeof(path), "%s/%s", root, sub) >= (int)sizeof(path)) {
             fprintf(stderr, "path too long below '%s'\n", root);
             rc = -1;
-        } else if (stat(path, &st) != 0) {
+        } else if (lstat(path, &st) != 0) {
             fprintf(stderr, "cannot read '%s': %s\n", path, strerror(errno));
+            rc = -1;
+        } else if (!S_ISDIR(st.st_mode) && !S_ISREG(st.st_mode)) {
+            fprintf(stderr, "skipped '%s': %s\n", path,
+                    S_ISLNK(st.st_mode) ? "a symbolic link" : "not a plain file");
+        } else if (strchr(de->d_name, '\\') != NULL ||
+                   entry_name_check(de->d_name, &why) != 0) {
+            fprintf(stderr, "'%s' cannot be packed: the name has %s\n", path, why);
             rc = -1;
         } else if (S_ISDIR(st.st_mode)) {
             rc = collect(root, sub, out);
-        } else if (S_ISREG(st.st_mode)) {
+        } else if (st.st_size == 0) {
+            fprintf(stderr, "'%s' is empty\n", path);
+            rc = -1;
+        } else {
             if (out->n == out->cap) {
                 size_t cap = out->cap ? out->cap * 2 : 64;
                 char **v = (char **)realloc(out->v, cap * sizeof(*v));
@@ -640,7 +678,39 @@ static int collect(const char *root, const char *rel, paths_t *out)
 
 static int by_name(const void *a, const void *b)
 {
-    return strcmp(*(char *const *)a, *(char *const *)b);
+    const char *p = *(char *const *)a, *q = *(char *const *)b;
+    int c = entry_name_cmp(p, q);
+    return c != 0 ? c : strcmp(p, q);
+}
+
+static int same_name(const void *a, const void *b)
+{
+    return entry_name_cmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* Names that the pack could not tell apart, or a file where another entry needs
+ * a directory. The list is sorted. */
+static int collisions(const paths_t *list)
+{
+    size_t i, k;
+    int bad = 0;
+    for (i = 0; i < list->n; i++) {
+        if (i > 0 && entry_name_cmp(list->v[i - 1], list->v[i]) == 0) {
+            fprintf(stderr, "'%s' and '%s' are one name in a pack\n",
+                    list->v[i - 1], list->v[i]);
+            bad = 1;
+        }
+        for (k = 0; list->v[i][k]; k++) {
+            char dir[1024], *key = dir;
+            if (list->v[i][k] != '/') continue;
+            memcpy(dir, list->v[i], k);
+            dir[k] = '\0';
+            if (bsearch(&key, list->v, list->n, sizeof(*list->v), same_name) == NULL) continue;
+            fprintf(stderr, "'%s' is a file, and a directory in '%s'\n", dir, list->v[i]);
+            bad = 1;
+        }
+    }
+    return bad;
 }
 
 static int cmd_pack(const char *dir, const char *dst, int allow_compress)
@@ -657,6 +727,7 @@ static int cmd_pack(const char *dir, const char *dst, int allow_compress)
         goto done;
     }
     qsort(list.v, list.n, sizeof(*list.v), by_name);
+    if (collisions(&list)) goto done;
     if (vpk_writer_begin(&w, dst, "Pack File", allow_compress, err) != 0) {
         fprintf(stderr, "%s\n", err);
         goto done;

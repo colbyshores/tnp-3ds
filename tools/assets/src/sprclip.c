@@ -57,7 +57,7 @@ int sfd_add(sfd_t *s, const image_t *im, int x, int y, int w, int h,
     int x0 = x, y0 = y, x1, y1, i;
     sfd_frame_t *f;
 
-    if (x < 0 || y < 0 || w <= 0 || h <= 0 || w > im->w - x || h > im->h - y)
+    if (x < 0 || y < 0 || w < 0 || h < 0 || (trim && (w == 0 || h == 0)) || w > im->w - x || h > im->h - y)
         return tool_fail(err, "frame %d,%d %dx%d is outside the %dx%d image", x, y, w, h, im->w, im->h);
     x1 = x + w;
     y1 = y + h;
@@ -163,7 +163,17 @@ int sfd_decode(const uint8_t *d, size_t n, sfd_t *s, tool_err err)
 
 /* --- clip description ----------------------------------------------------- */
 
-int sfd_from_script(const char *text, size_t len, const char *dir,
+int sfd_image_file(void *user, const char *name, image_t *im, tool_err err)
+{
+    const char *dir = (const char *)user;
+    char path[1200];
+    int  whole = name[0] == '/' || name[0] == '\\' || (name[0] && name[1] == ':') || dir == NULL || dir[0] == '\0';
+    if (snprintf(path, sizeof path, "%s%s%s", whole ? "" : dir, whole ? "" : "/", name) >= (int)sizeof path)
+        return tool_fail(err, "the image path is too long");
+    return image_load(path, im, err);
+}
+
+int sfd_from_script(const char *text, size_t len, sfd_image_fn load, void *user,
                     const uint8_t pal[PAL_BYTES], int keep, long key,
                     sfd_t *out, tool_err err)
 {
@@ -177,14 +187,9 @@ int sfd_from_script(const char *text, size_t len, const char *dir,
     lex_init(&lx, text, len);
     while ((r = lex_line(&lx, err)) == 1) {
         if (strcmp(lx.tok[0], "image") == 0 && lx.n == 2) {
-            char path[1200];
-            const char *nm = lx.tok[1];
-            int abs = nm[0] == '/' || nm[0] == '\\' || (nm[0] && nm[1] == ':');
-            snprintf(path, sizeof path, "%.1000s%s%.190s", abs || !dir || !dir[0] ? "" : dir,
-                     abs || !dir || !dir[0] ? "" : "/", nm);
             image_free(&im);
             have = 0;
-            if (image_load(path, &im, why) != 0 || image_to_palette(&im, pal, keep, key, why) != 0) {
+            if (load(user, lx.tok[1], &im, why) != 0 || image_to_palette(&im, pal, keep, key, why) != 0) {
                 r = tool_fail(err, "line %d: %.220s", lx.line, why);
                 break;
             }
@@ -244,8 +249,11 @@ int sfd_to_script(const sfd_t *s, const char *image_name, image_t *sheet,
         for (i = 0; i < s->n; i++) {
             const sfd_frame_t *f = &s->f[i];
             int r;
-            if (f->w == 0 || f->h == 0)
-                return tool_fail(err, "frame %d is empty (%dx%d) and has no place on a sheet", i, f->w, f->h);
+            if (f->w == 0 || f->h == 0) {            /* needs no place */
+                if (pass) ob_printf(o, "frame 0 0 %d %d %d %d notrim\n", f->w, f->h, f->ox, f->oy);
+                if (f->h > rowh) rowh = f->h;
+                continue;
+            }
             if (x + f->w > width) { x = 0; y += rowh; rowh = 0; }
             if (pass) {
                 for (r = 0; r < f->h; r++)
@@ -258,7 +266,7 @@ int sfd_to_script(const sfd_t *s, const char *image_name, image_t *sheet,
         }
         if (!pass) {
             sheet->w = width;
-            sheet->h = y + rowh;
+            sheet->h = y + rowh > 0 ? y + rowh : 1;
             if (width > 8192 || sheet->h > 8192) return tool_fail(err, "the frames do not fit one sheet");
             sheet->idx = (uint8_t *)calloc((size_t)width * (size_t)sheet->h, 1);
             if (sheet->idx == NULL) return tool_fail(err, "out of memory");

@@ -360,6 +360,14 @@ int vpk_writer_add(vpk_writer_t *w, const char *name,
         return -1;
     }
 
+    /* Offsets and lengths are signed 32-bit, and the index has to fit too. The
+     * payload is judged before compression, which can only make it smaller. */
+    if ((uint64_t)len + VPK_HEADER_SIZE + w->total_bytes +
+        ((uint64_t)w->count + 1) * VPK_INDEX_SIZE > (uint64_t)INT32_MAX) {
+        SETERR(err, "'%s' would take the pack past 2 GB", norm);
+        return -1;
+    }
+
     if (allow_compress && len > 0 && vpk_ext_is_compressible(norm)) {
         size_t cap = 2 * len + 16;
         comp = (uint8_t *)malloc(cap);

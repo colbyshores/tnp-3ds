@@ -15,8 +15,8 @@ CFLAGS  ?= -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Wshadow \
 LDFLAGS ?=
 
 BUILD := build
-SRC   := src/vpk.c src/formats.c
-HDR   := src/vpk.h src/formats.h
+SRC   := src/vpk.c src/formats.c src/safepath.c
+HDR   := src/vpk.h src/formats.h src/safepath.h
 TOOL  := $(BUILD)/vpktool
 UNIT  := $(BUILD)/test_core
 
@@ -38,7 +38,7 @@ ASSET_LIB := ../../src/asset/libasset.a
 # every asset path is a CLI argument, so the tool is asset-less by construction.
 ASSETS ?= ../../research/bin/tnp_z_extract
 
-.PHONY: all clean test asan author verify demo assets help
+.PHONY: all clean test asan author verify demo assets help repro-engine-seq
 
 all: $(TOOL) $(UNIT) $(ATOOL) $(AUNIT) $(ENGCK)
 
@@ -57,11 +57,14 @@ $(UNIT): tests/test_core.c $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
 $(ATOOL): src/assettool.c $(ASRC) $(AHDR) $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ src/assettool.c $(ASRC) $(SRC) $(ASSET_LIB) $(LDFLAGS) -lm
 
-$(AUNIT): tests/test_author.c $(ASRC) $(AHDR) src/formats.c $(HDR) | $(BUILD)
-	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ tests/test_author.c $(ASRC) src/formats.c $(LDFLAGS) -lm
+$(AUNIT): tests/test_author.c $(ASRC) $(AHDR) $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
+	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ tests/test_author.c $(ASRC) $(SRC) $(ASSET_LIB) $(LDFLAGS) -lm
 
-$(BUILD)/test_author_asan: tests/test_author.c $(ASRC) $(AHDR) src/formats.c $(HDR) | $(BUILD)
-	$(CC) $(CFLAGS) $(SAN) $(ASSET_INC) -o $@ tests/test_author.c $(ASRC) src/formats.c -lm
+$(BUILD)/test_author_asan: tests/test_author.c $(ASRC) $(AHDR) $(SRC) $(HDR) | $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) $(ASSET_INC) -o $@ tests/test_author.c $(ASRC) $(SRC) ../../src/asset/vpk.c -lm
+
+$(BUILD)/vpktool_asan: src/vpktool.c $(SRC) $(HDR) | $(BUILD)
+	$(CC) $(CFLAGS) $(SAN) $(ASSET_INC) -o $@ src/vpktool.c $(SRC) ../../src/asset/vpk.c
 
 # The engine's own readers over stdio; unused renderer code is dropped at link.
 ENG    := ../../src/engine
@@ -75,12 +78,26 @@ $(ENGCK): tests/engine_check.c src/vpk.c src/vpk.h $(ENGSRC) $(ASSET_LIB) | $(BU
 	    -ffunction-sections -fdata-sections $(ENGINC) -o $@ tests/engine_check.c src/vpk.c \
 	    $(ENGSRC) $(ASSET_LIB) -Wl,--gc-sections -lm
 
-test: $(UNIT) $(AUNIT)
+# The same under the sanitizers, for the reproducer below.
+$(ENGCK)_asan: tests/engine_check.c src/vpk.c src/vpk.h $(ENGSRC) | $(BUILD)
+	$(CC) -std=c11 -O1 -g -w -D_POSIX_C_SOURCE=200809L $(SAN) -fno-sanitize=alignment \
+	    -ffunction-sections -fdata-sections $(ENGINC) -o $@ tests/engine_check.c src/vpk.c \
+	    $(ENGSRC) ../../src/asset/vpk.c -Wl,--gc-sections -lm
+
+test: $(TOOL) $(UNIT) $(AUNIT)
 	@$(UNIT)
 	@$(AUNIT)
+	@BUILD=$(BUILD) tests/run_pack_tests.sh
 
-asan: $(BUILD)/test_author_asan
+asan: $(BUILD)/test_author_asan $(BUILD)/vpktool_asan $(AUNIT)
 	@$(BUILD)/test_author_asan
+	@BUILD=$(BUILD) VPKTOOL=$(BUILD)/vpktool_asan tests/run_pack_tests.sh
+
+# Two .SEQ files with a table past the end, read by src/engine/seq/seq.c. Not a
+# test: it shows a fault in the engine's reader, outside this directory.
+repro-engine-seq: $(ENGCK)_asan $(AUNIT)
+	@mkdir -p $(BUILD)/seq && $(AUNIT) --hostile $(BUILD)/seq
+	@for k in 0 1; do $(ENGCK)_asan $(BUILD)/seq/seq$$k.vpk 2>&1 | grep -E "ERROR|#[0-2] .* in Seq|ok |FAIL"; done; true
 
 author: $(TOOL) $(ATOOL) $(AUNIT) $(ENGCK)
 	@tests/run_author_tests.sh
