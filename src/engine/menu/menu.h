@@ -80,6 +80,7 @@ typedef struct MenuHost {
     void        (*rebind)(const char *command, int slot);
     void        (*rebindDefaults)(void);
     int         (*cdPresent)(void);                          /* CD tracks to play */
+    int         (*padIsKeys)(void);                          /* no joystick to switch on */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 

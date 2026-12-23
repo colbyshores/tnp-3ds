@@ -241,7 +241,7 @@ config_result Config_Load(int argc, char **argv)
             cfg.pub.show_window = 1;
         } else if (cfg_streq(arg, "--menu")) {
             cfg.pub.start_menu = 1;
-        } else if (cfg_streq(arg, "--script")) {
+        } else if (cfg_streq(arg, "--script") || cfg_streq(arg, "--demo-follow")) {
             scripted = 1;
         } else if (cfg_streq(arg, "--zone-mb")) {
             const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;

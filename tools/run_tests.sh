@@ -63,7 +63,8 @@ demo-loop|D|$LINK tests/engine_demo_selftest.c $LIBS -o $W/dloop && mkdir -p $W/
 frame|p|$LINK -Wl,--wrap=PAL_Time_Seconds,--wrap=Scene_SetAnimTime,--wrap=PAL_Video_GetFramebuffer tests/engine_frame_selftest.c $LIBS -o $W/framet && mkdir -p $W/save7 && cd $W/save7 && set -o pipefail && $W/framet $T $M 2>&1 | grep -av 'INFO: frame'
 parity||make -s -C $W/tools/parity selftest
 saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
-settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && $W/settings $T $M
+settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && set -o pipefail && $W/settings $T $M 2>&1 | grep -av 'INFO: frame'
+second|p|$LINK $(for f in PAL_Video_SecondScreen PAL_Video_PresentSecond PAL_Input_Touch PAL_Input_Gamepad PAL_Input_SetMouseHandler PAL_Time_Seconds PAL_FS_Flush Engine_FlicFrame; do printf -- '-Wl,--wrap=%s ' $f; done)tests/engine_second_selftest.c $LIBS -o $W/second && mkdir -p $W/save8 && cd $W/save8 && $W/second $T $M nosize && $W/second $T $M
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
 tools|p|make -s -C $W/tools/assets test
 boundary||make -s boundary CPPFLAGS="$CF"

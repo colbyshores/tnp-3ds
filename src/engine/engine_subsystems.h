@@ -165,6 +165,7 @@ void Engine_HandleKey(pal_key key, int down);
 /* Level change primitives (used by engine_level.c). See the definitions. */
 const char *Engine_LevelName(void);              /* bare name, e.g. "COMPANY" */
 void        Engine_SetFromLevel(const char *name);
+const char *Engine_FromLevel(void);
 int         Engine_SwapMap(const char *level);
 void        Engine_SetPlayerSlot(int slot);
 

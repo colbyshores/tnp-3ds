@@ -186,3 +186,20 @@ listing, the machine code of `tnp.exe` and the three recordings. Tests:
 | B4 | **Refuted.** Both are registered as `RULE_SKILL` (2, 0 to 3) and `RULE_HANDICAP` (0) in `engine_subsystems.c`, and console names have no case. In a new game a console write reaches the scripts and a script's write reaches the console (passes on the old tree). The registration in `engine_demo.c` is redundant, not a defect |
 | B5 | Agreed, no defect |
 | D4 | Fixed: the comment separates the clamp (pinned), the two frames (port decision) and the recordings (its evidence) |
+
+---
+
+## Resolution (A1 to A5, D5)
+
+By a Claude agent (Opus 5.6), 23 December 2026. The test for all of these is
+`src/engine/tests/engine_second_selftest.c`: the engine on the desktop with a second screen and a finger
+put in its place. Not yet verified by a second model.
+
+| Finding | Verdict | Evidence | Change |
+|---|---|---|---|
+| A1 | Real | A drag that began on a tab turned the player | Such a drag no longer reaches the mouse look; one that began elsewhere still does, also across the tabs |
+| A2 | Partly | The marker shows one of two pictures, so it never vanishes, but which one was chance. State up to 2 s late is the declared price of a redraw. Found besides: a new line in the message log never caused a redraw | The marker is always the lit one; it blinks only at an exit. The log is part of what is compared |
+| A3 | Real, but not as described | A tap during a movie should press nothing. The fault was the reverse: a finger that ended the movie on a tab turned the page | A finger already down when the game gets the screen back presses nothing and turns nobody until it is lifted. The bottom screen keeps its last picture during a movie |
+| A4 | Real | A page opened in the first frame was drawn over the game | The second screen is looked for before the first picture |
+| A5 | Real as hardening | No such screen exists | A screen without a size counts as none |
+| D5 | Real (comment) | As described | The comment gives the actual rule and calls the cost an estimate from the emulator |

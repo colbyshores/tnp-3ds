@@ -420,7 +420,8 @@ static void pad_poll(void)
     float        axes[6] = { 0 };
     unsigned int buttons = 0u;
 
-    if (!g_tune.pad || !PAL_Input_Gamepad(0, axes, &buttons)) {
+    /* 2: the pad arrives as keys, and must not act a second time. */
+    if (!g_tune.pad || PAL_Input_Gamepad(0, axes, &buttons) != 1) {
         axes[0] = axes[1] = 0.0f;
         buttons = 0u;
     }

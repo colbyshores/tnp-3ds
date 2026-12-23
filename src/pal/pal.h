@@ -583,6 +583,10 @@ pal_result PAL_FS_OpenMode(const char *path, pal_file *out, size_t *outSize, int
 /* PAL_FS_Close — close a handle (DISK_Close @ 0x4335f0). */
 void PAL_FS_Close(pal_file f);
 
+/* PAL_FS_Flush — PAL_OK when everything written to `f` so far is on the disk. A write may
+ * have gone to a buffer only, so ask before the file replaces another one (PAL_FS_Rename). */
+pal_result PAL_FS_Flush(pal_file f);
+
 /* PAL_FS_Seek — absolute seek from start (DISK_Seek @ 0x433600, SEEK_SET). */
 pal_result PAL_FS_Seek(pal_file f, long offset);
 
@@ -702,8 +706,10 @@ int PAL_Input_Touch(int *x, int *y);
 /*
  * PAL_Input_Gamepad — poll a gamepad. `axes` receives up to 6 floats (lx, ly,
  * rx, ry, triggerL, triggerR) in [-1,1] (triggers [0,1]); `*buttons` is a bitmask
- * of the standard face/shoulder buttons. Returns 1 if the pad is connected,
- * else 0. The original had no gamepad (keyboard+mouse only, PROJECT-SPEC §4.1);
+ * of the standard face/shoulder buttons. Returns 1 if the pad is connected, 0 if not, and
+ * 2 on a machine whose own buttons and stick already arrive as keys: the axes are then for
+ * steering menus only, `*buttons` is 0, and there is nothing to switch on. The original had
+ * no gamepad (keyboard+mouse only, PROJECT-SPEC §4.1);
  * this slot exists so the port can satisfy the gamepad requirement without the
  * engine core changing.
  */

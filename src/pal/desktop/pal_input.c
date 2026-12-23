@@ -171,6 +171,18 @@ void PAL_Input_Pump(void)
             }
             break;
         }
+        case SDL_WINDOWEVENT:
+            /* SDL lets go of the keys when the focus goes, but not of the buttons. */
+            if (e.window.event == SDL_WINDOWEVENT_FOCUS_LOST) {
+                static const pal_key button[3] = { PAL_KEY_MOUSE1, PAL_KEY_MOUSE2, PAL_KEY_MOUSE3 };
+                const int            was = in.buttons;
+
+                in.buttons = 0;
+                for (int i = 0; i < 3; i++)
+                    if ((was >> i & 1) && in.on_key)
+                        in.on_key(button[i], 0);
+            }
+            break;
         case SDL_QUIT:
             g_quit = 1;
             break;

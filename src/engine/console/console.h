@@ -124,12 +124,12 @@ void Console_Help(int argc, char **argv);       /* lists commands and cvars   */
  * Console_StuffCmd, so a config ';' is a comment, NOT the command separator that
  * a C-string Console_StuffCmd call uses. Commands are one per line (§6.2).
  *
- * Bounded policy: a fixed per-level script buffer (CON_EXEC_BUF_MAX), a per-line
+ * Bounded policy: one fixed buffer that nested scripts share (CON_EXEC_BUF_MAX), a per-line
  * cap (CON_EXEC_LINE_MAX, overlong lines are reported and skipped), and a script
  * stack depth cap (CON_EXEC_MAX_DEPTH = SCRIPTSTACKSIZE, §7.1) that guards
  * recursive `exec`. */
 #define CON_EXEC_MAX_DEPTH 32   /* SCRIPTSTACKSIZE, console-config.md §7.1 */
-#define CON_EXEC_BUF_MAX   4096 /* per-level script buffer (bounded)       */
+#define CON_EXEC_BUF_MAX   131072 /* all running scripts together          */
 #define CON_EXEC_LINE_MAX  512  /* per-line cap, matches StuffCmd's segment */
 
 /* Reader seam: fill `out` (NUL-terminated) with up to `cap` bytes of `path` and

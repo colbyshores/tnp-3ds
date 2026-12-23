@@ -2,6 +2,11 @@
 #include "pal.h"
 #include <stdio.h>
 #include <string.h>
+#ifdef PAL_HAVE_SDL2
+#include <SDL.h>
+static int g_keys, g_keydown; static pal_key g_key;
+static void on_key(pal_key k,int down){ g_keys++; g_key=k; g_keydown=down; }
+#endif
 int main(void){
   if (PAL_Init()!=PAL_OK){printf("PAL_Init failed (headless?)\n");}
   PAL_Srand(1);
@@ -88,4 +93,16 @@ int main(void){
       printf("udp seam open/bind(%d)/close %s\n", port, ok?"OK":"FAIL");
       if (!ok) return 1;
     } }
+#ifdef PAL_HAVE_SDL2
+  { /* the focus goes while a button is down: it is let go, once, and nothing else is */
+    SDL_Event e; int ok;
+    PAL_Input_Init(); PAL_Input_SetKeyHandler(on_key);
+    memset(&e,0,sizeof e); e.type=SDL_MOUSEBUTTONDOWN; e.button.button=SDL_BUTTON_LEFT; SDL_PushEvent(&e);
+    memset(&e,0,sizeof e); e.type=SDL_WINDOWEVENT; e.window.event=SDL_WINDOWEVENT_FOCUS_LOST; SDL_PushEvent(&e); SDL_PushEvent(&e);
+    PAL_Input_Pump();
+    ok = g_keys==2 && g_key==PAL_KEY_MOUSE1 && g_keydown==0;
+    printf("mouse button let go with the focus %s\n", ok?"OK":"FAIL");
+    PAL_Input_Shutdown();
+    if (!ok) return 1; }
+#endif
   printf("PAL link OK\n"); return 0; }

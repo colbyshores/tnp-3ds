@@ -44,7 +44,8 @@ static void          *g_print_user;
  * mirroring the retail scanner's 32-entry script stack (§7.1). */
 static ConsoleExecReadFn g_exec_reader;
 static void             *g_exec_reader_user;
-static char              g_exec_buf[CON_EXEC_MAX_DEPTH][CON_EXEC_BUF_MAX];
+static char              g_exec_buf[CON_EXEC_BUF_MAX];
+static size_t            g_exec_used;       /* by the scripts that are running */
 static int               g_exec_depth;
 
 /* ---- small helpers ------------------------------------------------------ */
@@ -686,8 +687,9 @@ void Console_RunScript(char *text)
 
 void Console_Exec(int argc, char **argv)
 {
-    char *buf;
-    int   n;
+    char  *buf;
+    size_t cap;
+    int    n;
 
     if (argc < 2) {
         con_print("    usage:  EXEC <filename>\n");   /* console-config.md §4 */
@@ -705,16 +707,19 @@ void Console_Exec(int argc, char **argv)
         return;
     }
 
-    buf = g_exec_buf[g_exec_depth];
-    n = g_exec_reader(argv[1], buf, CON_EXEC_BUF_MAX, g_exec_reader_user);
-    if (n < 0) {
+    buf = g_exec_buf + g_exec_used;
+    cap = sizeof g_exec_buf - g_exec_used;
+    n = cap > 1u ? g_exec_reader(argv[1], buf, cap, g_exec_reader_user) : -1;
+    if (n < 0 || (size_t)n >= cap) {
         char msg[CON_NAME_MAX + 32];
         snprintf(msg, sizeof(msg), "Unable to EXEC %s\n", argv[1]);
         con_print(msg);
         return;
     }
-    buf[CON_EXEC_BUF_MAX - 1] = '\0';   /* belt-and-braces NUL termination */
+    buf[n] = '\0';
+    g_exec_used += (size_t)n + 1u;
     g_exec_depth++;
     exec_run_buffer(buf);
     g_exec_depth--;
+    g_exec_used -= (size_t)n + 1u;
 }

@@ -7,6 +7,7 @@
  *
  * Usage: settings_selftest TNP.VPK MAPS.VPK
  */
+#define _DEFAULT_SOURCE
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,7 @@
 #include "config/config.h"
 #include "config/userdef.h"
 #include "console/console.h"
+#include "engine_frame.h"
 #include "engine_level.h"
 #include "engine_players.h"
 #include "engine_subsystems.h"
@@ -25,6 +27,8 @@
 #include "input/bind.h"
 #include "input/input.h"
 #include "menu/menu.h"
+#include "render/video_sink.h"
+#include "scene/scene.h"
 #include "world/world.h"
 #include "world/world_effects.h"
 
@@ -33,6 +37,7 @@ static int g_checks, g_fails;
     printf("FAIL line %d  %s\n", __LINE__, #c); } } while (0)
 
 static char *g_pack[2];
+static char  g_long[CON_STRING_MAX];
 
 static void boot(int window)
 {
@@ -143,6 +148,98 @@ static void test_restart(void)
     CHECK(mkdir("userdef.tmp", 0755) == 0 && Userdef_Save() == 0 && has("joy99 z"));
     rmdir("userdef.tmp");
     CHECK(Userdef_Save() == 1 && has("GAMMA 1\n"));
+    quit();
+    (void)remove(USERDEF_FILE);
+}
+
+static long file_size(const char *name)
+{
+    struct stat st;
+    return stat(name, &st) == 0 ? (long)st.st_size : -1L;
+}
+
+static void test_file(void)
+{
+    static const char *const follow[] = { "t", "--menu", "--demo-follow", "x.dem" };
+    static const char *const watch[] = { "t", "--menu", "--playdemo", "x.dem" };
+    char  name[16], cmd[64];
+    float dt = 0.05f;
+    long  whole;
+    int   i, n;
+
+    /* What --demo-follow sets for itself must not become the player's. */
+    CHECK(Config_Load(4, (char **)follow) == CONFIG_OK && !Config_Get()->user_settings);
+    CHECK(Config_Load(4, (char **)watch) == CONFIG_OK && Config_Get()->user_settings);
+
+    /* Commands with the characters that end or split a line. */
+    boot(1);
+    Console_StuffCmd("unbind w;bind j \"echo one;echo two\";bind u \"a#b\";mouse3 \"x;y\"", 0);
+    CHECK(strcmp(Bind_Get(PAL_KEY_J), "echo one;echo two") == 0);
+    Scene_SetScreenSize(0);                             /* as the Video menu does */
+    Scene_SetBlitOverlays(2);
+    quit();
+    CHECK(has("vid_screensize 0\n") && has("vid_blitoverlays 2\n"));
+    Scene_SetScreenSize(6);
+    Scene_SetBlitOverlays(0);
+    boot(1);
+    CHECK(strcmp(Bind_Get(PAL_KEY_J), "echo one;echo two") == 0 && Bind_Get(PAL_KEY_W)[0] == '\0');
+    CHECK(strcmp(Bind_Get(PAL_KEY_U), "a#b") == 0 && strcmp(Bind_Get(PAL_KEY_MOUSE3), "x;y") == 0);
+    CHECK(Scene_ScreenSizeIndex() == 0 && Scene_BlitOverlayIndex() == 2);
+    Engine_Frame();
+    EngineLevel_NewGame();                              /* ends the demo loop behind the menu */
+    Engine_SetFixedStep(dt);
+    for (i = 0; i < 40; i++) Engine_Frame();
+    CHECK(Ren_ScreenScale() == 0.5f);                   /* and the picture follows */
+    Console_StuffCmd("sizedown;sizeup;sizedown", 0);    /* 0 is full: up does nothing */
+    Console_StuffCmd("sizedown;sizedown", 0);
+    for (i = 0; i < 40; i++) Engine_Frame();
+    CHECK(Ren_ScreenScale() == (Scene_ScreenSizeIndex() == 3 ? 0.8f : -1.0f));
+    Engine_SetFixedStep(0.0);
+    Scene_SetScreenSize(6);
+    quit();
+    whole = file_size(USERDEF_FILE);
+
+    /* Cut anywhere, the file leaves no key without its command; the one that was freed
+     * comes back too, since nobody can tell. */
+    CHECK(whole > 100 && truncate(USERDEF_FILE, whole / 3) == 0);
+    boot(1);
+    CHECK(strcmp(Bind_Get(PAL_KEY_W), "+forward") == 0 && strcmp(Bind_Get(PAL_KEY_LCTRL), "+attack") == 0);
+    CHECK(strcmp(Bind_Get(PAL_KEY_MOUSE1), "+attack") == 0);
+    quit();
+    CHECK(truncate(USERDEF_FILE, 0) == 0);
+    boot(1);
+    CHECK(strcmp(Bind_Get(PAL_KEY_W), "+forward") == 0 && strcmp(Bind_Get(PAL_KEY_UP), "+forward") == 0);
+    {
+        FILE *f = fopen(USERDEF_FILE, "wb");            /* the rest is behind a zero byte */
+        fputs("bind j x\n", f); fputc(0, f); fputs("bind w x\n# end of settings\n", f);
+        fclose(f);
+        quit();                                         /* (writes it anew) */
+        f = fopen(USERDEF_FILE, "wb");
+        fputs("bind j x\n", f); fputc(0, f); fputs("bind w x\n# end of settings\n", f);
+        fclose(f);
+    }
+    boot(1);
+    CHECK(strcmp(Bind_Get(PAL_KEY_J), "x") == 0 && strcmp(Bind_Get(PAL_KEY_W), "+forward") == 0);
+
+    /* A file over 4 KB is one `exec` takes. */
+    for (i = n = 0; i < BIND_SLOTS; i++) {
+        snprintf(cmd, sizeof cmd, "echo %02d 0123456789012345678901234567890", i);
+        n += Bind_Set(i, cmd);
+    }
+    CHECK(Userdef_Save() == 1 && file_size(USERDEF_FILE) > 4096);
+    Bind_Clear();
+    Console_StuffCmd("exec " USERDEF_FILE, 0);
+    snprintf(cmd, sizeof cmd, "echo %02d 0123456789012345678901234567890", (int)PAL_KEY_Z);
+    CHECK(n > 80 && strcmp(Bind_Get(PAL_KEY_Z), cmd) == 0 && Bind_Get(PAL_KEY_1)[0] != '\0');
+
+    /* One that does not fit is not written, not even in part. */
+    whole = file_size(USERDEF_FILE);
+    memset(g_long, 'x', sizeof g_long - 1u);
+    for (i = 0; i < 80; i++) {
+        snprintf(name, sizeof name, "zz_long%d", i);
+        (void)Console_AddStringVariable(name, g_long, CON_FLAG_ARCHIVE, NULL, NULL);
+    }
+    CHECK(Userdef_Save() == 0 && file_size(USERDEF_FILE) == whole);
     quit();
     (void)remove(USERDEF_FILE);
 }
@@ -270,6 +367,7 @@ int main(int argc, char **argv)
     fclose(f);
     test_restart();
     (void)remove("tnp.cfg");
+    test_file();
     test_inventory();
     test_keys();
     printf("settings_selftest: %d checks, %d failures\n", g_checks, g_fails);

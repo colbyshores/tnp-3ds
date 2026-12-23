@@ -64,6 +64,11 @@ pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize)
     return PAL_FS_OpenMode(path, out, outSize, PAL_FS_READ);
 }
 
+pal_result PAL_FS_Flush(pal_file f)
+{
+    return f != PAL_FILE_NONE && fsync((int)f) == 0 ? PAL_OK : PAL_ERROR;
+}
+
 void PAL_FS_Close(pal_file f)
 {
     if (f != PAL_FILE_NONE)

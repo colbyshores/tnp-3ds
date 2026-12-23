@@ -643,10 +643,6 @@ static void phase_input(void)
                 const char *sel = Menu_ItemName(Menu_Selected());
                 if (sel != NULL && strcmp(sel, "Screen Size") == 0) {
                     Scene_SetScreenSize((int)Menu_ItemValue(Menu_Selected()));
-                    /* Adopt the menu's nudge (DAT_006b8068) into the frame's
-                     * easing state; the scene sink stores it but never clears it,
-                     * so the frame owns the live nudge (screen_scale_step). */
-                    g_screen_nudge = Scene_ScreenScaleNudge();
                 } else if (sel != NULL && strcmp(sel, "Blit Overlays") == 0) {
                     Scene_SetBlitOverlays((int)Menu_ItemValue(Menu_Selected()));
                     /* Real decision site: resolve the menu decision against the
@@ -804,7 +800,7 @@ static void live_blit(uint8_t *dst, int stride)
  * target (Scene_ScreenScale, DAT_006bc5d4) at the menu nudge (DAT_006b8068);
  * Ren_ScreenScaleEase reproduces the retail branch order (:116309-116318). The
  * coordinator owns the animated scale and the live nudge: the scene sink stores
- * the target and the menu-set nudge but never clears the nudge, so the frame owns
+ * the target and its nudge but never clears the nudge, so the frame owns
  * the easing state exactly as retail's globals do. The eased scale drives the
  * centred sub-rect the world is rasterised into (see phase_render).
  */
@@ -813,6 +809,9 @@ static void screen_scale_step(void)
     float dt = (float)fr.frame_time;
     if (!(dt >= 0.0f))
         dt = 0.0f;                       /* no backward/NaN time */
+    /* A new size starts the easing, whoever chose it: the menu, sizeup, userdef.cfg. */
+    if (g_screen_animated != Scene_ScreenScale())
+        g_screen_nudge = Scene_ScreenScaleNudge();
     g_screen_animated = Ren_ScreenScaleEase(g_screen_animated, Scene_ScreenScale(),
                                             g_screen_nudge, dt, &g_screen_nudge);
     Ren_SetScreenScale(g_screen_animated);

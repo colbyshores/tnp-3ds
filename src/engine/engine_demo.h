@@ -13,6 +13,8 @@
  *   --demo-follow FILE  the port simulates the recording's map with the recording's own
  *                       frame times, and the player's actor is carried along the recorded
  *                       path (position, yaw, health). Nothing else is taken from the file.
+ *                       --map must name the recording's map; otherwise, or when no player
+ *                       appears in the recording, the program ends at once and says why.
  *   --demo-state FILE   write what the port's server would have to send, every frame; with
  *                       --playdemo, what the client decoded (demo_parity.py --verify)
  */
@@ -36,8 +38,9 @@ int  EngineDemo_Frame(int frame, float dt);
 int  EngineDemo_Watched(void);
 
 /* The demo loop's recordings (`queuedemo`, engine_flic.c): start one, advance it by dt and
- * draw it into a 320x200 picture (0 = it is over), jump ahead, and leave nothing of it
- * behind. No game may be in progress. */
+ * draw it into a 320x200 picture (0 = it is over), jump ahead, and end it: its actors,
+ * particles, effects, sounds and music go. The recording's level stays loaded until the
+ * next one replaces it (Engine_SwapMap). No game may be in progress. */
 int  EngineDemo_Play(const char *path);
 int  EngineDemo_Draw(uint8_t *fb, float dt);
 void EngineDemo_Skip(float seconds);

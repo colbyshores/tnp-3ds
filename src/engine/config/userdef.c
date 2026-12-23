@@ -14,13 +14,15 @@
 
 #define FILE_MAX 16384u
 #define TEMP     "userdef.tmp"
+#define END      "# end of settings"    /* the last line: a file without it lost some */
 
+/* FILE_MAX = it did not fit, and nothing after it does. */
 static size_t put(char *b, size_t at, const char *line)
 {
     size_t n = strlen(line);
 
     if (at + n >= FILE_MAX)
-        return at;
+        return FILE_MAX;
     memcpy(b + at, line, n + 1u);
     return at + n;
 }
@@ -33,7 +35,8 @@ static size_t compose(char *b)
 
     b[0] = '\0';
     for (i = 0; i < BIND_SLOTS; i++) {
-        const char *c = Bind_Get(i), *name = Bind_Name(i), *q = strchr(c, ' ') ? "\"" : "";
+        const char *c = Bind_Get(i), *name = Bind_Name(i);
+        const char *q = strchr(c, ' ') || strchr(c, ';') || strchr(c, '#') ? "\"" : "";
 
         if (c[0] == '\0' || Bind_Canon(i) != i)
             continue;
@@ -55,7 +58,7 @@ static size_t compose(char *b)
             snprintf(line, sizeof line, "%s %g\n", Console_CvarName(i), (double)Console_CvarValue(v));
         at = put(b, at, line);
     }
-    return at;
+    return put(b, at, END "\n");
 }
 
 void Userdef_Load(void)
@@ -72,12 +75,15 @@ void Userdef_Load(void)
         return;
     }
     text = (char *)PAL_Mem_Alloc(size + 1u);
-    if (text != NULL) {
+    if (text != NULL) {                     /* zero filled: the text ends */
         memcpy(text, file, size);
+        mine = strstr(text, END) != NULL;   /* not when a zero byte hides the rest */
         Console_RunScript(text);
         PAL_Mem_Free(text);
     }
     PAL_FS_FreeFile(file);
+    if (!mine || text == NULL)
+        Bind_Defaults(1);
 }
 
 int Userdef_Save(void)
@@ -90,12 +96,17 @@ int Userdef_Save(void)
 
     if (text == NULL)
         return 0;
-    n = compose(text);
+    if ((n = compose(text)) >= FILE_MAX) {
+        PAL_Log("Unable to save userdefs: too long");
+        PAL_Mem_Free(text);
+        return 0;
+    }
     ok = PAL_FS_LoadFile(USERDEF_FILE, &old, &size) == PAL_OK && old != NULL && size == n &&
          memcmp(old, text, n) == 0;
     PAL_FS_FreeFile(old);
     if (!ok && PAL_FS_OpenMode(TEMP, &f, NULL, PAL_FS_WRITE) == PAL_OK) {
         ok = PAL_FS_Write(f, text, n) == n;
+        ok = PAL_FS_Flush(f) == PAL_OK && ok;
         PAL_FS_Close(f);
         ok = ok && PAL_FS_Rename(TEMP, USERDEF_FILE) == PAL_OK;
     }

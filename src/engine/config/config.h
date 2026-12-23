@@ -116,7 +116,7 @@ typedef struct TnpConfig {
     int start_menu;
 
     /* 1 when the player's settings are read and kept (config/userdef.h): a run with a
-     * window or the menu, unless it is driven by --script. */
+     * window or the menu, unless it is driven by --script or --demo-follow. */
     int user_settings;
 
     /* Main zone size in bytes, always >= 1 byte and always < 2^32. */

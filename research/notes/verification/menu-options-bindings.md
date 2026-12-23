@@ -171,3 +171,31 @@ Method: static review of `src/engine/menu`, `src/engine/input`, `src/engine/cons
 - Did not verify actual audio output/mixing for SND/MIDI/CD volume, palette math for gamma/brightness/contrast, screen-size scaling pixels, or real blit-overlay presentation.
 - Did not test real save-game/load-game files, arbitrary hostile files beyond reading the parsers, or fuzz `.DEM`/config inputs dynamically.
 - Did not review the full console UI drawing/input history path or the complete pcode/script interaction with demo playback.
+
+---
+
+## Resolution
+
+By a Claude agent (Opus 5.6), 23 December 2026, each finding first checked against the code, a run,
+or `evidence/tnp_decompiled.c`. "Second" is `src/engine/tests/engine_second_selftest.c`, "settings" is
+`src/engine/input/tests/settings_selftest.c`. Not yet verified by a second model.
+
+| Finding | Verdict | Evidence | Change | Test |
+|---|---|---|---|---|
+| F-01 | Real on the 3DS | A write to a full device returns the full count; only the flush fails (`/dev/full` on the desktop, same code) | `PAL_FS_Flush` (pal.h); `Userdef_Save` asks it before the rename. `save.c` has the same hole (patch sent to the coordinator) | `pal/tests/n3ds_files_selftest.c`, second |
+| F-02 | Real | `--demo-follow` sets `rule_skill` 0, an archived variable, in a run that kept settings | Such a run neither reads nor writes `userdef.cfg` | settings |
+| F-03 | Half right | Retail does not fill holes: with a file present it only runs it (0x430270), and the first loop of 0x445150 clears keys. A cut file does leave keys dead | The file ends with a mark; without it the default bindings fill the free keys. A file from before this change has no mark, so a key freed in it comes back once | settings |
+| F-04 | Real | `bind u "a#b"` and `mouse3 "x;y"` did not survive a restart | Commands with a space, `;` or `#` are quoted | settings |
+| F-05 | Real, rare | A 5 KB file was refused by `exec` | Running scripts share one 128 KB buffer, the same memory as before, instead of 4 KB each | settings, `console_selftest.c` |
+| F-06 | Refuted for the end of the text (`PAL_Mem_Alloc` returns zeroed memory by contract, pal.h); real for a zero byte inside | A zero byte hides the mark of F-03 | Falls under F-03 | settings |
+| F-07 | Real | Both choices were gone after a restart. `sizeup`, `sizedown` and a loaded size also never moved the picture: only the menu started the easing | Archived `vid_screensize`, `vid_blitoverlays` (port decision: retail keeps neither); `engine_frame.c` must start the easing for any new size (patch sent; until then a loaded size shows only after a change in the menu) | settings |
+| F-08 | Partly | The PDD is on the touch screen; quick load is in the menu; console and text entry are not needed (task) | SELECT held gives: previous weapon, medkit, crouch, stand up, aim down/up/level, drop weapon, camera mode, run lock, quick save. SELECT alone is Enter, now on release. No default binding changed. Still without a button: camera height, drop item, quick load, weapons by number | `pal/tests/padkeys_selftest.c` |
+| F-09 | Real | The circle pad came as arrow keys and as axes | The 3DS reports only the D-pad as axes | padkeys; emulator |
+| F-10 | Real | JOYSTICK 1 turned the player with a pad that also arrives as keys | `PAL_Input_Gamepad` returns 2 there: the game ignores it, the menu shows the three Joystick rows grey with a reason. On the desktop a pad still steers menus with Joystick off, on purpose | second |
+| F-11 | Refuted for keys, real for mouse buttons | Two windows under Xvfb: SDL 2.30 sends the key-up when the focus goes; mouse button 1 stayed down, and that is the attack | Buttons held are let go on focus loss | `pal/tests/selftest.c` |
+| F-12 | Declared decision | `bind.h` PD-B1; `bind LoadRetail` gives retail's set | None | - |
+| F-13 | Declared decision | "PORT DECISION" at `MIDI_ACTIVE` in `engine_subsystems.c` | None | - |
+| F-14 | Real (comment) | As described | PD-UD2 says when settings are kept | - |
+| F-15 | Real (comment) | As described | `engine_demo.h` says that the level stays loaded | - |
+| F-16 | Real, not reached today | 80 long variables: the file was cut and "saved" | Too long a file is not written and is reported | settings |
+| F-17 | Refuted | Retail's level clock 0x6bc64c is only added to (0x4815e0, `map`, does not touch it) or loaded from a save. The time carries over there too | None | - |

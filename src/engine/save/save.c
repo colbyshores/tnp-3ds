@@ -406,6 +406,7 @@ SaveResult Save_Write(int slot, const SaveGame *g, const PcodeObject *scripts)
         if (ok)
             out_game(o, g, scripts);
         ok = ok && !o->failed && o->size == size && o->crc == crc;
+        ok = PAL_FS_Flush(f) == PAL_OK && ok;   /* the last of it may not fit the card */
         PAL_FS_Close(f);
         ok = ok && PAL_FS_Rename(temp, path) == PAL_OK;
         if (!ok && PAL_FS_OpenMode(temp, &f, NULL, PAL_FS_WRITE) == PAL_OK)

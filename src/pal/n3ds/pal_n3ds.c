@@ -501,17 +501,14 @@ pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
     return PAL_OK;
 }
 
-/* ---- input -------------------------------------------------------------- *
- *   Circle Pad  move + strafe     L / R      turn
- *   D-Pad       up next weapon, left/right choose item, down use it; menus: arrows
- *   A attack   B jump   Y use   X run     START menu (Esc)   SELECT accept (Enter)
- *   Touch       drag on the bottom screen = mouse look
- * There is no text entry (g_charfn never fires): the console is not reachable.
+/* ---- input: buttons in padkeys.h; a drag on the bottom screen is mouse look -------------- *
+ * There is no text entry (g_charfn never fires): the console is not reachable, and a saved
+ * game gets the level's name.
  */
+#include "padkeys.h"
 static pal_key_fn   g_keyfn;
 static pal_char_fn  g_charfn;
 static pal_mouse_fn g_mousefn;
-static uint8_t      g_down[PAL_KEY_MAX];
 
 pal_result PAL_Input_Init(void)     { return PAL_Init(); }
 void PAL_Input_Shutdown(void)       { g_keyfn = NULL; g_charfn = NULL; g_mousefn = NULL; }
@@ -522,32 +519,14 @@ void PAL_Input_SetGrab(int on)      { (void)on; }
 
 void PAL_Input_Pump(void)
 {
-    static const struct { u32 pad; pal_key key; } map[] = {
-        { KEY_CPAD_UP, PAL_KEY_UP }, { KEY_CPAD_DOWN, PAL_KEY_DOWN },
-        { KEY_L, PAL_KEY_LEFT }, { KEY_R, PAL_KEY_RIGHT },
-        { KEY_CPAD_LEFT, PAL_KEY_A }, { KEY_CPAD_RIGHT, PAL_KEY_D },
-        { KEY_DUP, PAL_KEY_R }, { KEY_DDOWN, PAL_KEY_F },            /* weapon, use item */
-        { KEY_DLEFT, PAL_KEY_LBRACKET }, { KEY_DRIGHT, PAL_KEY_RBRACKET },   /* item */
-        { KEY_A | KEY_ZR, PAL_KEY_LCTRL }, { KEY_B, PAL_KEY_SPACE }, { KEY_Y, PAL_KEY_E },
-        { KEY_X | KEY_ZL, PAL_KEY_LSHIFT }, { KEY_START, PAL_KEY_ESCAPE },
-        { KEY_SELECT, PAL_KEY_ENTER },
-    };
     static touchPosition last;
     static int           touching;
     touchPosition        t;
     u32                  held;
-    size_t               i;
 
     hidScanInput();
     held = hidKeysHeld();
-    for (i = 0; i < sizeof map / sizeof map[0]; i++) {
-        uint8_t now = (held & map[i].pad) != 0;
-        if (now != g_down[map[i].key]) {
-            g_down[map[i].key] = now;
-            if (g_keyfn != NULL)
-                g_keyfn(map[i].key, now);
-        }
-    }
+    padkeys_step(held, g_keyfn);
     if (held & KEY_TOUCH) {
         hidTouchRead(&t);
         if (touching && g_mousefn != NULL && (t.px != last.px || t.py != last.py))
@@ -571,30 +550,15 @@ int PAL_Input_Touch(int *x, int *y)
     return 1;
 }
 
-/* Menus read the "gamepad": feed them the pad directly, whatever the key map is. */
 int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
 {
-    circlePosition c;
-    u32            held;
-
     if (index != 0)
         return 0;
-    held = hidKeysHeld();
-    if (axes != NULL) {
-        memset(axes, 0, 6 * sizeof axes[0]);
-        hidCircleRead(&c);               /* dy is positive upwards; the contract is not */
-        axes[0] = (float)c.dx / 156.0f;
-        axes[1] = (float)-c.dy / 156.0f;
-        if (held & KEY_DLEFT)  axes[0] = -1.0f;
-        if (held & KEY_DRIGHT) axes[0] = 1.0f;
-        if (held & KEY_DUP)    axes[1] = -1.0f;
-        if (held & KEY_DDOWN)  axes[1] = 1.0f;
-    }
+    if (axes != NULL)
+        padkeys_menu(hidKeysHeld(), axes);
     if (buttons != NULL)
-        *buttons = ((held & KEY_A) ? 1u : 0u) | ((held & KEY_B) ? 2u : 0u) |
-                   ((held & KEY_X) ? 4u : 0u) | ((held & KEY_Y) ? 8u : 0u) |
-                   ((held & KEY_L) ? 16u : 0u) | ((held & KEY_R) ? 32u : 0u);
-    return 1;
+        *buttons = 0;
+    return 2;
 }
 
 /* ---- files -------------------------------------------------------------- */
@@ -667,6 +631,12 @@ pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize)
 
 static FILE *file_of(pal_file f) { return (f >= 0 && f < MAX_FILES) ? g_files[f] : NULL; }
 static int reads(pal_file f) { return f >= 0 && f < MAX_FILES && g_reads[f].open; }
+/* A full card shows here, when the buffer goes out. */
+pal_result PAL_FS_Flush(pal_file f)
+{
+    return file_of(f) != NULL && fflush(g_files[f]) == 0 && !ferror(g_files[f]) &&
+           fsync(fileno(g_files[f])) == 0 ? PAL_OK : PAL_ERROR;
+}
 void PAL_FS_Close(pal_file f)
 {
     if (file_of(f) != NULL) {

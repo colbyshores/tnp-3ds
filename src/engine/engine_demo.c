@@ -39,6 +39,7 @@
 #include "render/view/view.h"
 #include "scene/scene.h"
 #include "world/world_effects.h"
+#include "world/world_level.h"
 
 #include "pal.h"
 
@@ -206,7 +207,10 @@ static void client_run(float clock)
 }
 
 /* Actor index of the recorded player: fourth long of its PLAYERINFO entry (0x419f80,
- * case 0x31, stored at player +0xa4 and used as the camera's target in 0x414ff0). */
+ * case 0x31, stored at player +0xa4 and used as the camera's target in 0x414ff0). The other
+ * entry of the shipped recordings is the server's and has none. Retail finds its own entry by
+ * its network id (0x44dc30), which a recording does not hold: of several players this takes
+ * the first. */
 static int recorded_player(void)
 {
     int i;
@@ -576,19 +580,36 @@ int EngineDemo_Option(int argc, char **argv, int *i)
 }
 
 /* The level the recording's player came from. The stream does not say, but which start
- * spots exist depends on it (0x497ae0) and he stands on one of them in the first frame. */
-static void follow_origin(void)
+ * spots exist depends on it (0x497ae0) and he stands on one of them in the first frame.
+ * 0 = the recording cannot be followed; it is rewound in either case. */
+static int follow_origin(void)
 {
     const Map   *map = Engine_Map();
     const Entity *p;
     float        o[3], best = 64.0f * 64.0f;
     const char  *from = "";
     char         line[96];
+    char         here[WORLD_LEVEL_NAME], there[WORLD_LEVEL_NAME];
     uint32_t     i;
 
-    client_run(0.15f);
-    if (recorded_player() < 0 || map == NULL)
-        return;
+    World_LevelNameFromPath(Config_Get()->map_name, here);
+    World_LevelNameFromPath(D.map, there);
+    if (map == NULL || !EngineLevel_SameName(here, there)) {
+        snprintf(line, sizeof line, "DEMO: the recording is of %s, not of the --map %s", there, here);
+        PAL_Log(line);
+        return 0;
+    }
+    /* Which actor he is and where that stands may come in different messages. */
+    while (recorded_player() < 0 || !Entity_IsPresent(&D.client.slots[recorded_player()])) {
+        const float next = NetDemo_NextTime(&D.demo);
+
+        if (next < 0.0f || D.ended) {
+            PAL_Log("DEMO: no player in the recording");
+            client_reset(0);
+            return 0;
+        }
+        client_run(next);
+    }
     p = &D.client.slots[recorded_player()];
     Entity_GetOrigin(p, o);
     for (i = 0; i < map->worldActorCount; i++) {
@@ -611,15 +632,17 @@ static void follow_origin(void)
     if (Console_FindVariable("rule_skill") != NULL)
         (void)Console_SetFloat(Console_FindVariable("rule_skill"), 0.0f);
     client_reset(0);
+    return 1;
 }
 
 int EngineDemo_Begin(void)
 {
     if (D.mode == MODE_NONE)
         return 0;
-    if (D.mode == MODE_FOLLOW) {               /* --map must name the same level */
+    if (D.mode == MODE_FOLLOW) {
         client_reset(0);
-        follow_origin();
+        if (!follow_origin())
+            Engine_RequestQuit();
         return 0;
     }
     if (D.watched) {                           /* the queue plays it, the demo loop follows */

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include "clactors/clactors_entity.h"
@@ -254,6 +255,43 @@ static void test_loop(uint32_t want)
     CHECK(EngineLevel_InGame());
 }
 
+/* --demo-follow in a process of its own, for its end cannot be taken back. Returns 1 when it
+ * goes on, 0 when it asks the program to end; the level he came from is in the exit code. */
+static int follow(const Rec *r, const char *map, const char *from)
+{
+    char *args[] = { "t", "--map", (char *)map, "--demo-follow", "follow.dem", NULL };
+    int   i = 3, state = 0;
+    pid_t child;
+
+    save(r, "follow.dem");
+    fflush(stdout);
+    if ((child = fork()) == 0) {
+        if (Config_Load(5, args) != CONFIG_OK || EngineDemo_Option(5, args, &i) != 1 || EngineDemo_Begin() != 0)
+            _exit(9);
+        _exit(Engine_QuitRequested() ? 0 : EngineLevel_SameName(Engine_FromLevel(), from) ? 1 : 2);
+    }
+    CHECK(child > 0 && waitpid(child, &state, 0) == child && WIFEXITED(state));
+    return WEXITSTATUS(state);
+}
+
+static void test_follow(const Rec *one)
+{
+    static const char kick[] = "\x21" "bye";
+    Rec late = { NULL, 0 }, nobody = { NULL, 0 };
+
+    CHECK(EngineLevel_LoadForDemo("MISSION"));
+    CHECK(follow(one, "MAPS\\MISSION.VBM", "downtown") == 1);
+    CHECK(follow(one, "mission", "downtown") == 1);
+    CHECK(follow(one, "MAPS\\COMPANY.VBM", "") == 0);      /* another level than the recording's */
+    add(&late, one, 3.0f, 0.5f);                            /* he appears half a second in */
+    CHECK(follow(&late, "MAPS\\MISSION.VBM", "downtown") == 1);
+    add(&nobody, one, 0.05f, 0.0f);                         /* his name, but never the actor */
+    message(&nobody, 0.1f, kick, sizeof kick);
+    CHECK(follow(&nobody, "MAPS\\MISSION.VBM", "") == 0);
+    free(late.d);
+    free(nobody.d);
+}
+
 int main(int argc, char **argv)
 {
     char    *args[] = { "t", "--vpk", "TNP.VPK", "--vpk", "MAPS.VPK", "--map", "MAPS\\COMPANY.VBM", "--flics", NULL };
@@ -296,6 +334,8 @@ int main(int argc, char **argv)
     EngineLevel_LeaveGame(0);
     test_changes_level(&one, &two);
     CHECK(new_game() == a);
+    EngineLevel_LeaveGame(0);
+    test_follow(&one);
     PAL_FS_FreeFile(one.d);
     PAL_FS_FreeFile(two.d);
     EngineDemo_Shutdown();

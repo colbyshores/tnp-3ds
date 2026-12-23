@@ -562,6 +562,10 @@ const char *Menu_ItemNote(int index)
     if (g_screen == MENU_AUDIO && strncmp(v[index].cmd, "CD_", 3) == 0 &&
         (g_host.cdPresent == NULL || !g_host.cdPresent()))
         return "No music CD: the MIDI score plays";
+    if (g_screen == MENU_CONTROLS && (strcmp(v[index].cmd, "JOYSTICK") == 0 ||
+                                      strncmp(v[index].cmd, "JoySens", 7) == 0) &&
+        g_host.padIsKeys != NULL && g_host.padIsKeys())
+        return "The pad is always on: see Remap Controls";
     if (g_screen == MENU_VIDEO && index == 0)
         return "The picture is always 320x200";
     if (g_screen == MENU_MULTI && index < 2)

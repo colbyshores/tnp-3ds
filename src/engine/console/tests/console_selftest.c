@@ -58,7 +58,7 @@ static void on_speed(ConsoleCvar *v, void *user)
 /* exec reader seam: serves canned content from exec_content, or -1 when
  * exec_fail is set. No file I/O — the lane never opens a file itself. */
 static char exec_content[1024];
-static int  exec_fail;
+static int  exec_fail, exec_big;
 static int exec_reader(const char *path, char *out, size_t cap, void *user)
 {
     size_t n;
@@ -66,6 +66,15 @@ static int exec_reader(const char *path, char *out, size_t cap, void *user)
     (void)user;
     if (exec_fail)
         return -1;
+    if (exec_big) {                     /* "outer" runs "big" halfway */
+        const int big = strcmp(path, "outer.cfg") != 0;
+        int       i, at = snprintf(out, cap, "echo %s\n", big ? "big" : "first");
+
+        for (i = 0; i < 300; i++)
+            at += snprintf(out + at, cap - (size_t)at, "%s\n",
+                           !big && i == 150 ? "exec big.cfg" : "# thirty characters of comment");
+        return at + snprintf(out + at, cap - (size_t)at, "echo %s end\n", big ? "big" : "outer");
+    }
     n = strlen(exec_content);
     if (n >= cap)
         n = cap - 1;
@@ -316,6 +325,14 @@ int main(void)
     reset_out();
     Console_Execute("exec tnp.cfg", 0);
     check(strcmp(out, "a;b\n") == 0, "quoted ';' survives exec");
+
+    /* a script of 9 KB runs whole, and so does one that runs it in the middle */
+    exec_big = 1;
+    reset_out();
+    Console_Execute("exec outer.cfg", 0);
+    check(strstr(out, "first\n") != NULL && strstr(out, "big end\n") != NULL &&
+              strstr(out, "outer end\n") != NULL, "nested scripts larger than 4 KB");
+    exec_big = 0;
 
     /* overlong line is reported and skipped; later lines still run */
     {
