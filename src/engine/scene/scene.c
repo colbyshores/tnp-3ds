@@ -3988,7 +3988,6 @@ static void scene_draw_entities(SceneEntPass *ps)
         return;
     }
     Sprite_SetColormap(Tex_Colormap());
-    Scene_FxThrift(g_bake_budget != 0u);
     Scene_FxBegin(g_dt, g_particles, scene_effect_line, ps);
 
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {

@@ -50,10 +50,6 @@ typedef void (*Scene_FxLineFn)(void *user, const float a[3], const float b[3], i
 
 void Scene_FxReset(void);
 
-/* PORT DECISION for a slow machine: 1 = the flame thrower, dearest of all because its sprites lie
- * on top of each other, goes without half of its glow and half of its smoke. */
-void Scene_FxThrift(int on);
-
 /* A frame `dt` seconds after the last one begins. 0: nothing moves, the last sprites stay. */
 void Scene_FxBegin(float dt, struct Ren_ParticlePool *particles, Scene_FxLineFn line, void *user);
 

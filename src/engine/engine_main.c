@@ -55,6 +55,8 @@
  * cvar; the skeleton holds ~60 fps via PAL_Time_Sleep and does no work, so a
  * bounded run costs milliseconds. */
 #define ENGINE_TARGET_FRAME_SEC (1.0 / 60.0)
+/* --frames from here on (a year at 30 a second) means: until the player has had enough. */
+#define ENGINE_ENDLESS_FRAMES 1000000000L
 
 static int eng_streq(const char *a, const char *b)
 {
@@ -1163,6 +1165,9 @@ int Engine_Main(int argc, char **argv)
     /* Timed main loop (WinMain body) -> VP_Frame 0x480a10, bounded. */
     if (frames < 0)
         frames = EngineDemo_Watched() ? 0x7fffffffL : 1;
+    /* PORT DECISION: 30 pictures a second at most where the PAL paces them (the 3DS), so that they
+     * come evenly. Not for a test or a measurement, which has a number of frames, too. */
+    PAL_Video_SetPace(!profile && !EngineScript_Active() && frames >= ENGINE_ENDLESS_FRAMES ? 2 : 0);
     for (f = 0; f < frames && !Engine_QuitRequested(); f++) {
         double start = PAL_Time_Seconds();
         Engine_Frame();

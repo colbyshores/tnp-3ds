@@ -209,10 +209,6 @@ int main(int argc, char **argv)
     fresh();
     a = actor(18, 271.0f, 290.0f, 0.0f, 0.0f, 8.0f);         /* 8 long: retail's makes no smoke */
     CHECK(frames(&a, 1, 0.0f) == 16, "a flame, and its glow");
-    fresh();
-    Scene_FxThrift(1);
-    CHECK(frames(&a, 1, 0.0f) == 12, "with half the glow");
-    Scene_FxThrift(0);
 
     /* a trail needs a way: none for an actor that is new, stands, or was put elsewhere */
     fresh();

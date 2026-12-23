@@ -54,6 +54,7 @@
  * lost, except for reported failures. Every line also goes to the debugger as it is made.
  */
 #include "logbuf.h"
+#include "pace.h"
 static struct {
     Handle       file;
     volatile int up;                    /* there is a file; changes under `card` */
@@ -292,6 +293,88 @@ static void helper_stop(void)
     g_helper = NULL;
 }
 
+/* ---- the top screen's buffers and refreshes (pace.h) ---- */
+
+static struct {
+    LightLock  lock;
+    LightEvent room;                     /* a ready picture has been sent */
+    Pace       pace;
+    u16       *buffer[3];
+} top;
+
+/* The mode gfxPresentFramebuffer uses for a buffer in linear memory without the 3D effect. */
+#define TOP_MODE (GSP_RGB565_OES | BIT(6) | BIT(8))
+
+/* In libctru's event thread, at every refresh. */
+static void on_refresh(void *unused)
+{
+    int i;
+
+    (void)unused;
+    LightLock_Lock(&top.lock);
+    i = pace_refresh(&top.pace, gspIsPresentPending(GSP_SCREEN_TOP));
+    if (i >= 0)
+        gspPresentBuffer(GSP_SCREEN_TOP, (unsigned)i & 1u, top.buffer[i], top.buffer[i],
+                         TOP_H * sizeof (u16), TOP_MODE);
+    LightLock_Unlock(&top.lock);
+    if (i >= 0)
+        LightEvent_Signal(&top.room);
+}
+
+static void top_open(void)
+{
+    LightLock_Init(&top.lock);
+    LightEvent_Init(&top.room, RESET_ONESHOT);
+    pace_init(&top.pace, 0u);
+    /* libctru's two, and one more */
+    top.buffer[0] = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    gfxScreenSwapBuffers(GFX_TOP, false);
+    top.buffer[1] = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
+    top.buffer[2] = (u16 *)linearAlloc(TOP_W * TOP_H * sizeof (u16));
+    if (top.buffer[2] == NULL)
+        svcBreak(USERBREAK_PANIC);       /* the first thing taken of 4 MB */
+    memset(top.buffer[2], 0, TOP_W * TOP_H * sizeof (u16));
+    gspSetEventCallback(GSPGPU_EVENT_VBlank0, on_refresh, NULL, false);
+}
+
+static void top_close(void)
+{
+    gspSetEventCallback(GSPGPU_EVENT_VBlank0, NULL, NULL, false);
+    linearFree(top.buffer[2]);
+    top.buffer[2] = NULL;
+}
+
+void PAL_Video_SetPace(int refreshes)
+{
+    char line[96];
+
+    LightLock_Lock(&top.lock);
+    top.pace.period = refreshes > 0 ? (unsigned)refreshes : 0u;
+    LightLock_Unlock(&top.lock);
+    if (refreshes > 1)
+        snprintf(line, sizeof line, "PAL: a picture stays for %d refreshes, %d a second at most",
+                 refreshes, 60 / refreshes);
+    else
+        snprintf(line, sizeof line, "PAL: pictures as fast as they come, the game does not wait");
+    PAL_Log(line);
+}
+
+/* With a pace the game must not get further ahead than one finished picture. Only the thread that
+ * runs the game waits here; what is to be waited for comes with a refresh, so 0.1 s without any means
+ * that there are none (the system has the screens), and then it goes on. */
+static void top_wait(void)
+{
+    int full = 1;
+
+    while (full) {
+        LightLock_Lock(&top.lock);
+        full = top.pace.period > 1u && pace_full(&top.pace);
+        LightLock_Unlock(&top.lock);
+        if (full && LightEvent_WaitTimeout(&top.room, 100000000LL) != 0)
+            break;
+    }
+}
+
 /* ---- core --------------------------------------------------------------- */
 
 static int          g_up, g_quit;
@@ -310,11 +393,13 @@ pal_result PAL_Init(void)
     mkdir("sdmc:/3ds/tnp", 0777);
     log_open();
     gfxInit(GSP_RGB565_OES, GSP_RGB565_OES, false);
+    top_open();
     consoleInit(GFX_BOTTOM, &g_bottom);
     APT_CheckNew3DS(&isNew);
     if (isNew)
         osSetSpeedupEnable(true);        /* 804 MHz + L2 where the hardware has it */
     printf("Take No Prisoners\n%s 3DS\n", isNew ? "New" : "Old");
+    gfxFlushBuffers();
     helper_start();
     return PAL_OK;
 }
@@ -322,6 +407,16 @@ pal_result PAL_Init(void)
 void PAL_Shutdown(void)
 {
     helper_stop();
+    if (g_up) {
+        const Pace *p = &top.pace;
+        char        line[128];
+
+        top_close();
+        snprintf(line, sizeof line,
+                 "PAL: pictures that stayed 1/2/3/more refreshes: %u/%u/%u/%u, %u not shown",
+                 p->stayed[0], p->stayed[1], p->stayed[2], p->stayed[3], p->lost);
+        PAL_Log(line);
+    }
     log_close();
     if (g_up)
         gfxExit();
@@ -349,6 +444,7 @@ void PAL_FatalError(const char *msg)
     PAL_Log(msg);
     (void)log_flush();
     printf("\nFATAL: %s\nPress START to exit.\n", msg != NULL ? msg : "?");
+    gfxFlushBuffers();
     while (aptMainLoop()) {
         hidScanInput();
         if (hidKeysDown() & KEY_START)
@@ -456,12 +552,16 @@ static void present(void *unused)
     static u32     row[TOP_H];           /* source offset of output pixel i of a column */
     static int     rowh, roww;
     static int     sixes;                /* output pixels in groups of 6, each 5 rows on, see below */
-    u16 *dst = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
-    int  x, i;
+    u16 *dst;
+    int  x, i, buffer;
 
     (void)unused;
-    if (dst == NULL || src == NULL)
+    if (src == NULL)
         return;
+    LightLock_Lock(&top.lock);
+    buffer = pace_take(&top.pace);
+    LightLock_Unlock(&top.lock);
+    dst = top.buffer[buffer];
     if (vid.mapw != sw) {
         for (x = 0; x < TOP_W; x++)
             vid.srcx[x] = (uint16_t)(x * sw / TOP_W);
@@ -516,8 +616,10 @@ static void present(void *unused)
             memcpy(out, &pair, sizeof pair);
         }
     }
-    gfxFlushBuffers();
-    gfxSwapBuffers();
+    GSPGPU_FlushDataCache(dst, TOP_W * TOP_H * sizeof *dst);
+    LightLock_Lock(&top.lock);
+    pace_ready(&top.pace, buffer);
+    LightLock_Unlock(&top.lock);
 }
 
 #define BOTTOM_W 320
@@ -540,12 +642,14 @@ pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
     for (x = 0; x < w; x++, dst += TOP_H)
         for (y = 0; y < h; y++)
             dst[TOP_H - 1 - y] = vid.pal[src[y * w + x]];
-    return PAL_OK;                       /* flushed with the next top-screen present */
+    GSPGPU_FlushDataCache(dst - BOTTOM_W * TOP_H, BOTTOM_W * TOP_H * sizeof *dst);
+    return PAL_OK;
 }
 
 static void system_turn(void)
 {
     jobs_wait();                         /* the system may take the screens away in aptMainLoop */
+    top_wait();
     if (!g_quit && !aptMainLoop()) {     /* HOME > close: the engine shuts down in order */
         PAL_Log("APT: exit requested");
         g_quit = 1;

@@ -989,6 +989,15 @@ int  PAL_Jobs_Helper(void);             /* 1 when there is a second processor */
 void PAL_Jobs_Settle(void);
 void PAL_Video_UpdateAfter(pal_job_fn fn, int n, void (*last)(void *ctx), void *ctx);
 
+/*
+ * Even pictures for a machine that is too slow to show a new one at every refresh of its screen: each
+ * stays for this many, or one more when the next is late. PAL_Video_Update and PAL_Video_UpdateAfter
+ * then wait while the game is a whole picture ahead; the caller's clock goes on. 0, which it starts
+ * with, shows them as they come and never waits, as measuring and scripted runs want it. Does nothing
+ * where the window system sees to that.
+ */
+void PAL_Video_SetPace(int refreshes);
+
 #ifdef __cplusplus
 }
 #endif

@@ -73,16 +73,20 @@ desktop/%.o: desktop/%.c pal.h $(HEADERS)
 
 # Link a minimal driver against the library to prove every PAL symbol resolves.
 # The generated source lives in /tmp so it never pollutes the repo.
-check: $(LIB) tests/selftest tests/logbuf_selftest tests/padkeys_selftest tests/n3ds_files_selftest \
+check: $(LIB) tests/selftest tests/logbuf_selftest tests/pace_selftest tests/padkeys_selftest tests/n3ds_files_selftest \
        tests/jobs_selftest tests/jobs_selftest_two
 	@./tests/jobs_selftest
 	@./tests/jobs_selftest_two
 	@./tests/logbuf_selftest
+	@./tests/pace_selftest
 	@./tests/padkeys_selftest
 	@./tests/n3ds_files_selftest
 	@./tests/selftest
 
 tests/logbuf_selftest: tests/logbuf_selftest.c n3ds/logbuf.h
+	$(CC) $(CSTD) $(WARN) $< -o $@
+
+tests/pace_selftest: tests/pace_selftest.c n3ds/pace.h
 	$(CC) $(CSTD) $(WARN) $< -o $@
 
 tests/padkeys_selftest: tests/padkeys_selftest.c n3ds/padkeys.h pal.h
@@ -102,5 +106,5 @@ tests/selftest: tests/selftest.c $(LIB) pal.h
 	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) $< $(LIB) $(LDLIBS) -lm -o $@
 
 clean:
-	rm -f $(OBJS) $(LIB) tests/selftest tests/logbuf_selftest tests/padkeys_selftest \
+	rm -f $(OBJS) $(LIB) tests/selftest tests/logbuf_selftest tests/pace_selftest tests/padkeys_selftest \
 	      tests/n3ds_files_selftest tests/n3ds_files.inc tests/jobs_selftest tests/jobs_selftest_two

@@ -33,9 +33,7 @@ enum { STILL, SHRINK, SHRINK_FAST, SHRINK_BY, TUMBLE, SPIN, SMOKE, FADE, RISE, D
 static Scene_FxPuff g_puff[SCENE_FX_PUFFS];
 static int          g_count;              /* used ones */
 static struct { float at[3], phase; int effect, seen, over; } g_slot[SCENE_FX_ACTORS];
-static int          g_frame, g_thrift;
-
-void Scene_FxThrift(int on) { g_thrift = on; }
+static int          g_frame;
 
 static struct {
     float             dt, now;
@@ -307,16 +305,14 @@ static void flame(const Scene_FxActor *a)
         size(p, 0.5f + (float) i * 0.2f, 0.5f + (float) i * 0.2f);
         p->frame = a->frame;
         p->yaw = a->yaw + spin;
-        if (!g_thrift || (i & 1) == 0) {
-            p = puff(a->p[0], at, BRIGHT | OVER, INSTANT);
-            p->at[2] -= 5.0f;
-            size(p, 0.6f + (float) i * 0.3f, 0.6f + (float) i * 0.3f);
-            p->frame = a->frame;
-            p->yaw = a->yaw + spin;
-        }
+        p = puff(a->p[0], at, BRIGHT | OVER, INSTANT);
+        p->at[2] -= 5.0f;
+        size(p, 0.6f + (float) i * 0.3f, 0.6f + (float) i * 0.3f);
+        p->frame = a->frame;
+        p->yaw = a->yaw + spin;
         go(at, at, step, grow);
     }
-    if (due(g_thrift ? 640.0f : 1280.0f) && a->p[4] < 8.0f) {
+    if (due(1280.0f) && a->p[4] < 8.0f) {
         go(at, at, step, grow * 0.5f);
         at[2] += 16.0f;
         smoke(a->p[1], at, byte() % 3);
