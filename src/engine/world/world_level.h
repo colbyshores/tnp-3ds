@@ -39,6 +39,13 @@ typedef struct WorldLevelStats {
 int World_SpawnLevel(struct World *w, struct Map *map, struct EntityPool *pool,
                      const char *level, const char *fromLevel, WorldLevelStats *stats);
 
+/* As World_SpawnLevel; WORLD_SPAWN_NO_POST (retail level flag 2) leaves out the two
+ * _post services, which a level change runs after it has restored the player. */
+#define WORLD_SPAWN_NO_POST 2u
+int World_SpawnLevelEx(struct World *w, struct Map *map, struct EntityPool *pool,
+                       const char *level, const char *fromLevel, unsigned flags,
+                       WorldLevelStats *stats);
+
 /* Hook that takes ownership of a polyobj's brush once its actor survives the spawn
  * (WorldEffects_InitPolyobj); NULL leaves polyobjs inert. */
 void World_SetPolyClaim(int (*fn)(int slot));

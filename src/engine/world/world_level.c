@@ -145,6 +145,12 @@ static void run_level_service(World *w, const char *level, const char *suffix,
 int World_SpawnLevel(World *w, Map *map, EntityPool *pool, const char *level,
                      const char *fromLevel, WorldLevelStats *stats)
 {
+    return World_SpawnLevelEx(w, map, pool, level, fromLevel, 0u, stats);
+}
+
+int World_SpawnLevelEx(World *w, Map *map, EntityPool *pool, const char *level,
+                       const char *fromLevel, unsigned flags, WorldLevelStats *stats)
+{
     WorldLevelStats local;
     LevelFilter     f;
     float           mode = 0.0f, skill = 2.0f;
@@ -247,8 +253,10 @@ int World_SpawnLevel(World *w, Map *map, EntityPool *pool, const char *level,
     }
     local.startSpots = g_spot_count;
 
-    (void)run_named(w, 0, "common_post", &local);
-    run_level_service(w, level, "_post", "default_post", &local);
+    if ((flags & WORLD_SPAWN_NO_POST) == 0u) {
+        (void)run_named(w, 0, "common_post", &local);
+        run_level_service(w, level, "_post", "default_post", &local);
+    }
 
     if (stats != NULL) *stats = local;
     return local.spawned;

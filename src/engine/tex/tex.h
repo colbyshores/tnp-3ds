@@ -181,6 +181,11 @@ int Tex_ColorTablesLoaded(void);
 /* The raw shared palette (TEX_PALETTE_BYTES). NULL when not loaded. */
 const uint8_t *Tex_Palette(void);
 
+/* Palette as presented: VAMPIRE.PAL through retail's gamma table (0x482350). Each
+ * control is 0..1; retail defaults GAMMA 0.8, BRIGHTNESS 0.5, CONTRAST 0.5 (the last
+ * two are neutral there). Fills 768 bytes; returns 0 with no palette loaded. */
+int Tex_PresentPalette(float gamma, float brightness, float contrast, uint8_t out[768]);
+
 /* The addressable colormap, 64 rows of 256 (TEX_COLORMAP_BYTES). NULL if not
  * loaded. Row r maps palette index -> shaded index (textures.md §3). */
 const uint8_t *Tex_Colormap(void);

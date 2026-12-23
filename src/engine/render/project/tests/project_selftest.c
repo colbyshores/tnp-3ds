@@ -130,7 +130,8 @@ static void fb_basis(FaceBuilder *b,
  *   sx = 159.5 + 213.33333*(x/5)   -> x=-5 => -53.8333, x=+5 => 372.8333
  *   sy = 119.5 - 213.33333*(y/5)   -> y=-5 => 332.8333, y=+5 => -93.8333
  *   w_out = 1/5 = 0.2
- *   u = (int)(x * 65536)           -> -327680 / +327680 (chop, toward zero)
+ *   u = (int)(x * 65536), chopped toward zero. The test uses +-2.5 so the whole quad
+ *   is on screen: x 52.8333..266.1667, y 12.8333..226.1667, u +-163840.
  */
 static void test_project_front(void)
 {
@@ -141,34 +142,22 @@ static void test_project_front(void)
 
     fb_init(&b, 4);
     fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
-    fb_vert(&b, 0, -5.0f, -5.0f, 5.0f);
-    fb_vert(&b, 1,  5.0f, -5.0f, 5.0f);
-    fb_vert(&b, 2,  5.0f,  5.0f, 5.0f);
-    fb_vert(&b, 3, -5.0f,  5.0f, 5.0f);
+    fb_vert(&b, 0, -2.5f, -2.5f, 5.0f);
+    fb_vert(&b, 1,  2.5f, -2.5f, 5.0f);
+    fb_vert(&b, 2,  2.5f,  2.5f, 5.0f);
+    fb_vert(&b, 3, -2.5f,  2.5f, 5.0f);
     Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
 
     n = Proj_Face(&v, &b.face, out, 8);
-
-    printf("quad z=5, +-5 in x/y, identity cam, 320x240 aspect 1:\n");
-    printf("  n=%d  v0=(%.4f,%.4f,w=%.6f,u=%d) v2=(%.4f,%.4f,w=%.6f,u=%d)\n",
-           n, out[0].x, out[0].y, out[0].w, out[0].u,
-           out[2].x, out[2].y, out[2].w, out[2].u);
-
     CHECK(n == 4, "front quad projects 4 vertices");
-    CHECK(near_f(out[0].x, -53.8333f, 1e-3f) && near_f(out[0].y, 332.8333f, 1e-3f),
-          "v0 -> screen (-53.833, 332.833)");
-    CHECK(near_f(out[1].x, 372.8333f, 1e-3f) && near_f(out[1].y, 332.8333f, 1e-3f),
-          "v1 -> screen (372.833, 332.833)");
-    CHECK(near_f(out[2].x, 372.8333f, 1e-3f) && near_f(out[2].y, -93.8333f, 1e-3f),
-          "v2 -> screen (372.833, -93.833)");
-    CHECK(near_f(out[3].x, -53.8333f, 1e-3f) && near_f(out[3].y, -93.8333f, 1e-3f),
-          "v3 -> screen (-53.833, -93.833)");
+    CHECK(near_f(out[0].x, 52.8333f, 1e-3f) && near_f(out[0].y, 226.1667f, 1e-3f), "v0 screen");
+    CHECK(near_f(out[2].x, 266.1667f, 1e-3f) && near_f(out[2].y, 12.8333f, 1e-3f), "v2 screen");
     CHECK(near_f(out[0].w, 0.2f, 1e-7f) && near_f(out[3].w, 0.2f, 1e-7f),
           "w is 1/depth = 0.2 (r3d.h)");
-    CHECK(out[0].u == -327680 && out[0].v == -327680, "v0 uv = (-327680,-327680)");
-    CHECK(out[1].u ==  327680 && out[1].v == -327680, "v1 uv = ( 327680,-327680)");
-    CHECK(out[2].u ==  327680 && out[2].v ==  327680, "v2 uv = ( 327680, 327680)");
-    CHECK(out[3].u == -327680 && out[3].v ==  327680, "v3 uv = (-327680, 327680)");
+    CHECK(out[0].u == -163840 && out[0].v == -163840, "v0 uv");
+    CHECK(out[1].u ==  163840 && out[1].v == -163840, "v1 uv");
+    CHECK(out[2].u ==  163840 && out[2].v ==  163840, "v2 uv");
+    CHECK(out[3].u == -163840 && out[3].v ==  163840, "v3 uv = (-327680, 327680)");
 }
 
 /*
@@ -198,9 +187,9 @@ static void test_project_aspect(void)
     c.vpFov = 3.0f;
     fb_init(&b, 3);
     fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
-    fb_vert(&b, 0, 5.0f, 5.0f, 5.0f);
-    fb_vert(&b, 1, 6.0f, 5.0f, 5.0f);
-    fb_vert(&b, 2, 5.0f, 6.0f, 5.0f);
+    fb_vert(&b, 0, 1.0f, 1.0f, 5.0f);
+    fb_vert(&b, 1, 1.2f, 1.0f, 5.0f);
+    fb_vert(&b, 2, 1.0f, 1.2f, 5.0f);
     Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
 
     n = Proj_Face(&a, &b.face, oa, 4);
@@ -211,12 +200,10 @@ static void test_project_aspect(void)
            oa[0].x, oa[0].y, ob[0].x, ob[0].y, oc[0].x, oc[0].y);
 
     CHECK(n == 3, "aspect case projects 3 vertices");
-    CHECK(near_f(oa[0].x, 372.8333f, 1e-3f) && near_f(oa[0].y, -93.8333f, 1e-3f),
-          "A: fx=fy=213.333 (372.833, -93.833)");
-    CHECK(near_f(ob[0].x, oa[0].x, 1e-4f), "B: aspect does NOT change X (fx unaffected)");
-    CHECK(near_f(ob[0].y, -307.1667f, 1e-3f), "B: aspect doubles the Y focal (-307.167)");
-    CHECK(near_f(oc[0].x, 266.1667f, 1e-3f) && near_f(oc[0].y, 12.8333f, 1e-3f),
-          "C: vp_fov 3.0 halves the focal (266.167, 12.833) -> --fov affects projection");
+    CHECK(near_f(oa[0].x, 202.1667f, 1e-3f) && near_f(oa[0].y, 76.8333f, 1e-3f), "A: fx=fy=213.333");
+    CHECK(near_f(ob[0].x, oa[0].x, 1e-4f), "B: aspect does NOT change X");
+    CHECK(near_f(ob[0].y, 34.1667f, 1e-3f), "B: aspect doubles the Y focal");
+    CHECK(near_f(oc[0].x, 180.8333f, 1e-3f) && near_f(oc[0].y, 98.1667f, 1e-3f), "C: vp_fov 3.0 halves the focal");
 }
 
 /* A quad entirely behind the near plane (w = -5) is rejected with <= 0. */
@@ -241,17 +228,8 @@ static void test_project_behind(void)
 }
 
 /*
- * Straddling quad: A(-5,-5,+5) B(5,-5,+5) C(5,5,-5) D(-5,5,-5).
- * Chosen behaviour (README PD-3): clip against w >= PROJ_NEAR_W = 0.001, which
- * keeps >= 3 vertices rather than rejecting.
- *   A->B both in            -> emit A
- *   B->C in->out            -> emit B, then the crossing at t = (0.001-5)/(-10)
- *                              = 0.4999: rx = 5, ry = -0.001, w = 0.001
- *   C->D both out           -> nothing
- *   D->A out->in            -> crossing at t = 0.5001: rx = -5, ry = -0.001
- * so 4 vertices, all with w > 0. The two clipped vertices project far off
- * screen (rx/w = 5000 -> sx = 800160), which is exactly why Proj_DrawFace has
- * to clamp before converting to integers.
+ * A floor (y = -1) running from z = 5 to behind the camera: it must survive as the part
+ * between the near plane and the lower screen edge, wholly inside the frame.
  */
 static void test_project_straddle(void)
 {
@@ -262,10 +240,10 @@ static void test_project_straddle(void)
 
     fb_init(&b, 4);
     fb_basis(&b, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f);
-    fb_vert(&b, 0, -5.0f, -5.0f,  5.0f);
-    fb_vert(&b, 1,  5.0f, -5.0f,  5.0f);
-    fb_vert(&b, 2,  5.0f,  5.0f, -5.0f);
-    fb_vert(&b, 3, -5.0f,  5.0f, -5.0f);
+    fb_vert(&b, 0, -5.0f, -1.0f,  5.0f);
+    fb_vert(&b, 1,  5.0f, -1.0f,  5.0f);
+    fb_vert(&b, 2,  5.0f, -1.0f, -5.0f);
+    fb_vert(&b, 3, -5.0f, -1.0f, -5.0f);
     Proj_SetCameraOrigin(Ren_V3(0.0f, 0.0f, 0.0f));
 
     n = Proj_Face(&v, &b.face, out, 8);
@@ -283,13 +261,27 @@ static void test_project_straddle(void)
         printf(" %.1f", out[i].x);
     printf("\n");
 
-    CHECK(n == 4, "straddling quad clips to 4 vertices (>=3)");
+    CHECK(n >= 3, "straddling quad survives the clip");
     CHECK(allFront, "every clipped vertex has w > 0");
     CHECK(allFinite, "every clipped vertex is finite");
-    CHECK(n == 4 && near_f(out[0].w, 0.2f, 1e-7f), "unclipped vertex keeps w=0.2");
-    CHECK(n == 4 && out[2].w > 900.0f && out[2].w < 1100.0f,
-          "clipped vertex sits on the near plane (w ~ 1/0.001)");
-    CHECK(n == 4 && out[2].x > 320.0f, "clipped vertex projects off-screen (clamped later)");
+    for (i = 0; i < n; i++)
+        CHECK(out[i].x >= -0.501f && out[i].x <= 319.501f && out[i].y >= -0.501f && out[i].y <= 239.501f, "clipped to the frame");
+
+    /* Edge clip keeps texture and position consistent: at constant depth u is linear in
+     * screen x, so a quad running off the right edge ends there with u = x_world. */
+    fb_vert(&b, 0, 0.0f, -1.0f, 5.0f); fb_vert(&b, 1, 50.0f, -1.0f, 5.0f);
+    fb_vert(&b, 2, 50.0f, 1.0f, 5.0f); fb_vert(&b, 3, 0.0f, 1.0f, 5.0f);
+    n = Proj_Face(&v, &b.face, out, 8);
+    CHECK(n == 4, "edge-crossing quad keeps 4 vertices");
+    for (i = 0; i < n; i++)
+        if (out[i].x > 200.0f) {
+            CHECK(near_f(out[i].x, 319.5f, 1e-2f), "clipped at the right edge");
+            CHECK(near_f((float)out[i].u / 65536.0f, (319.5f - 159.5f) / 213.33333f * 5.0f, 1e-2f), "u interpolated to the edge, not kept from the lost vertex");
+        }
+    b.face.uv[2] = 1.0f; b.face.uv[3] = 0.5f;      /* surface origin */
+    fb_vert(&b, 0, 1.0f, 0.5f, 5.0f); fb_vert(&b, 1, 2.0f, 0.5f, 5.0f); fb_vert(&b, 2, 2.0f, 1.5f, 5.0f); fb_vert(&b, 3, 1.0f, 1.5f, 5.0f);
+    n = Proj_Face(&v, &b.face, out, 8);
+    CHECK(n == 4 && out[0].u == 0 && out[0].v == 0 && out[2].u == 65536 && out[2].v == 65536, "u/v are relative to the surface origin");
 }
 
 /* Argument and §6 gate behaviour. */

@@ -50,7 +50,7 @@ extern "C" {
 #endif
 
 /* Minimum light clamp (DAT_006b61d0). Port decision: 0 — see README. */
-#define MUNGE_MINLIGHT 0
+#define MUNGE_MINLIGHT 0x20   /* vp_ambientlight default, DAT_006b61d0 (decomp:114918) */
 
 /* Lightmap texel covers MUNGE_SURFACE_SCALE^2 surface texels (0x10 >> mip at
  * mip 0). */
@@ -80,6 +80,9 @@ int Munge_LightToRow(int light);
  */
 int Munge_SurfaceDims(int su, int sv, int *outW, int *outH);
 
+/* Stored 7-bit lightmap sample -> 0..255 light. */
+int Munge_StoredToLight(int stored);
+
 /*
  * Bake one face's shaded surface.
  *
@@ -97,6 +100,7 @@ int Munge_SurfaceDims(int su, int sv, int *outW, int *outH);
  */
 int Munge_Bake(const uint8_t *decoded, int su, int sv,
                const uint8_t *mip0, int texW, int texH,
+               int offU, int offV,
                const uint8_t *colormap,
                uint8_t *out, int outW, int outH);
 

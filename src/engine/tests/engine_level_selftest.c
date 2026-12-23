@@ -1,0 +1,403 @@
+/*
+ * engine_level_selftest.c — level exits, saves, reload and the player provider, driven
+ * against the real packs with the whole engine linked except engine_main.c.
+ *
+ * Usage: engine_level_selftest TNP.VPK MAPS.VPK [tour]
+ * `tour` also visits every level once and ticks it. Skips (exit 0) without packs.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "config/config.h"
+#include "console/console.h"
+#include "engine_level.h"
+#include "engine_players.h"
+#include "../pal/common/mds_synth.h"
+#include "engine_subsystems.h"
+#include "entity/entity.h"
+#include "hud/hud_effects.h"
+#include "input/input.h"
+#include "map/map.h"
+#include "menu/menu.h"
+#include "pcode/prims.h"
+#include "resource/resource.h"
+#include "world/world.h"
+
+static int g_checks, g_fails;
+#define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; \
+    printf("FAIL line %d  %s\n", __LINE__, #c); } } while (0)
+
+static World      *W;
+static EntityPool *P;
+
+static int32_t gi(int slot, unsigned off)
+{ int32_t v; memcpy(&v, (uint8_t *)Entity_At(P, slot) + off, 4); return v; }
+static void si(int slot, unsigned off, int32_t v)
+{ memcpy((uint8_t *)Entity_At(P, slot) + off, &v, 4); }
+static float gf(int slot, unsigned off)
+{ float v; memcpy(&v, (uint8_t *)Entity_At(P, slot) + off, 4); return v; }
+
+/* The per-frame order the engine must use. */
+static void frames(int n)
+{
+    while (n-- > 0) {
+        EngineLevel_Frame();
+        if (!EngineLevel_IsFrozen()) {
+            Engine_RunPlayerThink(1.0f / 60.0f);
+            World_Tick(W, 1.0f / 60.0f);
+        }
+    }
+}
+
+static int players_live(void)
+{
+    int i, n = 0;
+    for (i = 0; i < ENTITY_MAX_SLOTS; i++)
+        n += Entity_IsLive(P, i) && ((uint32_t)gi(i, 0x11c) & 0x04000000u) != 0u;
+    return n;
+}
+
+static int chain(int player, unsigned next, int *bad)
+{
+    int n = 0, at = gi(player, next);
+
+    for (; at >= 0 && at < ENTITY_MAX_SLOTS && n < 64; n++, at = gi(at, next))
+        *bad += !Entity_IsLive(P, at) || gi(at, 0x24) != player;
+    return n;
+}
+
+/* Run an exit routine as if the player had touched it. */
+static void run_exit(const char *routine)
+{
+    const ObjectEntry *r = Object_FindRoutine(W->object, routine);
+    int rc;
+
+    CHECK(r != NULL);
+    if (r == NULL)
+        return;
+    (void)World_SetNatural(W, "AMsgParm2", (float)Engine_FindPlayerSlot());
+    (void)World_SetNatural(W, "rule_netgame", 0.0f);
+    W->vm.sp = 0; W->vm.fault = 0; W->vm.localsBase = 0;
+    PcodeVm_SetSelf(&W->vm, Entity_VMSelf(P, 0), 1);
+    rc = PcodeVm_Execute(&W->vm, W->object->code, W->object->codeSize,
+                         (size_t)r->codeAddr - OBJECT_HEADER_SIZE + 2u);
+    CHECK(rc == 0);
+}
+
+/* The player stands on a start spot of this map keyed to `from`. */
+static int on_spot_from(const char *from)
+{
+    const Map *m = Engine_Map();
+    int        p = Engine_FindPlayerSlot();
+    uint32_t   i;
+    int        k;
+
+    for (i = 0; p >= 0 && i < m->worldActorCount; i++) {
+        const MapWorldActor *a = &m->worldActors[i];
+        int spot = 0, match = 0;
+
+        for (k = 0; k < a->kvCount; k++) {
+            const MapKeyValuePair *kv = &m->kvpairs[a->kvIndices[k]];
+            char key[33] = "", val[33] = "";
+            memcpy(key, kv->key, 32); memcpy(val, kv->value, 32);
+            spot  |= EngineLevel_SameName(key, "actortype") && EngineLevel_SameName(val, "startspot");
+            match |= EngineLevel_SameName(key, "fromlevel") && EngineLevel_SameName(val, from);
+        }
+        if (spot && match && gf(p, 0x68) == a->origin[0] && gf(p, 0x6c) == a->origin[1])
+            return 1;
+    }
+    return 0;
+}
+
+static int plain_face(const Map *m)          /* a face no brush owns */
+{
+    uint32_t f, i;
+    for (f = 0; f < m->faceCount; f++) {
+        for (i = 0; i < m->polyobjCount; i++)
+            if ((int)f >= m->polyobjs[i].startFace &&
+                (int)f < m->polyobjs[i].startFace + m->polyobjs[i].faceCount)
+                break;
+        if (i == m->polyobjCount)
+            return (int)f;
+    }
+    return -1;
+}
+
+static int witness(void)                     /* a live actor that is not the player */
+{
+    int i;
+    for (i = 40; i < ENTITY_MAX_SLOTS; i++)
+        if (Entity_IsLive(P, i) && gi(i, 0x60) > 0 && i != Engine_FindPlayerSlot() &&
+            ((uint32_t)gi(i, 0x11c) & (0x40008000u | 0x20000000u)) == 0u &&
+            gi(i, 0x24) != Engine_FindPlayerSlot())
+            return i;
+    return -1;
+}
+
+static void test_exit_and_return(void)
+{
+    int      p = Engine_FindPlayerSlot(), who, face, bad = 0, n[3], sel, i;
+    uint32_t flags;
+    uint16_t tex;
+    float    left, t;
+
+    CHECK(p >= 0 && players_live() == 1 && EnginePlayers_Table()->p[0].entity == p);
+    frames(30);
+    p = Engine_FindPlayerSlot();
+    n[0] = chain(p, 0x138, &bad); n[1] = chain(p, 0x140, &bad); n[2] = chain(p, 0x148, &bad);
+    printf("  player slot %d carries %d items, %d weapons, %d subactors\n", p, n[0], n[1], n[2]);
+    CHECK(n[0] + n[1] > 0);
+    sel = gi(p, 0x144) >= 0 ? gi(gi(p, 0x144), 0x58) : -1;
+
+    /* Offer, refuse, offer, accept. */
+    run_exit("Exit_Company_Prison");
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_GOTO && EngineLevel_IsFrozen());
+    CHECK(Hud_Effects_CenterprintCount() == 2);
+    CHECK(strstr(Hud_Effects_CenterprintLine(1)->text, "Bradley") != NULL);
+    t = World_Time(W);
+    frames(5);
+    CHECK(World_Time(W) == t && Hud_Effects_CenterprintCount() == 2);
+    CHECK(EngineLevel_MenuAction(INPUT_MENU_BACK) == 1);
+    CHECK(!EngineLevel_IsFrozen() && Hud_Effects_CenterprintCount() == 0);
+    CHECK(EngineLevel_MenuAction(INPUT_MENU_ACTIVATE) == 0);
+    frames(1);
+    CHECK(World_Time(W) > t && EngineLevel_SameName(Engine_LevelName(), "COMPANY"));
+
+    who = witness();
+    face = plain_face(Engine_Map());
+    CHECK(who >= 0 && face >= 0);
+    si(who, 0x3c, 0x1234567);
+    W->vm.globals[200].tag = PCV_INT; W->vm.globals[200].v.i = 77;
+    si(p, 0xec, 123);
+    si(p, 0x170, 5);                                      /* the leave service zeroes it */
+    EnginePlayers_Pdd()->notes.count = 1; EnginePlayers_Pdd()->notes.page[0] = 1;
+    Engine_Map()->faces[face].flags ^= 0x00000100u;
+    Engine_Map()->faces[face].textureId ^= 1u;
+    flags = Engine_Map()->faces[face].flags;
+    tex = Engine_Map()->faces[face].textureId;
+    CHECK(World_PostMessage(W, who, 6, 1, 2, 3, 4) == 1);
+    left = World_Time(W);
+
+    run_exit("Exit_Company_Prison");
+    (void)EngineLevel_MenuAction(INPUT_MENU_ACTIVATE);
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY"));   /* not before Frame */
+    EngineLevel_Frame();
+    p = Engine_FindPlayerSlot();
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "PRISON") && !EngineLevel_IsFrozen());
+    CHECK(p >= 0 && players_live() == 1 && EnginePlayers_Table()->p[0].entity == p);
+    CHECK(gi(p, 0xec) == 123 && gi(p, 0x24) == -1 && gi(p, 0x170) == 0);
+    CHECK(on_spot_from("company"));
+    CHECK(W->vm.globals[200].v.i == 77);
+    CHECK(World_Time(W) == left);
+    bad = 0;
+    for (i = 0; i < 3; i++)
+        CHECK(chain(p, 0x138u + 8u * (unsigned)i, &bad) == n[i]);
+    CHECK(bad == 0);
+    CHECK((gi(p, 0x144) >= 0 ? gi(gi(p, 0x144), 0x58) : -1) == sel);
+    frames(60);
+    CHECK(World_Time(W) > left);
+
+    /* Back again: the level is as it was left. */
+    p = Engine_FindPlayerSlot();
+    si(p, 0xec, 99);
+    Console_StuffCmd("WARPTO company", 0);
+    EngineLevel_Frame();
+    p = Engine_FindPlayerSlot();
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY"));
+    CHECK(World_Time(W) == left);
+    CHECK(Entity_IsLive(P, who) && gi(who, 0x3c) == 0x1234567);
+    i = gi(who, 0x1ac) & 0xffff;                          /* its message still waits */
+    CHECK(i > 0 && i < WORLD_MSG_MAX && W->msg.pool[i].type == 6 && W->msg.pool[i].p[3] == 4);
+    CHECK(Engine_Map()->faces[face].flags == flags &&
+          Engine_Map()->faces[face].textureId == tex);
+    CHECK(players_live() == 1 && gi(p, 0xec) == 99);
+    CHECK(on_spot_from("start"));                         /* COMPANY has none for PRISON */
+    CHECK(EntityPool_LiveCount(P) > 0);
+    for (i = 0, bad = 0; i < ENTITY_MAX_SLOTS; i++)
+        bad += Entity_IsLive(P, i);
+    CHECK((uint32_t)bad == EntityPool_LiveCount(P));
+
+    /* Die here: back to the moment of arrival. */
+    frames(20);
+    p = Engine_FindPlayerSlot();
+    si(p, 0xec, 0);
+    W->vm.globals[200].v.i = 5;
+    EnginePlayers_Pdd()->notes.count = 0;
+    Console_StuffCmd("reload", 0);
+    CHECK(EngineLevel_IsFrozen());
+    EngineLevel_Frame();
+    p = Engine_FindPlayerSlot();
+    CHECK(p >= 0 && gi(p, 0xec) == 99 && players_live() == 1);
+    CHECK(W->vm.globals[200].v.i == 77 && World_Time(W) == left);
+    CHECK(EnginePlayers_Pdd()->notes.count > 0);
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY"));
+    CHECK(gi(who, 0x3c) == 0x1234567);
+    frames(30);
+    CHECK(Entity_IsLive(P, Engine_FindPlayerSlot()));
+
+    Console_StuffCmd("WARPTO nosuch", 0);
+    EngineLevel_Frame();
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY") && !EngineLevel_IsFrozen());
+}
+
+static void test_choice(void)
+{
+    PcodePrim *t = PcodePrims_FindByName("transition");
+    PcodeValue a[6], ret;
+    int        i;
+
+    memset(a, 0, sizeof a);
+    a[0].tag = PCV_ENTITY; a[0].v.i = Engine_FindPlayerSlot();
+    for (i = 1; i < 6; i++) { a[i].tag = PCV_INT; a[i].v.i = (int[]){ 0, 2, 3, 8, 0, 0 }[i]; }
+    CHECK(t != NULL && PcodePrim_Call(t, &W->vm, a, 6, &ret) == 0);
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_CHOICE && EngineLevel_Selected() == 8);
+    CHECK(EnginePlayers_Pdd()->openSection == ENGINE_PDD_MAPS);
+    CHECK(Hud_Effects_CenterprintCount() == 4);
+    CHECK(strncmp(Hud_Effects_CenterprintLine(3)->text, "> Hord", 6) == 0);
+    EngineLevel_Select(1);  CHECK(EngineLevel_Selected() == 2);
+    EngineLevel_Select(-1); CHECK(EngineLevel_Selected() == 8);
+    (void)EngineLevel_MenuAction(INPUT_MENU_UP); CHECK(EngineLevel_Selected() == 3);
+    CHECK(strncmp(Hud_Effects_CenterprintLine(2)->text, "> Crown", 7) == 0);
+    EngineLevel_Cancel();
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_RUNNING && EnginePlayers_Pdd()->openSection == -1);
+}
+
+static void test_provider(void)
+{
+    WorldPlayers *t = EnginePlayers_Table();
+    int           p = Engine_FindPlayerSlot();
+    PcodePrim    *f;
+    PcodeValue    a[3], ret;
+
+    CHECK(EnginePlayers_LevelAvailable("COMPANY") && !EnginePlayers_LevelAvailable("NOPE"));
+    memset(a, 0, sizeof a);
+    a[0].tag = PCV_ENTITY; a[0].v.i = p;
+    a[1].tag = PCV_INT; a[1].v.i = 1;
+    f = PcodePrims_FindByName("scorePoints");
+    CHECK(f != NULL && PcodePrim_Call(f, &W->vm, a, 2, &ret) == 0 && t->p[0].score == 1);
+    f = PcodePrims_FindByName("getPlayerName");
+    CHECK(f != NULL && PcodePrim_Call(f, &W->vm, a, 1, &ret) == 0);
+    CHECK(strcmp(Console_GetString("gString1", ""), t->p[0].name) == 0 && t->p[0].name[0]);
+    a[1].v.i = witness(); a[1].tag = PCV_ENTITY;
+    f = PcodePrims_FindByName("cameraTarget");
+    CHECK(f != NULL && PcodePrim_Call(f, &W->vm, a, 2, &ret) == 0);
+    CHECK(EnginePlayers_CameraTarget() == a[1].v.i);
+    a[1].v.i = p;
+    (void)PcodePrim_Call(f, &W->vm, a, 2, &ret);
+    CHECK(EnginePlayers_CameraTarget() == -1);
+}
+
+static uint32_t be(const uint8_t *p, int n)
+{ uint32_t v = 0; while (n-- > 0) v = v << 8 | *p++; return v; }
+
+static void test_music(void)
+{
+    static const char *const song[] = { "COMPANY", "PRISON", "DOWNTOWN", "TRANSITM",
+        "DISTRICT", "CATHEDRL", "BAMC", "MDEPOT", "MISCTRL", "SEWERS", "ZOO", "NUCLEAR",
+        "CAMPUS", "RIVERWLK", "MALL", "LABS", "PROVING", "COLOSSUS", "DOME" };
+    size_t         i;
+
+    for (i = 0; i < sizeof song / sizeof song[0]; i++) {
+        char     path[40];
+        void    *mds = NULL;
+        size_t   len = 0;
+
+        snprintf(path, sizeof path, "MUSIC\\%s.MDS", song[i]);
+        CHECK(Resource_LoadFile(path, &mds, &len) == RESOURCE_OK);
+        if (mds == NULL)
+            continue;
+        {
+            uint32_t notes = 0, bad = 1;
+            CHECK(Mds_Scan(mds, len, &notes, &bad) > 60.0 && notes > 100 && bad == 0);
+        }
+        Resource_Free(mds);
+    }
+    CHECK(EnginePlayers_Song() >= 1);        /* company_pre asked for song 1 */
+}
+
+static void test_ending(void)
+{
+    W->vm.globals[200].tag = PCV_INT; W->vm.globals[200].v.i = 77;
+    Menu_Close();
+    Console_StuffCmd("wait;endingflics wsb 5", 0);
+    Console_StuffCmd("wait;DISCONNECT", 0);
+    CHECK(!Menu_IsOpen());
+    Console_RunFrameCommands();
+    CHECK(Menu_IsOpen() && EngineLevel_IsFrozen());
+    EngineLevel_Frame();
+    CHECK(Menu_IsOpen());                    /* waits for the player */
+    Menu_Close();
+    EngineLevel_Frame();
+    CHECK(!Menu_IsOpen() && !EngineLevel_IsFrozen() && players_live() == 1);
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY"));
+    CHECK(W->vm.globals[200].v.i == 0);
+    frames(10);
+    Console_StuffCmd("WARPTO prison", 0);
+    EngineLevel_Frame();
+    CHECK(W->vm.globals[200].v.i == 0 && on_spot_from("company"));
+}
+
+static void test_cathedral(void)
+{
+    Console_StuffCmd("WARPTO cathedra", 0);
+    frames(2);
+    Console_StuffCmd("WARPTO transit", 0);
+    EngineLevel_Frame();
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "TRANSIT") && on_spot_from("cathedral"));
+}
+
+static void tour(void)
+{
+    int n, r;
+
+    for (r = 0; r < 2; r++) {
+        for (n = 1; n < WORLD_LEVEL_COUNT; n++) {
+            char cmd[48];
+            uint32_t faults = World_FaultCount(W);
+
+            if (!EnginePlayers_LevelAvailable(World_LevelName(n)))
+                continue;
+            snprintf(cmd, sizeof cmd, "WARPTO %s", World_LevelName(n));
+            Console_StuffCmd(cmd, 0);
+            frames(30);
+            CHECK(EngineLevel_SameName(Engine_LevelName(), World_LevelName(n)));
+            CHECK(players_live() == 1);
+            printf("  tour %d %-8s live=%u faults=%u t=%.2f\n", r, Engine_LevelName(),
+                   (unsigned)EntityPool_LiveCount(P), (unsigned)(World_FaultCount(W) - faults),
+                   (double)World_Time(W));
+        }
+    }
+}
+
+int main(int argc, char **argv)
+{
+    char *args[] = { "t", "--vpk", "", "--vpk", "", "--map", "MAPS\\COMPANY.VBM", NULL };
+
+    if (argc < 3) {
+        printf("SKIP: no packs given\n");
+        return 0;
+    }
+    args[2] = argv[1]; args[4] = argv[2];
+    if (Config_Load(7, args) != CONFIG_OK || Engine_InitSubsystems() != ENGINE_OK)
+        return 2;
+    EngineLevel_Init();
+    EnginePlayers_Init();
+    W = Engine_World();
+    P = Engine_EntityPool();
+    CHECK(Engine_SpawnWorldEntities() > 0);
+    EnginePlayers_OnPlayerSpawned(Engine_FindPlayerSlot());
+    test_music();
+    test_exit_and_return();
+    test_choice();
+    test_provider();
+    test_ending();
+    test_cathedral();
+    if (argc > 3)
+        tour();
+    EnginePlayers_Shutdown();
+    EngineLevel_Shutdown();
+    Engine_ShutdownSubsystems();
+    printf("engine_level_selftest: %d checks, %d failures\n", g_checks, g_fails);
+    return g_fails != 0;
+}

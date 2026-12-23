@@ -21,34 +21,34 @@ int Munge_LightToRow(int light)
     return (0xff - v) >> 2;
 }
 
+/* Surface size in texels: 16 per light sample on each axis. The 0x16900 limit belongs
+ * to the source-texture staging copy (Munge_Bake), NOT to the surface: applying it here
+ * left every floor larger than 304x304 unlit. Only a sanity bound applies. */
 int Munge_SurfaceDims(int su, int sv, int *outW, int *outH)
 {
-    long w;
-    long h;
-
-    if (outW == NULL || outH == NULL || su <= 0 || sv <= 0) {
+    if (su <= 0 || sv <= 0 || su > 256 || sv > 256) {
         return 0;
     }
-    w = (long) su * MUNGE_SURFACE_SCALE;
-    h = (long) sv * MUNGE_SURFACE_SCALE;
-    if (w <= 0 || h <= 0) {
-        return 0;
-    }
-    if ((unsigned long) (w * h) > (unsigned long) MUNGE_MAX_SURFACE_TEXELS) {
-        return 0;
-    }
-    *outW = (int) w;
-    *outH = (int) h;
+    if (outW != NULL) { *outW = su * MUNGE_SURFACE_SCALE; }
+    if (outH != NULL) { *outH = sv * MUNGE_SURFACE_SCALE; }
     return 1;
+}
+
+/* PINNED: MungeTexture uses the stored 7-bit sample as is (the loader halved it,
+ * decomp:124910). Checked against the retail capture at the same camera: undoubled light
+ * plus the 0.8 gamma table reproduces its floor and wall colours within 2 levels. */
+int Munge_StoredToLight(int stored)
+{
+    return stored < 0 ? 0 : stored > 255 ? 255 : stored;
 }
 
 int Munge_Bake(const uint8_t *decoded, int su, int sv,
                const uint8_t *mip0, int texW, int texH,
+               int offU, int offV,
                const uint8_t *colormap,
                uint8_t *out, int outW, int outH)
 {
-    int sx;
-    int sy;
+    int sx, sy;
 
     if (decoded == NULL || mip0 == NULL || colormap == NULL || out == NULL) {
         return 0;
@@ -56,42 +56,43 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
     if (su <= 0 || sv <= 0 || texW <= 0 || texH <= 0 || outW <= 0 || outH <= 0) {
         return 0;
     }
-    /* Retail staging-atlas cap: texW*(texW+texH) > 0x16900 is "Invalid texture
-     * size" (the source texture + wrapped rows, NOT the munged surface). */
-    if ((size_t) texW * ((size_t) texW + (size_t) texH) > 0x16900u) {
+    /* PINNED (decomp: `0x16900 < H * (16 + W)`): the staging copy is the texture with
+     * 16 wrapped columns. (Reading it as W*(W+H) refused every 256x128 wall.) */
+    if ((size_t) texH * ((size_t) texW + MUNGE_SURFACE_SCALE) > 0x16900u) {
         return 0;
     }
+    offU = ((offU % texW) + texW) % texW;
+    offV = ((offV % texH) + texH) % texH;
 
+    /* PINNED (MungeTexture 0x4a05e0): samples sit on 16-texel cell CORNERS; each is
+     * turned into a colormap row in 8.8 first, and the row is then interpolated along
+     * both cell axes. The last sample column/row has no cell to its right/below, so
+     * the surface's last 16 texels simply hold it. */
     for (sy = 0; sy < outH; sy++) {
-        int ly = sy / MUNGE_SURFACE_SCALE;
-        size_t rowBase = (size_t) sy * (size_t) outW;
+        int            ly = sy / MUNGE_SURFACE_SCALE, fy = sy % MUNGE_SURFACE_SCALE;
+        int            ly1;
+        const uint8_t *texRow = mip0 + (size_t) ((sy + offV) % texH) * (size_t) texW;
+        uint8_t       *dst = out + (size_t) sy * (size_t) outW;
+        int            tx = offU;
 
-        if (ly >= sv) {
-            ly = sv - 1;
-        }
-        for (sx = 0; sx < outW; sx++) {
-            int lx = sx / MUNGE_SURFACE_SCALE;
-            int light;
-            int row;
-            int tx;
-            int ty;
+        if (ly >= sv) { ly = sv - 1; }
+        ly1 = (ly + 1 < sv) ? ly + 1 : ly;
+        for (sx = 0; sx < outW; sx += MUNGE_SURFACE_SCALE) {
+            int lx = sx / MUNGE_SURFACE_SCALE, lx1, a, b, c, d, left, step, k;
 
-            if (lx >= su) {
-                lx = su - 1;
+            if (lx >= su) { lx = su - 1; }
+            lx1 = (lx + 1 < su) ? lx + 1 : lx;
+            a = Munge_LightToRow(Munge_StoredToLight(decoded[ly * su + lx])) << 8;
+            b = Munge_LightToRow(Munge_StoredToLight(decoded[ly * su + lx1])) << 8;
+            c = Munge_LightToRow(Munge_StoredToLight(decoded[ly1 * su + lx])) << 8;
+            d = Munge_LightToRow(Munge_StoredToLight(decoded[ly1 * su + lx1])) << 8;
+            left = a + (c - a) * fy / MUNGE_SURFACE_SCALE;
+            step = (b + (d - b) * fy / MUNGE_SURFACE_SCALE - left) / MUNGE_SURFACE_SCALE;
+            for (k = 0; k < MUNGE_SURFACE_SCALE && sx + k < outW; k++) {
+                dst[sx + k] = colormap[(size_t) (left >> 8) * MUNGE_COLORMAP_COLS + texRow[tx]];
+                left += step;
+                if (++tx == texW) { tx = 0; }
             }
-            /* Reconstruct the full-range light from the stored 7-bit value. */
-            light = (int) decoded[ly * su + lx] << 1;
-            row = Munge_LightToRow(light);
-
-            /* NOTE (audit): this tiles the raw mip0 at texW/texH; the exact
-             * face texture mapping (u/v per munged texel) is not applied here and
-             * is unpinned without the face texSys UV. Tiling is an approximation to
-             * verify against the reference; not claimed exact. */
-            tx = sx % texW;
-            ty = sy % texH;
-
-            out[rowBase + sx] =
-                colormap[(size_t) row * MUNGE_COLORMAP_COLS + (size_t) mip0[(size_t) ty * texW + (size_t) tx]];
         }
     }
     return 1;

@@ -1584,6 +1584,12 @@ static int vm_incdec(PcodeVm *vm, int scope, unsigned incdec, unsigned idx,
         one = pc_float(1.0f);
     } else if (cur.tag == (uint8_t)PCV_INT) {
         one = pc_int(1);
+    } else if (cur.tag == (uint8_t)PCV_ENTITY || cur.tag == (uint8_t)PCV_STRING_INDEX ||
+               cur.tag == (uint8_t)PCV_CODE) {
+        /* PINNED (decomp 78219-78255): the int form adds +-1 to the raw dword whatever
+         * the slot holds; outrageLeaveLevelCallback walks actors this way. */
+        slot->v.i = (int32_t)((uint32_t)slot->v.i + (incdec ? 0xffffffffu : 1u));
+        return 0;
     } else {
         pcvm_probe(opcode, PCVM_TYPE, (int)cur.tag, -1);
         vm->fault = PCVM_TYPE;

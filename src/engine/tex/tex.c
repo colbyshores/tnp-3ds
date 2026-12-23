@@ -11,6 +11,8 @@
  */
 #include "tex.h"
 
+#include <math.h>
+
 #include "pal.h"
 #include "resource.h"
 
@@ -647,4 +649,29 @@ const char *Tex_Name(const Tex *tex)
 size_t Tex_BytesAllocated(const Tex *tex)
 {
     return (tex != NULL) ? tex->pixelsSize : 0u;
+}
+
+int Tex_PresentPalette(float gamma, float brightness, float contrast, uint8_t out[768])
+{
+    const uint8_t *pal = Tex_Palette();
+    uint8_t        table[256];
+    float          c = 1.0f - contrast;
+    float          k = powf(c + 0.5f, c > 0.5f ? 3.0f : 0.5f);
+    int            i;
+
+    if (pal == NULL || out == NULL)
+        return 0;
+    /* PINNED constants 0x4e4fd8..0x4e5030: 1/255.5, 255, 0.5, 128, 160, 80. */
+    for (i = 0; i < 256; i++) {
+        float x = powf(((float) i + 0.5f) * (1.0f / 255.5f), gamma) * 255.0f + 0.5f;
+        float d = (x < 128.0f) ? 128.0f - x : x - 128.0f;
+        float y = powf(d * (1.0f / 128.0f), k);
+
+        x = ((x < 128.0f ? -y : y) + 1.0f) * 128.0f - (80.0f - 160.0f * brightness);
+        x = x < 0.0f ? 0.0f : x > 255.0f ? 255.0f : x;
+        table[i] = (uint8_t) lrintf(x);
+    }
+    for (i = 0; i < 768; i++)
+        out[i] = table[pal[i]];
+    return 1;
 }

@@ -16,6 +16,7 @@ void Ren_TextureInit(Ren_Texture *tex, const uint8_t *pixels,
     tex->width  = width;
     tex->height = height;
     tex->stride = stride > 0 ? stride : width;
+    tex->wrap   = 0;
     /* Raw-texture default clamp: last texel inclusive (port decision). */
     {   /* compute in 64-bit and saturate: (dim-1)*65536 overflows int32 for dim>32769 */
         int64_t uc = (width  > 0) ? (int64_t)(width  - 1) * REN_FIXED_ONE + (REN_FIXED_ONE - 1) : 0;
@@ -132,6 +133,24 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
     /* Clipping advances the affine coordinates consistently. */
     u = (int64_t)u0 + ((int64_t)x0 - (int64_t)origX0) * (int64_t)du;
     v = (int64_t)v0 + ((int64_t)x0 - (int64_t)origX0) * (int64_t)dv;
+
+    if (tex->wrap) {
+        const int64_t uSize = (int64_t)tex->width * REN_FIXED_ONE;
+        const int64_t vSize = (int64_t)tex->height * REN_FIXED_ONE;
+
+        u %= uSize; if (u < 0) u += uSize;
+        v %= vSize; if (v < 0) v += vSize;
+        for (x = x0; x <= x1; x++) {
+            if (z_pass(ds, y, x)) {
+                ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x] =
+                    tex->pixels[(size_t)(v >> 16) * (size_t)tex->stride + (size_t)(u >> 16)];
+                z_store(ds, y, x);
+            }
+            u += du; while (u >= uSize) u -= uSize; while (u < 0) u += uSize;
+            v += dv; while (v >= vSize) v -= vSize; while (v < 0) v += vSize;
+        }
+        return;
+    }
 
     for (x = x0; x <= x1; x++) {
         int32_t su, sv;

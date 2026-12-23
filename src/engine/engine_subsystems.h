@@ -139,6 +139,10 @@ int Engine_SpawnWorldEntities(void);
  * once per simulated frame, before World_Tick (retail SV_RunServerThink). */
 void Engine_RunPlayerThink(float dt);
 
+/* Upload the palette through GAMMA/BRIGHTNESS/CONTRAST; without `force` only when one
+ * of them changed. */
+void Engine_ApplyPalette(int force);
+
 /* Level change primitives (used by engine_level.c). See the definitions. */
 const char *Engine_LevelName(void);              /* bare name, e.g. "COMPANY" */
 void        Engine_SetFromLevel(const char *name);

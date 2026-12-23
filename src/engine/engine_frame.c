@@ -70,6 +70,8 @@
  *   +7/-10 tilt delta is dormant and the view pitch holds at -65.
  */
 #include "engine_frame.h"
+#include "engine_level.h"
+#include "engine_players.h"
 #include "engine_script.h"
 #include "engine_subsystems.h"
 #include "world/world_effects.h"
@@ -670,6 +672,7 @@ static void phase_input(void)
             if (ma == MENU_ACT_START) {
                 g_menu_skill = Menu_Skill();
                 PAL_Log("MENU: single-player start requested");
+                EngineLevel_NewGame();
             } else if (ma == MENU_ACT_QUIT) {
                 /* apply_menu_command stuffed the retail "QUIT" command; keep a
                  * direct fallback in case it is absent. */
@@ -677,6 +680,12 @@ static void phase_input(void)
             }
         }
         return;                       /* the menu owns input while open */
+    }
+    if (EngineLevel_IsFrozen()) {     /* choosing an exit: the keys pick a level */
+        InputMenuAction a;
+        while ((a = Input_TakeMenuAction()) != INPUT_MENU_NONE)
+            (void)EngineLevel_MenuAction((int)a);
+        return;
     }
     Input_ClearMenuActions();         /* discard edges from gameplay keys */
     /* Input phase owns the player intent: the entity update (World_Tick) that
@@ -704,11 +713,20 @@ static void phase_client_update(void) { }
 static void phase_server_update(void)
 {
     World *w = Engine_World();
+    static char level[32];
+
+    /* A new map: drop the camera spring so it does not glide in from the old one. */
+    if (strncmp(level, Engine_LevelName(), sizeof level) != 0) {
+        strncpy(level, Engine_LevelName(), sizeof level - 1);
+        g_cam_origin_ready = 0;
+        g_cam_angle_ready = 0;
+    }
 
     /* The menu gates the simulation: the world is pre-loaded, but nothing ticks
      * until the player leaves the menu (START/close). Subsystem updates below
      * still run so the console frame ring and audio stay responsive. */
-    if (Menu_IsOpen())
+    EngineLevel_Frame();              /* the safe point for a pending level change */
+    if (Menu_IsOpen() || EngineLevel_IsFrozen())
         return;
     if (w != NULL) {
         Engine_RunPlayerThink((float)fr.frame_time);
@@ -1214,6 +1232,7 @@ void Engine_Frame(void)
     phase_net_end();
     report_frame_stats();
     phase_before_blit();
+    Engine_ApplyPalette(0);
     phase_present();
     EngineScript_Present((int)fr.frame_count);
     phase_after_blit();

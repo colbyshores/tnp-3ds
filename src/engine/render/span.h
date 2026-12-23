@@ -83,6 +83,7 @@ typedef struct Ren_Texture {
     int     stride;      /* bytes per row (>= width)          */
     int32_t uClampMax;   /* inclusive 16.16 U clamp           */
     int32_t vClampMax;   /* inclusive 16.16 V clamp           */
+    int            wrap;        /* repeat instead of clamping (raw world textures) */
 } Ren_Texture;
 
 /* Init with the raw last-texel-inclusive clamp (port decision, README). */

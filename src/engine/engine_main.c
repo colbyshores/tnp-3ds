@@ -34,6 +34,8 @@
 #include <string.h>
 #include "input/input.h"
 #include "console/console.h"
+#include "engine_level.h"
+#include "engine_players.h"
 #include "engine_script.h"
 #include "engine_subsystems.h"
 
@@ -814,19 +816,25 @@ int Engine_Main(int argc, char **argv)
 
         if (cfg->vpk_count == 0 || cfg->map_name == NULL) {
             PAL_Log("dump-actors: requires --vpk and --map");
-            Engine_ShutdownSubsystems();
+            EnginePlayers_Shutdown();
+        EngineLevel_Shutdown();
+        Engine_ShutdownSubsystems();
             PAL_Shutdown();
             return 2;
         }
         m = Map_Load(cfg->map_name);
         if (m == NULL) {
             PAL_Log("dump-actors: Map_Load failed");
-            Engine_ShutdownSubsystems();
+            EnginePlayers_Shutdown();
+        EngineLevel_Shutdown();
+        Engine_ShutdownSubsystems();
             PAL_Shutdown();
             return 1;
         }
         eng_dump_actors(m);
         Map_Free(m);
+        EnginePlayers_Shutdown();
+        EngineLevel_Shutdown();
         Engine_ShutdownSubsystems();
         PAL_Shutdown();
         return 0;
@@ -853,7 +861,9 @@ int Engine_Main(int argc, char **argv)
 
         if (cfg->vpk_count == 0 || cfg->map_name == NULL) {
             PAL_Log("dump-frame: requires --vpk and --map");
-            Engine_ShutdownSubsystems();
+            EnginePlayers_Shutdown();
+        EngineLevel_Shutdown();
+        Engine_ShutdownSubsystems();
             PAL_Shutdown();
             return 2;
         }
@@ -861,7 +871,9 @@ int Engine_Main(int argc, char **argv)
         m = Map_Load(cfg->map_name);
         if (m == NULL) {
             PAL_Log("dump-frame: Map_Load failed");
-            Engine_ShutdownSubsystems();
+            EnginePlayers_Shutdown();
+        EngineLevel_Shutdown();
+        Engine_ShutdownSubsystems();
             PAL_Shutdown();
             return 1;
         }
@@ -871,7 +883,9 @@ int Engine_Main(int argc, char **argv)
         if (fb == NULL) {
             PAL_Log("dump-frame: framebuffer allocation failed");
             Map_Free(m);
-            Engine_ShutdownSubsystems();
+            EnginePlayers_Shutdown();
+        EngineLevel_Shutdown();
+        Engine_ShutdownSubsystems();
             PAL_Shutdown();
             return 1;
         }
@@ -891,6 +905,8 @@ int Engine_Main(int argc, char **argv)
          * address the same actor records. --no-entities skips all of it and hands
          * a NULL pool (the A/B baseline). */
         if (!no_entities) {
+            EngineLevel_Init();
+            EnginePlayers_Init();
             spawned = Engine_SpawnWorldEntities();
             pool    = Engine_EntityPool();
         }
@@ -1008,7 +1024,8 @@ int Engine_Main(int argc, char **argv)
                                                  actors, actorCount, pool, &estats);
         }
         eng_log_entities(&estats);
-        pal = Tex_Palette();                 /* 768 B VAMPIRE.PAL, or NULL */
+        static uint8_t presented[768];       /* as shown: retail default gamma */
+        pal = Tex_PresentPalette(0.8f, 0.5f, 0.5f, presented) ? presented : NULL;                 /* 768 B VAMPIRE.PAL, or NULL */
         if (want_hud) {
             Hud_State st;
             st.health = 999; st.ammo = 22; st.armor = 80;
@@ -1042,6 +1059,8 @@ int Engine_Main(int argc, char **argv)
 
         PAL_Mem_Free(fb);
         Map_Free(m);
+        EnginePlayers_Shutdown();
+        EngineLevel_Shutdown();
         Engine_ShutdownSubsystems();
         PAL_Shutdown();
         return (rc >= 0) ? 0 : 1;
@@ -1052,7 +1071,10 @@ int Engine_Main(int argc, char **argv)
      * entities to tick. No-op without a map; a missing script object only skips
      * binding. The per-frame tick is the World_Tick hookup in engine_frame.c. */
     {
-        int  spawned = Engine_SpawnWorldEntities();
+        int  spawned;
+        EngineLevel_Init();
+        EnginePlayers_Init();
+        spawned = Engine_SpawnWorldEntities();
         char msg[96];
         int  p = 0;
         p = eng_put_str(msg, p, "world: ", 32);
@@ -1107,6 +1129,8 @@ int Engine_Main(int argc, char **argv)
 
     /* Sys_Shutdown 0x481be0 analogue: reverse-order teardown, then the PAL's
      * own teardown (pal.h §0 PAL_Shutdown). */
+    EnginePlayers_Shutdown();
+    EngineLevel_Shutdown();
     Engine_ShutdownSubsystems();
     PAL_Shutdown();
     return 0;

@@ -13,6 +13,11 @@
  */
 #include "project.h"
 
+#include <string.h>
+
+#define PROJ_SUBDIV 16      /* pixels per perspective correction */
+
+
 /* ------------------------------------------------------------------ */
 /* Camera EYE is DAT_006b8090..98 (renderer.md §5 was WRONG that it was 0x6b8270;
  * 0x6b8270..78 is the normalized forward vector). Ren_View.origin carries the eye. */
@@ -88,6 +93,32 @@ typedef struct {
     double u, v;
 } ProjViewVert;
 
+/* Sutherland-Hodgman against one plane through the eye. Returns the vertex count. */
+static int clip_plane(ProjViewVert *out, int cap, const ProjViewVert *in, int n,
+                      const float p[3])
+{
+    int i, m = 0;
+
+    for (i = 0; i < n; i++) {
+        const ProjViewVert *a = &in[i], *b = &in[(i + 1) % n];
+        const double da = (double)p[0] * a->rx + (double)p[1] * a->ry + (double)p[2] * a->w;
+        const double db = (double)p[0] * b->rx + (double)p[1] * b->ry + (double)p[2] * b->w;
+
+        if (da >= 0.0 && m < cap)
+            out[m++] = *a;
+        if ((da >= 0.0) != (db >= 0.0) && m < cap) {
+            const double t = da / (da - db);
+            ProjViewVert *o = &out[m++];
+            o->rx = (float)(a->rx + t * ((double)b->rx - a->rx));
+            o->ry = (float)(a->ry + t * ((double)b->ry - a->ry));
+            o->w  = (float)(a->w  + t * ((double)b->w  - a->w));
+            o->u  = a->u + t * (b->u - a->u);
+            o->v  = a->v + t * (b->v - a->v);
+        }
+    }
+    return m;
+}
+
 /*
  * Sutherland-Hodgman against the single half-space w >= nearW. Returns the
  * clipped count (0 when the polygon is entirely behind the near plane).
@@ -131,7 +162,6 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
     ProjViewVert clip[2 * PROJ_MAX_FACE_VERTS];
     double sx = 0.0, sy = 0.0, sz = 0.0;
     double tx = 0.0, ty = 0.0, tz = 0.0;
-    double uOrigin, vOrigin;
     int n, i, m;
 
     if (!v || !f || !out || maxOut < 3)
@@ -144,20 +174,13 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
         return PROJ_ERR_TOOMANY;          /* §6: vertexCount > 61 -> return */
 
     /*
-     * uv -> vertex mapping (port decision, project/README.md PD-2). The face
-     * record carries no per-vertex texture coordinates (types/vbm.md: +0x2c is
-     * 3 bytes/vertex of colour, +0x30 is fan triangle indices), while §6 pins
-     * the S/T basis as the face's texture-system vectors and map-geometry.md §2
-     * pins those two vectors at texsys +0x00 and +0x0c. So u/v are derived per
-     * vertex from the basis, offset by the face's uv[0]/uv[1] origin (map.h's
-     * naming; types/vbm.md marks the meaning of uv[0..3] open).
+     * uv -> vertex mapping. The face record carries no per-vertex texture
+     * coordinates; u/v come from the texture-system basis (map-geometry.md §2).
      */
     if (f->texSys) {
         sx = f->texSys->uv[0]; sy = f->texSys->uv[1]; sz = f->texSys->uv[2];
         tx = f->texSys->uv[3]; ty = f->texSys->uv[4]; tz = f->texSys->uv[5];
     }
-    uOrigin = (double)f->uv[0];
-    vOrigin = (double)f->uv[1];
 
     for (i = 0; i < n; i++) {
         const MapVertex *mv = f->vertices[i];
@@ -178,10 +201,17 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
          * Ren_FixedFromWorld) with w = 1: this slice is affine, so there is no
          * perspective divisor here — see "affine vs perspective" in the README.
          */
+        /* Surface texels: PINNED basis (texsys S/T) taken relative to the face's
+         * surface origin (+0x48..+0x50). On the shipped maps 99.9% of lit faces land
+         * in [0, 16*(lightWidth-1)] x [0, 16*(lightHeight-1)], i.e. inside their own
+         * baked surface. originU/V (+0x40) is a fraction of the TEXTURE size and is
+         * applied by whoever knows that size (the bake, or the unlit path). */
         src[i].u = (double)Ren_FixedFromWorld(
-            (double)p.x * sx + (double)p.y * sy + (double)p.z * sz + uOrigin, 1.0);
+            ((double)p.x - f->uv[2]) * sx + ((double)p.y - f->uv[3]) * sy +
+            ((double)p.z - f->f50) * sz, 1.0);
         src[i].v = (double)Ren_FixedFromWorld(
-            (double)p.x * tx + (double)p.y * ty + (double)p.z * tz + vOrigin, 1.0);
+            ((double)p.x - f->uv[2]) * tx + ((double)p.y - f->uv[3]) * ty +
+            ((double)p.z - f->f50) * tz, 1.0);
     }
 
     /*
@@ -193,6 +223,27 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
     m = clip_near(clip, (int)(sizeof(clip) / sizeof(clip[0])), src, n, PROJ_NEAR_W);
     if (m < 3)
         return PROJ_REJECT;
+    /* Then against the four screen edges, still in view space where u/v are linear.
+     * Without this the per-vertex clamp below moved a vertex but kept its u/v, which
+     * smeared the texture of every face that crosses the screen border. */
+    {
+        const float vp = (v->vpFov > 0.0f) ? v->vpFov : 1.5f;
+        const float fx = (float)v->width / vp, fy = fx * v->aspect;
+        const float cx = v->centreX - 0.5f, cy = v->centreY - 0.5f;
+        const float plane[4][3] = {               /* a*rx + b*ry + c*w >= 0 */
+            {  fx, 0.0f, cx + 0.5f }, { -fx, 0.0f, (float)v->width - 0.5f - cx },
+            { 0.0f, -fy, cy + 0.5f }, { 0.0f,  fy, (float)v->height - 0.5f - cy }
+        };
+        ProjViewVert tmp[2 * PROJ_MAX_FACE_VERTS];
+        int k;
+
+        for (k = 0; k < 4; k++) {
+            m = clip_plane(tmp, 2 * PROJ_MAX_FACE_VERTS, clip, m, plane[k]);
+            if (m < 3)
+                return PROJ_REJECT;
+            memcpy(clip, tmp, (size_t)m * sizeof clip[0]);
+        }
+    }
     if (m > maxOut)
         return PROJ_ERR_SMALL;
 
@@ -281,33 +332,35 @@ void Proj_DrawFace(Ren_DrawState *ds, const Ren_Texture *tex,
 
     for (y = yFirst; y <= yLast; y++) {
         const double sample = (double)y + 0.5;
-        double xl = 0.0, xr = 0.0, ul = 0.0, vl = 0.0, ur = 0.0, vr = 0.0;
-        double sx0, sx1, width, duf, dvf, uAt, vAt;
+        /* Edge crossings carry u/z, v/z and 1/z, which ARE linear in screen space. */
+        double xl = 0.0, xr = 0.0, ul = 0.0, vl = 0.0, zl = 0.0, ur = 0.0, vr = 0.0, zr = 0.0;
+        double sx0, sx1, inv, du, dv, dz, u0, v0, z0, ta, tb;
         int crossings = 0;
-        int x0, x1;
+        int x0, x1, x;
 
         for (i = 0; i < n; i++) {
             const Ren_ScreenVert *a = &verts[i];
             const Ren_ScreenVert *b = &verts[(i + 1) % n];
             const double y0 = a->y, y1 = b->y;
-            double t, x, u, vv;
+            double t, xx, u, vv, z;
 
             if (y0 == y1)
                 continue;                                   /* horizontal edge */
             if (!((sample >= y0 && sample < y1) || (sample >= y1 && sample < y0)))
                 continue;                                   /* row not crossed */
 
-            t = (sample - y0) / (y1 - y0);
-            x  = (double)a->x + t * ((double)b->x - (double)a->x);
-            u  = (double)a->u + t * ((double)b->u - (double)a->u);
-            vv = (double)a->v + t * ((double)b->v - (double)a->v);
+            t  = (sample - y0) / (y1 - y0);
+            xx = (double)a->x + t * ((double)b->x - (double)a->x);
+            z  = (double)a->w + t * ((double)b->w - (double)a->w);
+            u  = (double)a->u * a->w + t * ((double)b->u * b->w - (double)a->u * a->w);
+            vv = (double)a->v * a->w + t * ((double)b->v * b->w - (double)a->v * a->w);
 
             if (crossings == 0) {
-                xl = xr = x; ul = ur = u; vl = vr = vv;
-            } else if (x < xl) {
-                xl = x; ul = u; vl = vv;
-            } else if (x > xr) {
-                xr = x; ur = u; vr = vv;
+                xl = xr = xx; ul = ur = u; vl = vr = vv; zl = zr = z;
+            } else if (xx < xl) {
+                xl = xx; ul = u; vl = vv; zl = z;
+            } else if (xx > xr) {
+                xr = xx; ur = u; vr = vv; zr = z;
             }
             crossings++;
         }
@@ -323,26 +376,37 @@ void Proj_DrawFace(Ren_DrawState *ds, const Ren_Texture *tex,
             continue;
         x0 = (int)sx0;
         x1 = (int)sx1;
-
-        /*
-         * Affine stepping (PD-4). u/v vary linearly across the span between the
-         * two edge crossings; du/dv are the nearest integer 16.16 step and the
-         * span start is chopped at the first written pixel's centre, so the
-         * span core's contract ("the first written pixel at x uses
-         * u0 + (x - x0) * du") samples every pixel at its centre.
-         */
-        width = xr - xl;
-        duf = (width > 0.0) ? (ur - ul) / width : 0.0;
-        dvf = (width > 0.0) ? (vr - vl) / width : 0.0;
-        uAt = ul + ((double)x0 + 0.5 - xl) * duf;
-        vAt = vl + ((double)x0 + 0.5 - xl) * dvf;
-
-        if (tex) {
-            Ren_DrawTexturedSpan(ds, x0, x1, y, tex,
-                                 proj_chop(uAt), proj_chop(vAt),
-                                 proj_round_i(duf), proj_round_i(dvf));
-        } else {
+        if (!tex) {
             Ren_DrawSolidSpan(ds, x0, x1, y, (uint8_t)PROJ_SOLID_COLOR);
+            continue;
+        }
+
+        /* PINNED cadence (renderer.md span drawers): u and v are re-derived through
+         * 1/z every 16 pixels and stepped linearly in between. */
+        inv = (xr > xl) ? 1.0 / (xr - xl) : 0.0;
+        du = (ur - ul) * inv; dv = (vr - vl) * inv; dz = (zr - zl) * inv;
+        ta = (double)x0 + 0.5 - xl;
+        z0 = zl + ta * dz;
+        if (!(z0 > 0.0))
+            continue;
+        u0 = (ul + ta * du) / z0;
+        v0 = (vl + ta * dv) / z0;
+        for (x = x0; x <= x1; x += PROJ_SUBDIV) {
+            const int last = (x + PROJ_SUBDIV - 1 < x1) ? x + PROJ_SUBDIV - 1 : x1;
+            double    u1, v1, z1;
+
+            tb = ta + PROJ_SUBDIV;
+            z1 = zl + tb * dz;
+            if (z1 > 0.0) {
+                u1 = (ul + tb * du) / z1;
+                v1 = (vl + tb * dv) / z1;
+            } else {
+                u1 = u0; v1 = v0;               /* past the horizon: hold */
+            }
+            Ren_DrawTexturedSpan(ds, x, last, y, tex, proj_chop(u0), proj_chop(v0),
+                                 proj_round_i((u1 - u0) / PROJ_SUBDIV),
+                                 proj_round_i((v1 - v0) / PROJ_SUBDIV));
+            ta = tb; u0 = u1; v0 = v1;
         }
     }
 }

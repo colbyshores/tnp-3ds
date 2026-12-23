@@ -84,6 +84,7 @@
  *   whole platform surface — `make boundary` passes on these objects, which is
  *   the mechanical form of PROJECT-SPEC §3.4.
  */
+#include "engine_players.h"
 #include "engine_subsystems.h"
 
 #include "config/config.h"
@@ -434,6 +435,22 @@ struct Map *Engine_Map(void)
 /* ---- 4. Software renderer (R_RenderFrame 0x486670) ---------------------- */
 static int g_video_up;
 
+void Engine_ApplyPalette(int force)
+{
+    static float last[3] = { -1.0f, -1.0f, -1.0f };
+    float        now[3];
+    uint8_t      rgb[768];
+
+    now[0] = Console_GetFloat("GAMMA", 0.8f);
+    now[1] = Console_GetFloat("BRIGHTNESS", 0.5f);
+    now[2] = Console_GetFloat("CONTRAST", 0.5f);
+    if (!force && now[0] == last[0] && now[1] == last[1] && now[2] == last[2])
+        return;
+    memcpy(last, now, sizeof last);
+    if (Tex_PresentPalette(now[0], now[1], now[2], rgb))
+        (void)PAL_Video_SetPalette(rgb);
+}
+
 int  R_Init(void)
 {
     const TnpConfig *c = Config_Get();
@@ -485,7 +502,7 @@ int  TEX_Init(void)
     /* R (4) inits video before TEX (5); upload the shared palette now. If video
      * is not up the PAL returns NOTREADY and the render phase stays offscreen. */
     if (Tex_Palette() != NULL)
-        (void)PAL_Video_SetPalette(Tex_Palette());
+        Engine_ApplyPalette(1);
     if (Config_Get()->show_window) {
         PAL_Video_Show(1);
         PAL_Log("R: video window shown (palette applied)");
@@ -913,6 +930,7 @@ static int Engine_SpawnPlayerEntity(void)
             Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u, flags);
             Entity_SetInt(pe, ENTITY_O_SPAWNER / 4u, -1);
         }
+        EnginePlayers_OnPlayerSpawned(slot);
         rc = World_RunService(&g_world, slot, "player_spawn");
         if (pe != NULL) {
             flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
@@ -1612,7 +1630,9 @@ int CON_Init(void)
      * default 0.5 (0x3f000000, :135671) clamped [0,1] (:135672). */
     (void)Console_AddVariable("JOYSTICK",   0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("MOUSE",      0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MIDI_ACTIVE",0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    /* PORT DECISION: retail defaults midi_active 0 / cd_active 1 (music came off the
+     * disc). No supported platform has the disc, so the MIDI score is on by default. */
+    (void)Console_AddVariable("MIDI_ACTIVE",1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
     (void)Console_AddVariable("CD_ACTIVE",  1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL); /* retail cd_active default 0x3f800000 (decomp 132941) */
     /* The menu's SFX item command string is "SND_ACTIVE"; the console name
      * lookup is case-insensitive and resolves to the existing snd_active audio

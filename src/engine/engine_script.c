@@ -127,9 +127,9 @@ void EngineScript_Present(int frame)
         if (strcmp(g_line[i].op, "state") == 0) log_state(frame);
         else if (strcmp(g_line[i].op, "shot") == 0) {
             uint8_t *px; int stride, h, x, y; pal_file f; char hdr[32];
-            const uint8_t *pal = Tex_Palette();
+            static uint8_t pal[768];
             static uint8_t row[3 * 1024];
-            if (pal == NULL || PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || stride > 1024 ||
+            if (!Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f), Console_GetFloat("CONTRAST", 0.5f), pal) || PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || stride > 1024 ||
                 PAL_FS_OpenMode(g_line[i].arg, &f, NULL, PAL_FS_WRITE) != PAL_OK) continue;
             snprintf(hdr, sizeof hdr, "P6\n%d %d\n255\n", stride, h);
             PAL_FS_Write(f, hdr, strlen(hdr));
