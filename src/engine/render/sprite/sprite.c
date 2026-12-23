@@ -132,6 +132,8 @@ static int spr_validate(const uint8_t *blob, size_t size, int *countOut,
     return 1;
 }
 
+static int g_oom;                         /* the last load failed for want of memory */
+
 static Sprite *spr_open(const uint8_t *blob, size_t size, const char *name,
                         void *owned)
 {
@@ -153,6 +155,7 @@ static Sprite *spr_open(const uint8_t *blob, size_t size, const char *name,
     s = (Sprite *)PAL_Mem_Alloc(sizeof(*s));
     if (!s) {
         spr_set_error("out of memory");
+        g_oom = 1;
         if (owned)
             Resource_Free(owned);
         return NULL;
@@ -183,6 +186,7 @@ Sprite *Sprite_LoadSFD(const char *name)
         return NULL;
     }
     rr = Resource_LoadFile(name, &blob, &size);
+    g_oom = rr == RESOURCE_ERR_MEMORY;
     if (rr != RESOURCE_OK || !blob) {
         spr_set_error(Resource_StatusText(rr));
         return NULL;
@@ -211,8 +215,9 @@ void Sprite_Free(Sprite *s)
 typedef struct {
     Sprite  *sheet;
     uint32_t used;                        /* stamp of the last hit */
-    uint8_t  tried;
+    uint8_t  tried;                       /* 1 = settled, 2 = no memory at `used` */
 } SprSlot;
+#define SPR_RETRY 4096u                       /* look-ups until a sheet without memory is tried again */
 
 static SprSlot  g_sheets[SPRITE_SHEET_KEYS + 1];   /* [0] is key -1 */
 static size_t   g_sheetBytes;
@@ -234,39 +239,55 @@ int Sprite_Cached(int key, const Sprite **out)
     if (key < -1 || key >= SPRITE_SHEET_KEYS)
         return 1;
     slot = &g_sheets[key + 1];
-    if (!slot->tried)
+    if (slot->tried == 2 && ++g_sheetStamp - slot->used < SPR_RETRY)
+        return 1;
+    if (slot->tried != 1)
         return 0;
     slot->used = ++g_sheetStamp;
     *out = slot->sheet;
     return 1;
 }
 
-const Sprite *Sprite_Acquire(int key, const char *path)
+/* Drop the sheet that has gone unused the longest, other than `keep`. 0 = there is none. */
+static int spr_drop_oldest(const SprSlot *keep)
 {
-    const Sprite *hit;
-    SprSlot      *slot;
+    SprSlot *old = NULL;
+    int      i;
 
-    if (Sprite_Cached(key, &hit))
-        return hit;
-    slot = &g_sheets[key + 1];
-    slot->tried = 1;
+    for (i = 0; i <= SPRITE_SHEET_KEYS; i++)
+        if (g_sheets[i].sheet != NULL && &g_sheets[i] != keep &&
+            (old == NULL || g_sheets[i].used < old->used))
+            old = &g_sheets[i];
+    if (old == NULL)
+        return 0;
+    spr_drop(old);
+    return 1;
+}
+
+/* `needed` now, so others may have to go when memory is short; or only ahead of time. */
+static const Sprite *spr_load(int key, const char *path, int needed)
+{
+    SprSlot *slot = &g_sheets[key + 1];
+
+    do {
+        g_oom = 0;
+        slot->sheet = Sprite_LoadSFD(path);
+    } while (slot->sheet == NULL && g_oom && needed && spr_drop_oldest(slot));
+    slot->tried = slot->sheet == NULL && g_oom ? 2 : 1;
     slot->used = ++g_sheetStamp;
-    slot->sheet = Sprite_LoadSFD(path);
     if (slot->sheet == NULL)
         return NULL;
     g_sheetBytes += slot->sheet->size;
-    while (g_sheetBytes > SPRITE_CACHE_BYTES) {
-        SprSlot *old = NULL;
-        int      i;
-        for (i = 0; i <= SPRITE_SHEET_KEYS; i++)
-            if (g_sheets[i].sheet != NULL && &g_sheets[i] != slot &&
-                (old == NULL || g_sheets[i].used < old->used))
-                old = &g_sheets[i];
-        if (old == NULL)
-            break;                        /* one sheet over budget: keep it alone */
-        spr_drop(old);
-    }
+    while (g_sheetBytes > SPRITE_CACHE_BYTES && spr_drop_oldest(slot))
+        ;                                 /* one sheet over budget is kept alone */
     return slot->sheet;
+}
+
+const Sprite *Sprite_Acquire(int key, const char *path)
+{
+    const Sprite *hit;
+
+    return Sprite_Cached(key, &hit) ? hit : spr_load(key, path, 1);
 }
 
 int Sprite_Preload(int key, const char *path)
@@ -275,11 +296,11 @@ int Sprite_Preload(int key, const char *path)
 
     if (Sprite_Cached(key, &hit))
         return 1;
-    /* The size is known only after the load; an eighth of the budget covers any sheet. */
+    /* The size is known only after the load; an eighth of the budget covers any shipped sheet. */
     if (g_sheetBytes > SPRITE_CACHE_BYTES / 8u * 7u)
         return 0;
-    (void)Sprite_Acquire(key, path);
-    return 1;
+    (void)spr_load(key, path, 0);
+    return g_sheets[key + 1].tried == 1;  /* 0 also when memory ran out */
 }
 
 void Sprite_FlushCache(void)

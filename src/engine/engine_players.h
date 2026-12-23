@@ -70,6 +70,9 @@ EnginePdd *EnginePlayers_Pdd(void);
  * MIDI_ACTIVE is on and the second while CD_ACTIVE is, neither asking about the other. */
 int EnginePlayers_Song(void);
 
+/* Play a song from its start, as playMusic does; 0 = no music. */
+void EnginePlayers_PlaySong(int song);
+
 /* Hold both, or let them go on. A song asked for while a movie is up starts afterwards. */
 void EnginePlayers_MusicPause(int on);
 

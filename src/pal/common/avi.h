@@ -56,6 +56,7 @@ typedef struct AviMovie {
     int       soundEnd;
     uint8_t  *chunk, *canvas;
     uint32_t  chunkSize;
+    uint32_t  passedAt, passedSize;     /* an uncompressed picture that was not read */
 } AviMovie;
 
 /* Parse the headers. 1 = a movie this reader can show. */
@@ -69,6 +70,9 @@ void   Avi_SetBuffer(AviMovie *m, void *mem);
  * one is then not even read, a CRAM one is, since the next builds on it. Returns 1, or 0
  * at the end of the stream. */
 int    Avi_NextFrame(AviMovie *m, int show);
+
+/* Read the picture the last Avi_NextFrame passed over, if it did. */
+void   Avi_ShowPassed(AviMovie *m);
 
 /* The next n bytes of sound. Looks at no more than `hops` chunk headers, so a call can come
  * back short in the middle; m->soundEnd says that there is no more. dst = NULL passes the

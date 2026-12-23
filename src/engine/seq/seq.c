@@ -190,7 +190,8 @@ seq_result Seq_Init(void)
     /* SFD name table: name\0 (formats/seq.md §1.3). */
     g_sfdNames = (const char **)PAL_Mem_Alloc((size_t)(sfdCount > 0 ? sfdCount : 1) *
                                               sizeof(const char *));
-    if (g_sfdNames == NULL) { Resource_Free(blob); seq_seterr("out of memory"); return SEQ_ERR_MEMORY; }
+    if (g_sfdNames == NULL) { seq_free_tables(); Resource_Free(blob);
+                              seq_seterr("out of memory"); return SEQ_ERR_MEMORY; }
     p = base + sfdOff; end = base + frameOff;
     for (i = 0; i < sfdCount; i++) {
         size_t span;
@@ -212,9 +213,8 @@ seq_result Seq_Init(void)
     g_animStart = (int32_t *)PAL_Mem_Alloc((size_t)(animCount > 0 ? animCount : 1) *
                                            sizeof(int32_t));
     if (g_animNames == NULL || g_animStart == NULL) {
-        PAL_Mem_Free(g_animNames); PAL_Mem_Free(g_animStart);
-        g_animNames = NULL; g_animStart = NULL;
-        Resource_Free(blob); PAL_Mem_Free(g_sfdNames); g_sfdNames = NULL;
+        seq_free_tables();
+        Resource_Free(blob);
         seq_seterr("out of memory");
         return SEQ_ERR_MEMORY;
     }

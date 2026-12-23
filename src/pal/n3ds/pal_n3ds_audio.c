@@ -16,6 +16,7 @@
 
 #include "../common/mds_synth.h"
 #include "../pal.h"
+#include "pal_n3ds_audio.h"
 
 #define SLOTS     450
 #define INSTANCES 10
@@ -28,7 +29,7 @@ typedef struct { uint8_t active, loop; uint32_t pos, step; int32_t l, r; int cb,
 typedef struct { uint8_t *pcm; uint32_t len; int instances; Voice v[INSTANCES]; } Slot;
 
 static struct {
-    int         dsp, sfx, music, paused, musicGain;
+    int         dsp, sfx, music, movie, paused, musicGain;
     float       master;
     uint32_t    rate;
     Slot       *slot;
@@ -144,7 +145,7 @@ static pal_result dsp_up(void)
 }
 static void dsp_down(void)
 {
-    if (!a.dsp || a.sfx || a.music) return;
+    if (!a.dsp || a.sfx || a.music || a.movie) return;
     a.quit = 1;
     LightEvent_Signal(&a.wake);
     threadJoin(a.thread, U64_MAX);
@@ -153,6 +154,21 @@ static void dsp_down(void)
     ndspExit();
     free_buffers();
     a.dsp = 0;
+}
+
+/* Channel 1 is the movie's (pal_n3ds_avi.c); this file alone brings the service up and
+ * down. The mixer keeps running meanwhile: it plays silence or what is left of an effect. */
+int N3dsAudio_MovieHold(void)
+{
+    if (a.movie || dsp_up() != PAL_OK) return 0;
+    a.movie = 1;
+    return 1;
+}
+void N3dsAudio_MovieRelease(void)
+{
+    if (!a.movie) return;
+    a.movie = 0;
+    dsp_down();
 }
 
 static void apply(Voice *v)

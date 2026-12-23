@@ -288,9 +288,6 @@ static void check_liquids(void)
 {
     static uint8_t raw[128 * 128];
     LiquidImage    a, b;
-    Map            map;
-    MapFace        face[3];
-    char           names[3 * MAP_TEXTURENAME_LEN] = { 0 };
     Tex           *t;
     TexMip         mip[TEX_MIP_LEVELS];
     const int      mud = Tex_LiquidFind("Mud00"), acid = Tex_LiquidFind("ACID02");
@@ -341,19 +338,11 @@ static void check_liquids(void)
     check(Tex_LiquidImage(elec, 1.15f, &b) && b.pixels == a.pixels, "and again 8 pictures later", NULL);
     Tex_Free(t);
 
-    memset(&map, 0, sizeof map);
-    memset(face, 0, sizeof face);
-    strcpy(names, "Conc12");
-    strcpy(names + MAP_TEXTURENAME_LEN, "Acid01");
-    strcpy(names + 2 * MAP_TEXTURENAME_LEN, "Mud00");
-    map.textureNames = names;
-    map.textureCount = 3;
-    map.faces = face;
-    map.faceCount = 3;
-    for (x = 0; x < 3; x++) { face[x].textureId = (uint16_t)x; face[x].flags = MAP_FF_TRANSLUCENT; }
-    check(Tex_LiquidMarkFaces(&map) == 2 && face[0].flags == MAP_FF_TRANSLUCENT &&
-              face[1].flags == (MAP_FF_TRANSLUCENT | MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP | 0x02000000u) &&
-              face[2].flags == (MAP_FF_TRANSLUCENT | MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP),
+    check(Tex_LiquidFaceFlags("Conc12", MAP_FF_TRANSLUCENT) == MAP_FF_TRANSLUCENT &&
+              Tex_LiquidFaceFlags("Acid01", MAP_FF_TRANSLUCENT) ==
+                  (MAP_FF_TRANSLUCENT | MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP | 0x02000000u) &&
+              Tex_LiquidFaceFlags("Mud00", MAP_FF_TRANSLUCENT) ==
+                  (MAP_FF_TRANSLUCENT | MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP),
           "faces are marked, with the damage class", NULL);
     Tex_LiquidFlush();
 }

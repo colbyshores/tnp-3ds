@@ -14,6 +14,7 @@
 
 #include "../../entity/entity.h"
 #include "../../map/map.h"
+#include "../../pcode/prims.h"
 #include "../../physics/physics.h"
 #include "../../zone/zone.h"
 
@@ -1165,6 +1166,48 @@ static void lists_unannounced(void)
        "an actor grew taller");
 }
 
+static uint32_t g_roll;
+static uint32_t roll(void *user) { (void)user; return g_roll; }
+
+/* 0x460d80: how often a floor that hurts says so. For every value the random byte can take,
+ * one tick of an actor standing on it. */
+static void hurting(void)
+{
+    static const struct { float dt; int ticks; } rate[] = {     /* nearest(0.2 / dt) */
+        { 1.0f / 60.0f, 12 }, { 1.0f / 35.0f, 7 }, { 1.0f / 30.0f, 6 }, { 0.045f, 4 },
+        { 0.08f, 3 }, { 0.0571f, 4 }, { 0.2f, 1 } };
+    unsigned i;
+    int      k, s, n;
+    Entity  *e;
+
+    printf("a floor that hurts\n");
+    for (i = 0; i < sizeof rate / sizeof rate[0]; i++) {
+        int told = 0, wrong = 0, asleep = 0;
+
+        reset();
+        (void)floor_at(-400, -400, 400, 400, 0, 0x02000000u);
+        start();
+        PcodePrims_SetRandProvider(roll, NULL);
+        g_roll = 32767u;                                        /* the byte is 255 */
+        e = actor(&s, 0, 0, 0.25f, MOVER);
+        for (k = 0; k < 256; k++) {
+            int before;
+
+            (void)msg(s, 0x16, &before);
+            g_roll = (uint32_t)((double)k / 0.007782219909131527 + 0.5);
+            T.world.motionFn(&T.world, e, s, rate[i].dt);
+            (void)msg(s, 0x16, &n);
+            told += n - before;
+            wrong += (n - before) != (k % rate[i].ticks == 0);
+            asleep += (f1(e) & WC_F1_RESTING) != 0u;
+            if (n > 20) World_ClearMessages(&T.world, s);
+        }
+        ok(wrong == 0 && asleep == 0 && told == (256 + rate[i].ticks - 1) / rate[i].ticks,
+           "tells him on every multiple of the ticks in 0.2 s");
+    }
+    PcodePrims_SetRandProvider(NULL, NULL);
+}
+
 /* The kept face heights belong to one split of the faces into world and polyobj. */
 static void split_changes(void)
 {
@@ -1212,6 +1255,7 @@ int main(void)
     lists();
     lists_unannounced();
     split_changes();
+    hurting();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     Zone_Destroy(zone);

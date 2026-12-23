@@ -108,3 +108,27 @@
 - **No live device/thread testing:** Buffer lifetime/thread assumptions for SDL’s audio copy and libctru DSP DMA were not exercised; F-02 relies on libctru’s NDSP service-level init/exit semantics and the conflicting ownership in the two files. I did not verify how a specific libctru version behaves if `ndspInit()` is called while the audio mixer already owns NDSP.
 - **Not all decompilation was audited:** I inspected the cited functions and surrounding call sites, but did not verify every instruction/address (`0x40a76f`, `0x414b60`, `0x42d850`, `0x41b010` were treated via their containing functions and the audio note), nor every retail console/CD command or exact log/UI text.
 - **Not verified:** `PAL_CD` behavior with actual Red-Book rips/SDL2_mixer end-of-track timing, CD volume/aux restore (not modeled on desktop), all `--media`/multi-VPK path combinations and Windows path semantics, n3ds APT/HOME suspend during a movie, SDL window/resize/fullscreen behavior on real displays, and no-display `SDL_Init` failure paths. I also did not fuzz `avi.c` beyond tracing the existing tests’ damaged-file loops.
+
+---
+
+## Resolution (cutscene lane, 2026-12-23)
+
+Each finding was checked against the code, the original program and, where it is about data or a
+library, against those. "Test" names what fails when the fix is taken out (tried for every one named).
+
+| Finding | Outcome |
+|---|---|
+| F-01 | Holds, fixed. Retail resumes: 0x4a25d0(1) stores the position and stops, (0) seeks and plays from there. `EnginePlayers_MusicPause` lets the track go on before it looks for a new song. Test: `engine_flic_selftest`, `test_cd` |
+| F-02 | The claimed effect is refuted: `ndspInit` and `ndspExit` count their callers (disassembly of the installed `libctru.a`, `ndsp.o`: an atomic increment at the start of the one, an early return until the count is zero in the other), so the mixer was not torn down. Changed all the same, for one owner: the movie holds and releases the service through `pal_n3ds_audio.c`. No automatic test; both intro movies and a recording ran with sound in the emulator |
+| F-03 | Holds in part. Retail ends sound and picture together with the pictures (0x414b60), so a long tail is not to be played. But CUTSCN2.AVI has 80 ms more sound than pictures and CUTSCN1.AVI 6 ms; the other twelve differ by less than 0.4 ms. The last picture now stays until the sound is over, 0.25 s at most (port decision). The "23 ms lost in the device" is refuted: SDL waits two buffers when it closes a device, and a run into a file held every sample. Test: `avi_selftest`, `player` |
+| F-04 | Holds, fixed; the last picture is read and shown even when the end is found while catching up. Test: the same |
+| F-05 | The picture was wrong, but there is no such movie: Microsoft Video 1 has only sizes divisible by four (ffmpeg's encoder: "width and height must be multiples of 4"). They are refused now. Test: `avi_selftest`, `main` |
+| F-06 | Holds, fixed: a missing or overlong path is an error. Test: `engine_flic_selftest`, `main` |
+| F-07 | Holds, fixed as retail does it: a request plays the song from the start, also the one that is on (0x41b010 calls MID_PlayFile and CD_Play without comparing). That goes for MIDI too. Test: `test_cd` |
+| F-08 | Holds, fixed with `PAL_CD_Track`. Test: `test_cd` |
+| F-09 | Holds, fixed: refused sound ends the sound, not the movie. Test: `avi_selftest`, `player` |
+| F-10 | Holds, fixed: the output starts after reading ahead, as in 0x414e10. Test: the same |
+| F-11 | Holds as a latent fault, fixed: width and row length are separate. No backend can show it, so no test |
+| F-12 | Holds, fixed: at least one pixel each way. No test: it needs a window |
+| F-13 | Holds, fixed: the rule of `fix_path`. No test |
+| F-14 | No change. The behaviour was asked for ("any key or button skips") and is PD-FL4; `engine_flic.h` says so |

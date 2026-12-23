@@ -87,6 +87,7 @@
  * Provenance: spec-derived (GPL v2 posture), see engine_subsystems.h.
  */
 #include "engine_camera.h"
+#include "engine_demo.h"
 #include "engine_flic.h"
 #include "engine_players.h"
 #include "engine_level.h"
@@ -421,6 +422,7 @@ int MAP_Init(void)
         PAL_Log("MAP: no --map supplied, map loading skipped");
         return ENGINE_OK;
     }
+    Map_SetFaceFlagsHook(Tex_LiquidFaceFlags);
     g_map = Map_Load(c->map_name);
     if (g_map == NULL) {
         PAL_Log("MAP: failed to load map");
@@ -1185,8 +1187,6 @@ static void engine_hook_level(void)
 
     World_InstallScriptSpawn(&g_world, g_map, &g_entity_pool);
     Phys_DefaultParams(&pp);
-    /* retail does this while it loads the map; before the brushes copy their faces' flags */
-    (void)Tex_LiquidMarkFaces(g_map);
     if (World_SetMotion(&g_world, g_map, &pp) != WORLD_OK)
         PAL_Log("WORLD: collision grids unavailable; movers will not collide");
     /* Brush ownership, animation, actor grid, effects; then sight/trace queries over
@@ -1736,7 +1736,9 @@ static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
                         (170 + 10 * i) * h / HUD_VIRT_H, help[i], Menu_Font(), -1);
     /* The centreprint overlay (99) lies under the PDD (100). */
     Hud_Text_SetFont(n > 0 ? NULL : Menu_Font(), -1);
-    return n + Hud_DrawStatbar(fb, w, h, Engine_StatState(), g_scripts_rpc,
+    /* A recording has its own player's numbers; there is no other player then. */
+    return n + Hud_DrawStatbar(fb, w, h, EngineDemo_Stat() != NULL ? EngineDemo_Stat()
+                                                                     : Engine_StatState(), g_scripts_rpc,
                                Hud_DefaultGlyphProvider, NULL);
 }
 

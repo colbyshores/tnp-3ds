@@ -169,3 +169,31 @@ Note on script disassembly: `evidence/rpc_dis` renders the script natural-variab
 - **Actual 3DS runtime concurrency**: whether any audio/other thread calls `PAL_Log` during `PAL_Shutdown` (the log races in F-08/F-09 are real if such a call occurs; the only other `threadCreate` found is the audio feeder in `pal_n3ds_audio.c:135`, which does not obviously log).
 - **Full particles/beams rendering path**, which does not exist in `scene_render`; ordering against them is absent rather than checked.
 - **Rendering visual parity** against retail frames for translucent/blended edges, compressed-depth tie cases (`blend_depth` +1 step) or `FF_DISAGREE`/brush `FLATSHADE` corner cases.
+
+## Resolution
+
+By the author of the code under review (Claude). "Synthetic" = real, but not reached by a shipped
+map or run. The tests for F-02, F-11 and F-12 were also run against the old code or the old
+expression and fail there; for the others the old code has no such interface to run them on.
+
+| ID | Verdict | Evidence | What was done | Regression test |
+|---|---|---|---|---|
+| F-01 | Refuted | 0x4934c0 has two sets of drawers. 0x49de00 and 0x49e420, which test for texel 0, are for faces with a lightmap; it takes 0x49f450 and 0x49f750 when FF_NOLIGHTMAP is set, and the loader sets that on every face with bits 2 or 4. Disassembly of those two (0x49f6e1-0x49f6f7, 0x49f9e1-0x49f9f7): the texel goes from the texture into the table index untested. It makes no difference in the game either: of the 7,785 such faces on the 23 maps none wears a texture with a single texel 0, in any mip, and 1,173 pictures and state lines are equal with holes on and off | nothing | `project_selftest` test_blended stays as it is |
+| F-02 | Real, synthetic | index -1 under UBSan with speed -10 | Numbers are held within +-32,767 when read; phase, scroll and picture number are formed in 64 bits and brought into their range | `liquid_hostile_test` |
+| F-03 | Real, synthetic | - | `Map_SetFaceFlagsHook`: the loader asks for a face's flags before it looks at the lightmap, as retail does; the engine installs `Tex_LiquidFaceFlags`. `Tex_LiquidMarkFaces` is gone, and with it its silent failure | `map_header_test` face_flags_hook |
+| F-04 | Real, synthetic | Changes sub-texel rounding on KAW3 | Whole turns per axis, garbage floats give 0 | `scene_memory_test` |
+| F-05 | Real, synthetic | - | Out of memory is told apart (`Tex_LastResult`); a texture is tried again 15 frames later, a sheet after 4,096 look-ups, and a sheet that is needed now pushes the oldest out. The log counts what was loaded | `scene_memory_test`, `sprite_span_test` |
+| F-06 | Half | (a) real. (b) A single sheet over the budget is kept on purpose, or it could not be drawn; the largest shipped one is far below. The same goes for a surface that does not fit the cache | (a) A flush forgets the level that was loaded ahead. (b) nothing | `scene_memory_test` |
+| F-07 | Real, synthetic | Most in one frame over 23 maps: 53 world, 4 brush, 52 with holes | The lists grow; without memory a face is drawn at once as an opaque one. Retail's own limit of 256 world faces stays (world.c) | `scene_memory_test`: 5,000 faces |
+| F-08 | Real | - | The buffers moved to `n3ds/logbuf.h`. What a write does not get rid of stays and goes first next time; lines are turned away only when both halves are full, and counted in the log. A dying process waits up to 0.2 s for each lock, keeps it, and repeats a write that was under way at the same place | `pal/tests/logbuf_selftest`; simulated crash, abort, fatal error and hang again on the emulator |
+| F-09 | Real | - | `log_open` starts from nothing and installs the crash hooks before it opens the file; closing happens under the lock; the retry loop ends when the file is gone | read only |
+| F-10 | Real, synthetic | The shipped list has 20 entries, classes 0 to 6 | A missing list is looked for once and logged, as in retail; no limit on entries; classes other than 1 to 7 change nothing, and 5 clears the middle bit first (decomp 125003) | `liquid_hostile_test` |
+| F-11 | Real | 2 blocks left behind at three of the allocations | `seq_free_tables` everywhere | `seq_memory_test` |
+| F-12 | Gate confirmed; one rounding fixed | 0x460da7-0x460de0: a random byte, nearest(rand * 0.00778222), is a multiple of nearest(0.2 / frame time). Asked on every tick, because such a floor keeps the actor awake: at 30 frames per second 43 of 256, 5.0 a second. A player standing in acid on NUCLEAR: 306 ticks, 306 contacts, 48 messages (51 +- 7 expected). The scripts take 5 health for each, 26 a second on CAMPUS | 0.2 / dt was formed in single precision and could give one tick less (dt = 0.08); now as retail. Without a random provider there are no scripts to hear the message: left | `world_collide_selftest` "a floor that hurts": all 256 bytes at 7 frame times |
+| F-13 | Refuted, one detail fixed | 0x43e510 does round to nearest, by the control word. R_RenderFrame sets that to 24 bits and CHOP first (0x47e360: _controlfp(0x20300, 0x30300)) and restores it afterwards (0x47e380); 0x4860c0 and 0x499780 run in between. The operands: `fild speed; fmul time` for the warp, `time / (1 / speed)` for a sequence | The products are formed exactly before they are chopped, and a sequence is divided as in retail. A few frames differ, where the time falls on a step | `tex_selftest`, `liquid_hostile_test` |
+| F-14 | Holds, but for project.h | see F-01 | Comments in pal_n3ds.c, scene.c, liquid.h and world_effects.c (PD-WE3) corrected | - |
+
+Checked afterwards: the state of every actor over the fight, door and use scripts and the player's
+health in three acid pools equal to the build before; 600 fight pictures equal but for two frames of
+the television noise in COMPANY (F-13); five maps under ASan/UBSan without a report. Not run:
+real hardware.

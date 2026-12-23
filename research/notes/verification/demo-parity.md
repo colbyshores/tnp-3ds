@@ -191,5 +191,6 @@
 | F13.4, F13.7 (tolerances, NaN) | Hold. Whole-number fields are now compared exactly and NaN fails. The rerun is in the parity report: 404 of 407 actors equal in every field, 3 explained |
 | F13, the rest | Accepted as limits of the method. The report must not be read as "the server matches everywhere": it covers actors in the same place, shown to the recorded client, and medians |
 | F6 | Holds for the encoder: 0x43e510 rounds. Playback and single-player do not use it: open |
-| F9, F10 | Hold. No shipped recording changes level; playback ends by quitting: open |
+| F9 | Held, fixed: a NEWLEVEL after the first resets the client's actors, sound and music and loads the map (0x416fa0); a KICK ends playback. Tested with a recording joined from DEMO1 and DEMO2: after the change the actors on show equal DEMO2 played alone. `--demo-follow` stops there, since the simulation stays on its level. The transition banner (0x2f) is not drawn |
+| F10 | Held for playback, fixed: `EngineDemo_Stop`, the demo loop, and a game started from the middle of a recording that equals one started without it (`engine_demo_selftest.c`). `--playdemo` in a window is followed by the menu; with `--frames`, `--script`, `--demo-state` or no window the program still ends. Does not apply to `--demo-follow`: it carries the actor on purpose and its end is the program's |
 | F3, F4, F5, F7, F8, F11, F12 | Not yet examined |

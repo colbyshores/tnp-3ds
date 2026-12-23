@@ -1,5 +1,6 @@
 /*
- * engine_flic.h — the queue of cut scenes and commands, and the movies on screen.
+ * engine_flic.h — the queue of cut scenes, recordings, pictures, sounds and commands, and
+ * what of it is on screen.
  *
  * Provenance: spec-derived (GPL v2 posture). Retail: the queue 0x415570 to 0x415fb0, the
  * player 0x404c40, 0x414660 to 0x414e60, its picture 0x40a2f0.
@@ -12,21 +13,31 @@
  * runs the queued commands at once, so no test waits for one.
  *
  * WHERE THEY ARE. AVIS/ in the --media directory, beside a mounted pack, or in TNP/ beside
- * one. A movie that is missing is skipped with a line in the log.
+ * one; the recordings (DEMO1.DEM ...) in those directories themselves. What is missing is
+ * skipped with a line in the log.
+ *
+ * THE DEMO LOOP (0x416200, `queuedemoloop`). After the intro and after an ending: the menu,
+ * behind it the title picture for ten seconds and then the three recordings, over and over.
+ * Escape shows them without the menu and brings it back; then the space bar goes to the
+ * next one and the right arrow moves a recording on by 0.2 s (0x415e40, 0x416170). Starting
+ * or loading a game ends the loop. Retail has no other way into it: it does not start by
+ * itself while the menu waits.
  *
  * PORT DECISIONS
- *   PD-FL1 The queue runs once from start to end. Retail's goes round (0x415c70); all its
- *          sequences end with a command that clears it.
+ *   PD-FL1 The queue goes round, as in retail (0x415c70), only when it holds a recording or
+ *          a picture. Retail's other sequences end with a command that clears it.
  *   PD-FL2 A queued command does not hold the queue for a second (0x415a70, case 4), which
  *          would show the level behind the ending for that long.
- *   PD-FL3 queuepic, queuedemo and queuesound do not exist; `queuedemoloop` opens the menu.
+ *   PD-FL3 `queuedemoloop` only opens the menu where no movie would play either, and where
+ *          there is no recording. `queuesound` takes the name of a file in SOUNDS\, not of a
+ *          sound record; nothing in the game uses it.
  *   PD-FL4 Any key, mouse button, pad button or touch goes on to the next movie. In retail
  *          only the space bar and the buttons do. Enter and Escape leave all movies up to
  *          the next command, as in retail (0x415fb0).
  *   PD-FL5 Sound effects are silent during a movie; retail lets loops of the level run on.
  *   PD-FL6 The music goes on when the queue is through, also without `midiunpause`.
  *   PD-FL7 The intro (sequence 0, played unless -nointro, 0x4812e0) belongs to a start with
- *          the menu. It leaves the menu up instead of starting retail's title loop.
+ *          the menu.
  *   PD-FL8 Pictures last 1/15 s, not 67 ms (0x414750): the sound keeps the time.
  */
 #ifndef TNP_ENGINE_FLIC_H
@@ -40,7 +51,7 @@
  * -1 = the directory is missing. */
 int  Engine_FlicOption(int argc, char **argv, int *i);
 
-/* Register queueflic, queuecommand, queueclear, queuestart, queuestop, queuelist. */
+/* Register the queue* commands and `startmenu`. */
 void Engine_FlicInit(void);
 void Engine_FlicShutdown(void);
 
@@ -51,7 +62,17 @@ int  Engine_FlicFrame(double step);
 /* 1 from `queuestart` until the last movie before a command is over. */
 int  Engine_FlicBusy(void);
 
-/* A key was pressed. 1 = a movie took it. */
+/* After the update, with the frame time: a recording or a picture is on screen, and the menu
+ * and the console over it. 1 = the frame is drawn, but not shown. */
+int  Engine_FlicAttract(float dt);
+
+/* Start the demo loop, watch one recording first, end it for a game, ask for it. */
+void Engine_FlicDemoLoop(void);
+void Engine_FlicWatch(const char *demo);
+void Engine_FlicLeaveLoop(void);
+int  Engine_FlicLooping(void);
+
+/* A key was pressed. 1 = a movie, a recording or a picture took it. */
 int  Engine_FlicKey(pal_key key, int repeat);
 
 /* The n-th directory in which the user's AVIS/ and Music/ may lie. 0 = no more. */

@@ -64,6 +64,8 @@ BIN := scene_entity_realtest
 ANIMBIN := scene_anim_realtest
 SINKBIN := scene_sink_selftest
 CLEARBIN := scene_clear_realtest
+MEMBIN := scene_memory_test
+SEQBIN := seq_memory_test
 
 MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
@@ -84,7 +86,16 @@ ANIM_SRCS := scene_anim_realtest.c $(filter-out scene_entity_realtest.c,$(SRCS))
 $(ANIMBIN): $(ANIM_SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(ANIM_SRCS) $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
-realtest: $(BIN) $(CLEARBIN)
+# Includes scene.c, with its own texture loader; libengine.a gives the rest.
+$(MEMBIN): scene_memory_test.c $(ENGINE)/scene/scene.c $(HDRS) $(LIBENGINE)
+	$(CC) $(CPPFLAGS) scene_memory_test.c $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
+$(SEQBIN): seq_memory_test.c $(ENGINE)/seq/seq.c $(ENGINE)/seq/seq.h
+	$(CC) $(CPPFLAGS) seq_memory_test.c $(PAL)/libpal.a $(LDLIBS) -o $@
+
+realtest: $(BIN) $(CLEARBIN) $(MEMBIN) $(SEQBIN)
+	./$(MEMBIN)
+	./$(SEQBIN)
 	./$(BIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 	./$(CLEARBIN) "$(MAPS)" "$(TNP)"
 
@@ -127,4 +138,4 @@ demotest:
 	         exit !(n > 1000 && bad == 0) }'
 
 clean:
-	rm -f $(CLEARBIN) $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)
+	rm -f $(CLEARBIN) $(MEMBIN) $(SEQBIN) $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)

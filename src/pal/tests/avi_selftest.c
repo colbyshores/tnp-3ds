@@ -50,7 +50,7 @@ static void end(File *f, uint32_t at)
 }
 
 enum { CRAM = 1, INDEX = 2, INDEX_ABS = 4, REC = 8, TOPDOWN = 16, SOUND_LAST = 32, PALETTE = 64, EMPTY = 128 };
-#define W 22        /* rows are padded to 24 */
+static int W = 22;  /* rows are padded to 24; CRAM pictures have 24 */
 #define H 12
 #define N 30
 #define SOUND 1470
@@ -60,17 +60,18 @@ static uint8_t pixel(int i, int x, int y) { return (uint8_t)(7 * i + 3 * x + 31 
 static uint8_t cram_pixel(int i, int x, int y)
 {
     int b = (y / 4) * (W / 4) + x / 4, k = i - (i - b % 5) % 5;
-    if (x >= W / 4 * 4) return 0;
     if (i < b % 5) return 0;
     return (uint8_t)(b % 2 ? 10 * k + b : (x & 1) ? 200 - b : 10 * k + b);
 }
 
+static int g_sounds = N;                /* sound chunks: one for each picture, or more */
 static File make(int how)
 {
     File     f = { 0 }, idx = { 0 };
     uint32_t riff = begin(&f, "RIFF", "AVI "), hdrl = begin(&f, "LIST", "hdrl"), strl, c, movi, rec = 0;
     int      i, x, y, s;
 
+    W = how & CRAM ? 24 : 22;
     c = begin(&f, "avih", NULL); for (i = 0; i < 14; i++) put32(&f, 0); end(&f, c);
     strl = begin(&f, "LIST", "strl");
     c = begin(&f, "strh", "vids"); put(&f, how & CRAM ? "MSVC" : "DIB ", 4); put32(&f, 0); put32(&f, 0);
@@ -117,7 +118,7 @@ static File make(int how)
                 for (x = 0; x < 24; x++) { uint8_t p = pixel(i, x, how & TOPDOWN ? y : H - 1 - y); put(&f, &p, 1); }
         }
         end(&f, c); NOTE("00db", c);
-        for (s = how & SOUND_LAST ? (i == N - 1 ? 0 : N) : i; s < (how & SOUND_LAST ? N : i + 1); s++) {
+        for (s = how & SOUND_LAST ? (i == N - 1 ? 0 : g_sounds) : i; s < (how & SOUND_LAST ? g_sounds : i + 1); s++) {
             c = begin(&f, "01wb", NULL);
             for (x = 0; x < SOUND; x++) { uint8_t p = (uint8_t)((s * SOUND + x) * 13 >> 3); put(&f, &p, 1); }
             end(&f, c); NOTE("01wb", c);
@@ -157,7 +158,7 @@ static void whole(int how)
     size_t   n, at = 0;
 
     CHECK(Avi_Open(&m, rd, &f, f.n));
-    CHECK(m.width == W && m.height == H && m.frames == N && m.fps == 15.0 && m.soundRate == 22050);
+    CHECK(m.width == (how & CRAM ? 24 : 22) && m.height == H && m.frames == N && m.fps == 15.0 && m.soundRate == 22050);
     CHECK(m.palette[3 * 9] == 9 && m.palette[3 * 9 + 1] == 246 && m.palette[3 * 9 + 2] == (9 ^ 0x55));
     mem = malloc(Avi_BufferSize(&m));
     Avi_SetBuffer(&m, mem);
@@ -345,10 +346,9 @@ static void damage_real(const char *path)
 static double   T;                      /* now */
 static File     g_file;
 static double   g_cost;                 /* seconds it takes to read a picture */
-static double   g_soundFrom;
 static uint32_t g_put, g_played;
 static double   g_playedAt;
-static int      g_sound, g_haveSound = 1, g_dry, g_stuck;
+static int      g_sound, g_haveSound = 1, g_dry, g_stuck, g_refuse, g_paused;
 static double   g_late;                 /* the output starts this much too late */
 
 double PAL_Time_Seconds(void) { return T; }
@@ -359,20 +359,21 @@ void   PAL_Log(const char *m) { printf("  %s\n", m); }
 static void play_sound(void)            /* bring the pretended output up to T */
 {
     double gone = (T - g_playedAt) * 22050.0;
-    if (gone < 1.0) return;
+    if (g_paused || gone < 1.0) return;
     g_playedAt = T;
-    if (gone > g_put - g_played) { g_dry += g_put > 0; gone = g_put - g_played; }
+    if (gone > g_put - g_played) { g_dry += g_put > 0 && g_put < (uint32_t)(g_sounds * SOUND); gone = g_put - g_played; }
     g_played += (uint32_t)gone;
 }
 static int      b_open(const char *p, uint32_t *n) { *n = g_file.n; return strcmp(p, "movie") == 0; }
 static size_t   b_read(void *u, uint32_t o, void *d, size_t n) { (void)u; n = rd(&g_file, o, d, n); if (n >= 24 * H && n < 24 * H + 16) T += g_cost; return n; }
 static void     b_close(void) {}
-static int      s_start(int rate) { CHECK(rate == 22050); g_put = g_played = 0; g_dry = 0; g_soundFrom = g_playedAt = T; g_sound = g_haveSound; return g_haveSound; }
+static int      s_open(int rate) { CHECK(rate == 22050); g_put = g_played = 0; g_dry = 0; g_paused = 1; g_sound = g_haveSound; return g_haveSound; }
+static void     s_play(void) { g_paused = 0; g_playedAt = T + g_late; }
 static size_t   s_room(void) { play_sound(); return g_put - g_played < 16537 ? 16537 - (g_put - g_played) : 0; }
-static void     s_put(const uint8_t *p, size_t n) { (void)p; CHECK(n <= AVI_SOUND_SLICE); play_sound(); if (g_put == 0) g_playedAt = T + g_late; g_put += (uint32_t)n; }
+static int      s_put(const uint8_t *p, size_t n) { (void)p; CHECK(n <= AVI_SOUND_SLICE); if (g_refuse && g_put > 20000) return 0; play_sound(); g_put += (uint32_t)n; return 1; }
 static uint32_t s_heard(void) { play_sound(); return g_stuck ? 0 : g_played == g_put ? g_put : g_played / 512 * 512; }
 static void     s_stop(void) { g_sound = 0; }
-const AviBackend g_aviBackend = { b_open, b_read, b_close, s_start, s_room, s_put, s_heard, s_stop };
+const AviBackend g_aviBackend = { b_open, b_read, b_close, s_open, s_play, s_room, s_put, s_heard, s_stop };
 
 static struct { int shown, last, late; double took, worst; } R;
 static void run(double poll, double sleepAt)
@@ -424,13 +425,18 @@ static void player(void)
 
     run(1 / 60.0, 0);                               /* a fast machine: everything, on time */
     CHECK(R.shown == N && R.last == N - 1 && R.took > 1.95 && R.took < 2.1 && R.worst < 0.1);
-    run(1 / 5.0, 0);                                /* five looks a second: pictures are lost, not time */
+    CHECK(g_played == g_put && g_put == N * SOUND);
+    run(1 / 5.0, 0);                                /* five looks a second: pictures are lost, not time, */
+    CHECK(R.last == N - 1);                         /* and not the last one */
     CHECK(R.shown >= 9 && R.shown <= 11 && R.took < 2.3 && R.worst < 0.1);
     g_cost = 0.12;                                  /* the card takes 0.12 s for a picture */
     run(1 / 60.0, 0);
     printf("  slow card: %d of %d pictures, %.2f s, sound off by %.3f s at most\n", R.shown, N, R.took, R.worst);
     CHECK(R.shown >= 12 && R.shown < N && R.took < 2.3 && R.worst < 0.15 && g_dry <= 1);
     g_cost = 0;
+    g_haveSound = 0;
+    run(1 / 5.0, 0);                                /* also when the end is found while catching up */
+    CHECK(R.last == N - 1);
     g_haveSound = 0;                                /* no output: the clock alone */
     run(1 / 60.0, 0);
     CHECK(R.shown == N && R.took > 1.95 && R.took < 2.1);
@@ -443,10 +449,26 @@ static void player(void)
     run(1 / 60.0, 0);
     CHECK(R.last == N - 1 && R.took > 2.2 && R.took < 2.5 && R.worst < 0.15);
     g_late = 0;
+    g_refuse = 1;                                   /* one that takes no more */
+    run(1 / 60.0, 0);
+    CHECK(R.shown == N && R.took > 1.95 && R.took < 2.1 && !g_sound);
+    g_refuse = 0;
     g_stuck = 1;                                    /* an output that stopped working */
     run(1 / 60.0, 0);
     CHECK(R.last == N - 1 && R.took < 3.0);
+    g_stuck = 0;
     free(g_file.d);
+    g_sounds = N + 2;                               /* 0.13 s more sound than pictures: it is heard */
+    g_file = make(INDEX | SOUND_LAST);
+    run(1 / 60.0, 0);
+    CHECK(R.shown == N && g_played == g_put && g_put == (N + 2) * SOUND && R.took > 2.1 && R.took < 2.25);
+    free(g_file.d);
+    g_sounds = N + 30;                              /* two seconds more: the end does not wait for that */
+    g_file = make(INDEX | SOUND_LAST);
+    run(1 / 60.0, 0);
+    CHECK(R.shown == N && R.took < 2.4);
+    free(g_file.d);
+    g_sounds = N;
 }
 
 int main(int argc, char **argv)
@@ -467,6 +489,17 @@ int main(int argc, char **argv)
         CHECK(Avi_Open(&m, rd, &f, f.n));
         g_reads = 0;
         CHECK(Avi_ReadSound(&m, b, 16, 1) == 16 && g_reads <= 2 && b[15] == 15 * 13 >> 3);
+        free(f.d);
+    }
+    {   /* a CRAM picture whose width is no multiple of four */
+        File     f = make(CRAM);
+        AviMovie m;
+        CHECK(Avi_Open(&m, rd, &f, f.n));
+        for (i = 0; memcmp(f.d + i, "CRAM", 4) != 0; i++) ;
+        f.d[i - 12] = 22;
+        CHECK(!Avi_Open(&m, rd, &f, f.n));
+        f.d[i - 12] = 24; f.d[i - 8] = 10;
+        CHECK(!Avi_Open(&m, rd, &f, f.n));
         free(f.d);
     }
     any_cram();

@@ -33,6 +33,7 @@ LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 CPPFLAGS := $(CSTD) $(WARN) -I$(TEXDIR) -I$(ENGINE) -I$(ENGINE)/resource -I$(ENGINE)/zone -I$(ENGINE)/map -I$(PAL) -I$(ASSET)
 
 SELF := tex_selftest
+HOSTILE := liquid_hostile_test
 
 .PHONY: all check clean
 
@@ -56,9 +57,14 @@ $(SELF): tex_selftest.c tex.o liquid.o zone.o resource.o $(ASSET)/libasset.a $(P
 	$(CC) $(CPPFLAGS) tex_selftest.c tex.o liquid.o zone.o resource.o \
 		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
-check: $(SELF)
+# Includes liquid.c, with its own pack and textures.
+$(HOSTILE): liquid_hostile_test.c $(TEXDIR)/liquid.c $(TEXDIR)/liquid.h $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) liquid_hostile_test.c $(PAL)/libpal.a $(LDLIBS) -o $@
+
+check: $(SELF) $(HOSTILE)
+	./$(HOSTILE)
 	@test -n "$(VPK)" || { echo "usage: make check VPK=/path/to/TC/TNP.VPK"; exit 2; }
 	./$(SELF) "$(VPK)" --quiet
 
 clean:
-	rm -f $(SELF) tex.o liquid.o zone.o resource.o
+	rm -f $(SELF) $(HOSTILE) tex.o liquid.o zone.o resource.o

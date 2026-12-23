@@ -41,7 +41,7 @@ static void movie_close(void)
 static SDL_AudioDeviceID dev;
 static uint32_t          put, ahead;
 
-static int sound_start(int rate)
+static int sound_open(int rate)
 {
     SDL_AudioSpec want, have;
 
@@ -56,18 +56,20 @@ static int sound_start(int rate)
     }
     put = 0;
     ahead = (uint32_t)rate * AHEAD_NUM / AHEAD_DEN;
-    SDL_PauseAudioDevice(dev, 0);
-    return 1;
+    return 1;                           /* a new device is paused */
 }
+static void sound_play(void) { SDL_PauseAudioDevice(dev, 0); }
 static size_t sound_room(void)
 {
     const uint32_t q = SDL_GetQueuedAudioSize(dev);
     return q < ahead ? ahead - q : 0;
 }
-static void sound_put(const uint8_t *pcm, size_t n)
+static int sound_put(const uint8_t *pcm, size_t n)
 {
-    if (SDL_QueueAudio(dev, pcm, (Uint32)n) == 0)
-        put += (uint32_t)n;
+    if (SDL_QueueAudio(dev, pcm, (Uint32)n) != 0)
+        return 0;
+    put += (uint32_t)n;
+    return 1;
 }
 /* What left the queue is in the device's buffer: it is heard one buffer later. */
 static uint32_t sound_heard(void)
@@ -82,12 +84,13 @@ static void sound_stop(void)
     dev = 0;
 }
 #else
-static int      sound_start(int rate) { (void)rate; return 0; }
+static int      sound_open(int rate) { (void)rate; return 0; }
+static void     sound_play(void) {}
 static size_t   sound_room(void) { return 0; }
-static void     sound_put(const uint8_t *pcm, size_t n) { (void)pcm; (void)n; }
+static int      sound_put(const uint8_t *pcm, size_t n) { (void)pcm; (void)n; return 0; }
 static uint32_t sound_heard(void) { return 0; }
 static void     sound_stop(void) {}
 #endif
 
 const AviBackend g_aviBackend = { movie_open, movie_read, movie_close,
-                                  sound_start, sound_room, sound_put, sound_heard, sound_stop };
+                                  sound_open, sound_play, sound_room, sound_put, sound_heard, sound_stop };

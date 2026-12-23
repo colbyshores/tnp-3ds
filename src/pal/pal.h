@@ -522,6 +522,9 @@ int PAL_CD_TrackCount(void);
  */
 pal_result PAL_CD_Play(int track);
 
+/* PAL_CD_Track — the track PAL_CD_Play took last, which is not always the one asked for. */
+int PAL_CD_Track(void);
+
 /* PAL_CD_Stop — stop the CD (CD_Stop @ 0x4a2af0, audio §10). */
 void PAL_CD_Stop(void);
 

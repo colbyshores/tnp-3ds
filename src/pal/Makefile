@@ -73,11 +73,15 @@ desktop/%.o: desktop/%.c pal.h $(HEADERS)
 
 # Link a minimal driver against the library to prove every PAL symbol resolves.
 # The generated source lives in /tmp so it never pollutes the repo.
-check: $(LIB) tests/selftest
+check: $(LIB) tests/selftest tests/logbuf_selftest
+	@./tests/logbuf_selftest
 	@./tests/selftest
+
+tests/logbuf_selftest: tests/logbuf_selftest.c n3ds/logbuf.h
+	$(CC) $(CSTD) $(WARN) $< -o $@
 
 tests/selftest: tests/selftest.c $(LIB) pal.h
 	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) $< $(LIB) $(LDLIBS) -lm -o $@
 
 clean:
-	rm -f $(OBJS) $(LIB) tests/selftest
+	rm -f $(OBJS) $(LIB) tests/selftest tests/logbuf_selftest

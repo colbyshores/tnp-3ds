@@ -646,6 +646,12 @@ struct Map {
  */
 Map *Map_Load(const char *name);
 
+/* What the texture a face wears says about its flags, asked for every face before its lightmap
+ * is read: given the flags of the file it returns the ones to keep. Retail looks the texture up
+ * in LIQUID.TXT there (decomp 124411); the engine installs Tex_LiquidFaceFlags. NULL = none. */
+typedef uint32_t (*Map_FaceFlagsHook)(const char *texture, uint32_t flags);
+void Map_SetFaceFlagsHook(Map_FaceFlagsHook hook);
+
 /*
  * Map_SetHeaderCheck — a check of the two header fields retail never looks at
  * (PROJECT-SPEC §3.2.5): `lightMapOffset`, which it reads with the header and

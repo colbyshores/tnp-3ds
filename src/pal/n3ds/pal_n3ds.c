@@ -36,59 +36,93 @@
 #define TOP_H 240
 
 /* ---- log ---------------------------------------------------------------- *
- * PAL_Log only copies the line into memory; a thread of its own puts it on the card, so the
- * game never waits for an SD write. That happens
+ * PAL_Log only copies the line into memory (logbuf.h); a thread of its own puts it on the card,
+ * so the game never waits for an SD write. That happens
  *   - about once a second while there is anything to write, also when the game hangs,
- *   - at once for a line that reports a failure, and when a buffer is half full,
+ *   - as soon as that thread gets to run, which is ahead of the game, for a line that reports a
+ *     failure and when a buffer is half full,
  *   - before the call returns, in PAL_FatalError, PAL_Shutdown, exit() and abort().
- * A crash: log_crash is installed as the process's exception handler. It runs on its own
- * stack, writes what the buffers hold plus a line with the fault and its addresses, and
- * passes on to the system's error screen. It uses the FS service directly, no libc, since the
- * fault may have come from inside it. Should the console's firmware not deliver exceptions
+ * A write that fails is tried again with the next; meanwhile lines pile up, and when there is
+ * no room left they are counted instead, and the count is logged.
+ * A crash: log_crash is installed as the process's exception handler, log file or not. It runs
+ * on its own stack, writes what the buffers hold plus a line with the fault and its addresses,
+ * and passes on to the system's error screen. It uses the FS service directly, no libc, since
+ * the fault may have come from inside it. Should the console's firmware not deliver exceptions
  * to the process (thread.h: it depends on how the kernel was started), the last second is
  * lost, except for reported failures. Every line also goes to the debugger as it is made.
  */
-#define LOG_BYTES 16384
+#include "logbuf.h"
 static struct {
-    Handle    file;
-    u64       at;                       /* file offset */
-    int       up;
-    LightLock text, card;               /* text[]; the file and `out` */
-    LightEvent wake;
-    Thread    thread;
+    Handle       file;
+    volatile int up;                    /* there is a file; changes under `card` */
+    LightLock    text, card;            /* `b`; the file and the half on its way there */
+    LightEvent   wake;
+    Thread       thread;
     volatile int quit;
-    int       now;                      /* which text[] is being filled */
-    u32       used[2];
-    char      buf[2][LOG_BYTES];
+    LogBuf       b;
 } g_log;
 
-/* Write out what there is. `last`: the process is dying, so a lock that is taken stays so. */
-static void log_flush(int last)
+/* Write out what there is. 0 = no file, or it did not take everything; that stays in memory. */
+static int log_flush(void)
 {
-    const int mine = last ? LightLock_TryLock(&g_log.card) == 0 : (LightLock_Lock(&g_log.card), 1);
-    int       pass, full;
-    u32       n, wrote;
+    int half, ok = 1, i;
 
-    if (!g_log.up)
-        goto done;
-    for (pass = 0; pass < (last ? 2 : 1); pass++) {
-        const int held = last ? LightLock_TryLock(&g_log.text) == 0
-                              : (LightLock_Lock(&g_log.text), 1);
+    LightLock_Lock(&g_log.card);
+    ok = g_log.up;
+    for (i = 0; ok && i < 2; i++) {     /* what was left over, then the new lines */
+        u32 n, wrote = 0;
 
-        full = last ? g_log.now ^ 1 ^ pass : g_log.now;     /* dying: the older half first */
-        n = g_log.used[full];
-        if (!last)
-            g_log.now = full ^ 1;       /* empty: only this function fills the gap */
-        if (held)
-            LightLock_Unlock(&g_log.text);
-        if (n != 0 && R_SUCCEEDED(FSFILE_Write(g_log.file, &wrote, g_log.at, g_log.buf[full], n,
-                                               FS_WRITE_FLUSH)))
-            g_log.at += n;
-        g_log.used[full] = 0;
+        LightLock_Lock(&g_log.text);
+        half = logbuf_take(&g_log.b);
+        n = half < 0 ? 0 : g_log.b.used[half];
+        LightLock_Unlock(&g_log.text);
+        if (n == 0)
+            break;
+        if (R_FAILED(FSFILE_Write(g_log.file, &wrote, g_log.b.at, g_log.b.buf[half], n,
+                                  FS_WRITE_FLUSH)))
+            wrote = 0;
+        LightLock_Lock(&g_log.text);
+        logbuf_wrote(&g_log.b, half, wrote);
+        LightLock_Unlock(&g_log.text);
+        ok = wrote >= n;
     }
-done:
-    if (mine)
-        LightLock_Unlock(&g_log.card);
+    LightLock_Unlock(&g_log.card);
+    return ok;
+}
+
+/* A lock for a dying process: whoever has it gets a fifth of a second to finish. If it is not
+ * free then, its owner is the thread that crashed, or stuck; go on without. */
+static void log_seize(LightLock *lock)
+{
+    int i;
+
+    for (i = 0; i < 40 && LightLock_TryLock(lock) != 0; i++)
+        svcSleepThread(5000000LL);
+}
+
+/* The last write: everything in memory, then `line`. The locks are not given back. (If a write
+ * was under way after all, this repeats it: same bytes, same place.) */
+static void log_die(const char *line, u32 n)
+{
+    u64 at;
+    u32 wrote;
+    int i;
+
+    log_seize(&g_log.card);
+    log_seize(&g_log.text);
+    if (!g_log.up)
+        return;
+    at = g_log.b.at;
+    for (i = 1; i >= 0; i--) {          /* the older half first */
+        const int half = g_log.b.now ^ i;
+
+        if (g_log.b.used[half] != 0 &&
+            R_SUCCEEDED(FSFILE_Write(g_log.file, &wrote, at, g_log.b.buf[half],
+                                     g_log.b.used[half], FS_WRITE_FLUSH)))
+            at += wrote;
+    }
+    if (n != 0)
+        FSFILE_Write(g_log.file, &wrote, at, line, n, FS_WRITE_FLUSH);
 }
 
 static void log_writer(void *arg)
@@ -96,7 +130,7 @@ static void log_writer(void *arg)
     (void)arg;
     while (!g_log.quit) {
         LightEvent_WaitTimeout(&g_log.wake, 1000000000LL);
-        log_flush(0);
+        (void)log_flush();
     }
 }
 
@@ -117,27 +151,23 @@ static int log_urgent(const char *msg)
 
 static void log_append(const char *msg, u32 n)
 {
-    if (!g_log.up)
-        return;
-    if (n > LOG_BYTES / 2)
-        n = LOG_BYTES / 2;
-    for (;;) {
-        u32 *used;
+    int full = 0, stuck = 0;
+
+    while (g_log.up) {
+        int added;
 
         LightLock_Lock(&g_log.text);
-        used = &g_log.used[g_log.now];
-        if (*used + n + 1 <= LOG_BYTES) {
-            memcpy(g_log.buf[g_log.now] + *used, msg, n);
-            g_log.buf[g_log.now][*used + n] = '\n';
-            *used += n + 1;
-            n = *used;
-            LightLock_Unlock(&g_log.text);
-            break;
-        }
+        added = logbuf_add(&g_log.b, msg, n);
+        if (added)
+            full = g_log.b.used[g_log.b.now] > LOG_BYTES / 2;
+        else if (stuck)
+            g_log.b.lost++;             /* the card does not take it, and there is no room */
         LightLock_Unlock(&g_log.text);
-        log_flush(0);                   /* the writer is behind: nothing gets dropped */
+        if (added || stuck)
+            break;
+        stuck = !log_flush();           /* the writer is behind; even a failed one may free a half */
     }
-    if (n > LOG_BYTES / 2)
+    if (full)
         LightEvent_Signal(&g_log.wake);
 }
 
@@ -157,9 +187,7 @@ static void log_crash(ERRF_ExceptionInfo *e, CpuRegisters *r)
 {
     static char line[160];
     char       *p = line;
-    u32         wrote;
 
-    log_flush(1);
     p = put_hex(p, "CRASH: type ", (u32)e->type);
     p = put_hex(p, " pc ", r->pc);
     p = put_hex(p, " lr ", r->lr);
@@ -167,8 +195,7 @@ static void log_crash(ERRF_ExceptionInfo *e, CpuRegisters *r)
     p = put_hex(p, " far ", e->far);
     p = put_hex(p, " fsr ", e->fsr);
     *p++ = '\n';
-    if (g_log.up)
-        FSFILE_Write(g_log.file, &wrote, g_log.at, line, (u32)(p - line), FS_WRITE_FLUSH);
+    log_die(line, (u32)(p - line));
     ERRF_ExceptionHandler(e, r);
 }
 
@@ -183,34 +210,40 @@ static void log_close(void)
         threadFree(g_log.thread);
         g_log.thread = NULL;
     }
-    log_flush(0);
+    (void)log_flush();
+    LightLock_Lock(&g_log.card);        /* nobody is writing; who comes later finds it shut */
     g_log.up = 0;
     FSFILE_Close(g_log.file);
+    LightLock_Unlock(&g_log.card);
 }
 
-static void log_abort(int sig) { (void)sig; log_flush(1); }
+static void log_abort(int sig) { (void)sig; log_die(NULL, 0); }
 
 static void log_open(void)
 {
     static u8                 stack[8192] __attribute__((aligned(8)));
     static ERRF_ExceptionData data;
+    static int                hooked;
     s32                       prio = 0x30;
 
+    memset(&g_log, 0, sizeof g_log);
     LightLock_Init(&g_log.text);
     LightLock_Init(&g_log.card);
     LightEvent_Init(&g_log.wake, RESET_ONESHOT);
+    threadOnException(log_crash, stack + sizeof stack, &data);
+    signal(SIGABRT, log_abort);
+    if (!hooked)
+        atexit(log_close);
+    hooked = 1;
     if (R_FAILED(FSUSER_OpenFileDirectly(&g_log.file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""),
                                          fsMakePath(PATH_ASCII, "/3ds/tnp/tnp.log"),
                                          FS_OPEN_WRITE | FS_OPEN_CREATE, 0)))
-        return;
+        return;                         /* the debugger still gets every line */
     FSFILE_SetSize(g_log.file, 0);
     g_log.up = 1;
     svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
     /* Ahead of the game: it hands the write to the FS service and sleeps until it is done. */
     g_log.thread = threadCreate(log_writer, NULL, 4096, prio - 1, -2, false);
-    threadOnException(log_crash, stack + sizeof stack, &data);
-    signal(SIGABRT, log_abort);
-    atexit(log_close);
 }
 
 /* ---- core --------------------------------------------------------------- */
@@ -265,7 +298,7 @@ void PAL_Log(const char *msg)
 void PAL_FatalError(const char *msg)
 {
     PAL_Log(msg);
-    log_flush(0);
+    (void)log_flush();
     printf("\nFATAL: %s\nPress START to exit.\n", msg != NULL ? msg : "?");
     while (aptMainLoop()) {
         hidScanInput();

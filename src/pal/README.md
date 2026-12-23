@@ -18,11 +18,12 @@ src/pal/
     pal_desktop.c       lifecycle, system services, timing, deterministic RNG
     pal_video.c         framebuffer (SDL2) + x87 control-word hook
     pal_audio.c         PCM mixer (SDL2)
-    pal_midi.c          MIDI (SDL2_mixer) + CD (stub)
+    pal_midi.c          MIDI (own synthesiser, common/mds_synth.c)
+    pal_cd.c            CD tracks from Music/TrackNN.ogg (SDL2_mixer)
     pal_fs.c            file I/O (POSIX)
     pal_input.c         input (SDL2)
     pal_net.c           transport (BSD UDP, 18-slot vtable)
-    pal_avi.c           cutscenes (stub)
+    pal_avi.c           cutscenes: files and sound for common/avi_play.c
   Makefile              builds libpal.a on Linux
 ```
 
@@ -140,11 +141,12 @@ these primitives.
 
 | PAL call | Replaces | Note § | Status |
 |---|---|---|---|
-| `PAL_CD_Init` / `_Shutdown` | `CD_Init` `0x4a19a0` | audio §10 | **stub** → `PAL_NOTAVAILABLE` |
-| `PAL_CD_TrackCount` | `MCI_STATUS MMS_NUMBER` | audio §10 | stub (0) |
-| `PAL_CD_Play` / `_Stop` / `_Pause` / `_Next` | `CD_Play` `0x4a1ef0` etc. | audio §10 | stub |
-| `PAL_CD_SetVolume` | `CD_SetVolume` `0x4a2e90` (`auxSetVolume`) | audio §10 | stub |
-| `PAL_CD_IsPlaying` | `MCI_STATUS MMS_MODE` | audio §10 | stub |
+| `PAL_CD_SetSource` | the drive | - | directory of the `TrackNN.ogg` files |
+| `PAL_CD_Init` / `_Shutdown` | `CD_Init` `0x4a19a0` | audio §10 | SDL2_mixer; `PAL_NOTAVAILABLE` without tracks and on the 3DS |
+| `PAL_CD_TrackCount` | `MCI_STATUS MMS_NUMBER` | audio §10 | number of the last track, 0 without; `PAL_CD_Track` is the one playing |
+| `PAL_CD_Play` / `_Stop` / `_Pause` / `_Next` | `CD_Play` `0x4a1ef0` etc. | audio §10 | yes; repeat and next are the engine's (`0x4a2380`) |
+| `PAL_CD_SetVolume` | `CD_SetVolume` `0x4a2e90` (`auxSetVolume`) | audio §10 | yes |
+| `PAL_CD_IsPlaying` | `MCI_STATUS MMS_MODE` | audio §10 | yes |
 
 SDL2_mixer 2.x removed CD-ROM audio, and 3DS drops CD entirely (PROJECT-SPEC
 §4.1). Returning `PAL_NOTAVAILABLE` reproduces the original's hard-drive-install
@@ -190,11 +192,12 @@ Huffman coder, reliable layer, entity delta and message taxonomy are engine-side
 
 | PAL call | Replaces | Note § | Status |
 |---|---|---|---|
-| `PAL_AVI_Init` / `_Open` / `_DecodeFrame` / `_Close` / `_Shutdown` | `AVIFIL32`/`MSVFW32` | PROJECT-SPEC §3.2.1, §4.1; resource §4.1 (`avis\raven.avi`) | **stub** → `PAL_NOTAVAILABLE` |
+| `PAL_AVI_Init` / `_Open` / `_DecodeFrame` / `_Close` / `_Shutdown` | `AVIFIL32`/`MSVFW32` | PROJECT-SPEC §3.2.1, §4.1; resource §4.1 (`avis\raven.avi`) | yes, both backends: `common/avi.c` (raw and Microsoft Video 1, 8-bit), `common/avi_play.c` (time) |
+| `PAL_AVI_Info` / `_Start` / `_Time` / `_Frame` | `0x414750`, `0x414e10`, `0x414b60` | - | 8-bit picture and palette due at a time, sound; see `pal.h` §9 |
 
-No MSVFW on Linux; the engine skips the movie, matching the original's "movies
-were not found" continue path (resource §4.1). On 3DS the substitution is a
-pre-converted frame sequence.
+Movies come from the user's `AVIS/` (`src/engine/engine_flic.h` says where that is looked for);
+one that is missing is skipped with a log line (`0x404c40`). `tests/avi_ffmpeg.py` compares
+every picture and sample with ffmpeg, `tests/avi_selftest.c` covers damaged files and time.
 
 ## Deliberately NOT abstracted (the engine keeps these live)
 
@@ -263,10 +266,9 @@ These are recorded rather than invented:
    not a PAL decision; the PAL only provides the hook so the choice can be made
    in one place.
 
-3. **CD end-of-track / `cd_repeat` consumer.** audio §10 open item 6: the poller
-   that compares the estimated track-end time against the game clock and the
-   `cd_repeat` consumer were not pinned. Irrelevant to the desktop CD stub, but a
-   faithful CD backend cannot be completed from the notes alone.
+3. **CD end-of-track / `cd_repeat` consumer.** Closed. The poller is `0x4a2380` (called through
+   `0x47e350` once a frame): a stopped track is played again, or with `cd_repeat 0` the next
+   one. `src/engine/engine_players.c` does the same.
 
 4. **Volume scale (PCM attenuation).** audio §14 open item 1: the distance→dB
    multiplier and cutoff distance are folded into an x87 expression Ghidra

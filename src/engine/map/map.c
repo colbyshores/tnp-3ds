@@ -1571,6 +1571,13 @@ uint32_t Map_ConvexOutline(const MapFace *face, uint8_t *out, uint32_t cap)
     return (n <= 253u) ? n : 0u;
 }
 
+static Map_FaceFlagsHook g_faceFlagsHook;
+
+void Map_SetFaceFlagsHook(Map_FaceFlagsHook hook)
+{
+    g_faceFlagsHook = hook;
+}
+
 /*
  * Faces — the variable-length record confirmed at the loader
  * (loader-validation.md §1.2):
@@ -1818,6 +1825,11 @@ static int parse_faces(Map *map, MapReader *r, MapArena *aVerts, MapArena *aColo
             }
         }
 
+        /* Before the lightmap is looked at, as in retail (decomp 124411-124424). */
+        if (g_faceFlagsHook != NULL && map->textureNames != NULL)
+            face->flags = g_faceFlagsHook(map->textureNames +
+                                          (size_t) face->textureId * MAP_TEXTURENAME_LEN,
+                                          face->flags);
         if (su != 0u && sv != 0u) {
             note_lightmap(map, lmFileOffset);
         }

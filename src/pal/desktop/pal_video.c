@@ -139,6 +139,8 @@ static SDL_Rect picture_rect(int w, int h)
 
     r.w = (w * 3 > h * 4) ? h * 4 / 3 : w;
     r.h = (w * 3 > h * 4) ? h : w * 3 / 4;
+    r.w = r.w < 1 ? 1 : r.w;            /* a window one pixel wide or high */
+    r.h = r.h < 1 ? 1 : r.h;
     r.x = (w - r.w) / 2;
     r.y = (h - r.h) / 2;
     return r;

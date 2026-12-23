@@ -495,7 +495,8 @@ static void eng_usage(const char *prog)
     PAL_Log("  --flics          play the movies also in a --script run or without a window");
     PAL_Log("  --no-map-check  do not check the two unused .VBM header fields (map.h)");
     PAL_Log("  --profile    log where the frame time goes, one line per 60 frames and one at exit");
-    PAL_Log("  --playdemo <file.dem>     play a recording; needs --vpk, not --map");
+    PAL_Log("  --playdemo <file.dem>     play a recording; needs --vpk, not --map. With --window and");
+    PAL_Log("                 without --frames the menu and the demo loop follow, else the program ends");
     PAL_Log("  --demo-follow <file.dem>  simulate --map along a recording (see engine_demo.h)");
     PAL_Log("  --demo-state <file>       write every actor's state each frame");
     PAL_Log("  --netudp <local-port> <peer-host:peer-port>");
@@ -537,7 +538,7 @@ static void eng_usage(const char *prog)
 
 int Engine_Main(int argc, char **argv)
 {
-    long frames = 1;
+    long frames = -1;                    /* not given */
     long f;
     int  i;
     const char *dump_path = NULL;
@@ -1149,6 +1150,8 @@ int Engine_Main(int argc, char **argv)
         Engine_ProfileStart();
 
     /* Timed main loop (WinMain body) -> VP_Frame 0x480a10, bounded. */
+    if (frames < 0)
+        frames = EngineDemo_Watched() ? 0x7fffffffL : 1;
     for (f = 0; f < frames && !Engine_QuitRequested(); f++) {
         double start = PAL_Time_Seconds();
         Engine_Frame();

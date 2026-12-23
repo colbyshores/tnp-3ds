@@ -1382,6 +1382,16 @@ void Engine_Frame(void)
         profile_frame();
         return;
     }
+    if (Engine_FlicAttract((float)fr.frame_time)) {     /* a recording, with the menu over it */
+        Engine_UpdateSubsystems();
+        was = Prof_Enter(PROF_PRESENT);
+        Engine_ApplyPalette(0);
+        phase_present();
+        Prof_Leave(was);
+        EngineScript_Present((int)fr.frame_count);
+        profile_frame();
+        return;
+    }
 
     /* Advance the follow-camera POSITION spring once per frame, after the world
      * tick so it reads the player's post-tick origin, then publish the listener

@@ -304,24 +304,31 @@ volume option does nothing.
 **Matches.** All 21 tracks are read without a bad event†; packed files are refused as in retail
 (`pal-n3ds-mds.md`, F07).
 **Port decisions.** A small synthesiser replaces the MIDI device, so instruments sound different. The CD
-tracks are not played.
+tracks play on the desktop from `Music/TrackNN.ogg`; retail's rule holds (`0x41b010`: MIDI while
+`MIDI_ACTIVE`, CD while `CD_ACTIVE`), and the first time tracks are found MIDI is switched off, retail's
+default. The 3DS plays the MIDI score only.
 **Not verified.** Whether each level gets the track retail plays.
 
 ## Network and recordings — Retail (reading), Self (rest)
 
 **Matches.** All three recordings decode to the last byte, by two decoders that agree on 223,662 actor
-records (`PARITY-REPORT.md` 1). They play back in the port.
+records (`PARITY-REPORT.md` 1). They play back in the port, also in
+retail's demo loop (menu, title picture, `DEMO1..3.DEM`, `0x416200`); a game started from it equals one
+started without it in every byte of every actor after two seconds (`engine_demo_selftest.c`).
 **Gaps.** There is no multiplayer game: no hosting, joining or other players. DirectPlay and IPX are
 gone; a UDP link exists (`--netudp`) and is tested only against itself. Recording is not possible.
 **Open audit findings.** `demo-parity.md` F3 to F5, F7, F8, F11 and F12 are not examined; F6 (rounding in
-the writer), F9 and F10 (level change during playback) are open. The parity tool's own text still calls
+the writer) is open. The parity tool's own text still calls
 the format of the recordings unknown†.
 **Not verified.** Any exchange with the original program.
 
 ## PAL, desktop — Self
 
 **Matches.** The engine uses no platform call outside the PAL (`make boundary`)†.
-**Gaps.** Cutscenes: `pal_avi.c` is a stub, films are skipped with a log line. CD is a stub.
+Cutscenes: all 14 shipped movies, 2516 pictures and 3,700,397 samples, decode as in ffmpeg
+(`tests/avi_ffmpeg.py`). Two pictures read off the window were equal to ffmpeg's.
+**Port decisions.** `engine_flic.h` PD-FL1 to PD-FL8, among them: any key skips a movie, effects are
+silent during one.
 **Not verified.** Windows and macOS builds. Sound latency.
 
 ## PAL, 3DS — Self (emulator)
@@ -360,4 +367,4 @@ out of `tnp.exe`; without them no packet of the game can be decoded.
 | Demo levels play to completion with replay parity | **Not met.** Parity is measured at level start and for speeds and timing. No level has been shown to be finished; work on that is running |
 | No platform API outside the PAL, core compiles unmodified elsewhere | Met (`make boundary`†; 3DS build in the emulator) |
 | Provenance per source file | Nearly: 75 files wait for a patch |
-| Full asset set loads from the user's copy, nothing bundled | Met for `.VBM`, `.TEX`, `.SFD`, `.SEQ`, `.MDS`, `.WAV` and `SCRIPTS.RPC`†; `.AVI` is not played. No game file is in the repository† |
+| Full asset set loads from the user's copy, nothing bundled | Met for `.VBM`, `.TEX`, `.SFD`, `.SEQ`, `.MDS`, `.WAV`, `.AVI` and `SCRIPTS.RPC`†. No game file is in the repository† |

@@ -99,6 +99,31 @@ static unsigned load(int *lit)
     return bits;
 }
 
+static uint32_t mark_grey(const char *texture, uint32_t flags)
+{ return strcmp(texture, "GREY") == 0 ? flags | MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP : flags; }
+
+/* A face that the hook takes the light from: its lightmap is not even looked for (retail,
+ * decomp 124411-124424), so a bad offset does not matter. */
+static void face_flags_hook(void)
+{
+    Map *m;
+
+    build();
+    Map_SetFaceFlagsHook(mark_grey);
+    m = Map_Load("maps\\lit.vbm");
+    CHECK(m != NULL && Map_FaceAt(m, 0)->lightmap == NULL && m->maxLightmapArea == 0u &&
+          Map_FaceAt(m, 0)->flags == (MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP), "no light for a marked face");
+    if (m != NULL) Map_Free(m);
+    i32(LIGHT - 4, 1 << 20);
+    m = Map_Load("maps\\lit.vbm");
+    CHECK(m != NULL, "nor a complaint about where it should be");
+    if (m != NULL) Map_Free(m);
+    Map_SetFaceFlagsHook(NULL);
+    m = Map_Load("maps\\lit.vbm");
+    CHECK(m == NULL, "(any other face with that offset is refused)");
+    if (m != NULL) Map_Free(m);
+}
+
 int main(void)
 {
     Zone *z = Zone_Create("test", 4u << 20);
@@ -129,6 +154,8 @@ int main(void)
     i16(LIGHT - 28, 0);
     i32(48, 12345);
     CHECK(load(&lit) == 0 && warnings == 0, "no lightmaps: lightMapOffset is not judged");
+
+    face_flags_hook();
 
     Zone_Destroy(z);
     printf("map_header_test: %d checks, %d failures\n", checks, failures);

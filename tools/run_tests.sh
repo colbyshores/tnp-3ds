@@ -19,7 +19,7 @@ SDL=$(pkg-config --libs sdl2 SDL2_mixer 2>/dev/null)
   make -s -C "$W/tools/assets" -j$J; } > "$W/log/build.log" 2>&1 || { echo "BAD build"; grep -E "error|undefined" "$W/log/build.log" | head; exit 1; }
 RCC=$R/research/sources/rtsource/rcc-freeze; E=$W/src/engine; ENG="$W/src/engine/tnp_engine"
 LINK="cc $CF -I$E -I$W/src/pal -I$W/src/asset $(for d in render resource zone map tex render/view render/world render/project; do printf -- "-I$E/$d "; done)"; LIBS="$E/libengine.a $W/src/asset/libasset.a $W/src/pal/libpal.a $SDL -lm"
-# name | needs packs (p), a recording (d), movies (m) | command, run in src/engine
+# name | needs packs (p), a recording (d), two (D), movies (m) | command, run in src/engine
 cat > "$W/list" <<L
 anim||make -s -C anim/tests check VPK=$T
 audio|p|make -s -C audio/tests test VPK=$T
@@ -59,6 +59,7 @@ avi||cc $CF -g -fsanitize=address,undefined ../pal/tests/avi_selftest.c ../pal/c
 avi-ffmpeg|m|cc $CF ../pal/tests/avi_dump.c ../pal/common/avi.c -o $W/avi_dump && python3 -I ../pal/tests/avi_ffmpeg.py $W/avi_dump $A
 levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && $W/level $T $M
 flics|p|$LINK -Wl,--wrap=PAL_Video_SetPalette tests/engine_flic_selftest.c $LIBS -o $W/flics && mkdir -p $W/save5 && cd $W/save5 && set -o pipefail && $W/flics $T $M 2>&1 | grep -av 'INFO: frame'
+demo-loop|D|$LINK tests/engine_demo_selftest.c $LIBS -o $W/dloop && mkdir -p $W/save6 && cd $W/save6 && set -o pipefail && $W/dloop $T $M $P 2>&1 | grep -av 'INFO: frame'
 saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
 settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && $W/settings $T $M
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
@@ -69,6 +70,7 @@ L
 mkdir -p "$W/save3"
 one() { IFS='|' read -r n need cmd <<<"$1"; l=$W/log/$n.log
   if { [ "$need" = p ] && [ -z "$P" ]; } || { [ "$need" = d ] && [ ! -f "$P/DEMO1.DEM" ]; } ||
+     { [ "$need" = D ] && [ ! -f "$P/DEMO2.DEM" ]; } ||
      { [ "$need" = m ] && { [ -z "$A" ] || ! command -v ffmpeg > /dev/null; }; }; then echo "skip $n (no game data)"; return; fi
   ( cd "$E" && export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy && eval "timeout 170 bash -c '${cmd//\'/\'\\\'\'}'" ) > "$l" 2>&1; rc=$?
   s=$(grep -aE '[0-9]+ (checks|failure|passed|differ)|checks passed|PASS|FAIL|OK|[0-9]+/[0-9]+|untextured|^wrote|no unregistered' "$l" | tail -1 | cut -c1-90)

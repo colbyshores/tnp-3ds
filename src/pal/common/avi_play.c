@@ -19,6 +19,7 @@
 #define SYNC_JUMP   0.12        /* further off than this: take the sound's time at once */
 #define SYNC_EASE   0.1
 #define STUCK       0.7
+#define TAIL        0.25        /* sound that may outlast the pictures; see PAL_AVI_Frame */
 #define LATE_MAX    8           /* pictures passed over in one call; then sound and keys */
 #define HOPS        8           /* chunk headers per call when refilling the sound */
 #define HOPS_START  65536
@@ -80,6 +81,14 @@ pal_result PAL_AVI_Info(pal_avi_info *out)
     return PAL_OK;
 }
 
+/* On without sound; the clock runs by itself. */
+static void sound_off(const char *why)
+{
+    PAL_Log(why);
+    P.sound = 0;
+    g_aviBackend.soundStop();
+}
+
 static void refill(int hops)
 {
     size_t room, n;
@@ -88,7 +97,10 @@ static void refill(int hops)
         n = Avi_ReadSound(&P.m, P.slice, room < sizeof P.slice ? room : sizeof P.slice, hops);
         if (n == 0)
             return;
-        g_aviBackend.soundPut(P.slice, n);
+        if (!g_aviBackend.soundPut(P.slice, n)) {
+            sound_off("AVI: the sound output takes nothing any more");
+            return;
+        }
         P.sent += (uint32_t)n;
     }
 }
@@ -97,10 +109,12 @@ pal_result PAL_AVI_Start(int silent)
 {
     if (!P.open)
         return PAL_NOTREADY;
-    P.sound = !silent && P.m.soundRate != 0 && g_aviBackend.soundStart(P.m.soundRate);
+    P.sound = !silent && P.m.soundRate != 0 && g_aviBackend.soundOpen(P.m.soundRate);
     refill(HOPS_START);
     P.t = 0.0;
     P.last = PAL_Time_Seconds();
+    if (P.sound)
+        g_aviBackend.soundPlay();       /* only now: reading ahead took time */
     P.started = 1;
     return PAL_OK;
 }
@@ -123,9 +137,7 @@ double PAL_AVI_Time(void)
         P.still = heard != P.heard ? 0.0 : P.still + (gap < SLEEP_GAP ? gap : 0.0);
         P.heard = heard;
         if (P.still > STUCK) {          /* the output has died: on without it */
-            PAL_Log("AVI: the sound output has stopped");
-            P.sound = 0;
-            g_aviBackend.soundStop();
+            sound_off("AVI: the sound output has stopped");
             return P.t;
         }
         if (heard < P.sent) {
@@ -141,9 +153,12 @@ double PAL_AVI_Time(void)
     return P.t;
 }
 
+/* When the pictures are over and the sound is not, as in CUTSCN2.AVI (80 ms), the last one
+ * stays for up to TAIL. PORT DECISION: retail stops both with the pictures (0x414b60). */
 int PAL_AVI_Frame(double seconds, pal_avi_frame *out)
 {
-    int want, passed;
+    const int before = P.index;
+    int       want, passed;
 
     if (!P.open)
         return PAL_NOTAVAILABLE;
@@ -163,8 +178,11 @@ int PAL_AVI_Frame(double seconds, pal_avi_frame *out)
         else
             P.index++;
     }
+    if (P.index == before)
+        return P.sound && (!P.m.soundEnd || P.heard < P.sent) &&
+               seconds < (P.index + 1) / P.m.fps + TAIL ? PAL_AVI_SAME : 0;
     if (P.ended)
-        return 0;
+        Avi_ShowPassed(&P.m);           /* the last picture came late, but it comes */
     if (out != NULL) {
         out->pixels = P.m.pixels;
         out->stride = P.m.stride;

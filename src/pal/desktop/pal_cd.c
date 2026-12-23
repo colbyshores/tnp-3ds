@@ -35,6 +35,7 @@ void PAL_CD_SetSource(const char *dir)
 }
 
 int PAL_CD_TrackCount(void) { return cd.up ? cd.last : 0; }
+int PAL_CD_Track(void)      { return cd.up ? cd.track : 0; }
 
 #ifdef PAL_HAVE_SDL2_MIXER
 static int track_path(int track, char *out, size_t cap)

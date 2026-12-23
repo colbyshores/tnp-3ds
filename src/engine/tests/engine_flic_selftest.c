@@ -53,7 +53,8 @@ pal_result PAL_CD_Init(void)
 }
 void       PAL_CD_Shutdown(void) { C.up = C.playing = 0; }
 int        PAL_CD_TrackCount(void) { return C.up ? 20 : 0; }
-pal_result PAL_CD_Play(int t) { C.plays++; C.last = t; C.paused = 0; C.playing = t != 13; return C.playing ? PAL_OK : PAL_NOTFOUND; }
+int        PAL_CD_Track(void) { return C.last; }
+pal_result PAL_CD_Play(int t) { C.plays++; C.last = t = t < 2 || t > 20 ? 2 : t; C.paused = 0; C.playing = t != 13; return C.playing ? PAL_OK : PAL_NOTFOUND; }
 void       PAL_CD_Stop(void) { C.playing = 0; }
 void       PAL_CD_Pause(int on) { C.paused = on; }
 void       PAL_CD_Next(void) {}
@@ -311,10 +312,13 @@ static void test_cd(void)
     cmd("cd_play 20");
     C.playing = 0;
     Engine_Frame();
-    CHECK(C.last == 1);                                 /* after the last the first */
+    CHECK(C.last == 2);                                 /* after the last the first there is, */
+    C.playing = 0;
+    Engine_Frame();
+    CHECK(C.last == 3);                                 /* and on from that one (audit F-08) */
     cmd("cd_repeat 1");
     cmd("cd_pause"); CHECK(C.paused);
-    Engine_Frame(); CHECK(C.paused && C.last == 1);
+    Engine_Frame(); CHECK(C.paused && C.last == 3);
     cmd("cd_pause"); CHECK(!C.paused);
     cmd("cd_stop"); plays = C.plays;
     Engine_Frame(); CHECK(!C.playing && C.plays == plays);
@@ -337,10 +341,23 @@ static void test_cd(void)
 
     /* A movie holds both. */
     cmd("queueclear"); cmd("queueflic two"); cmd("queuestart");
+    plays = C.plays;
     Engine_Frame();
     CHECK(C.paused && M.paused);
     tap(PAL_KEY_SPACE); Engine_Frame();
-    CHECK(!C.paused && !M.paused);
+    CHECK(!C.paused && !M.paused && C.playing);
+    Engine_Frame();
+    CHECK(C.plays == plays && M.plays == 1);            /* the track goes on where it was (F-01) */
+    cmd("cd_pause");                                    /* held by the player: a movie changes nothing */
+    cmd("queueclear"); cmd("queueflic two"); cmd("queuestart");
+    Engine_Frame(); tap(PAL_KEY_SPACE); Engine_Frame();
+    CHECK(C.paused && C.plays == plays);
+    cmd("cd_pause");
+
+    cmd("cd_stop"); Engine_Frame();
+    CHECK(!C.playing);
+    EnginePlayers_Resume(-1, 5);                        /* asked for again: from the start (F-07) */
+    CHECK(C.playing && C.plays == plays + 1 && M.plays == 2);
 
     /* The choice stands at the next start; without the tracks the score comes back. */
     EnginePlayers_Shutdown(); EnginePlayers_Init(); EnginePlayers_Resume(-1, 5);
@@ -399,6 +416,11 @@ int main(int argc, char **argv)
         CHECK(Engine_FlicOption(10, args, &i) == 1);
     i = 9; args[9] = "--media";
     CHECK(Engine_FlicOption(10, args, &i) == -1);
+    i = 7; args[8] = "no/such/place";                   /* F-06 */
+    CHECK(Engine_FlicOption(10, args, &i) == -1);
+    args[8] = memset(calloc(1, 700), '/', 699);
+    CHECK(Engine_FlicOption(10, args, &i) == -1);
+    free(args[8]);
     test_one();
     test_world_stands_still();
     test_skip();

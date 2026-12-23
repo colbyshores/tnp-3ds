@@ -7,8 +7,9 @@
  *           +0x1c, server at +0x74); the port has one, so WorldEffects_Tick re-links a
  *           brush whenever its actor's origin/angles changed, not only on linkPoly.
  *   PD-WE2  (retired) Pushing actors and being held up by them is world_collide.c.
- *   PD-WE3  Retail ORs FF_COLORZERO (0x80000) into polyobj faces. The scene draws only
- *           opaque faces and classes that bit as translucent, so it is not set.
+ *   PD-WE3  Retail ORs FF_COLORZERO (0x80000) into polyobj faces. It is not set here: the
+ *           scene treats texel 0 of any brush face as a hole anyway, and can draw a texture
+ *           that has none as an opaque face.
  *   PD-WE4  The actor grid is rebuilt from the "linked" flags before each use, because
  *           other port lanes move entities without unlinking them first.
  *   PD-WE5  SEQ calls on a polyobj are a Sys_Error in retail; here they are ignored

@@ -5,8 +5,8 @@
  * Provenance: original; no retail counterpart.
  *
  * The card is read with plain read calls, one per picture plus one per 4 KiB of sound, into
- * memory that is given up when the movie closes. The sound has a DSP channel of its own,
- * beside the mixer's channel 0 (pal_n3ds_audio.c), so neither has to know of the other.
+ * memory that is given up when the movie closes. The sound has a DSP channel of its own
+ * beside the mixer's channel 0; the service belongs to pal_n3ds_audio.c.
  */
 #include <3ds.h>
 #include <fcntl.h>
@@ -16,6 +16,7 @@
 
 #include "../common/avi_play.h"
 #include "../pal.h"
+#include "pal_n3ds_audio.h"
 
 #define CHANNEL 1
 #define BUFFERS 5                       /* about 0.9 s at 22050 Hz */
@@ -27,8 +28,9 @@ static int movie_open(const char *path, uint32_t *size)
     char  full[256];
     off_t n;
 
-    if (snprintf(full, sizeof full, "%s%s", strchr(path, ':') != NULL ? "" : "sdmc:/3ds/tnp/",
-                 path) >= (int)sizeof full)
+    /* which paths are relative: as fix_path in pal_n3ds.c */
+    if (snprintf(full, sizeof full, "%s%s", strchr(path, ':') != NULL || path[0] == '/' ? ""
+                 : "sdmc:/3ds/tnp/", path) >= (int)sizeof full)
         return 0;
     g_fd = open(full, O_RDONLY);
     if (g_fd < 0)
@@ -79,37 +81,38 @@ static void reclaim(ndspWaveBuf *b)
         b->status = NDSP_WBUF_FREE;
     }
 }
-static int sound_start(int rate)
+static int sound_open(int rate)
 {
     float mix[12] = { 1.0f, 1.0f };
     int   i;
 
-    if (R_FAILED(ndspInit()))
+    if (!N3dsAudio_MovieHold())
         return 0;
     memset(&S, 0, sizeof S);
     S.pcm = (int8_t *)linearAlloc(BUFFERS * AVI_SOUND_SLICE);
     if (S.pcm == NULL) {
-        ndspExit();
+        N3dsAudio_MovieRelease();
         return 0;
     }
     for (i = 0; i < BUFFERS; i++) {
         S.wb[i].data_vaddr = S.pcm + i * AVI_SOUND_SLICE;
         S.wb[i].status = NDSP_WBUF_FREE;
     }
-    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
     ndspChnReset(CHANNEL);
     ndspChnSetInterp(CHANNEL, NDSP_INTERP_LINEAR);
     ndspChnSetRate(CHANNEL, (float)rate);
     ndspChnSetFormat(CHANNEL, NDSP_FORMAT_MONO_PCM8);
     ndspChnSetMix(CHANNEL, mix);
+    ndspChnSetPaused(CHANNEL, true);
     return 1;
 }
+static void sound_play(void) { ndspChnSetPaused(CHANNEL, false); }
 static size_t sound_room(void)
 {
     reclaim(&S.wb[S.next]);
     return S.wb[S.next].status == NDSP_WBUF_FREE ? AVI_SOUND_SLICE : 0;
 }
-static void sound_put(const uint8_t *pcm, size_t n)
+static int sound_put(const uint8_t *pcm, size_t n)
 {
     ndspWaveBuf *b = &S.wb[S.next];
     int8_t      *d = S.pcm + S.next * AVI_SOUND_SLICE;
@@ -121,6 +124,7 @@ static void sound_put(const uint8_t *pcm, size_t n)
     DSP_FlushDataCache(d, (u32)n);
     ndspChnWaveBufAdd(CHANNEL, b);
     S.next = (S.next + 1) % BUFFERS;
+    return 1;
 }
 static uint32_t sound_heard(void)
 {
@@ -141,11 +145,12 @@ static void sound_stop(void)
     svcSleepThread(10 * 1000 * 1000);   /* the DSP is done with the memory a frame later */
     linearFree(S.pcm);
     S.pcm = NULL;
-    ndspExit();
+    N3dsAudio_MovieRelease();
 }
 
 const AviBackend g_aviBackend = { movie_open, movie_read, movie_close,
-                                  sound_start, sound_room, sound_put, sound_heard, sound_stop };
+                                  sound_open, sound_play, sound_room, sound_put, sound_heard, sound_stop };
 
 /* The desktop's CD tracks are files; this console plays the MIDI score only. */
 void PAL_CD_SetSource(const char *dir) { (void)dir; }
+int  PAL_CD_Track(void) { return 0; }

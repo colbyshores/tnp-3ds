@@ -1198,18 +1198,30 @@ static void add_event(WorldMove *m, int kind, const WorldHit *h)
     }
 }
 
+/* 0x43e510: to nearest, a tie to even. x >= 0. */
+static long nearest(double x)
+{
+    const long   n = (long)(x < 1.0e9 ? x : 1.0e9);
+    const double rest = x - (double)n;
+
+    return rest > 0.5 || (rest == 0.5 && (n & 1) != 0) ? n + 1 : n;
+}
+
 /* 0x460d80: contact with a face of a special surface; tells the actor about it at random,
- * five times a second on average. 1 when the face is of that sort. */
+ * about five times a second at any frame rate. 1 when the face is of that sort. */
 static int surface_contact(World *w, const WorldMove *m, const MapFace *f, float dt)
 {
     long every;
 
     if (f == NULL || (m->mask & M_QUIET) != 0u || (f->flags & FF_SURFACE) == 0u)
         return 0;
-    every = lrintf(0.2f / dt);
+    /* PINNED (0x460da7-0x460de0), with its constants: a random byte is a multiple of the ticks in
+     * 0.2 s, both rounded to nearest. That is asked on every tick somebody stands there,
+     * because such a floor also keeps him awake (no WC_F1_RESTING, see land). */
+    every = nearest(0.2 / (double)dt);
     if (every < 1)
         every = 1;                          /* PORT GUARD: retail divides by zero */
-    if ((lrintf((float)PcodePrims_Rand() * 0.0077822199f) & 0xff) % every == 0)
+    if ((nearest((double)PcodePrims_Rand() * (double)0.007782219909131527f) & 0xff) % every == 0)
         (void)World_PostMessage(w, m->self, 0x16, (float)((f->flags >> 25) & 7u),
                                 (float)f->flags, -1.0f, -1.0f);
     return 1;

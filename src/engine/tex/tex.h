@@ -270,6 +270,10 @@ const char *Tex_StatusText(tex_result r);
  * overwritten by the next Tex_Load / Tex_Init. */
 const char *Tex_LastError(void);
 
+/* Why the last failed call failed. After Tex_Load returned NULL, TEX_ERR_MEMORY means that it
+ * may work later; anything else is final. */
+tex_result Tex_LastResult(void);
+
 #ifdef __cplusplus
 }
 #endif

@@ -22,7 +22,8 @@
  *          re-pointed at the actor's new slot; retail keeps the old index.
  *   PD-EL5 Choice keys step through the offered list. Retail picks by direction on the
  *          area map (0x41f230). As in retail, the last level offered starts selected.
- *   PD-EL6 The demo loop that follows an ending is the menu. The movies are engine_flic.
+ *   PD-EL6 Leaving the menu while nothing is being played starts a game, unless the demo
+ *          loop (engine_flic) runs behind it: then that is seen, as in retail.
  *   PD-EL7 The rule_* values stored in a retail save are not restored: nothing in a
  *          single-player game changes them between levels.
  *   PD-EL8 Arriving where no start spot names the level we came from: retail puts the
@@ -689,15 +690,16 @@ static SaveLevel **save_slot(const char *name)
     return unused;
 }
 
-static void stop_playing(void)
+void EngineLevel_LeaveGame(int watch)
 {
     L.disconnected = 1;
     L.request = REQ_NONE;
     L.state = ENGINE_LEVEL_RUNNING;
     text_clear();
-    if (!Menu_IsOpen())
+    if (!watch && !Menu_IsOpen())
         Menu_Open();
 }
+static void stop_playing(void) { EngineLevel_LeaveGame(0); }
 
 /* The collision grids sit in the zone the next map needs and outlive Map_Free (physics.h
  * PD-P3). Retail frees everything of level scope here. World_SetMotion builds new grids
@@ -729,13 +731,24 @@ static void grids_release(World *w)
     w->grids = NULL;
 }
 
-static int swap_map(World *w, const char *name)
+static int replace_map(World *w, const char *name)
 {
     EnginePlayers_OnLevelReset();
     /* WorldEffects files its brushes in the collision grids, so it goes first. */
     WorldEffects_Uninstall();
     grids_release(w);
-    if (Engine_SwapMap(name))
+    return Engine_SwapMap(name);
+}
+
+int EngineLevel_LoadForDemo(const char *name)
+{
+    return Engine_World() != NULL && replace_map(Engine_World(), name);
+}
+
+static int swap_map(World *w, const char *name)
+{
+    Engine_FlicLeaveLoop();             /* 0x444170 -> 0x4154c0 */
+    if (replace_map(w, name))
         return 1;
     note("cannot load ", name);
     stop_playing();
@@ -1107,7 +1120,7 @@ void EngineLevel_Frame(void)
         do_save(w, pool);
     }
     /* Leaving the menu after a game ended starts the next one. */
-    if (req == REQ_NONE && L.disconnected && !Menu_IsOpen()) {
+    if (req == REQ_NONE && L.disconnected && !Menu_IsOpen() && !Engine_FlicLooping()) {
         EngineLevel_NewGame();
         req = L.request;
     }
@@ -1326,6 +1339,7 @@ static void cmd_queuedemoloop(int argc, char **argv)
 {
     (void)argc; (void)argv;
     stop_playing();
+    Engine_FlicDemoLoop();
 }
 
 static void cmd_con_off(int argc, char **argv)

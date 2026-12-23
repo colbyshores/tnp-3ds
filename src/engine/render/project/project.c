@@ -934,6 +934,7 @@ typedef struct {
     size_t         stride;
     int            mode, holes, wrap;
     uint32_t       uMask, vMask;            /* wrap */
+    uint32_t       shift;                   /* 16 - log2 of the width */
     int32_t        uMax, vMax;              /* clamp */
 } Blend;
 
@@ -949,16 +950,19 @@ static double blend_depth(const SpanGrad *g, int x)
 
 /* n pixels from (u, v) and depth d, all in 16.16. BLEND_RUN is the loop for one kind of face;
  * the coordinates are masked, which clamped ones do not need while they stay inside. */
-#define BLEND_RUN(HOLE, DRAW)                                                                  \
+#define BLEND_RUN(INDEX, HOLE, DRAW)                                                                  \
     for (; n > 0; n--, dst++, zb++, u += du, v += dv, d += dd) {                               \
         unsigned t;                                                                            \
         if ((d >> 16) + *zb < 65535u)                                                          \
             continue;                       /* behind */                                       \
-        t = pixels[((v >> 16) & vMask) * stride + ((u >> 16) & uMask)];                        \
+        t = pixels[INDEX];                                                                     \
         if (HOLE)                                                                              \
             continue;                                                                          \
         DRAW;                                                                                  \
     }
+
+#define ANYHOW ((v >> 16) & vMask) * stride + ((u >> 16) & uMask)
+#define PACKED (((v >> shift) & vRow) | ((u >> 16) & uMask))     /* stride is a power of two */
 
 static void blend_run(const Blend *b, uint8_t *dst, uint16_t *zb, int n, uint32_t u, uint32_t v,
                       uint32_t du, uint32_t dv, uint32_t d, uint32_t dd)
@@ -984,14 +988,20 @@ static void blend_run(const Blend *b, uint8_t *dst, uint16_t *zb, int n, uint32_
             return;
         }
     }
-    if (b->mode == PROJ_CUT) {
-        BLEND_RUN(t == 0u, (*dst = (uint8_t)t, *zb = (uint16_t)(65535u - (d >> 16))))
+    if (b->wrap && !b->holes && stride == (size_t)uMask + 1u) {
+        /* glass, light shafts, liquids: most of what there is */
+        const uint32_t shift = b->shift, vRow = vMask * (uMask + 1u);
+
+        if (b->mode == PROJ_OVER) { BLEND_RUN(PACKED, 0, *dst = trans[t << 8 | *dst]) }
+        else                      { BLEND_RUN(PACKED, 0, *dst = trans[(unsigned)*dst << 8 | t]) }
+    } else if (b->mode == PROJ_CUT) {
+        BLEND_RUN(ANYHOW, t == 0u, (*dst = (uint8_t)t, *zb = (uint16_t)(65535u - (d >> 16))))
     } else if (b->mode == PROJ_OVER) {
-        if (b->holes) { BLEND_RUN(t == 0u, *dst = trans[t << 8 | *dst]) }
-        else          { BLEND_RUN(0, *dst = trans[t << 8 | *dst]) }
+        if (b->holes) { BLEND_RUN(ANYHOW, t == 0u, *dst = trans[t << 8 | *dst]) }
+        else          { BLEND_RUN(ANYHOW, 0, *dst = trans[t << 8 | *dst]) }
     } else {
-        if (b->holes) { BLEND_RUN(t == 0u, *dst = trans[(unsigned)*dst << 8 | t]) }
-        else          { BLEND_RUN(0, *dst = trans[(unsigned)*dst << 8 | t]) }
+        if (b->holes) { BLEND_RUN(ANYHOW, t == 0u, *dst = trans[(unsigned)*dst << 8 | t]) }
+        else          { BLEND_RUN(ANYHOW, 0, *dst = trans[(unsigned)*dst << 8 | t]) }
     }
 }
 
@@ -1020,6 +1030,8 @@ void Proj_DrawFaceBlended(Ren_DrawState *ds, const Ren_Texture *tex,
                 (tex->height & (tex->height - 1)) == 0;
     bl.uMask  = bl.wrap ? (uint32_t)tex->width - 1u : 0xffffu;
     bl.vMask  = bl.wrap ? (uint32_t)tex->height - 1u : 0xffffu;
+    for (bl.shift = 16u; bl.shift > 0u && (uint32_t)tex->width >> (17u - bl.shift) != 0u;)
+        bl.shift--;
     bl.uMax   = tex->width * REN_FIXED_ONE - 1;
     bl.vMax   = tex->height * REN_FIXED_ONE - 1;
 

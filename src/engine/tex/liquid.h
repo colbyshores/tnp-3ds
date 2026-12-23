@@ -9,7 +9,8 @@
  *   - "mud00": the picture is warped along a sine every frame (0x4860c0);
  *   - "elec0%d": a sequence, elec01 ... elec0<amplitude>, `speed` pictures a second.
  * Such a face is never lit (FF_NOLIGHTMAP), always uses mip 0, and carries the damage class in
- * bits 25-27, which the mover reports to the actor touching it.
+ * bits 25-27; the mover sends an actor that touches one a message now and then (world_collide.c
+ * surface_contact), and what that does is up to the scripts.
  *
  * Portable C11; the engine's own lanes only.
  */
@@ -36,14 +37,12 @@ typedef struct LiquidImage {
  * first call; without a pack there is none. */
 int Tex_LiquidFind(const char *texture);
 
-/* The face flags of an entry: FF_LIQUID, FF_NOLIGHTMAP and the damage class. */
-uint32_t Tex_LiquidFaceFlags(int entry);
+/* The flags of a face that wears `texture`: FF_LIQUID, FF_NOLIGHTMAP and the damage class are
+ * added for an entry of the list, the others come back as they are. For Map_SetFaceFlagsHook. */
+uint32_t Tex_LiquidFaceFlags(const char *texture, uint32_t flags);
 
 /* The picture of an entry at `seconds` of level time. 0 = not available. */
 int Tex_LiquidImage(int entry, float seconds, LiquidImage *out);
-
-/* Set those flags on every face of a freshly loaded map. Returns how many. */
-int Tex_LiquidMarkFaces(Map *map);
 
 /* Give back textures and buffers (a level ends); the list stays. */
 void Tex_LiquidFlush(void);

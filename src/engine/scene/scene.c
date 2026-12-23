@@ -186,15 +186,21 @@ typedef struct {
     Tex     *tex;
     int      w;
     int      h;
-    uint8_t  attempted;
+    uint8_t  attempted;         /* 1 = settled, 2 = no memory: again at `again`   */
     uint8_t  holes;             /* its mips contain texel 0                       */
-    int8_t   liquid;            /* the LIQUID.TXT entry + 1, 0 = none, -1 = unasked */
+    uint32_t again;             /* a g_frameNo                                    */
+    int16_t  liquid;            /* the LIQUID.TXT entry + 1, 0 = none, -1 = unasked */
 } SceneTex;
+
+/* Frames rendered, and how many of them to wait before asking for memory again. */
+static uint32_t g_frameNo;
+#define SCENE_RETRY_FRAMES 15u
 
 /*
  * Resolve textureId -> bytes once: build the resource name, Tex_Load it, and
  * capture mip0 dimensions. A failure leaves the slot empty (tex == NULL) so the
- * caller falls back; it is not retried. The mip0 pointer itself is NOT stored
+ * caller falls back; it is not retried, unless it was memory that was short: then half a
+ * second later (a load costs a console milliseconds, and may fail again). The mip0 pointer itself is NOT stored
  * here because Tex_Load's block is purgable — see scene_mip.
  */
 static void scene_try_load(const Map *map, SceneTex *slot, uint16_t textureId)
@@ -203,16 +209,18 @@ static void scene_try_load(const Map *map, SceneTex *slot, uint16_t textureId)
     Tex   *t;
     TexMip mips[TEX_MIP_LEVELS];
 
-    if (slot->attempted)
+    if (slot->attempted == 1 || (slot->attempted == 2 && (int32_t) (g_frameNo - slot->again) < 0))
         return;
     slot->attempted = 1;
 
     if (Map_TexturePath(map, textureId, path, sizeof path) != MAP_OK)
         return;
     t = Tex_Load(path);
-    if (t == NULL)
-        return;
-    if (Tex_GetMips(t, mips) != TEX_OK || mips[0].pixels == NULL) {
+    if (t == NULL || Tex_GetMips(t, mips) != TEX_OK || mips[0].pixels == NULL) {
+        if (t != NULL || Tex_LastResult() == TEX_ERR_MEMORY) {
+            slot->attempted = 2;
+            slot->again = g_frameNo + SCENE_RETRY_FRAMES;
+        }
         Tex_Free(t);
         return;
     }
@@ -426,8 +434,14 @@ static WorldFace *scene_face_list(uint32_t need)
 
 static void scene_depth_free(void);
 
+static const Map *g_aheadMap;              /* the level scene_preload has seen to */
+static uint32_t   g_aheadSig;
+static void       scene_clear_free(void);
+
 void Scene_FlushMungeCache(void)
 {
+    g_aheadMap = NULL;
+    scene_clear_free();
     scene_tex_cache_free();
     scene_munge_cache_free();
     Tex_LiquidFlush();
@@ -1655,22 +1669,50 @@ static void scene_depth_begin(const Map *map, Ren_DrawState *ds, const Ren_View 
  * None of them take part in the coverage buffer, so everything behind them is drawn.
  */
 #define SCENE_BLEND_MASK (WORLD_FF_TRANSLUCENT | WORLD_FF_TRANSLUCENT2)
+typedef struct {
+    const MapFace **face;
+    int             count, cap;
+} SceneFaces;
 static struct {
-    const MapFace *later[WORLD_MAX_TRANSLUCENT_FACES];    /* retail's order: world, then brushes */
-    const MapFace *brush[WORLD_MAX_TRANSLUCENT_FACES];
-    const MapFace *cut[ENTITY_MAX_SLOTS * 2];             /* brush faces with holes */
-    int            laters, brushes, cuts;
+    SceneFaces world, brush;              /* to blend; retail's order: world, then brushes */
+    SceneFaces cut;                       /* brush faces with holes */
 } g_clear;
+
+/* 0 = no memory. The lists are kept from frame to frame. */
+static int scene_faces_add(SceneFaces *l, const MapFace *f)
+{
+    if (l->count == l->cap) {
+        const int       cap = l->cap * 2 + 64;
+        const MapFace **more = (const MapFace **) PAL_Mem_Realloc(l->face,
+                                                                  (size_t) cap * sizeof *more);
+
+        if (more == NULL)
+            return 0;
+        l->face = more;
+        l->cap = cap;
+    }
+    l->face[l->count++] = f;
+    return 1;
+}
+
+static void scene_clear_free(void)
+{
+    PAL_Mem_Free(g_clear.world.face);
+    PAL_Mem_Free(g_clear.brush.face);
+    PAL_Mem_Free(g_clear.cut.face);
+    memset(&g_clear, 0, sizeof g_clear);
+}
 
 static int scene_liquid(const Map *map, SceneTex *slot, uint16_t textureId)
 {
     if (slot->liquid < 0)
-        slot->liquid = (int8_t) (Tex_LiquidFind(map->textureNames +
+        slot->liquid = (int16_t) (Tex_LiquidFind(map->textureNames +
                                              (size_t) textureId * MAP_TEXTURENAME_LEN) + 1);
     return slot->liquid - 1;
 }
 
-/* Put a face aside if it is one to be drawn later. */
+/* Put a face aside if it is one to be drawn later. Without memory for that it is drawn at once,
+ * as an opaque one: better than not at all. */
 static int scene_clear_note(const Map *map, SceneTex *cache, const WorldFace *w)
 {
     const MapFace *f = w->face;
@@ -1678,23 +1720,25 @@ static int scene_clear_note(const Map *map, SceneTex *cache, const WorldFace *w)
     if (!w->brush) {
         if (!w->translucent)
             return 0;
-        if (g_clear.laters < WORLD_MAX_TRANSLUCENT_FACES)
-            g_clear.later[g_clear.laters++] = f;
-        return 1;
+        return scene_faces_add(&g_clear.world, f);
     }
-    if (w->translucent && (f->flags & SCENE_BLEND_MASK) != 0u) {
-        if (g_clear.brushes < WORLD_MAX_TRANSLUCENT_FACES)
-            g_clear.brush[g_clear.brushes++] = f;
-        return 1;
-    }
+    if (w->translucent && (f->flags & SCENE_BLEND_MASK) != 0u)
+        return scene_faces_add(&g_clear.brush, f);
     if (f->textureId >= map->textureCount)
         return 0;
     scene_try_load(map, &cache[f->textureId], f->textureId);
     if (!cache[f->textureId].holes)
         return 0;
-    if (g_clear.cuts < (int) (sizeof g_clear.cut / sizeof g_clear.cut[0]))
-        g_clear.cut[g_clear.cuts++] = f;
-    return 1;
+    return scene_faces_add(&g_clear.cut, f);
+}
+
+/* `texels` in 16.16, less whole turns; the picture is stretched to twice `size`, so that is one.
+ * 0 for a value that cannot be a place (two shipped faces hold garbage floats). */
+static float scene_warp_origin(float texels, int size)
+{
+    if (!(texels > -1.0e9f && texels < 1.0e9f))
+        return 0.0f;
+    return fmodf(texels, 2.0f * (float) size) * 65536.0f;
 }
 
 /*
@@ -1737,9 +1781,9 @@ static int scene_face_texels(const Map *map, SceneTex *cache, const MapFace *fac
 
             if (t != NULL && (face->flags & MAP_FF_POLYOBJ) == 0u)
                 for (k = 0; k < 2; k++)
-                    at[k] = fmodf(face->uv[2] * t[k * 3] + face->uv[3] * t[k * 3 + 1] +
-                                      face->f50 * t[k * 3 + 2], 2.0f * (float) image.width *
-                                      (float) image.height) * 65536.0f;
+                    at[k] = scene_warp_origin(face->uv[2] * t[k * 3] + face->uv[3] * t[k * 3 + 1] +
+                                              face->f50 * t[k * 3 + 2],
+                                              k ? image.height : image.width);
             for (k = 0; k < n; k++) {
                 sv[k].u = (int32_t) (((int64_t) sv[k].u + (int64_t) at[0]) >> 1);
                 sv[k].v = (int32_t) (((int64_t) sv[k].v + (int64_t) at[1]) >> 1);
@@ -1787,7 +1831,7 @@ static int scene_face_texels(const Map *map, SceneTex *cache, const MapFace *fac
 static void scene_clear_draw(const Map *map, const Ren_View *view, Ren_DrawState *ds,
                              const MapFace *face)
 {
-    SceneTex      *cache = scene_tex_cache_ensure(map);
+    SceneTex      *cache = g_tex_cache;           /* the world pass has seen to it */
     const uint32_t blend = face->flags & SCENE_BLEND_MASK;
     const int      mode = blend == 0u ? PROJ_CUT
                           : (blend & WORLD_FF_TRANSLUCENT) != 0u ? PROJ_OVER : PROJ_UNDER;
@@ -1815,12 +1859,12 @@ static void scene_clear_cuts(const Map *map, const Ren_View *view, Ren_DrawState
 {
     int i;
 
-    for (i = 0; i < g_clear.cuts; i++)
-        scene_clear_draw(map, view, ds, g_clear.cut[i]);
+    for (i = 0; i < g_clear.cut.count; i++)
+        scene_clear_draw(map, view, ds, g_clear.cut.face[i]);
 }
 
 /* The others, from the back. Draws those that come before an actor whose list key is `key`
- * and stands at (x, y), or all that are left; g_clear.next counts down.
+ * and stands at (x, y), or all that are left.
  *
  * PINNED, 0x493a3d-0x493a98: a face goes first when (x, y, key + 15) . normal PLUS dist is
  * positive (negative for FF_DISAGREE). Everything else in the game takes the distance off, so
@@ -1829,12 +1873,11 @@ static int g_clearNext;
 static void scene_clear_until(const Map *map, const Ren_View *view, Ren_DrawState *ds,
                               const float *org, float key)
 {
-    const int all = g_clear.laters + g_clear.brushes;
+    const int worlds = g_clear.world.count, all = worlds + g_clear.brush.count;
 
     for (; g_clearNext < all; g_clearNext++) {
         const int      i = all - 1 - g_clearNext;
-        const MapFace *f = i >= g_clear.laters ? g_clear.brush[i - g_clear.laters]
-                                               : g_clear.later[i];
+        const MapFace *f = i >= worlds ? g_clear.brush.face[i - worlds] : g_clear.world.face[i];
 
         if (org != NULL && f->plane != NULL) {
             const float *p = f->plane->normal;
@@ -2827,7 +2870,7 @@ static int scene_world_pass(const Map *map, const Ren_View *view, Ren_DrawState 
 
     memset(st, 0, sizeof *st);
     st->collected = -1;
-    g_clear.laters = g_clear.brushes = g_clear.cuts = 0;
+    g_clear.world.count = g_clear.brush.count = g_clear.cut.count = 0;
     g_clearNext = 0;
     /* --- collect the world faces ----------------------------------------- */
     collected = scene_face_list(map->faceCount);
@@ -3060,30 +3103,31 @@ static void scene_preload_sheets(const EntityPool *pool)
 
 static void scene_preload(const Map *map, const EntityPool *pool)
 {
-    static const Map *doneMap;
-    static uint32_t   doneSig;
     SceneTex *cache;
     ZoneStats zone;
     uint32_t  i;
-    int       n = 0;
+    int       n = 0, loaded = 0;
     char      msg[128];
     const int t0 = PAL_Time_Milliseconds();
 
-    if (doneMap == map && doneSig == s_munge_map_sig)
+    if (g_aheadMap == map && g_aheadSig == s_munge_map_sig)
         return;
-    doneMap = map;
-    doneSig = s_munge_map_sig;
+    g_aheadMap = map;
+    g_aheadSig = s_munge_map_sig;
     cache = scene_tex_cache_ensure(map);
     for (i = 0; cache != NULL && i < map->textureCount; i++) {
         Zone_Avail(Zone_Current(), &zone);
         if (zone.freeBytes < SCENE_PRELOAD_ZONE_FREE)
             break;
         scene_try_load(map, &cache[i], (uint16_t)i);
+        loaded += cache[i].tex != NULL;
     }
     scene_preload_sheets(pool);
     Zone_Avail(Zone_Current(), &zone);
     n = scene_put_str(msg, n, "SCENE: loaded ahead: ");
-    n = scene_put_int(msg, n, (int)i);
+    n = scene_put_int(msg, n, loaded);
+    n = scene_put_str(msg, n, " of ");
+    n = scene_put_int(msg, n, (int)map->textureCount);
     n = scene_put_str(msg, n, " textures (zone ");
     n = scene_put_int(msg, n, (int)(zone.freeBytes >> 10));
     n = scene_put_str(msg, n, " KB free), sheets ");
@@ -3118,6 +3162,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         return 0;                       /* nothing to traverse */
 
     was = Prof_Enter(PROF_WALK);
+    g_frameNo++;
     /* Reuse baked surfaces across live frames; flushed on map/colormap change. */
     scene_munge_cache_ensure(map, Tex_Colormap());
     if (SCENE_PRELOAD && pool != NULL)

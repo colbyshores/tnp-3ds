@@ -7,7 +7,9 @@
  *
  *   --playdemo FILE     no server: the recording fills the client's records, and the world,
  *                       the actors, the HUD, sounds and particles are drawn from them
- *                       through the recorded camera. The map is the recording's.
+ *                       through the recorded camera. The map is the recording's. The
+ *                       program ends with it when --frames or --script is given or nobody
+ *                       watches (no window); else the menu and the demo loop follow.
  *   --demo-follow FILE  the port simulates the recording's map with the recording's own
  *                       frame times, and the player's actor is carried along the recorded
  *                       path (position, yaw, health). Nothing else is taken from the file.
@@ -16,6 +18,8 @@
  */
 #ifndef TNP_ENGINE_DEMO_H
 #define TNP_ENGINE_DEMO_H
+
+#include <stdint.h>
 
 /* argv[*i] is one of the flags above: take it and its value. Returns 1 when consumed, 0
  * when it is something else, -1 when the file cannot be used. */
@@ -27,6 +31,21 @@ int  EngineDemo_Begin(void);
 
 /* First thing in a frame. Returns 1 when it was a playback frame, already presented. */
 int  EngineDemo_Frame(int frame, float dt);
+
+/* 1 when --playdemo was given to be watched: run until the player quits. */
+int  EngineDemo_Watched(void);
+
+/* The demo loop's recordings (`queuedemo`, engine_flic.c): start one, advance it by dt and
+ * draw it into a 320x200 picture (0 = it is over), jump ahead, and leave nothing of it
+ * behind. No game may be in progress. */
+int  EngineDemo_Play(const char *path);
+int  EngineDemo_Draw(uint8_t *fb, float dt);
+void EngineDemo_Skip(float seconds);
+void EngineDemo_Stop(void);
+
+/* The recorded player's status values, NULL while no recording is played. */
+struct NetStatState;
+const struct NetStatState *EngineDemo_Stat(void);
 
 void EngineDemo_Shutdown(void);
 

@@ -12,22 +12,23 @@
 #include "resource.h"
 #include "tex.h"
 
-#define LIQUID_MAX    64
 #define LIQUID_FRAMES 16                      /* retail keeps 16 resource ids per entry */
 #define LIQUID_NAME   40
+#define LIQUID_LARGE  32767                   /* so that amplitude * 65536 fits */
 
 typedef struct {
     char    name[LIQUID_NAME];                /* with its %d */
+    char    first[LIQUID_NAME + 8];           /* the texture a map names */
     int     sequence;
     int     amplitude, speed, uScroll, vScroll, damage;   /* sequence: amplitude = pictures */
     Tex    *tex[LIQUID_FRAMES];
     uint8_t tried[LIQUID_FRAMES];
     uint8_t *warped;
-    float   at;                               /* the time `warped` was made for */
+    int     at[3];                            /* the phase and scroll `warped` was made for */
 } Liquid;
 
-static Liquid g_liquid[LIQUID_MAX];
-static int    g_count, g_read;
+static Liquid *g_liquid;
+static int     g_count, g_read;
 
 /* 0x4841b7: 65536 sin(k * 2 * 0.0490873866), two turns in 128 entries. */
 static const int32_t *liquid_sine(void)
@@ -48,9 +49,34 @@ static int number(const char *s)
 {
     int v = 0, neg = *s == '-';
 
-    for (s += neg; *s >= '0' && *s <= '9' && v < 100000; s++)
+    for (s += neg; *s >= '0' && *s <= '9' && v < LIQUID_LARGE; s++)
         v = v * 10 + (*s - '0');
+    if (v > LIQUID_LARGE)
+        v = LIQUID_LARGE;
     return neg ? -v : v;
+}
+
+/* Retail makes these pictures inside R_RenderFrame's _controlfp bracket (0x47e360: 24 bits,
+ * chop), so there 0x43e510 chops as well, although it rounds to nearest everywhere else. */
+static double chop24(double x)
+{
+    float    f = (float)x;
+    uint32_t bits;
+
+    if (f != 0.0f && (x > 0.0 ? (double)f > x : (double)f < x)) {
+        memcpy(&bits, &f, sizeof bits);
+        bits--;                               /* the next one towards zero */
+        memcpy(&f, &bits, sizeof f);
+    }
+    return (double)f;
+}
+
+/* `x` chopped to a whole number and brought into 0..period - 1. */
+static int liquid_steps(double x, int period)
+{
+    const int n = (int)((int64_t)x % period);
+
+    return n < 0 ? n + period : n;
 }
 
 /* "elec0%d" with n = 3 is "elec03". */
@@ -94,22 +120,49 @@ static const char *next_word(const char *p, char *out, int cap)
     return p;
 }
 
+/* Room for one more entry, zeroed; NULL when there is no memory. */
+static Liquid *liquid_more(void)
+{
+    if (g_count % 32 == 0) {
+        Liquid *more = (Liquid *)PAL_Mem_Realloc(g_liquid, (size_t)(g_count + 32) * sizeof *more);
+
+        if (more == NULL)
+            return NULL;
+        g_liquid = more;
+    }
+    memset(&g_liquid[g_count], 0, sizeof g_liquid[g_count]);
+    return &g_liquid[g_count];
+}
+
 static void liquid_read(void)
 {
-    void       *text = NULL;
-    size_t      size = 0;
-    const char *p;
-    char        word[LIQUID_NAME];
+    void           *text = NULL;
+    size_t          size = 0;
+    const char     *p;
+    char            word[LIQUID_NAME];
+    resource_result rr = Resource_LoadFile("text\\liquid.txt", &text, &size);
 
-    if (Resource_LoadFile("text\\liquid.txt", &text, &size) != RESOURCE_OK || text == NULL)
-        return;                               /* asked again: a pack may come later */
+    if (rr == RESOURCE_ERR_NOTMOUNTED || rr == RESOURCE_ERR_MEMORY)
+        return;                               /* asked again */
     g_read = 1;
-    for (p = (const char *)text; g_count < LIQUID_MAX && (p = next_word(p, word, sizeof word)) != NULL;) {
-        Liquid *q = &g_liquid[g_count];
-        int    *field[5] = { &q->amplitude, &q->speed, &q->uScroll, &q->vScroll, &q->damage };
+    if (rr != RESOURCE_OK || text == NULL) {
+        PAL_Log("Unable to open liquid.txt");
+        return;
+    }
+    for (p = (const char *)text; (p = next_word(p, word, sizeof word)) != NULL;) {
+        Liquid *q = liquid_more();
+        int    *field[5];
         int     i;
 
-        memset(q, 0, sizeof *q);
+        if (q == NULL) {
+            PAL_Log("liquid.txt: out of memory");
+            break;
+        }
+        field[0] = &q->amplitude;
+        field[1] = &q->speed;
+        field[2] = &q->uScroll;
+        field[3] = &q->vScroll;
+        field[4] = &q->damage;
         memcpy(q->name, word, sizeof q->name);
         q->sequence = strchr(q->name, '%') != NULL;
         for (i = 0; i < 5 && (p = next_word(p, word, sizeof word)) != NULL; i++)
@@ -121,9 +174,8 @@ static void liquid_read(void)
             if (q->amplitude < 1) q->amplitude = 1;
             if (q->speed == 0) q->speed = 10;
         }
+        liquid_name(q, 1, q->first);
         g_count++;
-        if (p == NULL)
-            break;
     }
     Resource_Free(text);
 }
@@ -135,9 +187,8 @@ int Tex_LiquidFind(const char *texture)
     if (!g_read)
         liquid_read();
     for (i = 0; texture != NULL && i < g_count; i++) {
-        char name[LIQUID_NAME + 8];
+        const char *name = g_liquid[i].first;
 
-        liquid_name(&g_liquid[i], 1, name);
         for (k = 0; name[k] != '\0' && lower(name[k]) == lower(texture[k]); k++)
             ;
         if (name[k] == '\0' && texture[k] == '\0')
@@ -146,34 +197,22 @@ int Tex_LiquidFind(const char *texture)
     return -1;
 }
 
-uint32_t Tex_LiquidFaceFlags(int entry)
+/* The switch at decomp 125003: a class it does not know changes nothing, and 5 alone takes the
+ * middle bit away first. (Some faces, subway rails, carry a class of their own.) */
+uint32_t Tex_LiquidFaceFlags(const char *texture, uint32_t flags)
 {
-    if (entry < 0 || entry >= g_count)
-        return 0u;
-    return MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP |
-           (uint32_t)(g_liquid[entry].damage & 7) << LIQUID_DAMAGE_SHIFT;
-}
+    const int entry = Tex_LiquidFind(texture);
+    int       damage;
 
-int Tex_LiquidMarkFaces(Map *map)
-{
-    uint32_t i;
-    int      marked = 0, *entry;
-
-    if (map == NULL || map->textureCount == 0u ||
-        (entry = (int *)PAL_Mem_Alloc((size_t)map->textureCount * sizeof *entry)) == NULL)
-        return 0;
-    for (i = 0; i < map->textureCount; i++)
-        entry[i] = Tex_LiquidFind(map->textureNames + (size_t)i * MAP_TEXTURENAME_LEN);
-    for (i = 0; i < map->faceCount; i++) {
-        MapFace *f = &map->faces[i];
-
-        if (f->textureId >= map->textureCount || entry[f->textureId] < 0)
-            continue;
-        f->flags |= Tex_LiquidFaceFlags(entry[f->textureId]);
-        marked++;
-    }
-    PAL_Mem_Free(entry);
-    return marked;
+    if (entry < 0)
+        return flags;
+    flags |= MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP;
+    damage = g_liquid[entry].damage;
+    if (damage < 1 || damage > 7)
+        return flags;
+    if (damage == 5)
+        flags &= ~(2u << LIQUID_DAMAGE_SHIFT);
+    return flags | (uint32_t)damage << LIQUID_DAMAGE_SHIFT;
 }
 
 /* One picture of the entry, loaded (again) when need be. */
@@ -194,6 +233,8 @@ static const uint8_t *liquid_pixels(Liquid *q, int n, int *w, int *h)
         strcat(path, name);
         strcat(path, ".TEX");
         q->tex[n] = Tex_Load(path);
+        if (q->tex[n] == NULL && Tex_LastResult() == TEX_ERR_MEMORY)
+            q->tried[n] = 0;                                  /* there may be room later */
         if (q->tex[n] != NULL && Tex_GetMips(q->tex[n], mip) != TEX_OK) {
             Tex_Free(q->tex[n]);
             q->tex[n] = NULL;
@@ -216,24 +257,29 @@ void Tex_LiquidWarpTexel(int amplitude, int phase, int uScroll, int vScroll, int
 }
 
 /* 0x4860c0. A column's vertical and a row's horizontal shift are the same for all of it, so
- * they are taken out of the inner loop; Tex_LiquidWarpTexel is the definition. */
+ * they are taken out of the inner loop; Tex_LiquidWarpTexel is the definition. The picture
+ * changes `speed` times a second, less often than a frame is drawn. */
 static int liquid_warp(Liquid *q, const uint8_t *src, int w, int h, float seconds)
 {
-    static int16_t shift[1024];
+    static int32_t shift[1024];
     const int32_t *sine = liquid_sine();
-    const int      phase = (int)((float)q->speed * seconds);
-    const int      u = (int)((float)q->uScroll * seconds), v = (int)((float)q->vScroll * seconds);
-    int            x, y;
+    int            at[3], x, y;
 
     if (w > 1024 || (w & (w - 1)) != 0 || (h & (h - 1)) != 0)
         return 0;
+    at[0] = liquid_steps((double)q->speed * (double)seconds, 128);
+    at[1] = liquid_steps((double)q->uScroll * (double)seconds, w);
+    at[2] = liquid_steps((double)q->vScroll * (double)seconds, h);
+    if (q->warped != NULL && memcmp(at, q->at, sizeof at) == 0)
+        return 1;
     if (q->warped == NULL && (q->warped = (uint8_t *)PAL_Mem_Alloc((size_t)w * (size_t)h)) == NULL)
         return 0;
+    memcpy(q->at, at, sizeof at);
     for (x = 0; x < w; x++)
-        shift[x] = (int16_t)(((q->amplitude * sine[(phase + x) & 127]) >> 16) + (v & (h - 1)));
+        shift[x] = ((q->amplitude * sine[(at[0] + x) & 127]) >> 16) + at[2];
     for (y = 0; y < h; y++) {
         uint8_t  *out = q->warped + (size_t)y * (size_t)w;
-        const int dx = ((q->amplitude * sine[(phase + y) & 127]) >> 16) + (u & (w - 1));
+        const int dx = ((q->amplitude * sine[(at[0] + y) & 127]) >> 16) + at[1];
 
         for (x = 0; x < w; x++)
             out[x] = src[(size_t)((y + shift[x]) & (h - 1)) * (size_t)w + (size_t)((x + dx) & (w - 1))];
@@ -253,7 +299,9 @@ int Tex_LiquidImage(int entry, float seconds, LiquidImage *out)
         seconds = 0.0f;
     out->sequence = q->sequence;
     if (q->sequence) {
-        const int n = (int)(seconds * (float)q->speed) % q->amplitude;
+        /* 0x4860ee: time / (1 / speed) */
+        const int n = liquid_steps(chop24((double)seconds / chop24(1.0 / (double)q->speed)),
+                                   q->amplitude);
 
         out->pixels = liquid_pixels(q, n, &out->width, &out->height);
         return out->pixels != NULL;
@@ -261,14 +309,7 @@ int Tex_LiquidImage(int entry, float seconds, LiquidImage *out)
     src = liquid_pixels(q, 0, &out->width, &out->height);
     if (src == NULL)
         return 0;
-    if (q->warped == NULL || q->at != seconds) {
-        if (!liquid_warp(q, src, out->width, out->height, seconds)) {
-            out->pixels = src;
-            return 1;
-        }
-        q->at = seconds;
-    }
-    out->pixels = q->warped;
+    out->pixels = liquid_warp(q, src, out->width, out->height, seconds) ? q->warped : src;
     return 1;
 }
 

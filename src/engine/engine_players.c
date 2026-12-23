@@ -172,7 +172,7 @@ static void cd_find(void)
 static void cd_play(int track)
 {
     g_music.cd.paused = 0;
-    g_music.cd.track = PAL_CD_Play(track) == PAL_OK ? track : 0;
+    g_music.cd.track = PAL_CD_Play(track) == PAL_OK ? PAL_CD_Track() : 0;
     if (g_music.cd.track == 0)
         PAL_Log("MUSIC: cannot play the CD track");
 }
@@ -284,12 +284,14 @@ void EnginePlayers_MusicPause(int on)
     if (g_music.paused == (on != 0))
         return;
     g_music.paused = on != 0;
+    /* 0x4a25d0 goes on where the track was. A track that a new song replaces is not even
+     * let go of, so that it stays quiet. */
+    if (g_music.cd.opened > 0 && !g_music.cd.paused && (on || g_music.cd.song == g_music.song))
+        PAL_CD_Pause(on);
     if (!on)
-        music_update();                 /* a new song first, so that the old one stays quiet */
+        music_update();
     if (g_music.opened > 0)
         PAL_MIDI_Pause(on);
-    if (g_music.cd.opened > 0 && !g_music.cd.paused)
-        PAL_CD_Pause(on);
 }
 
 int EnginePlayers_Song(void) { return g_music.song; }
@@ -432,12 +434,21 @@ static void cb_open_pdd(void *user, int slot, int func)
     }
 }
 
-static void cb_music(void *user, int song)
+void EnginePlayers_PlaySong(int song)
 {
-    (void)user;
     g_music.song = song;
+    if (song == 0) {
+        if (g_music.started != 0)
+            PAL_MIDI_Stop();
+        if (g_music.cd.track != 0)
+            PAL_CD_Stop();
+        g_music.cd.track = 0;
+    }
+    g_music.started = g_music.cd.song = 0;      /* also the song that plays starts over (0x41b010) */
     music_update();
 }
+
+static void cb_music(void *user, int song) { (void)user; EnginePlayers_PlaySong(song); }
 
 static int cb_startspot(void *user, float out[4])
 {

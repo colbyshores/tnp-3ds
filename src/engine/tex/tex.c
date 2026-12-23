@@ -148,11 +148,13 @@ static void tex_format(char *dst, size_t cap, const char *fmt, va_list ap)
     dst[(n < cap) ? n : (cap - 1u)] = '\0';
 }
 
+static tex_result g_texResult;
+
 static void tex_err(tex_result code, const char *fmt, ...)
 {
     va_list ap;
 
-    (void) code;
+    g_texResult = code;
     va_start(ap, fmt);
     tex_format(g_texError, sizeof g_texError, fmt, ap);
     va_end(ap);
@@ -172,6 +174,11 @@ static void tex_warn(const char *fmt, ...)
 const char *Tex_LastError(void)
 {
     return g_texError;
+}
+
+tex_result Tex_LastResult(void)
+{
+    return g_texResult;
 }
 
 const char *Tex_StatusText(tex_result r)
@@ -472,7 +479,8 @@ Tex *Tex_Load(const char *name)
 
     rr = Resource_LoadFile(name, &blob, &blobSize);
     if (rr != RESOURCE_OK || blob == NULL) {
-        tex_err(TEX_ERR_RESOURCE, "Tex_Load: resource '%s' did not load (%s)",
+        tex_err(rr == RESOURCE_ERR_MEMORY ? TEX_ERR_MEMORY : TEX_ERR_RESOURCE,
+                "Tex_Load: resource '%s' did not load (%s)",
                 name, Resource_StatusText(rr));
         return NULL;
     }

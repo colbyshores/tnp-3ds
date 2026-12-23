@@ -13,7 +13,53 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "pal.h"
+
+/* The sheets of the cache test come from here, not from a pack. */
+#define Resource_LoadFile fake_LoadFile
+#define Resource_Free     fake_Free
 #include "../sprite.c"
+
+static int fake_loads, fake_room = 99;      /* sheets that fit in memory at a time */
+static int fake_held;
+resource_result fake_LoadFile(const char *name, void **out, size_t *len)
+{
+    static const uint8_t sheet[] = { 1, 0, 0, 0, 8, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 5 };
+
+    fake_loads++;
+    if (strcmp(name, "none") == 0)
+        return RESOURCE_ERR_NOTFOUND;
+    if (fake_held >= fake_room)
+        return RESOURCE_ERR_MEMORY;
+    fake_held++;
+    *len = sizeof sheet;
+    *out = PAL_Mem_Alloc(sizeof sheet);
+    memcpy(*out, sheet, sizeof sheet);
+    return RESOURCE_OK;
+}
+void fake_Free(void *p) { fake_held--; PAL_Mem_Free(p); }
+
+static int memory_test(void)
+{
+    const Sprite *s;
+    int           i, bad = 0;
+#define WANT(cond) do { if (!(cond)) { bad++; printf("FAIL: %s\n", #cond); } } while (0)
+
+    fake_room = 2;
+    WANT(Sprite_Preload(1, "a") == 1 && Sprite_Preload(2, "b") == 1);
+    WANT(Sprite_Preload(3, "c") == 0 && fake_held == 2);           /* ahead of time: no pushing */
+    WANT(Sprite_Cached(1, &s) && s != NULL && Sprite_Cached(2, &s) && s != NULL);
+    fake_loads = 0;
+    WANT(Sprite_Acquire(3, "c") == NULL && fake_loads == 0);       /* not in every frame */
+    for (i = 0; i < 5000; i++) (void)Sprite_Cached(3, &s);
+    WANT(Sprite_Acquire(3, "c") != NULL && fake_held == 2);        /* later: an old one goes */
+    WANT(Sprite_Cached(1, &s) == 0);
+    fake_loads = 0;
+    WANT(Sprite_Acquire(4, "none") == NULL && Sprite_Acquire(4, "none") == NULL && fake_loads == 1);
+    Sprite_FlushCache();
+    WANT(fake_held == 0);
+    return bad;
+}
 
 #define W 640
 
@@ -123,5 +169,8 @@ int main(void)
     }
     printf("sprite_span_test: 200000 rows, %ld pixels as defined, %ld rows at one depth\n",
            pixels, flat);
+    if (memory_test() != 0)
+        return 1;
+    printf("sprite_span_test: sheets without memory are tried again\n");
     return flat > 20000 ? 0 : 1;
 }

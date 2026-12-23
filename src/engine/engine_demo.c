@@ -15,10 +15,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "audio/audio.h"
 #include "audio/engine_audio.h"
 #include "audio/net_effects_audio.h"
 #include "clactors/clactors_entity.h"
+#include "config/config.h"
 #include "console/console.h"
+#include "engine_flic.h"
 #include "engine_frame.h"
 #include "engine_level.h"
 #include "engine_players.h"
@@ -54,6 +57,11 @@ static struct {
     int                ended;
     int                errors;
     unsigned           messages;
+    int                queued;           /* part of the demo loop: the frame is the queue's */
+    int                watched;          /* --playdemo without an end set from outside */
+    const char        *path;             /* of --playdemo */
+    int                levels;           /* NEWLEVEL messages seen */
+    char               nextMap[64];      /* the last one names another level to go to */
 
     /* the client: actors at their wire offsets, then the CLACTORS image of them */
     EntityPool         client;
@@ -62,6 +70,7 @@ static struct {
     NetEffects         effects;
     NetEffectsProvider provider;
     void             (*hudParticle)(void *ctx, const NetParticleEvent *ev);
+    void             (*hudNewlevel)(void *ctx, const NetNewLevelEvent *ev);
 
     pal_file           state;
     int                stateOpen;
@@ -86,7 +95,25 @@ static void on_activepulse(void *ctx, const uint8_t *raw, int len)
         (void)NetDispatch_ApplyActivePulse(&D.dispatch, raw);
 }
 
-static void client_reset(int withEffects)
+static void upper(char *s)
+{
+    for (; *s != '\0'; s++)
+        if (*s >= 'a' && *s <= 'z')
+            *s = (char)(*s - 'a' + 'A');
+}
+
+/* The first one names the level that is loaded already. */
+static void on_newlevel(void *ctx, const NetNewLevelEvent *ev)
+{
+    if (D.hudNewlevel != NULL)
+        D.hudNewlevel(ctx, ev);
+    if (D.levels++ > 0) {
+        snprintf(D.nextMap, sizeof D.nextMap, "%s", ev->map);
+        upper(D.nextMap);
+    }
+}
+
+static void actors_reset(void)
 {
     int i;
 
@@ -95,18 +122,58 @@ static void client_reset(int withEffects)
         NetEntityDelta_Defaults(&D.client.slots[i]);
         NetBaseline_FromEntity(&D.base[i], &D.client.slots[i]);
     }
+}
+
+static void sounds_stop(void)
+{
+    int v;
+
+    for (v = 0; v <= AUDIO_MAX_VOICES; v++)
+        Audio_Stop(v);
+}
+
+/* 0x416fa0: everything of the old level goes, sounds and music too, then the map. */
+static void next_level(void)
+{
+    char line[128];
+
+    if (D.mode == MODE_PLAY) {
+        memcpy(D.map, D.nextMap, sizeof D.map);
+        actors_reset();
+        sounds_stop();
+        EnginePlayers_PlaySong(0);
+        if (!EngineLevel_LoadForDemo(D.map)) {
+            D.ended = 1;                /* retail leaves the game (0x44 to the server) */
+            D.errors++;
+        }
+    } else {
+        D.ended = 1;                    /* the simulation stays on the level it is given */
+    }
+    snprintf(line, sizeof line, "DEMO: the recording goes on to %s%s", D.nextMap,
+             D.ended ? ", playback ends" : "");
+    PAL_Log(line);
+    D.nextMap[0] = '\0';
+}
+
+static void client_reset(int withEffects)
+{
+    actors_reset();
     NetDispatch_Init(&D.dispatch, &D.client, D.base);
     memset(&D.provider, 0, sizeof D.provider);
     if (withEffects) {
         Hud_Effects_CombineProvider(&EngineAudio_NetEffectsProvider, &D.provider);
         D.hudParticle = D.provider.particle;
         D.provider.particle = on_particle;
+        D.hudNewlevel = D.provider.newlevel;
     }
     D.provider.activepulse = on_activepulse;
+    D.provider.newlevel = on_newlevel;
     NetEffects_Init(&D.effects, &D.provider, NULL);
     NetDemo_Rewind(&D.demo);
     D.clock = 0.0f;
-    D.ended = 0;
+    D.ended = D.errors = D.levels = 0;
+    D.messages = 0;
+    D.nextMap[0] = '\0';
 }
 
 /* Handle every message whose time has come. */
@@ -129,6 +196,12 @@ static void client_run(float clock)
         if (NetDemo_Dispatch(&D.dispatch, &m) != NET_DISPATCH_OK)
             D.errors++;
         (void)NetEffects_Drain(&D.effects, &D.dispatch);
+        if (m.type == 0x2a && D.mode == MODE_PLAY)
+            EnginePlayers_PlaySong(D.dispatch.music);
+        if (D.nextMap[0] != '\0')
+            next_level();
+        if (D.dispatch.kicked)          /* 0x21: retail ends the game and plays the next demo */
+            D.ended = 1;
     }
 }
 
@@ -205,15 +278,14 @@ static void draw_hud(uint8_t *fb)
 
 static void write_state(float time);
 
-static void play_frame(int frame, float dt)
+/* `log`: a line about what is seen. */
+static int play_step(uint8_t *fb, float dt, int log)
 {
-    static uint8_t fb[W * H];
     static Scene_Camera cam;
     ClactorsArray *cl = Engine_Clactors();
     EntityPool    *view = Engine_EntityPool();
     Scene_EntityStats stats;
-    uint8_t       *dst = NULL;
-    int            stride = 0, height = 0, slot, y, faces = 0;
+    int            slot, faces = 0;
     char           line[200];
 
     D.clock += dt;
@@ -241,43 +313,58 @@ static void play_frame(int frame, float dt)
         cam.rollDeg = a[2] * DEG;
         EngineAudio_SetListener(o[0], o[1], o[2], a[0]);
     }
-    PAL_Input_Pump();
-    EnginePlayers_Frame(dt);                  /* the centreprint countdown */
-    Engine_UpdateSubsystems();
-
-    if (PAL_Video_GetFramebuffer(&dst, &stride, &height) == PAL_OK && dst != NULL &&
-        stride >= W && height >= H) {
-        memset(fb, 0, sizeof fb);
-        memset(&stats, 0, sizeof stats);
-        if (slot >= 0) {
-            PAL_FpuBeginRender();
-            (void)Scene_RenderMapToIndex8Entities(Engine_Map(), W, H, fb, &faces, &cam, NULL, 0,
-                                                  view, &stats);
-            draw_particles(fb, &cam, dt);
-            PAL_FpuEndRender();
-        }
-        draw_hud(fb);
-        for (y = 0; y < H; y++)
-            memcpy(dst + (size_t)y * (size_t)stride, fb + (size_t)y * W, W);
-        if (frame % 150 == 0) {
-            snprintf(line, sizeof line, "DEMO: t=%.2f live=%u drawn=%d faces=%d hp=%d "
-                     "camera slot %d at %.0f,%.0f,%.0f yaw %.0f pitch %.0f",
-                     (double)D.clock, (unsigned)view->liveCount, stats.drawn, faces,
-                     D.dispatch.stat.health, slot, (double)cam.origin[0], (double)cam.origin[1],
-                     (double)cam.origin[2], (double)cam.yawDeg, (double)cam.pitchDeg);
-            PAL_Log(line);
-        }
+    memset(fb, 0, W * H);
+    memset(&stats, 0, sizeof stats);
+    if (slot >= 0) {
+        PAL_FpuBeginRender();
+        (void)Scene_RenderMapToIndex8Entities(Engine_Map(), W, H, fb, &faces, &cam, NULL, 0,
+                                              view, &stats);
+        draw_particles(fb, &cam, dt);
+        PAL_FpuEndRender();
     }
-    Engine_ApplyPalette(0);
-    PAL_Video_Update();
-    EngineScript_Present(frame);
+    draw_hud(fb);
+    if (log) {
+        snprintf(line, sizeof line, "DEMO: t=%.2f live=%u drawn=%d faces=%d hp=%d "
+                 "camera slot %d at %.0f,%.0f,%.0f yaw %.0f pitch %.0f",
+                 (double)D.clock, (unsigned)view->liveCount, stats.drawn, faces,
+                 D.dispatch.stat.health, slot, (double)cam.origin[0], (double)cam.origin[1],
+                 (double)cam.origin[2], (double)cam.yawDeg, (double)cam.pitchDeg);
+        PAL_Log(line);
+    }
     if (D.ended) {
         snprintf(line, sizeof line, "DEMO: end of the recording at %.2f s, %u messages, %d errors",
                  (double)D.clock, D.messages, D.errors);
         PAL_Log(line);
-        Engine_RequestQuit();
     }
+    return !D.ended;
 }
+
+static void play_frame(int frame, float dt)
+{
+    static uint8_t fb[W * H];
+    uint8_t       *dst = NULL;
+    int            stride = 0, height = 0, y;
+
+    PAL_Input_Pump();
+    EnginePlayers_Frame(dt);                  /* the centreprint countdown */
+    Engine_UpdateSubsystems();
+    if (!play_step(fb, dt, frame % 150 == 0))
+        Engine_RequestQuit();
+    if (PAL_Video_GetFramebuffer(&dst, &stride, &height) == PAL_OK && dst != NULL &&
+        stride >= W && height >= H)
+        for (y = 0; y < H; y++)
+            memcpy(dst + (size_t)y * (size_t)stride, fb + (size_t)y * W, W);
+    Engine_ApplyPalette(0);
+    PAL_Video_Update();
+    EngineScript_Present(frame);
+}
+
+int EngineDemo_Draw(uint8_t *fb, float dt)
+{
+    return D.mode == MODE_PLAY && play_step(fb, dt > 0.1f ? 0.1f : dt, 0);
+}
+
+void EngineDemo_Skip(float seconds) { D.clock += seconds; }     /* 0x416170 */
 
 /* ---- the port's simulation, stepped and carried by the recording ---------- */
 
@@ -325,7 +412,7 @@ static void follow_frame(int frame, float dt)
             Entity_SetHealth(e, D.dispatch.stat.health);
     }
     next = next_frame_time(D.clock + 0.0005f);
-    if (next < 0.0f)
+    if (next < 0.0f || D.ended)
         Engine_RequestQuit();
     else
         Engine_SetFixedStep((double)(next - D.clock));
@@ -378,10 +465,90 @@ static void write_state(float time)
 
 static int option_is(const char *a, const char *b) { return strcmp(a, b) == 0; }
 
+static void file_close(void)
+{
+    if (D.file != NULL)
+        PAL_FS_FreeFile(D.file);
+    D.file = NULL;
+    D.mode = MODE_NONE;
+}
+
+static int file_open(const char *path, int mode)
+{
+    size_t len = 0;
+
+    if (D.mode != MODE_NONE || PAL_FS_LoadFile(path, &D.file, &len) != PAL_OK)
+        return 0;
+    if (!NetDemo_Open(&D.demo, D.file, len)) {
+        PAL_Log("DEMO: not a recording this game can play");
+        file_close();
+        return 0;
+    }
+    NetDemo_MapName(&D.demo, D.map, sizeof D.map);
+    upper(D.map);
+    D.mode = mode;
+    return 1;
+}
+
+static int play_begin(void)
+{
+    char line[128];
+
+    client_reset(1);
+    if (D.map[0] == '\0' || !EngineLevel_LoadForDemo(D.map)) {
+        PAL_Log("DEMO: the recording's map cannot be loaded");
+        D.ended = 1;
+    }
+    snprintf(line, sizeof line, "DEMO: playing %s, %lu bytes, server clock %.2f", D.map,
+             (unsigned long)D.demo.len, (double)D.demo.startClock);
+    PAL_Log(line);
+    return !D.ended;
+}
+
+int EngineDemo_Play(const char *path)
+{
+    if (!file_open(path, MODE_PLAY))
+        return 0;
+    D.queued = 1;
+    if (play_begin())
+        return 1;
+    EngineDemo_Stop();
+    return 0;
+}
+
+/* What playback wrote outside this file. The map stays; whoever starts a game replaces it
+ * together with the actors, their scripts and the grids (Engine_SwapMap). */
+void EngineDemo_Stop(void)
+{
+    if (D.mode != MODE_PLAY)
+        return;
+    file_close();
+    D.queued = 0;
+    sounds_stop();
+    EnginePlayers_PlaySong(0);
+    Hud_Icons_SetStat(NULL);
+    client_reset(0);
+    memset(&D.dispatch, 0, sizeof D.dispatch);
+    if (Engine_EntityPool() != NULL) {
+        EntityPool_Init(Engine_EntityPool());
+        Clactors_Init(Engine_Clactors());
+    }
+    if (Engine_Particles() != NULL)
+        Ren_ParticleInit(Engine_Particles());
+    Hud_Effects_Reset();
+}
+
+int EngineDemo_Watched(void) { return D.watched; }
+
+const NetStatState *EngineDemo_Stat(void)
+{
+    return D.mode == MODE_PLAY ? &D.dispatch.stat : NULL;
+}
+
 int EngineDemo_Option(int argc, char **argv, int *i)
 {
     const char *flag = argv[*i], *path;
-    size_t      len = 0;
+    int         k;
 
     if (!option_is(flag, "--playdemo") && !option_is(flag, "--demo-follow") &&
         !option_is(flag, "--demo-state"))
@@ -398,14 +565,13 @@ int EngineDemo_Option(int argc, char **argv, int *i)
         (void)PAL_FS_Write(D.state, &rec, 4);
         return 1;
     }
-    if (D.mode != MODE_NONE || PAL_FS_LoadFile(path, &D.file, &len) != PAL_OK)
+    if (!file_open(path, option_is(flag, "--playdemo") ? MODE_PLAY : MODE_FOLLOW))
         return -1;
-    if (!NetDemo_Open(&D.demo, D.file, len)) {
-        PAL_Log("DEMO: not a recording this game can play");
-        return -1;
-    }
-    NetDemo_MapName(&D.demo, D.map, sizeof D.map);
-    D.mode = option_is(flag, "--playdemo") ? MODE_PLAY : MODE_FOLLOW;
+    D.path = path;
+    D.watched = D.mode == MODE_PLAY && Config_Get()->user_settings;
+    for (k = 1; k < argc; k++)
+        if (option_is(argv[k], "--frames") || option_is(argv[k], "--demo-state"))
+            D.watched = 0;
     return 1;
 }
 
@@ -449,32 +615,26 @@ static void follow_origin(void)
 
 int EngineDemo_Begin(void)
 {
-    char   line[128];
-    size_t i;
-
     if (D.mode == MODE_NONE)
         return 0;
-    for (i = 0; D.map[i] != '\0'; i++)
-        if (D.map[i] >= 'a' && D.map[i] <= 'z')
-            D.map[i] = (char)(D.map[i] - 'a' + 'A');
-    client_reset(D.mode == MODE_PLAY);
     if (D.mode == MODE_FOLLOW) {               /* --map must name the same level */
+        client_reset(0);
         follow_origin();
         return 0;
     }
-    if (D.map[0] == '\0' || !Engine_SwapMap(D.map)) {
-        PAL_Log("DEMO: the recording's map cannot be loaded");
-        D.ended = 1;
+    if (D.watched) {                           /* the queue plays it, the demo loop follows */
+        file_close();
+        EngineLevel_LeaveGame(1);
+        Engine_FlicWatch(D.path);
+        return 1;
     }
-    snprintf(line, sizeof line, "DEMO: playing %s, %lu bytes, server clock %.2f", D.map,
-             (unsigned long)D.demo.len, (double)D.demo.startClock);
-    PAL_Log(line);
+    (void)play_begin();
     return 1;
 }
 
 int EngineDemo_Frame(int frame, float dt)
 {
-    if (D.mode == MODE_PLAY) {
+    if (D.mode == MODE_PLAY && !D.queued) {
         play_frame(frame, dt > 0.1f ? 0.1f : dt);
         return 1;
     }
@@ -491,9 +651,6 @@ void EngineDemo_Shutdown(void)
 {
     if (D.stateOpen)
         PAL_FS_Close(D.state);
-    if (D.file != NULL)
-        PAL_FS_FreeFile(D.file);
     D.stateOpen = 0;
-    D.file = NULL;
-    D.mode = MODE_NONE;
+    file_close();
 }

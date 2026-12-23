@@ -62,6 +62,12 @@ void EngineLevel_Load(int slot);
 /* 1 while there is a game to return to or to save (0 after `disconnect` or an ending). */
 int  EngineLevel_InGame(void);
 
+/* The game is over; the menu comes up unless a recording is to be watched (`watch`). */
+void EngineLevel_LeaveGame(int watch);
+
+/* Load the bare map a recording is played on. The game in progress must be over. */
+int  EngineLevel_LoadForDemo(const char *name);
+
 /* Case-insensitive equality. */
 int EngineLevel_SameName(const char *a, const char *b);
 

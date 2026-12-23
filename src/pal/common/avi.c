@@ -75,6 +75,7 @@ static void video_format(AviMovie *m, const uint8_t *strh, const uint8_t *f, uin
     h = (int32_t)le32(f + 8);
     cram = is(f + 16, "CRAM") || is(f + 16, "MSVC") || is(f + 16, "cram") || is(f + 16, "msvc");
     if (le16(f + 14) != 8u || (!cram && le32(f + 16) != 0u) ||
+        (cram && ((w | h) & 3) != 0) ||         /* the codec has no other sizes */
         w < 4 || w > AVI_MAX_WIDTH || h < -AVI_MAX_HEIGHT || h > AVI_MAX_HEIGHT ||
         (h > -4 && h < 4))
         return;
@@ -289,6 +290,14 @@ static void change_palette(AviMovie *m, uint32_t data, uint32_t size)
         memcpy(m->palette + 3u * (first + i), p + 4u + 4u * i, 3);
 }
 
+void Avi_ShowPassed(AviMovie *m)
+{
+    if (m->passedSize != 0u)
+        (void)m->read(m->user, m->passedAt, m->chunk,
+                      m->passedSize < m->chunkSize ? m->passedSize : m->chunkSize);
+    m->passedSize = 0u;
+}
+
 int Avi_NextFrame(AviMovie *m, int show)
 {
     uint8_t  head[8];
@@ -298,8 +307,14 @@ int Avi_NextFrame(AviMovie *m, int show)
 
     for (hops = 0; hops < HOPS_MAX && next_chunk(m, &m->video, head, &data, &size); hops++) {
         if (belongs(head, m->videoStream, "db", "dc")) {
-            if (size == 0u || (!show && !m->cram))
+            if (size == 0u)
                 return 1;               /* an empty one repeats the picture before it */
+            if (!show && !m->cram) {
+                m->passedAt = data;
+                m->passedSize = size;
+                return 1;
+            }
+            m->passedSize = 0u;
             want = size < m->chunkSize ? size : m->chunkSize;
             /* The following header comes along: one access per picture. */
             extra = m->video.pos - (data + want);

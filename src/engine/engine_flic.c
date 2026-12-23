@@ -10,18 +10,27 @@
 #include <string.h>
 
 #include "config/config.h"
+#include "audio/audio.h"
 #include "console/console.h"
+#include "console/ui.h"
+#include "engine_demo.h"
+#include "engine_level.h"
 #include "engine_players.h"
 #include "engine_script.h"
 #include "engine_subsystems.h"
 #include "input/input.h"
+#include "menu/menu.h"
+#include "render/sprite/sprite.h"
 
 #define QUEUE_MAX 35                    /* 0x415a70 */
-#define TEXT_MAX_ 64                    /* room in retail's record */
+#define TEXT_MAX_ 260                   /* a path, for --playdemo */
 #define PATH_CAP  600
 #define FADE      10                    /* pictures, 0x414b60 */
+#define SCREEN_W  320                   /* what R_Init asks for; a row in memory may be longer */
+#define SCREEN_H  200
 
-typedef struct Item { int flic; char text[TEXT_MAX_]; } Item;
+typedef enum Kind { CMD, FLIC, PIC, DEMO, SOUND } Kind;
+typedef struct Item { Kind kind; float seconds; char text[TEXT_MAX_]; } Item;
 
 static struct {
     Item     item[QUEUE_MAX];
@@ -30,6 +39,11 @@ static struct {
     int      shown;                     /* the screen, palette and sound are the movie's */
     int      open;
     int      skip;                      /* 1 this movie, 2 all up to the next command */
+    Kind     behind;                    /* PIC or DEMO: on screen under the menu */
+    float    left;                      /* PIC: seconds */
+    Sprite  *picture;
+    int      loop, something;           /* goes round; and showed something this time round */
+    int      wantLoop;                  /* asked for: for this and the next frame */
     int      padHeld;                   /* buttons down at the last look */
     double   clock;                     /* --script runs */
     int      black;                     /* palette index of the border */
@@ -64,6 +78,26 @@ int Engine_MediaRoot(int n, char *out, size_t cap)
     snprintf(out, cap, "%.*s%s", slash != NULL ? (int)(slash - p) : 1, slash != NULL ? p : ".",
              n % 2 ? "/TNP" : "");
     return 1;
+}
+
+static void recase(char *s, int up);
+
+/* "demo1" -> DEMO1.DEM beside the packs. A path to an existing file is taken as it is. */
+static int find_demo(const char *name, char *out, size_t cap)
+{
+    char root[PATH_CAP], file[TEXT_MAX_ + 8];
+    int  n, up;
+
+    snprintf(file, sizeof file, "%s%s", name, strchr(name, '.') == NULL ? ".dem" : "");
+    if ((size_t)snprintf(out, cap, "%s", file) < cap && PAL_FS_Exists(out))
+        return 1;
+    for (n = 0; Engine_MediaRoot(n, root, sizeof root); n++)
+        for (up = 1; up >= 0; up--) {
+            recase(file, up);
+            if ((size_t)snprintf(out, cap, "%s/%s", root, file) < cap && PAL_FS_Exists(out))
+                return 1;
+        }
+    return 0;
 }
 
 static void recase(char *s, int up)
@@ -106,19 +140,20 @@ static void draw(const pal_avi_frame *f)
 {
     const int left = Q.info.frames - 1 - f->index;
     uint8_t  *fb, rgb[768];
-    int       w, h, high, top, x, y, i;
+    const int w = SCREEN_W;
+    int       stride, h, high, top, x, y, i;
     float     bright = 1.0f;
 
-    if (PAL_Video_GetFramebuffer(&fb, &w, &h) != PAL_OK || fb == NULL)
+    if (PAL_Video_GetFramebuffer(&fb, &stride, &h) != PAL_OK || fb == NULL || stride < w)
         return;
     high = (int)lrintf((float)h * 1.6f * (float)Q.info.height / (float)Q.info.width);
     if (high > h)
         high = h;                       /* retail's movies are all wide */
     top = (h - high) >> 1;
-    memset(fb, Q.black, (size_t)w * (size_t)h);
+    memset(fb, Q.black, (size_t)stride * (size_t)h);
     for (y = 0; y < high; y++) {
         const uint8_t *src = f->pixels + (ptrdiff_t)(y * Q.info.height / high) * f->stride;
-        uint8_t       *dst = fb + (size_t)(top + y) * (size_t)w;
+        uint8_t       *dst = fb + (size_t)(top + y) * (size_t)stride;
 
         if (w == Q.info.width)
             memcpy(dst, src, (size_t)w);
@@ -256,28 +291,75 @@ static int movie_step(double step)
 
 /* ---- queue ------------------------------------------------------------------ */
 
+/* What is behind the menu goes away. */
+static void behind_end(void)
+{
+    if (Q.behind == DEMO)
+        EngineDemo_Stop();
+    if (Q.picture != NULL)
+        Sprite_Free(Q.picture);
+    Q.picture = NULL;
+    Q.behind = CMD;
+}
+
 static void queue_clear(void)
 {
     movie_close();
     screen_give_back();
-    Q.count = Q.cur = Q.running = Q.skip = 0;
+    behind_end();
+    Q.count = Q.cur = Q.running = Q.skip = Q.loop = Q.something = 0;
 }
 
-/* Everything up to the next movie that opens. 1 = one did. */
+static int demo_start(const char *name)
+{
+    char path[PATH_CAP];
+
+    if (!EngineLevel_InGame() && find_demo(name, path, sizeof path) && EngineDemo_Play(path))
+        return 1;
+    say("Could not start Qd demo file ", name);         /* 0x416110 */
+    return 0;
+}
+
+static void sound_play(const char *name)
+{
+    char path[TEXT_MAX_ + 16];
+    int  h;
+
+    snprintf(path, sizeof path, "SOUNDS\\%s%s", name, strchr(name, '.') == NULL ? ".WAV" : "");
+    h = Audio_LoadSound(path);
+    if (h < 0 || Audio_Play(h, AUDIO_CB_FULL, 0, 0) < 0)
+        say("cannot play the sound ", name);
+}
+
+/* Everything up to the next thing to look at. 1 = it is a movie. */
 static int queue_run(void)
 {
-    while (Q.running && Q.cur < Q.count) {
-        const Item it = Q.item[Q.cur++];        /* the command may change the queue */
+    while (Q.running && Q.behind == CMD && !Q.wantLoop) {
+        Item it;
 
-        if (it.flic) {
-            if (movie_open(it.text))
-                return 1;
-        } else {
-            screen_give_back();
-            Console_StuffCmd(it.text, 0);
+        if (Q.cur >= Q.count) {
+            if (!Q.loop || !Q.something)        /* nothing to show: it would spin */
+                break;
+            Q.cur = Q.something = 0;
         }
+        it = Q.item[Q.cur++];                   /* the command may change the queue */
+        if (it.kind == FLIC && movie_open(it.text))
+            return Q.something = 1;
+        if (it.kind != FLIC)
+            screen_give_back();
+        if (it.kind == CMD) {
+            Console_StuffCmd(it.text, 0);
+        } else if (it.kind == SOUND) {
+            sound_play(it.text);
+        } else if (it.kind == PIC && (Q.picture = Sprite_LoadSFD(it.text)) != NULL) {
+            Q.behind = PIC;
+            Q.left = it.seconds;
+        } else if (it.kind == DEMO && demo_start(it.text)) {
+            Q.behind = DEMO;
+        }
+        Q.something |= Q.behind != CMD;
     }
-    if (Q.running) {
+    if (Q.running && Q.behind == CMD) {
         queue_clear();
         EnginePlayers_MusicPause(0);
     }
@@ -286,16 +368,19 @@ static int queue_run(void)
 
 int Engine_FlicBusy(void)
 {
-    return Q.open || (Q.running && Q.cur < Q.count && Q.item[Q.cur].flic);
+    return Q.open || (Q.running && Q.behind == CMD && Q.cur < Q.count &&
+                      Q.item[Q.cur].kind == FLIC);
 }
 
-static void queue_put(int flic, const char *text)
+static void queue_put(Kind kind, float seconds, const char *text)
 {
     if (Q.count == QUEUE_MAX) {
         PAL_Log("Queue is full");
         return;
     }
-    Q.item[Q.count].flic = flic;
+    Q.loop |= kind == PIC || kind == DEMO;
+    Q.item[Q.count].kind = kind;
+    Q.item[Q.count].seconds = seconds;
     snprintf(Q.item[Q.count++].text, TEXT_MAX_, "%s", text);
 }
 
@@ -310,7 +395,8 @@ static void intro(void)
     if (O.noIntro || !Config_Get()->start_menu || !enabled() || Q.running || Q.count != 0)
         return;
     for (i = 0; i < sizeof k / sizeof k[0]; i++)
-        queue_put(1, k[i]);
+        queue_put(FLIC, 0.0f, k[i]);
+    queue_put(CMD, 0.0f, "queuedemoloop");
     Q.running = 1;
 }
 
@@ -318,12 +404,14 @@ int Engine_FlicFrame(double step)
 {
     if (!O.introDone)
         intro();
+    if (Q.wantLoop > 0)
+        Q.wantLoop--;                   /* 0: a frame went by and nobody showed it */
     if (Q.open) {
         PAL_Input_Pump();
         if (movie_step(step))
             return 1;
         movie_close();
-        while (Q.skip == 2 && Q.cur < Q.count && Q.item[Q.cur].flic)
+        while (Q.skip == 2 && Q.cur < Q.count && Q.item[Q.cur].kind == FLIC)
             Q.cur++;
         Q.skip = 0;
     }
@@ -334,6 +422,15 @@ int Engine_FlicKey(pal_key key, int repeat)
 {
     const int all = key == PAL_KEY_ENTER || key == PAL_KEY_ESCAPE;
 
+    if (!Q.open && Q.behind != CMD && !Menu_IsOpen() && !ConsoleUI_IsOpen()) {  /* 0x415c10 */
+        if (Q.behind == DEMO && key == PAL_KEY_RIGHT)
+            EngineDemo_Skip(0.2f);
+        else if (key == PAL_KEY_SPACE || (Q.behind == PIC && key == PAL_KEY_ENTER))
+            behind_end();
+        else
+            return 0;
+        return 1;
+    }
     if (!Q.open)
         return 0;
     if (!repeat && Q.skip < 1 + all)
@@ -341,14 +438,144 @@ int Engine_FlicKey(pal_key key, int repeat)
     return 1;
 }
 
+/* ---- behind the menu -------------------------------------------------------- */
+
+int Engine_FlicLooping(void) { return Q.running && Q.loop; }
+
+void Engine_FlicLeaveLoop(void)
+{
+    Q.wantLoop = 0;
+    if (Engine_FlicLooping())
+        queue_clear();
+}
+
+/* Asked for here, started by the frame loop, and only by one that shows it. */
+void Engine_FlicDemoLoop(void)
+{
+    Q.wantLoop = enabled() ? 2 : 0;
+}
+
+void Engine_FlicWatch(const char *demo)
+{
+    queue_clear();
+    queue_put(DEMO, 0.0f, demo);
+    queue_put(CMD, 0.0f, "queuedemoloop");
+    Q.running = 1;
+}
+
+static void loop_start(void)
+{
+    static const char *const demos[] = { "demo1", "demo2", "demo3" };
+    char                     path[PATH_CAP];
+    size_t                   i, n = 0;
+
+    Q.wantLoop = 0;
+    queue_clear();
+    queue_put(CMD, 0.0f, "startmenu");          /* 0x416200 */
+    queue_put(PIC, 10.0f, "sprites\\title.sfd");
+    for (i = 0; i < sizeof demos / sizeof demos[0]; i++)
+        if (find_demo(demos[i], path, sizeof path)) {
+            queue_put(DEMO, 0.0f, demos[i]);
+            n++;
+        }
+    if (n == 0) {
+        queue_clear();                          /* the menu alone, as without a loop */
+        return;
+    }
+    EnginePlayers_PlaySong(0);                  /* 0x4199b0 */
+    Q.running = 1;
+}
+
+static void picture_draw(uint8_t *fb)
+{
+    SpriteFrame f;
+    int         y;
+
+    memset(fb, 0, SCREEN_W * SCREEN_H);
+    if (Sprite_GetFrame(Q.picture, 0, &f) && f.width == SCREEN_W)
+        for (y = 0; y < f.height && y < SCREEN_H; y++)
+            memcpy(fb + y * SCREEN_W, f.pixels + y * SCREEN_W, SCREEN_W);
+}
+
+int Engine_FlicAttract(float dt)
+{
+    static uint8_t fb[SCREEN_W * SCREEN_H], over[SCREEN_W * SCREEN_H];
+    uint8_t       *dst;
+    int            stride, h, i;
+
+    if (Q.wantLoop)
+        loop_start();
+    if (Q.behind == CMD)
+        return 0;
+    if (Q.behind == DEMO) {
+        if (!EngineDemo_Draw(fb, dt))
+            behind_end();                       /* the queue goes on in the next frame */
+    } else {
+        picture_draw(fb);
+        if ((Q.left -= dt) <= 0.0f)
+            behind_end();
+    }
+    if (Menu_IsOpen()) {
+        (void)Menu_Draw(over, SCREEN_W, SCREEN_H, Menu_Font(), 15);
+        for (i = 0; i < SCREEN_W * SCREEN_H; i++)
+            if (over[i] != 0)
+                fb[i] = over[i];
+    }
+    if (ConsoleUI_IsOpen())
+        (void)ConsoleUI_Draw(fb, SCREEN_W, SCREEN_H, ConsoleUI_Font(), 0, 15);
+    if (PAL_Video_GetFramebuffer(&dst, &stride, &h) == PAL_OK && dst != NULL && stride >= SCREEN_W)
+        for (i = 0; i < h && i < SCREEN_H; i++)
+            memcpy(dst + (size_t)i * (size_t)stride, fb + i * SCREEN_W, SCREEN_W);
+    return 1;
+}
+
 /* ---- console ---------------------------------------------------------------- */
+
+static void cmd_startmenu(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (!Menu_IsOpen())
+        Menu_Open();                            /* 0x443110 */
+}
+
+static void cmd_queuedemo(int argc, char **argv)
+{
+    if (argc != 2)
+        PAL_Log("Usage: QueueDemo <name>");
+    else
+        queue_put(DEMO, 0.0f, argv[1]);
+}
+
+static void cmd_queuesound(int argc, char **argv)
+{
+    if (argc != 2)
+        PAL_Log("Usage: QueueSound <name>");
+    else
+        queue_put(SOUND, 0.0f, argv[1]);
+}
+
+static void cmd_queuepic(int argc, char **argv)
+{
+    char        name[TEXT_MAX_];
+    const char *c;
+    float       seconds = 0.0f;
+
+    if (argc != 3) {
+        PAL_Log("Usage: QueuePic <duration> <name>");
+        return;
+    }
+    for (c = argv[1]; *c >= '0' && *c <= '9' && seconds < 1e6f; c++)
+        seconds = seconds * 10.0f + (float)(*c - '0');
+    snprintf(name, sizeof name, "%.250s%s", argv[2], strchr(argv[2], '.') == NULL ? ".sfd" : "");
+    queue_put(PIC, seconds, name);
+}
 
 static void cmd_queueflic(int argc, char **argv)
 {
     if (argc != 2)
         PAL_Log("Usage: QueueFlic <name>");
     else
-        queue_put(1, argv[1]);
+        queue_put(FLIC, 0.0f, argv[1]);
 }
 
 static void cmd_queuecommand(int argc, char **argv)
@@ -362,7 +589,7 @@ static void cmd_queuecommand(int argc, char **argv)
         strncat(text, argv[i], sizeof text - strlen(text) - 1u);
     }
     if (argc > 1)
-        queue_put(0, text);
+        queue_put(CMD, 0.0f, text);
 }
 
 static void cmd_queueclear(int argc, char **argv)
@@ -386,34 +613,36 @@ static void cmd_queuestart(int argc, char **argv)
         return;
     }
     memcpy(run, Q.item, sizeof run);            /* the commands may use the queue */
-    Q.count = Q.cur = 0;
+    Q.count = Q.cur = Q.loop = 0;
     for (i = 0; i < n; i++) {
-        if (run[i].flic)
-            say("cut scene skipped: ", run[i].text);
-        else
+        if (run[i].kind == CMD)
             Console_StuffCmd(run[i].text, 0);
+        else
+            say(run[i].kind == FLIC ? "cut scene skipped: " : "skipped: ", run[i].text);
     }
 }
 
 static void cmd_queuestop(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    if (Q.open)
+    if (Q.open || Q.behind != CMD)
         Q.cur--;                                /* `queuestart` shows it again */
     movie_close();
     screen_give_back();
+    behind_end();
     Q.running = 0;
     EnginePlayers_MusicPause(0);
 }
 
 static void cmd_queuelist(int argc, char **argv)
 {
+    static const char *const kind[] = { "CMD", "FLC", "PIC", "DEM", "SND" };
     char line[TEXT_MAX_ + 16];
     int  i;
 
     (void)argc; (void)argv;
     for (i = 0; i < Q.count; i++) {             /* 0x415910 */
-        snprintf(line, sizeof line, "[%02d] %s: %s", i, Q.item[i].flic ? "FLC" : "CMD", Q.item[i].text);
+        snprintf(line, sizeof line, "[%02d] %s: %s", i, kind[Q.item[i].kind], Q.item[i].text);
         PAL_Log(line);
     }
 }
@@ -423,7 +652,9 @@ void Engine_FlicInit(void)
     static const struct { const char *name; ConsoleCmdFn fn; } cmds[] = {
         { "queueflic", cmd_queueflic },   { "queuecommand", cmd_queuecommand },
         { "queueclear", cmd_queueclear }, { "queuestart", cmd_queuestart },
-        { "queuestop", cmd_queuestop },   { "queuelist", cmd_queuelist }
+        { "queuestop", cmd_queuestop },   { "queuelist", cmd_queuelist },
+        { "queuedemo", cmd_queuedemo },   { "queuepic", cmd_queuepic },
+        { "queuesound", cmd_queuesound }, { "startmenu", cmd_startmenu }
     };
     size_t i;
 
@@ -436,6 +667,7 @@ void Engine_FlicInit(void)
 void Engine_FlicShutdown(void)
 {
     movie_close();
+    behind_end();
     PAL_AVI_Shutdown();
     memset(&Q, 0, sizeof Q);
 }
@@ -451,6 +683,10 @@ int Engine_FlicOption(int argc, char **argv, int *i)
     } else if (strcmp(argv[*i], "--media") == 0) {
         if (*i + 1 >= argc || argv[*i + 1][0] == '\0')
             return -1;
+        if (strlen(argv[*i + 1]) >= sizeof O.media || !PAL_FS_Exists(argv[*i + 1])) {
+            PAL_Log("--media: no such directory");
+            return -1;
+        }
         snprintf(O.media, sizeof O.media, "%s", argv[++*i]);
     } else {
         return 0;
