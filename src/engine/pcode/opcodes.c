@@ -1,18 +1,11 @@
 /*
  * opcodes.c — the PCODE opcode table and single-instruction decoder.
  *
- * The table below was assembled mechanically from exactly two sources and checked
- * row by row, and each row's comment records which one:
- *
- *   [H] research/sources/rtsource/rcc-freeze/rccobj.h — the row order is the
- *       `RCCInstruction_t` declaration order and the comment quotes that line's
- *       operand token from the `i u f s c e a v m d` legend (rccobj.h:17-26).
- *       "no operand token" means the header lists the opcode with no `*[...]`
- *       operand, i.e. a zero-operand stack operation.
- *   [I] PC_Interpret (FUN_00455a40), tnp_decompiled.c:79280-81342 — every row
- *       whose size is not "no operand token" was checked against that case's code
- *       cursor advance (`puVar16`), and every "no operand token" row was checked
- *       to advance the cursor by exactly 1 (the opcode byte).
+ * What a row states are facts the shipped .RPC files depend on: the opcode's number (its
+ * position), its name and the length of its operand. The lengths were checked for every
+ * row against how far PC_Interpret (FUN_00455a40, tnp_decompiled.c:79280-81342) advances
+ * its code cursor in that case; numbers and names are those of the recovered compiler
+ * header (documentation only, see README.md).
  *
  * The two sources agree on 136 of 139 opcodes. The exceptions, and nothing else,
  * are called out inline below: I_EXSE (header token is missing its width),
@@ -29,145 +22,145 @@
 /* ------------------------------------------------------------------------ */
 
 const PcodeOpcodeInfo pcodeOpcodeTable[PCODE_OPCODE_COUNT] = {
-    { "I_NOP", 0 },       /* no operand token */
-    { "I_PSHIB", 1 },     /* *[i_1] */
-    { "I_PSHIW", 2 },     /* *[i_2] */
-    { "I_PSHID", 4 },     /* *[i_4] */
-    { "I_PUSHF", 4 },     /* *[f_4] */
-    { "I_PUSHS", 2 },     /* *[s_2] */
-    { "I_PUSHC", 4 },     /* *[c_4] */
-    { "I_SELF", 0 },      /* no operand token */
-    { "I_ADD", 0 },       /* no operand token */
-    { "I_SUB", 0 },       /* no operand token */
-    { "I_MUL", 0 },       /* no operand token */
-    { "I_DIV", 0 },       /* no operand token */
-    { "I_MOD", 0 },       /* no operand token */
-    { "I_TEQ", 0 },       /* no operand token */
-    { "I_TNE", 0 },       /* no operand token */
-    { "I_TLT", 0 },       /* no operand token */
-    { "I_TGT", 0 },       /* no operand token */
-    { "I_TLE", 0 },       /* no operand token */
-    { "I_TGE", 0 },       /* no operand token */
-    { "I_JEQ", 2 },       /* *[a_2] */
-    { "I_JNE", 2 },       /* *[a_2] */
-    { "I_JLT", 2 },       /* *[a_2] */
-    { "I_JGT", 2 },       /* *[a_2] */
-    { "I_JLE", 2 },       /* *[a_2] */
-    { "I_JGE", 2 },       /* *[a_2] */
-    { "I_BAND", 0 },      /* no operand token */
-    { "I_LAND", 0 },      /* no operand token */
-    { "I_BOR", 0 },       /* no operand token */
-    { "I_LOR", 0 },       /* no operand token */
-    { "I_BXOR", 0 },      /* no operand token */
-    { "I_BNOT", 0 },      /* no operand token */
-    { "I_LNOT", 0 },      /* no operand token */
-    { "I_NEG", 0 },       /* no operand token */
-    { "I_SHL", 0 },       /* no operand token */
-    { "I_SHR", 0 },       /* no operand token */
-    { "I_EXNI", 1 },      /* *[v_1] */
-    { "I_EXNF", 1 },      /* *[v_1] */
-    { "I_EXNS", 1 },      /* *[v_1] */
-    { "I_EXNC", 1 },      /* *[v_1] */
-    { "I_EXNE", 1 },      /* *[v_1] */
-    { "I_EXGI", 1 },      /* *[v_1] */
-    { "I_EXGF", 1 },      /* *[v_1] */
-    { "I_EXGS", 1 },      /* *[v_1] */
-    { "I_EXGC", 1 },      /* *[v_1] */
-    { "I_EXGE", 1 },      /* *[v_1] */
-    { "I_EXLI", 1 },      /* *[v_1] */
-    { "I_EXLF", 1 },      /* *[v_1] */
-    { "I_EXLS", 1 },      /* *[v_1] */
-    { "I_EXLC", 1 },      /* *[v_1] */
-    { "I_EXLE", 1 },      /* *[v_1] */
-    { "I_EXMI", 1 },      /* *[m_1] */
-    { "I_EXMF", 1 },      /* *[m_1] */
-    { "I_EXMS", 1 },      /* *[m_1] */
-    { "I_EXMC", 1 },      /* *[m_1] */
-    { "I_EXME", 1 },      /* *[m_1] */
-    { "I_EXSI", 1 },      /* *[m_1] */
-    { "I_EXSF", 1 },      /* *[m_1] */
-    { "I_EXSS", 1 },      /* *[m_1] */
-    { "I_EXSC", 1 },      /* *[m_1] */
-    { "I_EXSE", 1 },      /* *[m_] -- width omitted in rccobj.h; [I] advance is 1 */
-    { "I_DPNI", 1 },      /* *[v_1] */
-    { "I_DPNF", 1 },      /* *[v_1] */
-    { "I_DPNS", 1 },      /* *[v_1] */
-    { "I_DPNC", 1 },      /* *[v_1] */
-    { "I_DPNE", 1 },      /* *[v_1] */
-    { "I_DPGI", 1 },      /* *[v_1] */
-    { "I_DPGF", 1 },      /* *[v_1] */
-    { "I_DPGS", 1 },      /* *[v_1] */
-    { "I_DPGC", 1 },      /* *[v_1] */
-    { "I_DPGE", 1 },      /* *[v_1] */
-    { "I_DPLI", 1 },      /* *[v_1] */
-    { "I_DPLF", 1 },      /* *[v_1] */
-    { "I_DPLS", 1 },      /* *[v_1] */
-    { "I_DPLC", 1 },      /* *[v_1] */
-    { "I_DPLE", 1 },      /* *[v_1] */
-    { "I_DPMI", 1 },      /* *[m_1] */
-    { "I_DPMF", 1 },      /* *[m_1] */
-    { "I_DPMS", 1 },      /* *[m_1] */
-    { "I_DPMC", 1 },      /* *[m_1] */
-    { "I_DPME", 1 },      /* *[m_1] */
-    { "I_DPSI", 1 },      /* *[m_1] */
-    { "I_DPSF", 1 },      /* *[m_1] */
-    { "I_DPSS", 1 },      /* *[m_1] */
-    { "I_DPSC", 1 },      /* *[m_1] */
-    { "I_DPSE", 1 },      /* *[m_1] */
-    { "I_ALTNA", 1 },     /* *[v_1] */
-    { "I_ALTGA", 1 },     /* *[v_1] */
-    { "I_ALTLA", 1 },     /* *[v_1] */
-    { "I_ALTNS", 1 },     /* *[v_1] */
-    { "I_ALTGS", 1 },     /* *[v_1] */
-    { "I_ALTLS", 1 },     /* *[v_1] */
-    { "I_ALTNM", 1 },     /* *[v_1] */
-    { "I_ALTGM", 1 },     /* *[v_1] */
-    { "I_ALTLM", 1 },     /* *[v_1] */
-    { "I_ALTND", 1 },     /* *[v_1] */
-    { "I_ALTGD", 1 },     /* *[v_1] */
-    { "I_ALTLD", 1 },     /* *[v_1] */
-    { "I_INCN", 1 },      /* *[v_1] */
-    { "I_INCG", 1 },      /* *[v_1] */
-    { "I_INCL", 1 },      /* *[v_1] */
-    { "I_DECN", 1 },      /* *[v_1] */
-    { "I_DECG", 1 },      /* *[v_1] */
-    { "I_DECL", 1 },      /* *[v_1] */
-    { "I_POP1", 0 },      /* no operand token */
-    { "I_POP2", 0 },      /* no operand token */
-    { "I_POP3", 0 },      /* no operand token */
-    { "I_POP4", 0 },      /* no operand token */
-    { "I_POP5", 0 },      /* no operand token */
-    { "I_POP6", 0 },      /* no operand token */
-    { "I_POP7", 0 },      /* no operand token */
-    { "I_POP8", 0 },      /* no operand token */
-    { "I_POP", 0 },       /* no operand token */
-    { "I_POPD", 1 },      /* *[u_1] */
-    { "I_CVIF", 0 },      /* no operand token */
-    { "I_CVFI", 0 },      /* no operand token */
-    { "I_DUP", 0 },       /* no operand token */
-    { "I_XCHG", 0 },      /* no operand token */
-    { "I_JMP", 2 },       /* *[a_2] */
-    { "I_JZ", 2 },        /* *[a_2] */
-    { "I_JNZ", 2 },       /* *[a_2] */
-    { "I_DJNZ", 3 },      /* *[v_1 a_2] */
+    { "I_NOP", 0 },
+    { "I_PSHIB", 1 },
+    { "I_PSHIW", 2 },
+    { "I_PSHID", 4 },
+    { "I_PUSHF", 4 },
+    { "I_PUSHS", 2 },
+    { "I_PUSHC", 4 },
+    { "I_SELF", 0 },
+    { "I_ADD", 0 },
+    { "I_SUB", 0 },
+    { "I_MUL", 0 },
+    { "I_DIV", 0 },
+    { "I_MOD", 0 },
+    { "I_TEQ", 0 },
+    { "I_TNE", 0 },
+    { "I_TLT", 0 },
+    { "I_TGT", 0 },
+    { "I_TLE", 0 },
+    { "I_TGE", 0 },
+    { "I_JEQ", 2 },
+    { "I_JNE", 2 },
+    { "I_JLT", 2 },
+    { "I_JGT", 2 },
+    { "I_JLE", 2 },
+    { "I_JGE", 2 },
+    { "I_BAND", 0 },
+    { "I_LAND", 0 },
+    { "I_BOR", 0 },
+    { "I_LOR", 0 },
+    { "I_BXOR", 0 },
+    { "I_BNOT", 0 },
+    { "I_LNOT", 0 },
+    { "I_NEG", 0 },
+    { "I_SHL", 0 },
+    { "I_SHR", 0 },
+    { "I_EXNI", 1 },
+    { "I_EXNF", 1 },
+    { "I_EXNS", 1 },
+    { "I_EXNC", 1 },
+    { "I_EXNE", 1 },
+    { "I_EXGI", 1 },
+    { "I_EXGF", 1 },
+    { "I_EXGS", 1 },
+    { "I_EXGC", 1 },
+    { "I_EXGE", 1 },
+    { "I_EXLI", 1 },
+    { "I_EXLF", 1 },
+    { "I_EXLS", 1 },
+    { "I_EXLC", 1 },
+    { "I_EXLE", 1 },
+    { "I_EXMI", 1 },
+    { "I_EXMF", 1 },
+    { "I_EXMS", 1 },
+    { "I_EXMC", 1 },
+    { "I_EXME", 1 },
+    { "I_EXSI", 1 },
+    { "I_EXSF", 1 },
+    { "I_EXSS", 1 },
+    { "I_EXSC", 1 },
+    { "I_EXSE", 1 },      /* width omitted in rccobj.h; [I] advance is 1 */
+    { "I_DPNI", 1 },
+    { "I_DPNF", 1 },
+    { "I_DPNS", 1 },
+    { "I_DPNC", 1 },
+    { "I_DPNE", 1 },
+    { "I_DPGI", 1 },
+    { "I_DPGF", 1 },
+    { "I_DPGS", 1 },
+    { "I_DPGC", 1 },
+    { "I_DPGE", 1 },
+    { "I_DPLI", 1 },
+    { "I_DPLF", 1 },
+    { "I_DPLS", 1 },
+    { "I_DPLC", 1 },
+    { "I_DPLE", 1 },
+    { "I_DPMI", 1 },
+    { "I_DPMF", 1 },
+    { "I_DPMS", 1 },
+    { "I_DPMC", 1 },
+    { "I_DPME", 1 },
+    { "I_DPSI", 1 },
+    { "I_DPSF", 1 },
+    { "I_DPSS", 1 },
+    { "I_DPSC", 1 },
+    { "I_DPSE", 1 },
+    { "I_ALTNA", 1 },
+    { "I_ALTGA", 1 },
+    { "I_ALTLA", 1 },
+    { "I_ALTNS", 1 },
+    { "I_ALTGS", 1 },
+    { "I_ALTLS", 1 },
+    { "I_ALTNM", 1 },
+    { "I_ALTGM", 1 },
+    { "I_ALTLM", 1 },
+    { "I_ALTND", 1 },
+    { "I_ALTGD", 1 },
+    { "I_ALTLD", 1 },
+    { "I_INCN", 1 },
+    { "I_INCG", 1 },
+    { "I_INCL", 1 },
+    { "I_DECN", 1 },
+    { "I_DECG", 1 },
+    { "I_DECL", 1 },
+    { "I_POP1", 0 },
+    { "I_POP2", 0 },
+    { "I_POP3", 0 },
+    { "I_POP4", 0 },
+    { "I_POP5", 0 },
+    { "I_POP6", 0 },
+    { "I_POP7", 0 },
+    { "I_POP8", 0 },
+    { "I_POP", 0 },
+    { "I_POPD", 1 },
+    { "I_CVIF", 0 },
+    { "I_CVFI", 0 },
+    { "I_DUP", 0 },
+    { "I_XCHG", 0 },
+    { "I_JMP", 2 },
+    { "I_JZ", 2 },
+    { "I_JNZ", 2 },
+    { "I_DJNZ", 3 },
     { "I_JTAB", PCODE_OPERAND_VARIABLE },      /* no operand token: variable JT record chain [I case 0x79] */
-    { "I_CALL", 0 },      /* no operand token */
-    { "I_CALLD", 4 },     /* *[c_4] */
-    { "I_RET", 1 },       /* *[u_1] */
-    { "I_SUS", 0 },       /* no operand token */
-    { "I_END", 0 },       /* no operand token */
-    { "I_DLY", 0 },       /* no operand token */
-    { "I_DUPX", 0 },      /* no operand token */
-    { "I_ABORT", 0 },     /* no operand token */
-    { "I_JGTZ", 2 },      /* *[a_2] */
-    { "I_JGEZ", 2 },      /* *[a_2] */
-    { "I_JLTZ", 2 },      /* *[a_2] */
-    { "I_JLEZ", 2 },      /* *[a_2] */
-    { "I_PUSHZ", 0 },     /* no operand token */
-    { "I_RAND", 0 },      /* no operand token */
-    { "I_PUSHN1", 0 },    /* no operand token */
-    { "I_CALLAS", 0 },    /* no operand token */
-    { "I_CALLDAS", 4 },   /* *[c_4] -- [I] has NO case 138: header-only */
+    { "I_CALL", 0 },
+    { "I_CALLD", 4 },
+    { "I_RET", 1 },
+    { "I_SUS", 0 },
+    { "I_END", 0 },
+    { "I_DLY", 0 },
+    { "I_DUPX", 0 },
+    { "I_ABORT", 0 },
+    { "I_JGTZ", 2 },
+    { "I_JGEZ", 2 },
+    { "I_JLTZ", 2 },
+    { "I_JLEZ", 2 },
+    { "I_PUSHZ", 0 },
+    { "I_RAND", 0 },
+    { "I_PUSHN1", 0 },
+    { "I_CALLAS", 0 },
+    { "I_CALLDAS", 4 },   /* [I] has NO case 138: header-only */
 
 };
 

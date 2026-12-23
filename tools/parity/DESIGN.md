@@ -344,11 +344,11 @@ scanned" otherwise looks identical to success.
 Both are recorded because they change how the shipped data must be read.
 
 1. **The RLE decoder loop is driven by the output cursor, not the input cursor.**
-   `vpack.cpp:865-912` fills until `oSize` bytes exist, *then* requires the next
-   input byte to be `0x97`. A decoder that scans input bytes until it sees `0x97`
+   It takes tokens until the declared size is reached, *then* requires the next
+   input byte to be `0x97` (`research/notes/formats/rle-codec.md`, section 4). A decoder that scans input bytes until it sees `0x97`
    decodes past the terminator into whatever follows and silently returns the wrong
-   length — it produced 213 bogus `.TEX` tiling failures before the source was
-   re-read. Any port that reimplements `CCompressor_Decompress` must reproduce the
+   length — it produced 213 bogus `.TEX` tiling failures before this was
+   understood. Any port that reimplements `CCompressor_Decompress` must reproduce the
    output-driven loop and the post-loop terminator test.
 2. **`.SEQ` animation chains partition the frames exactly, and a frame whose `next`
    equals its own index is a self-link, not a cycle.** The frame record's next-link is

@@ -117,6 +117,26 @@ static PcodeObject     object;
 static PcodeVm         vm;
 static Ren_ParticlePool particles;
 
+/* The surface coordinate of a corner, as Proj_Face forms it: relative to the surface origin. */
+static float surface_at(const MapFace *f, int corner, int axis)
+{
+    const MapVertex *v = f->vertices[corner];
+    const float     *t = &f->texSys->uv[axis * 3];
+
+    return (v->x - f->uv[2]) * t[0] + (v->y - f->uv[3]) * t[1] + (v->z - f->f50) * t[2];
+}
+
+/* What a baked surface depends on, before and after the brush moved. */
+static float glue0[8];
+static int texture_glued(const MapFace *f)
+{
+    int i, ok = f->uv[0] == 5.0f && f->uv[1] == 7.0f;
+
+    for (i = 0; i < 8; i++)
+        ok = ok && fabsf(surface_at(f, i / 2, i & 1) - glue0[i]) < 0.01f;
+    return ok;
+}
+
 static const float ORG[3] = { 100.0f, 50.0f, 0.0f };
 
 static void quad(int fi, int axis, float at, float sign, const float c[3], float half)
@@ -134,6 +154,7 @@ static void quad(int fi, int axis, float at, float sign, const float c[3], float
     ts[fi].uv[a] = 1.0f;             /* S along a, T along b */
     ts[fi].uv[3 + b] = 1.0f;
     f->uv[0] = 5.0f; f->uv[1] = 7.0f;
+    f->uv[2] = c[0]; f->uv[3] = c[1]; f->f50 = c[2];
     f->textureId = 0;
     for (i = 0; i < 4; i++) {
         float v[3];
@@ -470,7 +491,6 @@ static void test_particles(int s)
 static void test_door(int d)
 {
     const MapFace *px = &face[WALLS + 1];                     /* the brush's +x face */
-    float          s0, t0;
     int            i;
 
     CHECK(px->vertices[0] != &vert[(WALLS + 1) * 4] && vert[(WALLS + 1) * 4].x == 132.0f, "private vertices");
@@ -479,7 +499,8 @@ static void test_door(int d)
     CHECK(NEAR(probe(0, 50, 20, 300), 68), "door blocks at its authored place");
 
     /* 300 units along +x at 200/s, destination 300 away: arrives, stops, is refiled. */
-    s0 = px->vertices[0]->y * px->texSys->uv[1] + px->uv[0];
+    for (i = 0; i < 8; i++)
+        glue0[i] = surface_at(px, i / 2, i & 1);
     sf(d, 0x98, 400); sf(d, 0x9c, 50); sf(d, 0xa0, 0);
     sf(d, 0x74, 200); sf(d, 0x7c, 0);
     WorldEffects_Tick(0.5f);
@@ -489,26 +510,19 @@ static void test_door(int d)
     CHECK(ef(d, 0x68) == 400 && ef(d, 0x74) == 0, "clamped to the destination and stopped");
     CHECK(NEAR(probe(0, 50, 20, 800), 368), "collision moved with it");
     CHECK(filed_in(100, 50) == 0 && filed_in(400, 50) == 1, "refiled in the polyobj grid");
-    CHECK(NEAR(px->vertices[0]->y * px->texSys->uv[1] + px->vertices[0]->x * px->texSys->uv[0] + px->uv[0], s0),
-          "texture stays glued after a move");
+    CHECK(texture_glued(px), "texture stays glued after a move");
 
     /* Turn 90 degrees left at 1 rad/s: +x face ends up facing +y. */
     msg_count = 0;
     si(d, 0x120, 0x10);
     sf(d, 0xcc, 1.0f); sf(d, 0xd8, 1.5707964f);
-    s0 = px->uv[0]; t0 = px->uv[1];
     for (i = 0; i < 3; i++) WorldEffects_Tick(0.5f);
     CHECK(NEAR(ef(d, 0xa4), 1.5f) && msg_count == 0 && NEAR(ef(d, 0x94), -0.5f), "turning");
     WorldEffects_Tick(0.5f);
     CHECK(ef(d, 0xa4) == 1.5707964f && ef(d, 0xcc) == 0, "turn snaps to the target");
     CHECK(msg_count == 1 && msgs[0].type == 0x38 && msgs[0].slot == d && msgs[0].p[0] == 0 && msgs[0].p[2] == -1, "yaw-done message");
     CHECK(NEAR(px->plane->normal[1], 1) && NEAR(px->plane->normal[0], 0) && NEAR(px->plane->dist, 82), "plane turned");
-    CHECK(s0 != px->uv[0] || t0 != px->uv[1], "texture origin follows the turn");
-    for (i = 0; i < 4; i++) {
-        float u = px->vertices[i]->x * px->texSys->uv[0] + px->vertices[i]->y * px->texSys->uv[1] +
-                  px->vertices[i]->z * px->texSys->uv[2] + px->uv[0];
-        CHECK(NEAR(u, vert[(WALLS + 1) * 4 + i].y + 5.0f), "u of each vertex unchanged by the turn");
-    }
+    CHECK(texture_glued(px), "texture stays glued after a turn");
 
     /* linkPoly picks up a scripted move, and ignores an actor without the flag. */
     Entity_SetAngles(Entity_At(&pool, d), 0, 0, 0);

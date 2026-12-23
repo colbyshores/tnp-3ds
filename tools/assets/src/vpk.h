@@ -98,8 +98,8 @@ int  vpk_writer_begin(vpk_writer_t *w, const char *path, const char *title,
                       int compression, vpk_err err);
 /* Preserve a source pack's 34 title bytes verbatim instead of writing `title`. */
 void vpk_writer_set_raw_title(vpk_writer_t *w, const uint8_t *raw34);
-/* allow_compress != 0 applies the .SFD/.TEX allowlist + >25 % gate exactly as
- * VPACK.CPP does. data is the uncompressed payload. */
+/* allow_compress != 0 applies the .SFD/.TEX allowlist and the size gate of
+ * research/notes/formats/rle-codec.md. data is the uncompressed payload. */
 int  vpk_writer_add(vpk_writer_t *w, const char *name,
                     const uint8_t *data, size_t len, int allow_compress,
                     vpk_err err);

@@ -9,10 +9,8 @@
  * can walk a code buffer one instruction at a time.
  *
  * EVIDENCE (every operand size in opcodes.c cites one of these two tiers):
- *   [H] research/sources/rtsource/rcc-freeze/rccobj.h — the operand-size legend at
- *       :17-26 (`i u f s c e a v m d`) and the per-opcode comment tokens, e.g.
- *       `I_PSHIW ... *[i_2] i` (:30), `I_EXMS ... e *[m_1] s` (:84),
- *       `I_DJNZ ... *[v_1 a_2]` (:163). Terminator `PCODE_INSTRUCTION_COUNT` (:185).
+ *   [H] research/sources/rtsource/rcc-freeze/rccobj.h: opcode names,
+ *       numbers and operand kinds, used as documentation. Terminator `PCODE_INSTRUCTION_COUNT` (:185).
  *   [I] PC_Interpret (FUN_00455a40) in ~/tools/ws/tnp_analysis/decomp/tnp_decompiled.c
  *       lines 79280..81342 — `switch((byte)*param_1)` with `puVar16` as the code
  *       cursor (initialised to `param_1 + 1`, i.e. pc+1). Each case's operand size

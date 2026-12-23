@@ -1,12 +1,14 @@
-"""VPK container reader and the `CCompressor` RLE decoder.
+"""VPK container reader and a decoder for its run-length compressed entries.
 
 Layout authority: research/notes/formats/vpk.md (confirmed against the retail
-reader `VPK_LookupFile` FUN_00470370 and `CCompressor_Decompress` FUN_0046fcb0).
+reader `VPK_LookupFile` FUN_00470370). The decoder follows
+research/notes/formats/rle-codec.md and shares no code with src/asset/vpk.c, so that
+the two can check each other.
 
 The 64-byte on-disk index record is NOT the 76-byte in-memory record the engine
 builds at mount time; only the on-disk form appears in a file.
 
-Provenance: original, written from vpk.md.
+Provenance: original, written from vpk.md and rle-codec.md.
 """
 
 from __future__ import annotations
@@ -20,6 +22,7 @@ MAGIC_MARKER = b"VPK"
 ONEAHEX = 0x1A
 VERSION_MAJOR = 1
 RLE_TERMINATOR = 0x97
+RLE_PREFIX = struct.Struct("<BBI")  # escape group, 1, size of the decoded data
 
 
 class VpkError(Exception):
@@ -119,47 +122,41 @@ def read_blob(pack_path: str, entry: Entry) -> bytes:
 
 
 def decompress(blob: bytes) -> bytes:
-    """`CCompressor_Decompress` (vpack.cpp:865-912, FUN_0046fcb0).
+    """Decode one run-length stream (research/notes/formats/rle-codec.md).
 
-    Stream: [0] sentinel 0..7, [1] marker 1, [2..5] dword uncompressed size,
-    [6..] runs, then terminator 0x97. A run is (sentinel<<5)|count followed by
-    the value; any other byte is a literal.
-
-    The loop is driven by the **output** cursor, not the input cursor: the engine
-    stops as soon as `oSize` bytes exist and then requires the next input byte to
-    be the terminator. Driving it from the input side decodes past the terminator
-    into whatever follows and silently produces the wrong length.
+    The end is found by counting output, because 0x97 is also a valid literal and
+    a valid run token. Bytes after the end mark are ignored. Raises VpkError for
+    everything section 4 of the note calls rejected.
     """
-    if len(blob) < 6:
-        raise VpkError(f"compressed blob too short ({len(blob)} B)")
-    sentinel = blob[0]
-    if sentinel > 7:
-        raise VpkError(f"sentinel {sentinel} > 7")
-    if blob[1] != 1:
-        raise VpkError(f"marker byte is {blob[1]}, expected 1")
-    osize = struct.unpack_from("<I", blob, 2)[0]
-    run_prefix = sentinel << 5
-    out = bytearray()
-    cursor = 6
-    n = len(blob)
-    while len(out) < osize:
-        if cursor >= n:
-            raise VpkError(f"stream ended after {len(out)} of {osize} bytes")
-        b = blob[cursor]
-        if (b & 0xE0) == run_prefix:
-            if cursor + 1 >= n:
-                raise VpkError("run value byte missing")
-            out.extend(bytes([blob[cursor + 1]]) * (b & 0x1F))
-            cursor += 2
-        else:
-            out.append(b)
-            cursor += 1
-    if len(out) != osize:
-        raise VpkError(f"produced {len(out)} bytes, header declared {osize}")
-    if cursor >= n or blob[cursor] != RLE_TERMINATOR:
-        got = "EOF" if cursor >= n else f"{blob[cursor]:#04x}"
-        raise VpkError(f"terminator is {got}, expected {RLE_TERMINATOR:#04x}")
-    return bytes(out)
+    if len(blob) < RLE_PREFIX.size:
+        raise VpkError(f"RLE stream of {len(blob)} B has no complete prefix")
+    group, kind, size = RLE_PREFIX.unpack_from(blob)
+    if group > 7 or kind != 1:
+        raise VpkError(f"not an RLE stream: starts with {group:#04x} {kind:#04x}")
+
+    # The 32 byte values of the escape group are run tokens with 0..31 copies.
+    copies_of = {group * 32 + copies: copies for copies in range(32)}
+    data = bytearray()
+    pos = RLE_PREFIX.size
+    while len(data) < size:
+        if pos >= len(blob):
+            raise VpkError(f"RLE stream ends after {len(data)} of {size} B")
+        copies = copies_of.get(blob[pos])
+        if copies is None:
+            data.append(blob[pos])
+            pos += 1
+            continue
+        value = blob[pos + 1:pos + 2]
+        if not value:
+            raise VpkError(f"RLE stream ends inside the run at {pos}")
+        if copies > size - len(data):
+            raise VpkError(f"run of {copies} at {pos} passes the declared {size} B")
+        data += value * copies
+        pos += 2
+
+    if blob[pos:pos + 1] != bytes([RLE_TERMINATOR]):
+        raise VpkError(f"no RLE end mark at {pos}")
+    return bytes(data)
 
 
 def load_payload(pack_path: str, pack: Pack, entry: Entry) -> tuple[bytes, bool]:
