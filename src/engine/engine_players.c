@@ -10,15 +10,21 @@
  *          Retail (0x497fb0) sends him to the origin, inside solid space (see PD-EL8).
  *   PD-EP3 The synth is opened the first time MIDI_ACTIVE is on, not at boot, so a
  *          silent configuration never touches the audio device.
+ *   PD-EP5 Retail starts with cd_active 1 and midi_active 0. Without CD tracks that would be
+ *          silence, so the port starts with MIDI_ACTIVE 1. The first time tracks are there it
+ *          is set to 0, as in retail, and back when they are gone. cd_found (archived)
+ *          remembers which, so that a later choice of the player stands.
  *
  * Provenance: spec-derived (GPL v2 posture), see engine_players.h.
  */
 #include "engine_players.h"
 #include "hud/hud_statbar.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "console/console.h"
+#include "engine_flic.h"
 #include "engine_level.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
@@ -45,6 +51,14 @@ static struct {
     int   started;          /* the song handed to the synth, 0 = none */
     int   opened;           /* 1 synth open, -1 unavailable */
     float volume;
+    int   paused;
+    struct {
+        int   opened;       /* 1 tracks found, -1 none */
+        int   song;         /* the song whose track was started, 0 = none */
+        int   track;        /* to repeat or to follow when it ends, 0 = stopped */
+        int   paused;       /* cd_pause */
+        float volume;
+    } cd;
 } g_music;
 
 static uint32_t rd32(const uint8_t *p)
@@ -53,7 +67,7 @@ static uint32_t rd32(const uint8_t *p)
 }
 
 /* TEXT\MUSIC.TXT: `<song> <cd track> "<midi file>"` per line, ';' comments. */
-static int song_file(int song, char *out, size_t cap)
+static int song_file(int song, char *out, size_t cap, int *track)
 {
     void       *buf = NULL;
     size_t      len = 0, i = 0;
@@ -72,8 +86,10 @@ static int song_file(int song, char *out, size_t cap)
         for (; i < len && t[i] >= '0' && t[i] <= '9' && digits < 6; i++, digits++)
             id = id * 10 + (t[i] - '0');
         if (digits > 0 && id == song) {
-            while (i < len && t[i] != '"' && t[i] != '\n')
-                i++;
+            for (id = 0; i < len && t[i] != '"' && t[i] != '\n'; i++)
+                if (t[i] >= '0' && t[i] <= '9' && id < 1000)
+                    id = id * 10 + (t[i] - '0');
+            *track = id;
             for (i++; i < len && t[i] != '"' && t[i] != '\n' && n + 1 < cap; i++)
                 out[n++] = t[i];
             out[n] = '\0';
@@ -96,10 +112,11 @@ static void music_start(void)
     char     path[64] = "MUSIC\\", name[32];
     void    *mds = NULL;
     size_t   len = 0;
+    int      track;
     pal_result r;
 
     g_music.started = g_music.song;     /* one attempt per request */
-    if (!song_file(g_music.song, name, sizeof name)) {
+    if (!song_file(g_music.song, name, sizeof name, &track)) {
         PAL_Log("MUSIC: song number not in TEXT\\MUSIC.TXT");
         return;
     }
@@ -119,11 +136,129 @@ static void music_start(void)
     PAL_MIDI_SetVolume(g_music.volume);
 }
 
+/* ---- CD tracks ---- */
+
+static void cd_find(void)
+{
+    static const char *const dirs[] = { "Music", "MUSIC", "music" };
+    char                     root[512], dir[600];
+    ConsoleCvar             *midi = Console_FindVariable("MIDI_ACTIVE");
+    ConsoleCvar             *was = Console_FindVariable("cd_found");
+    size_t                   d;
+    int                      n;
+
+    g_music.cd.opened = -1;
+    g_music.cd.volume = Console_GetFloat("CD_VOLUME", 0.2f);
+    for (n = 0; g_music.cd.opened < 0 && Engine_MediaRoot(n, root, sizeof root); n++)
+        for (d = 0; g_music.cd.opened < 0 && d < sizeof dirs / sizeof dirs[0]; d++) {
+            snprintf(dir, sizeof dir, "%s/%s", root, dirs[d]);
+            PAL_CD_SetSource(dir);
+            if (PAL_CD_Init() == PAL_OK)
+                g_music.cd.opened = 1;
+        }
+    if (g_music.cd.opened > 0) {
+        char line[660];
+        snprintf(line, sizeof line, "MUSIC: CD tracks up to %d in %s", PAL_CD_TrackCount(), dir);
+        PAL_Log(line);
+        PAL_CD_SetVolume(g_music.cd.volume);
+    }
+    if (midi == NULL || was == NULL || (Console_CvarValue(was) != 0.0f) == (g_music.cd.opened > 0))
+        return;                                 /* PD-EP5 */
+    (void)Console_SetFloat(was, g_music.cd.opened > 0 ? 1.0f : 0.0f);
+    (void)Console_SetFloat(midi, g_music.cd.opened > 0 ? 0.0f : Console_GetFloat("CD_ACTIVE", 1.0f));
+}
+
+/* One attempt; a track that cannot be played is not tried again and again. */
+static void cd_play(int track)
+{
+    g_music.cd.paused = 0;
+    g_music.cd.track = PAL_CD_Play(track) == PAL_OK ? track : 0;
+    if (g_music.cd.track == 0)
+        PAL_Log("MUSIC: cannot play the CD track");
+}
+
+static void cd_update(void)
+{
+    const int   active = Console_GetFloat("CD_ACTIVE", 0.0f) != 0.0f;
+    const float volume = Console_GetFloat("CD_VOLUME", 0.2f);
+    char        name[32];
+    int         track = 2;                      /* of a number that is not in the list */
+
+    if (g_music.cd.opened == 0)
+        cd_find();
+    if (g_music.cd.opened < 0)
+        return;
+    if (volume != g_music.cd.volume) {
+        g_music.cd.volume = volume;
+        PAL_CD_SetVolume(volume);
+    }
+    if (!active) {
+        if (g_music.cd.song != 0 || g_music.cd.track != 0)
+            PAL_CD_Stop();
+        g_music.cd.song = g_music.cd.track = 0;
+    } else if (g_music.song != 0 && g_music.cd.song != g_music.song) {
+        g_music.cd.song = g_music.song;
+        (void)song_file(g_music.song, name, sizeof name, &track);
+        cd_play(track);
+    } else if (g_music.cd.track != 0 && !g_music.cd.paused && !PAL_CD_IsPlaying()) {
+        /* 0x4a2380: over; again, or the next one and the first after the last */
+        track = g_music.cd.track;
+        if (Console_GetFloat("cd_repeat", 1.0f) == 0.0f)
+            track = track < PAL_CD_TrackCount() ? track + 1 : 1;
+        cd_play(track);
+    }
+}
+
+static int cd_ready(void)
+{
+    return g_music.cd.opened > 0 && Console_GetFloat("CD_ACTIVE", 0.0f) != 0.0f;
+}
+static void cmd_cd_play(int argc, char **argv)          /* 0x4a30a0 */
+{
+    int         track = 0;
+    const char *c;
+
+    for (c = argc > 1 ? argv[1] : ""; *c >= '0' && *c <= '9' && track < 100; c++)
+        track = track * 10 + (*c - '0');
+    if (argc < 2)
+        PAL_Log("usage:  CD_PLAY <track>");
+    else if (*c != '\0' || track < 1 || track > PAL_CD_TrackCount())
+        PAL_Log("Invalid track");
+    else if (cd_ready())
+        cd_play(track);
+}
+static void cmd_cd_stop(int argc, char **argv)          /* 0x4a3380 */
+{
+    (void)argc; (void)argv;
+    PAL_CD_Stop();
+    g_music.cd.track = 0;
+}
+static void cmd_cd_next(int argc, char **argv)          /* 0x4a3490 */
+{
+    (void)argc; (void)argv;
+    if (cd_ready() && g_music.cd.track != 0)
+        cd_play(g_music.cd.track < PAL_CD_TrackCount() ? g_music.cd.track + 1 : 1);
+}
+static void cmd_cd_pause(int argc, char **argv)         /* 0x4a3a90, on and off */
+{
+    (void)argc; (void)argv;
+    if (cd_ready() && g_music.cd.track != 0)
+        PAL_CD_Pause(g_music.cd.paused = !g_music.cd.paused);
+}
+
+int EnginePlayers_CdPresent(void) { return g_music.cd.opened > 0; }
+
+/* ---- both ---- */
+
 static void music_update(void)
 {
-    int   active = Console_GetFloat("MIDI_ACTIVE", 0.0f) != 0.0f;
+    int   active;
     float volume = Console_GetFloat("MIDI_VOLUME", 1.0f);
 
+    if (g_music.paused || Engine_FlicBusy())
+        return;                         /* 0x41b010: remembered in 0x6e95a8, played later */
+    cd_update();
+    active = Console_GetFloat("MIDI_ACTIVE", 0.0f) != 0.0f;     /* PD-EP5 may have set it */
     if (active && g_music.opened == 0) {
         g_music.opened = PAL_MIDI_Init() == PAL_OK ? 1 : -1;
         if (g_music.opened < 0)
@@ -142,6 +277,19 @@ static void music_update(void)
     } else if (g_music.song != 0 && g_music.started != g_music.song) {
         music_start();
     }
+}
+
+void EnginePlayers_MusicPause(int on)
+{
+    if (g_music.paused == (on != 0))
+        return;
+    g_music.paused = on != 0;
+    if (!on)
+        music_update();                 /* a new song first, so that the old one stays quiet */
+    if (g_music.opened > 0)
+        PAL_MIDI_Pause(on);
+    if (g_music.cd.opened > 0 && !g_music.cd.paused)
+        PAL_CD_Pause(on);
 }
 
 int EnginePlayers_Song(void) { return g_music.song; }
@@ -353,7 +501,16 @@ void EnginePlayers_PddReset(void)
 
 void EnginePlayers_Init(void)
 {
+    static const struct { const char *name; ConsoleCmdFn fn; } cmds[] = {
+        { "cd_play", cmd_cd_play }, { "cd_stop", cmd_cd_stop },
+        { "cd_next", cmd_cd_next }, { "cd_pause", cmd_cd_pause }
+    };
     PcodePlayerProvider p;
+    size_t              i;
+
+    for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++)
+        if (Console_FindCommand(cmds[i].name) < 0)
+            (void)Console_AddCommand(cmds[i].name, cmds[i].fn, 0);
 
     World_PlayersInit(&g_players);
     g_camera_target = -1;
@@ -392,6 +549,8 @@ void EnginePlayers_Shutdown(void)
         PAL_MIDI_Stop();
         PAL_MIDI_Shutdown();
     }
+    if (g_music.cd.opened > 0)
+        PAL_CD_Shutdown();
     memset(&g_music, 0, sizeof g_music);
     World_PlayersInit(&g_players);
     EnginePlayers_PddReset();

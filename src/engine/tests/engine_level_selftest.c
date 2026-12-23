@@ -433,12 +433,12 @@ static void test_held_keys(void)
     EnginePdd *pdd = EnginePlayers_Pdd();
     int        i;
 
-    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_TAB, 1);
+    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_P, 1);
     CHECK(pdd->openSection >= 0);
-    Engine_HandleKey(PAL_KEY_TAB, 0);
-    Engine_HandleKey(PAL_KEY_TAB, 1);
+    Engine_HandleKey(PAL_KEY_P, 0);
+    Engine_HandleKey(PAL_KEY_P, 1);
     CHECK(pdd->openSection == -1);
-    Engine_HandleKey(PAL_KEY_TAB, 0);
+    Engine_HandleKey(PAL_KEY_P, 0);
 
     for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_ESCAPE, 1);
     CHECK(Menu_IsOpen() && menu_actions() == 0);

@@ -65,8 +65,16 @@ EnginePdd *EnginePlayers_Pdd(void);
 
 /* ---- music ---------------------------------------------------------------- */
 
-/* Song number last requested by playMusic, 0 = none. */
+/* Song number last requested by playMusic, 0 = none. A song number stands for a MIDI file
+ * and a CD track (TEXT\MUSIC.TXT). As in retail (0x41b010) the first plays while
+ * MIDI_ACTIVE is on and the second while CD_ACTIVE is, neither asking about the other. */
 int EnginePlayers_Song(void);
+
+/* Hold both, or let them go on. A song asked for while a movie is up starts afterwards. */
+void EnginePlayers_MusicPause(int on);
+
+/* 1 when CD tracks were found: Music/TrackNN.ogg in one of Engine_MediaRoot's places. */
+int EnginePlayers_CdPresent(void);
 
 /* A saved game goes on: its camera target and its song (0 = leave the music alone). */
 void EnginePlayers_Resume(int cameraTarget, int song);

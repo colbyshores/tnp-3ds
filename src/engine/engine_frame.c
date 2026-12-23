@@ -71,6 +71,7 @@
  *
  * Provenance: spec-derived (GPL v2 posture), see engine_frame.h.
  */
+#include "engine_flic.h"
 #include "engine_frame.h"
 #include "engine_camera.h"
 #include "engine_demo.h"
@@ -1367,10 +1368,20 @@ void Engine_Frame(void)
     phase_tic_pump();
     was = Prof_Enter(PROF_INPUT);
     EngineScript_Input((int)fr.frame_count);
+    if (Engine_FlicFrame(g_fixed_step)) {   /* a movie is up: the game stands still */
+        Prof_Leave(was);
+        EngineScript_Present((int)fr.frame_count);
+        profile_frame();
+        return;
+    }
     phase_input();
     Prof_Leave(was);
     phase_client_update();
     phase_server_update();
+    if (Engine_FlicBusy()) {                /* the level opens with one: not a glimpse of it */
+        profile_frame();
+        return;
+    }
 
     /* Advance the follow-camera POSITION spring once per frame, after the world
      * tick so it reads the player's post-tick origin, then publish the listener
@@ -1396,6 +1407,10 @@ void Engine_Frame(void)
     Engine_UpdateStatState();
 
     Engine_UpdateSubsystems();
+    if (Engine_FlicBusy()) {                /* a deferred command started one */
+        profile_frame();
+        return;
+    }
     phase_vid_service();
     phase_before_render();
     reset_frame_counters();

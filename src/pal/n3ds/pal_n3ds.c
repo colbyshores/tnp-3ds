@@ -1,7 +1,7 @@
 /*
  * pal_n3ds.c — Nintendo 3DS (libctru) backend of pal.h: core, memory, time, video,
- * input, files, and the absent subsystems (CD, DirectPlay, AVI). Sound and music
- * live in pal_n3ds_audio.c.
+ * input, files, and the absent subsystems (CD, DirectPlay). Sound and music live in
+ * pal_n3ds_audio.c, movies in pal_n3ds_avi.c.
  *
  * Provenance: original code for this port; no retail counterpart.
  *
@@ -13,7 +13,7 @@
  *   Colour      Palette lookup to RGB565 at present time, so palette effects cost
  *               nothing in the renderer.
  *   CD audio    Dropped: the console has no drive. Music is the MIDI path only.
- *   Cutscenes   No AVI decoder: PAL_AVI_* report PAL_NOTAVAILABLE.
+ *   Cutscenes   The game's own AVI files, from sdmc:/3ds/tnp/AVIS (pal_n3ds_avi.c).
  *   Networking  No transport: single-player only (UDP calls fail cleanly).
  *   Assets      Read from sdmc:/3ds/tnp/ (user-supplied; nothing is bundled).
  */
@@ -840,8 +840,3 @@ pal_result PAL_UDP_SetAddr(pal_udp_addr *a, const char *h, int p) { (void)a; (vo
 int PAL_UDP_AddrPort(const pal_udp_addr *a) { (void)a; return -1; }
 int PAL_UDP_AddrEqual(const pal_udp_addr *a, const pal_udp_addr *b) { return memcmp(a, b, sizeof *a) == 0; }
 
-pal_result PAL_AVI_Init(void)  { return PAL_NOTAVAILABLE; }
-void PAL_AVI_Shutdown(void)    { }
-pal_result PAL_AVI_Open(const char *p) { (void)p; return PAL_NOTAVAILABLE; }
-int  PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h) { (void)rgb; (void)w; (void)h; return PAL_NOTAVAILABLE; }
-void PAL_AVI_Close(void)       { }

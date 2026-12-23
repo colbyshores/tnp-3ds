@@ -499,19 +499,26 @@ int PAL_MIDI_IsPlaying(void);
  * no CD drive (and on 3DS, PROJECT-SPEC §4.1 "the CD path must be dropped
  * entirely") PAL_CD_Init returns PAL_NOTAVAILABLE and the engine falls through
  * to MIDI — matching the original's hard-drive-install behaviour (audio §10).
+ *
+ * The desktop plays the disc's tracks from files, TrackNN.ogg as rips name them, NN being
+ * the number on the disc (track 1 is the data track).
  */
+
+/* PAL_CD_SetSource — the directory that holds the track files; before PAL_CD_Init. The
+ * original's source was the drive, so its interface has no place for this. */
+void PAL_CD_SetSource(const char *dir);
 
 /* PAL_CD_Init — open the cdaudio device (CD_Init @ 0x4a19a0, audio §10). */
 pal_result PAL_CD_Init(void);
 void       PAL_CD_Shutdown(void);
 
-/* PAL_CD_TrackCount — number of audio tracks, 0 if none (MCI_STATUS MMS_NUMBER, audio §10). */
+/* PAL_CD_TrackCount — number of the last track, 0 if none (MCI_STATUS MMS_NUMBER, audio §10). */
 int PAL_CD_TrackCount(void);
 
 /*
  * PAL_CD_Play — play one track (CD_Play @ 0x4a1ef0, audio §10). The original
- * fell back to track 1 if `track` exceeded the count. Returns PAL_NOTAVAILABLE
- * when cd_active is off / no disc (the engine then plays MIDI).
+ * fell back to track 1 if `track` exceeded the count; as that is data, the first track
+ * there is plays here. It plays once. Returns PAL_NOTAVAILABLE without a disc.
  */
 pal_result PAL_CD_Play(int track);
 
@@ -878,24 +885,61 @@ int PAL_UDP_AddrEqual(const pal_udp_addr *a, const pal_udp_addr *b);
  * avis\raven.avi, resource-layer.md §4.1). The engine draws the decoded frames
  * through the framebuffer, so the PAL only has to hand back decoded frames.
  *
- * On the desktop backend this is a stub (no MSVFW on Linux): PAL_AVI_Open
- * returns PAL_NOTAVAILABLE and the engine skips the movie, matching the
- * original's "movies were not found" continue path (resource-layer.md §4.1).
- * On 3DS the substitution is a pre-converted frame sequence (PROJECT-SPEC §4.1).
+ * No codec library is involved: common/avi.c reads the two codecs the game ships
+ * (uncompressed and Microsoft Video 1, both 8-bit with a palette) and common/avi_play.c
+ * keeps the time; a backend adds the file access and the sound output. A movie that is
+ * missing or not understood makes PAL_AVI_Open fail, and the engine goes on without it,
+ * like the original (0x404c40: "Could not play video %s", then the next in the queue).
+ *
+ * PAL_AVI_Info, _Start, _Time and _Frame go beyond the original three calls. A plain
+ * "next RGB picture" cannot say which picture is due, has no sound, and turns the 8-bit
+ * picture and its palette into three times the bytes although the framebuffer is 8-bit
+ * with a palette too; the original's fades are palette fades (0x414b60, 0x40a2f0).
  */
 
 /* PAL_AVI_Init / PAL_AVI_Shutdown — bring up the movie decoder. */
 pal_result PAL_AVI_Init(void);
 void       PAL_AVI_Shutdown(void);
 
-/* PAL_AVI_Open — open a movie by path (a user-supplied file). */
+/* PAL_AVI_Open — open a movie by path (a user-supplied file), closing the one before.
+ * PAL_NOTFOUND without the file, PAL_ERROR when it is not a movie this port can show. */
 pal_result PAL_AVI_Open(const char *path);
 
+typedef struct pal_avi_info {
+    int    width, height;
+    int    frames;                      /* as the file's header says */
+    double fps;
+    int    sound;                       /* it has a sound track */
+} pal_avi_info;
+pal_result PAL_AVI_Info(pal_avi_info *out);
+
+/* PAL_AVI_Start — start the movie's clock and, unless `silent`, its sound. */
+pal_result PAL_AVI_Start(int silent);
+
+/* PAL_AVI_Time — seconds played, held to the sound that is heard. It also refills the sound
+ * output, so it must be called several times a second. */
+double PAL_AVI_Time(void);
+
+typedef struct pal_avi_frame {
+    const uint8_t *pixels;              /* top row, 8-bit */
+    int            stride;              /* to the next row down; may be negative */
+    const uint8_t *palette;             /* 256 R,G,B */
+    int            index;               /* from 0 */
+} pal_avi_frame;
+
 /*
- * PAL_AVI_DecodeFrame — decode the next frame into a 24-bit RGB buffer. On a
- * frame, returns 1 and sets *rgb (owned by the PAL, valid until the next call),
- * *w, *h. Returns 0 at end of stream, PAL_NOTAVAILABLE (-2) if the backend
- * cannot play movies.
+ * PAL_AVI_Frame — the picture due `seconds` after the start; pictures that are already over
+ * are left out. Returns PAL_AVI_NEW with *out valid until the next PAL_AVI call,
+ * PAL_AVI_SAME while the last one stays, 0 after the end, PAL_NOTAVAILABLE without a movie.
+ */
+#define PAL_AVI_NEW  1
+#define PAL_AVI_SAME 2
+int PAL_AVI_Frame(double seconds, pal_avi_frame *out);
+
+/*
+ * PAL_AVI_DecodeFrame — decode the next frame into a 24-bit RGB buffer, without regard to
+ * time. On a frame, returns 1 and sets *rgb (owned by the PAL, valid until the next call),
+ * *w, *h. Returns 0 at end of stream, PAL_NOTAVAILABLE (-2) without a movie.
  */
 int PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h);
 

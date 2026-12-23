@@ -22,8 +22,7 @@
  *          re-pointed at the actor's new slot; retail keeps the old index.
  *   PD-EL5 Choice keys step through the offered list. Retail picks by direction on the
  *          area map (0x41f230). As in retail, the last level offered starts selected.
- *   PD-EL6 AVI playback does not exist, so a queued flic is logged and skipped, and
- *          the demo loop that follows an ending is the menu.
+ *   PD-EL6 The demo loop that follows an ending is the menu. The movies are engine_flic.
  *   PD-EL7 The rule_* values stored in a retail save are not restored: nothing in a
  *          single-player game changes them between levels.
  *   PD-EL8 Arriving where no start spot names the level we came from: retail puts the
@@ -36,6 +35,7 @@
  */
 #include "engine_level.h"
 #include "engine_camera.h"
+#include "engine_flic.h"
 
 #include <string.h>
 
@@ -123,8 +123,6 @@ static struct {
     char             description[SAVE_DESC_MAX];
     SaveLevel       *saves[SAVE_LEVELS_MAX];
     SaveRespawn      respawn;
-    char             queue[24][96];     /* flic / command queue */
-    int              queued;
 } L;
 
 /* ---- small helpers --------------------------------------------------------- */
@@ -1324,53 +1322,6 @@ static void cmd_endingflics(int argc, char **argv)
         (void)PcodePrimsPlayer_StuffFlicSequence(argv[2][0] - '0');
 }
 
-static void cmd_queueclear(int argc, char **argv)
-{
-    (void)argc; (void)argv;
-    L.queued = 0;
-}
-
-/* queueflic <file> and queuecommand <command...> share one ordered queue. */
-static void queue_add(int argc, char **argv, const char *prefix)
-{
-    char *q;
-    int   i;
-
-    if (argc < 2)
-        return;
-    if (L.queued == (int)(sizeof L.queue / sizeof L.queue[0])) {
-        PAL_Log("LEVEL: flic queue full");
-        return;
-    }
-    q = L.queue[L.queued++];
-    q[0] = '\0';
-    strncat(q, prefix, sizeof L.queue[0] - 1u);
-    for (i = 1; i < argc; i++) {
-        if (i > 1)
-            strncat(q, " ", sizeof L.queue[0] - strlen(q) - 1u);
-        strncat(q, argv[i], sizeof L.queue[0] - strlen(q) - 1u);
-    }
-}
-
-static void cmd_queueflic(int argc, char **argv)    { queue_add(argc, argv, "\1"); }
-static void cmd_queuecommand(int argc, char **argv) { queue_add(argc, argv, ""); }
-
-static void cmd_queuestart(int argc, char **argv)
-{
-    static char run[sizeof L.queue / sizeof L.queue[0]][sizeof L.queue[0]];
-    int         i, n = L.queued;
-
-    (void)argc; (void)argv;
-    memcpy(run, L.queue, sizeof run);       /* the commands may use the queue */
-    L.queued = 0;
-    for (i = 0; i < n; i++) {
-        if (run[i][0] == '\1')
-            note("cut scene skipped: ", run[i] + 1);
-        else
-            Console_StuffCmd(run[i], 0);
-    }
-}
-
 static void cmd_queuedemoloop(int argc, char **argv)
 {
     (void)argc; (void)argv;
@@ -1389,7 +1340,7 @@ static void cmd_con_off(int argc, char **argv)
 static void cmd_midiunpause(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    PAL_MIDI_Pause(0);
+    EnginePlayers_MusicPause(0);                /* 0x416590 */
 }
 
 void EngineLevel_Init(void)
@@ -1397,9 +1348,7 @@ void EngineLevel_Init(void)
     static const struct { const char *name; ConsoleCmdFn fn; } cmds[] = {
         { "WARPTO", cmd_warpto },             { "map", cmd_map },
         { "reload", cmd_reload },             { "disconnect", cmd_disconnect },
-        { "endingflics", cmd_endingflics },   { "queueclear", cmd_queueclear },
-        { "queueflic", cmd_queueflic },       { "queuecommand", cmd_queuecommand },
-        { "queuestart", cmd_queuestart },     { "queuedemoloop", cmd_queuedemoloop },
+        { "endingflics", cmd_endingflics },   { "queuedemoloop", cmd_queuedemoloop },
         { "con_off", cmd_con_off },           { "midiunpause", cmd_midiunpause },
         { "savegame", cmd_savegame },         { "loadgame", cmd_loadgame },
         { "quicksave", cmd_quicksave },       { "quickload", cmd_quickload },
@@ -1410,6 +1359,7 @@ void EngineLevel_Init(void)
     for (i = 0; i < sizeof cmds / sizeof cmds[0]; i++)
         if (Console_FindCommand(cmds[i].name) < 0)
             (void)Console_AddCommand(cmds[i].name, cmds[i].fn, 0);
+    Engine_FlicInit();
     /* 0x4815e0 sets these for a single-player game. The registered default of
      * rule_monsters is 0, which makes every monster remove itself. */
     set_rule("rule_netgame", 0.0f);
@@ -1423,6 +1373,7 @@ void EngineLevel_Init(void)
 
 void EngineLevel_Shutdown(void)
 {
+    Engine_FlicShutdown();
     saves_forget();
     L.state = ENGINE_LEVEL_RUNNING;
     L.request = REQ_NONE;

@@ -32,6 +32,7 @@
  */
 #include "engine.h"
 
+#include "engine_flic.h"
 #include "engine_frame.h"
 #include <string.h>
 #include "input/input.h"
@@ -488,6 +489,10 @@ static void eng_usage(const char *prog)
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --script <file>  scripted input at a fixed 30 Hz step (see engine_script.h)");
+    PAL_Log("  --media <dir>    where AVIS/ (movies) and Music/ (CD tracks, TrackNN.ogg) are; default:");
+    PAL_Log("                   beside the packs, or in TNP/ beside them");
+    PAL_Log("  --no-intro       start with the menu, without the intro movies");
+    PAL_Log("  --flics          play the movies also in a --script run or without a window");
     PAL_Log("  --no-map-check  do not check the two unused .VBM header fields (map.h)");
     PAL_Log("  --profile    log where the frame time goes, one line per 60 frames and one at exit");
     PAL_Log("  --playdemo <file.dem>     play a recording; needs --vpk, not --map");
@@ -563,7 +568,7 @@ int Engine_Main(int argc, char **argv)
     /* --netudp <local-port> <peer-host:peer-port>: select the UDP peer transport
      * over the default loopback. Parsed here, applied after subsystems init. The
      * peer is stored split so Engine_NetUseUdp gets host + port directly. */
-    int   demo_option;
+    int   demo_option, flic_option;
     int   netudp_requested = 0;
     int   netudp_local_port = 0;
     int   netudp_peer_port = 0;
@@ -597,6 +602,11 @@ int Engine_Main(int argc, char **argv)
         } else if ((demo_option = EngineDemo_Option(argc, argv, &i)) != 0) {
             if (demo_option < 0) {
                 PAL_Log("--playdemo / --demo-follow / --demo-state: cannot use the file");
+                return 2;
+            }
+        } else if ((flic_option = Engine_FlicOption(argc, argv, &i)) != 0) {
+            if (flic_option < 0) {
+                eng_usage(argv[0]);
                 return 2;
             }
         } else if (eng_streq(argv[i], "--netudp")) {

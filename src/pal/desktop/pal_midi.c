@@ -1,12 +1,11 @@
 /*
- * pal_midi.c — desktop MIDI (software synth over an SDL audio device) and CD (stub).
+ * pal_midi.c — desktop MIDI (software synth over an SDL audio device).
  *
  * The game's music is .MDS, Microsoft's mid2strm stream container, which SDL_mixer
  * cannot load (the earlier version handed it to Mix_LoadMUS_RW, which always failed).
  * common/mds_synth.c sequences and renders it; this file only owns the device.
  *
- * Provenance: GPL-derived names of the CD entry points (hexen2, see src/pal/README.md);
- * original code.
+ * Provenance: original code.
  */
 #include "pal.h"
 #include "../common/mds_synth.h"
@@ -156,24 +155,3 @@ int PAL_MIDI_IsPlaying(void)
 {
     return midi.inited && midi.syn.playing && !midi.paused;
 }
-
-/* ------------------------------------------------------------------ */
-/* CD audio (stubbed — SDL2_mixer 2.x has no CD, 3DS drops it)         */
-/* ------------------------------------------------------------------ */
-
-pal_result PAL_CD_Init(void)
-{
-    /* No CD path on this backend: report unavailable so the engine plays MIDI
-     * (audio §10 "the hard-drive-install case falls through to MIDI"). */
-    return PAL_NOTAVAILABLE;
-}
-
-void PAL_CD_Shutdown(void) {}
-int  PAL_CD_TrackCount(void) { return 0; }
-
-pal_result PAL_CD_Play(int track) { (void)track; return PAL_NOTAVAILABLE; }
-void PAL_CD_Stop(void) {}
-void PAL_CD_Pause(int on) { (void)on; }
-void PAL_CD_Next(void) {}
-void PAL_CD_SetVolume(float scalar) { (void)scalar; }
-int  PAL_CD_IsPlaying(void) { return 0; }

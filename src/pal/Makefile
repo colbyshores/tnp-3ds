@@ -64,10 +64,11 @@ all: $(LIB)
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $^
 
-common/%.o: common/%.c common/mds_synth.h
+HEADERS := $(wildcard common/*.h)
+common/%.o: common/%.c pal.h $(HEADERS)
 	$(CC) $(CFLAGS) -O2 -c $< -o $@
 
-desktop/%.o: desktop/%.c pal.h common/mds_synth.h
+desktop/%.o: desktop/%.c pal.h $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 # Link a minimal driver against the library to prove every PAL symbol resolves.

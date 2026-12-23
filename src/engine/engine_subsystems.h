@@ -149,6 +149,9 @@ void Engine_ShareNaturals(void);
  * of them changed. */
 void Engine_ApplyPalette(int force);
 
+/* No sound effects while a movie plays; off = back to SND_VOLUME. */
+void Engine_MuteEffects(int on);
+
 /* Draw the PDD, when it is open, into any index-8 buffer; panelRows is the height it is
  * stretched to (hud/hud_pdd.h). Returns pixels written. */
 int  Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows);

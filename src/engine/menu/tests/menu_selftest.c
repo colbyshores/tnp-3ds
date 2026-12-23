@@ -44,6 +44,8 @@ static int  g_reset;
 static char g_bound[40];
 static const char *host_on(int slot) { return slot == 9 ? "+jump" : ""; }
 static void host_bind(const char *c, int slot) { snprintf(g_bound, sizeof g_bound, "%s %d", c, slot); }
+static int  g_cd;
+static int  host_cd(void) { return g_cd; }
 static void host_reset(void) { g_reset++; }
 static const char *g_slot2 = "Bradley";
 static int host_slot(int slot, char *out, size_t cap)
@@ -59,7 +61,7 @@ static void type(const char *s) { while (*s) Menu_TypeChar(*s++); }
 static void test_save_load(void)
 {
     static const MenuHost host = { host_in_game, host_slot, host_title, host_value, NULL,
-                                   host_on, host_bind, host_reset };
+                                   host_on, host_bind, host_reset, host_cd };
 
     Menu_SetHost(&host);
     g_ingame = 0;
@@ -143,6 +145,12 @@ static void test_save_load(void)
     check(Menu_PendingCommand()[0] == '\0', "the CD switch is dead");
     Menu_Move(1); Menu_Adjust(1);
     check(Menu_PendingCommand()[0] == '\0', "and its volume");
+    g_cd = 1;
+    check(!Menu_ItemGreyed(2) && !Menu_ItemGreyed(3) && Menu_ItemNote(2)[0] == '\0', "with tracks it is alive");
+    Menu_Adjust(1);
+    check(strncmp(Menu_PendingCommand(), "CD_VOLUME ", 10) == 0, "and its volume");
+    (void)Menu_TakePendingCommand();
+    g_cd = 0;
     Menu_Back(); Menu_Move(1); Menu_Activate();
     check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_ItemGreyed(0) && Menu_ItemNote(0)[0] != '\0',
           "no video modes");

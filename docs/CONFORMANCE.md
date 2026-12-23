@@ -40,7 +40,7 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 | Sound effects | Audited, Self | never compared with recorded retail sound |
 | Music | Self | sound of the instruments is the port's own |
 | Network, recordings | Retail (reading), Self (rest) | multiplayer play does not exist |
-| PAL, desktop | Self | CD and AVI are stubs |
+| PAL, desktop | Self; AVI decoding compared with ffmpeg | - |
 | PAL, 3DS | Self (emulator) | never run on a console; sound untested |
 | Asset tools | Retail | lighting simpler than FACIFY's; no MnuGen |
 
@@ -50,7 +50,9 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 shows) and item 5 is fixed (`tools/run_tests.sh` names every suite and fails on one that tests
 nothing). Item 3 is fixed too: volume, mouse, joystick and the sensitivities work, the CD, video mode
 and multiplayer entries are greyed out with the reason, keys can be remapped, `bind` exists, and
-settings are kept in `userdef.cfg`. Items 2 and 4 are open. The text below, including the menu, input and
+settings are kept in `userdef.cfg`. Item 2 is fixed (see-through faces and liquids, commit 96ce32a) and item 4 is resolved (the codec was written anew).
+The cutscenes play on both backends, and CD tracks play on the desktop when `Music/TrackNN.ogg` is there; every
+shipped movie decodes like ffmpeg (2516 pictures). 3DS sound and SD speed remain unverified. The text below, including the menu, input and
 console sections, describes the state before that.
 
 All open. Items 1 to 3 are visible to a player; 4 and 5 concern the project itself.

@@ -79,6 +79,7 @@ typedef struct MenuHost {
     const char *(*commandOn)(int slot);                      /* "" = free */
     void        (*rebind)(const char *command, int slot);
     void        (*rebindDefaults)(void);
+    int         (*cdPresent)(void);                          /* CD tracks to play */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 

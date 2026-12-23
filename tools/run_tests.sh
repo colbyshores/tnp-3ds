@@ -11,6 +11,7 @@ while getopts j:k: o; do case $o in j) J=$OPTARG;; k) K=$OPTARG;; *) exit 2;; es
 shift $((OPTIND - 1))
 W=${1:-$(mktemp -d)}; mkdir -p "$W/log" "$W/save"; W=$(cd "$W" && pwd)
 P=$(cd "${PACKS:-$R/TC}" 2>/dev/null && pwd); T=$P/TNP.VPK; M=$P/MAPS.VPK; [ -f "$T" ] && [ -f "$M" ] || P=
+A=; for d in "$P/TNP/AVIS" "$P/AVIS"; do [ -n "$P" ] && [ -d "$d" ] && A=$d; done    # the movies, compared with ffmpeg if there is one
 rsync -a --delete --exclude build --exclude '*.o' --exclude '*.d' --exclude '*.a' --exclude tnp_engine "$R/src" "$R/tools" "$W/" || exit 1
 CF='-std=c11 -Wall -Wextra -Wno-unused-parameter -O2 -g -MMD -MP -I. -I../pal'
 SDL=$(pkg-config --libs sdl2 SDL2_mixer 2>/dev/null)
@@ -18,7 +19,7 @@ SDL=$(pkg-config --libs sdl2 SDL2_mixer 2>/dev/null)
   make -s -C "$W/tools/assets" -j$J; } > "$W/log/build.log" 2>&1 || { echo "BAD build"; grep -E "error|undefined" "$W/log/build.log" | head; exit 1; }
 RCC=$R/research/sources/rtsource/rcc-freeze; E=$W/src/engine; ENG="$W/src/engine/tnp_engine"
 LINK="cc $CF -I$E -I$W/src/pal -I$W/src/asset $(for d in render resource zone map tex render/view render/world render/project; do printf -- "-I$E/$d "; done)"; LIBS="$E/libengine.a $W/src/asset/libasset.a $W/src/pal/libpal.a $SDL -lm"
-# name | needs packs (p) | command, run in src/engine
+# name | needs packs (p), a recording (d), movies (m) | command, run in src/engine
 cat > "$W/list" <<L
 anim||make -s -C anim/tests check VPK=$T
 audio|p|make -s -C audio/tests test VPK=$T
@@ -54,7 +55,10 @@ zone||make -s -C zone test
 pal||make -s -C ../pal check
 asset||make -s -C ../asset test
 music|p|cc -std=c11 -O1 ../pal/tests/mds_selftest.c ../pal/common/mds_synth.c -o $W/mds && $W/mds
+avi||cc $CF -g -fsanitize=address,undefined ../pal/tests/avi_selftest.c ../pal/common/avi.c ../pal/common/avi_play.c -o $W/avi && $W/avi
+avi-ffmpeg|m|cc $CF ../pal/tests/avi_dump.c ../pal/common/avi.c -o $W/avi_dump && python3 -I ../pal/tests/avi_ffmpeg.py $W/avi_dump $A
 levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && $W/level $T $M
+flics|p|$LINK -Wl,--wrap=PAL_Video_SetPalette tests/engine_flic_selftest.c $LIBS -o $W/flics && mkdir -p $W/save5 && cd $W/save5 && set -o pipefail && $W/flics $T $M 2>&1 | grep -av 'INFO: frame'
 saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
 settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && $W/settings $T $M
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
@@ -64,11 +68,12 @@ provenance||python3 -I $R/tools/provenance_check.py > /dev/null && echo "1 check
 L
 mkdir -p "$W/save3"
 one() { IFS='|' read -r n need cmd <<<"$1"; l=$W/log/$n.log
-  if { [ "$need" = p ] && [ -z "$P" ]; } || { [ "$need" = d ] && [ ! -f "$P/DEMO1.DEM" ]; }; then echo "skip $n (no game data)"; return; fi
+  if { [ "$need" = p ] && [ -z "$P" ]; } || { [ "$need" = d ] && [ ! -f "$P/DEMO1.DEM" ]; } ||
+     { [ "$need" = m ] && { [ -z "$A" ] || ! command -v ffmpeg > /dev/null; }; }; then echo "skip $n (no game data)"; return; fi
   ( cd "$E" && export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy && eval "timeout 170 bash -c '${cmd//\'/\'\\\'\'}'" ) > "$l" 2>&1; rc=$?
   s=$(grep -aE '[0-9]+ (checks|failure|passed|differ)|checks passed|PASS|FAIL|OK|[0-9]+/[0-9]+|untextured|^wrote|no unregistered' "$l" | tail -1 | cut -c1-90)
   if [ $rc = 0 ] && { [ -z "$s" ] || grep -qaE '(^| )0/0 ' "$l"; }; then echo "BAD  $n: passed without testing anything"; else [ $rc = 0 ] && echo "ok   $n: $s" || echo "BAD  $n (rc=$rc): $s"; fi; }
-export -f one; export W E P R
+export -f one; export W E P R A
 grep -E "^[^|]*($K)" "$W/list" | tr '\n' '\0' | xargs -0 -P $J -I{} bash -c 'one "$0"' {} | sort -k2 | tee "$W/result"
 # a suite nobody listed is a hole
 for m in $(cd "$E" && find . -path '*tests/Makefile*' | sed 's#^\./##'); do d=${m%/Makefile*}; grep -q -- "-C $d" "$W/list" || echo "BAD  $m is not in the list of run_tests.sh"; done | tee -a "$W/result"

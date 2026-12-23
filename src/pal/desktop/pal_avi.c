@@ -1,26 +1,93 @@
 /*
- * pal_avi.c — desktop cutscene backend (stub).
+ * pal_avi.c — desktop movies: file access and sound output for common/avi_play.c, which
+ * implements PAL_AVI_*.
  *
- * The original played .AVI cutscenes through AVIFIL32/MSVFW32 (PROJECT-SPEC
- * §3.2.1, §4.1 cutscenes row). There is no MSVFW on Linux, so this backend
- * reports PAL_NOTAVAILABLE and the engine skips the movie — matching the
- * original's "movies were not found" continue path (resource-layer.md §4.1).
- * On 3DS the substitution is a pre-converted frame sequence (PROJECT-SPEC §4.1).
- * The interface is real so a libavcodec-backed implementation can drop in.
- *
- * Provenance: original (a stub).
+ * Provenance: original.
  */
 #include "pal.h"
+#include "../common/avi_play.h"
 
-pal_result PAL_AVI_Init(void)  { return PAL_NOTAVAILABLE; }
-void       PAL_AVI_Shutdown(void) {}
+#ifdef PAL_HAVE_SDL2
+#include <SDL.h>
+#endif
 
-pal_result PAL_AVI_Open(const char *path) { (void)path; return PAL_NOTAVAILABLE; }
+#define AHEAD_NUM  3                    /* sound kept queued: 3/4 second */
+#define AHEAD_DEN  4
+#define DEVICE_BUF 512
 
-int PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h)
+static pal_file f_movie = PAL_FILE_NONE;
+
+static int movie_open(const char *path, uint32_t *size)
 {
-    (void)rgb; (void)w; (void)h;
-    return PAL_NOTAVAILABLE;
+    size_t n = 0;
+
+    if (PAL_FS_Open(path, &f_movie, &n) != PAL_OK)
+        return 0;
+    *size = n > 0xffffffffu ? 0xffffffffu : (uint32_t)n;
+    return 1;
+}
+static size_t movie_read(void *user, uint32_t offset, void *dst, size_t n)
+{
+    (void)user;
+    return PAL_FS_Seek(f_movie, (long)offset) == PAL_OK ? PAL_FS_Read(f_movie, dst, n) : 0;
+}
+static void movie_close(void)
+{
+    PAL_FS_Close(f_movie);
+    f_movie = PAL_FILE_NONE;
 }
 
-void PAL_AVI_Close(void) {}
+#ifdef PAL_HAVE_SDL2
+static SDL_AudioDeviceID dev;
+static uint32_t          put, ahead;
+
+static int sound_start(int rate)
+{
+    SDL_AudioSpec want, have;
+
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
+        return 0;
+    SDL_zero(want);
+    want.freq = rate; want.format = AUDIO_U8; want.channels = 1; want.samples = DEVICE_BUF;
+    dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
+    if (dev == 0) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        return 0;
+    }
+    put = 0;
+    ahead = (uint32_t)rate * AHEAD_NUM / AHEAD_DEN;
+    SDL_PauseAudioDevice(dev, 0);
+    return 1;
+}
+static size_t sound_room(void)
+{
+    const uint32_t q = SDL_GetQueuedAudioSize(dev);
+    return q < ahead ? ahead - q : 0;
+}
+static void sound_put(const uint8_t *pcm, size_t n)
+{
+    if (SDL_QueueAudio(dev, pcm, (Uint32)n) == 0)
+        put += (uint32_t)n;
+}
+/* What left the queue is in the device's buffer: it is heard one buffer later. */
+static uint32_t sound_heard(void)
+{
+    const uint32_t q = SDL_GetQueuedAudioSize(dev), gone = put - (q < put ? q : put);
+    return q == 0 ? put : gone > DEVICE_BUF ? gone - DEVICE_BUF : 0;
+}
+static void sound_stop(void)
+{
+    SDL_CloseAudioDevice(dev);
+    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+    dev = 0;
+}
+#else
+static int      sound_start(int rate) { (void)rate; return 0; }
+static size_t   sound_room(void) { return 0; }
+static void     sound_put(const uint8_t *pcm, size_t n) { (void)pcm; (void)n; }
+static uint32_t sound_heard(void) { return 0; }
+static void     sound_stop(void) {}
+#endif
+
+const AviBackend g_aviBackend = { movie_open, movie_read, movie_close,
+                                  sound_start, sound_room, sound_put, sound_heard, sound_stop };

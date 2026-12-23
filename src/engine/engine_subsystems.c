@@ -87,6 +87,7 @@
  * Provenance: spec-derived (GPL v2 posture), see engine_subsystems.h.
  */
 #include "engine_camera.h"
+#include "engine_flic.h"
 #include "engine_players.h"
 #include "engine_level.h"
 #include "hud/hud_pdd.h"
@@ -1796,6 +1797,8 @@ void Engine_HandleKey(pal_key key, int down)
         Input_HandleKey(key, 0);
         return;
     }
+    if (Engine_FlicKey(key, repeat))    /* 0x43aea0 asks the queue before all others */
+        return;
     game = !Menu_IsOpen() && !ConsoleUI_IsOpen();
     running = EngineLevel_State() == ENGINE_LEVEL_RUNNING;
 
@@ -2027,6 +2030,14 @@ static void con_cb_snd_volume(ConsoleCvar *v, void *user)
     Audio_SetMaster(Console_CvarValue(v) <= 0.0f ? 0.0f : powf(10.0f, mb / 2000.0f));
 }
 
+void Engine_MuteEffects(int on)
+{
+    if (on)
+        Audio_SetMaster(0.0f);
+    else
+        con_cb_snd_volume(Console_FindVariable("SND_VOLUME"), NULL);
+}
+
 static void keys_of(const char *command, char *out, size_t cap)
 {
     int slot[3], n = Bind_Find(command, slot, 3), i;
@@ -2128,7 +2139,8 @@ int CON_Init(void)
         (void)Console_AddVariable(in[i].name, in[i].def, -1e4f, 1e4f, CON_FLAG_ARCHIVE,
                                   con_cb_input, NULL);
     /* PORT DECISION: retail defaults midi_active 0 / cd_active 1 (music came off the
-     * disc). No supported platform has the disc, so the MIDI score is on by default. */
+     * disc). Most players have no disc, so the MIDI score is on by default; it goes to
+     * retail's 0 when CD tracks are found (engine_players.c, PD-EP5; cd_found is its note). */
     (void)Console_AddVariable("MIDI_ACTIVE",1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("CD_ACTIVE",  1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL); /* retail cd_active default 0x3f800000 (decomp 132941) */
     /* The menu's SFX item command string is "SND_ACTIVE"; the console name
@@ -2139,6 +2151,8 @@ int CON_Init(void)
     (void)Console_AddVariable("MouseSensitivityX", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_input, NULL);
     (void)Console_AddVariable("MouseSensitivityY", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_input, NULL);
     (void)Console_AddVariable("MIDI_VOLUME", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("cd_found",    0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("cd_repeat",   1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL); /* 0x6992c0 */
     (void)Console_AddVariable("CD_VOLUME",   0.2f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("SND_VOLUME",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
                               con_cb_snd_volume, NULL);
@@ -2184,7 +2198,7 @@ int MNU_Init(void)
 {
     static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
                                    Console_GetFloat, keys_of, Bind_Get, menu_rebind,
-                                   menu_rebind_defaults };
+                                   menu_rebind_defaults, EnginePlayers_CdPresent };
 
     Menu_SetHost(&host);
     Menu_Init();
