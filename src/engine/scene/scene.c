@@ -3842,6 +3842,11 @@ static void scene_record_drawn(const SceneEntPass *ps)
     g_drawn.n = 0;
 }
 
+/* With the IR goggles (0x486ac0) whatever is warm glows red, table 9, and is seen even if it is only for them. */
+static int g_heat;
+void Scene_SetHeatVision(int on) { g_heat = on != 0; }
+static int scene_warm(uint32_t flags) { return g_heat && (flags & SPRITE_AF_WARM) != 0u; }
+
 /* Draw one entity's frame, or its floor shadow; 1 = it is in the row. */
 static int scene_draw_entity(const SceneEntPass *ps, int slot, const SceneEntPick *pick,
                              int shadow, int count)
@@ -3855,6 +3860,10 @@ static int scene_draw_entity(const SceneEntPass *ps, int slot, const SceneEntPic
     w.slot     = slot;
     w.flags    = Entity_Flags(e);
     w.tint     = Entity_GetInt(e, SCENE_ENT_M_TINT);
+    if (scene_warm(w.flags)) {
+        w.flags |= SPRITE_AF_FULLBRIGHT;
+        w.tint   = 9;
+    }
     Entity_GetOrigin(e, w.org);
     w.a.angles = Ren_V3(Entity_GetFloat(e, ENTITY_O_YAW / 4u),
                         Entity_GetFloat(e, ENTITY_O_PITCH / 4u),
@@ -4090,7 +4099,8 @@ static void scene_draw_entities(SceneEntPass *ps)
             Entity_GetOrigin(e, org);
             Scene_FxSeen(slot, org);
         }
-        if (!Sprite_ActorVisible(flags, Entity_GetInt(e, SCENE_ENT_M_SPRTYPE)))
+        if (!Sprite_ActorVisible(scene_warm(flags) ? flags & ~SPRITE_AF_GOGGLES : flags,
+                                 Entity_GetInt(e, SCENE_ENT_M_SPRTYPE)))
             continue;
         if (!scene_entity_resolve(map, e, &pick)) {
             if (stats != NULL)

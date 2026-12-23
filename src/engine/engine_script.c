@@ -115,7 +115,7 @@ static int parse_line(const char *text, int number, Line *out)
         warn(number, "is too long, ignored");
         return 0;
     }
-    strcpy(out->arg, q);
+    memcpy(out->arg, q, strlen(q) + 1u);
     for (n = strlen(out->arg); n > 0 && (out->arg[n - 1] == ' ' || out->arg[n - 1] == '\t'); n--)
         out->arg[n - 1] = '\0';
     for (n = 0; n < sizeof ops / sizeof ops[0] && strcmp(ops[n], out->op) != 0; n++) ;
@@ -348,7 +348,7 @@ void EngineScript_Present(int frame)
             }
             if (Engine_FlicPalette() != NULL)
                 memcpy(pal, Engine_FlicPalette(), sizeof pal);
-            else if (!Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f), Console_GetFloat("CONTRAST", 0.5f), pal))
+            else if (!Engine_ScreenPalette(pal))
                 continue;
             if (PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || px == NULL || stride <= 0 || stride > 1024 || h <= 0 ||
                 PAL_FS_OpenMode(g_line[i].arg, &f, NULL, PAL_FS_WRITE) != PAL_OK) continue;

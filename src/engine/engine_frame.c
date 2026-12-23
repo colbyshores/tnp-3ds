@@ -1060,7 +1060,8 @@ static void phase_render(void)
             } else {
                 Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
             }
-            Hud_Draw(over, LIVE_W, LIVE_H, &st);
+            if (!Engine_BlackAndWhite())
+                Hud_Draw(over, LIVE_W, LIVE_H, &st);
             Prof_Leave(was);
         }
 
@@ -1377,6 +1378,8 @@ void Engine_Frame(void)
      * pairs the post-tick player origin with the post-tick listener origin (the
      * pre-tick publish still covers sounds started inside the tick). */
     publish_audio_listener();
+
+    Engine_FollowPowers(EnginePlayers_Table()->p[0].powers);
 
     /* Rebuild the player STATINFO snapshot from the post-tick entity so the HUD
      * (phase_render) reads health/ammo/armor from the live stat state. */

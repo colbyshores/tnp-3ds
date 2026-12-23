@@ -305,6 +305,7 @@ int Sprite_DrawQuadOriented(Ren_DrawState *ds, const Ren_Texture *frame,
 #define SPRITE_AF_BLEND      0x00000200u  /* transtbl[lit][background]            */
 #define SPRITE_AF_BLEND_REV  0x00001000u  /* transtbl[background][lit]            */
 #define SPRITE_AF_POLYOBJ    0x00008000u  /* a brush, not a sprite                */
+#define SPRITE_AF_WARM       0x00080000u  /* glows red through the IR goggles     */
 #define SPRITE_AF_FULLBRIGHT 0x00400000u
 #define SPRITE_AF_GOGGLES    0x01000000u  /* only through special vision          */
 #define SPRITE_AF_SHADOW_ANY 0x04000000u  /* shadow even when the sprite is not   */

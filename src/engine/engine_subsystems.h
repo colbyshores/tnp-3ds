@@ -148,6 +148,11 @@ void Engine_ShareNaturals(void);
 /* Upload the palette through GAMMA/BRIGHTNESS/CONTRAST; without `force` only when one
  * of them changed. */
 void Engine_ApplyPalette(int force);
+int  Engine_ScreenPalette(uint8_t rgb[768]);      /* what that sets; 0 = there is none yet */
+/* 1 = the picture is a remote monitor's: grey, or green on the chip, and without the status bar. */
+int  Engine_BlackAndWhite(void);
+/* Once a frame, after the scripts: the local player's power bits (setPower). */
+void Engine_FollowPowers(uint32_t powers);
 
 /* No sound effects while a movie plays; off = back to SND_VOLUME. */
 void Engine_MuteEffects(int on);

@@ -41,7 +41,7 @@ typedef struct { int texture, light, count; uint16_t *to; } Batch;
 typedef struct { uint32_t key, used; int id, w, h; } Sheet;
 
 static struct {
-    int       on, look, night;
+    int       on, look, green;
     uint8_t   gamma[256], rgba[256][4], palette[768];
     float     line[2];
     /* the map */
@@ -91,7 +91,7 @@ static struct {
 
 int Gpu_On(void) { return P != NULL && P->on; }
 const GpuStats *Gpu_Stats(void) { static const GpuStats none; return P != NULL ? &P->stats : &none; }
-void Gpu_SetNightVision(int on) { if (P != NULL) P->night = on != 0; }
+void Gpu_SetGreenOnly(int on) { if (P != NULL) P->green = on != 0; }
 void Gpu_SetLook(int look) { if (P != NULL && look >= 0 && look < GPU_LOOKS) P->look = look; }
 
 void Gpu_SetBrightness(float factor) { if (P != NULL && factor > 0.0f) P->brighter = factor < 8.0f ? factor : 8.0f; }
@@ -1117,7 +1117,7 @@ void Gpu_Show(const uint8_t *over, int w, int h)
     p->ambient = GPU_AMBIENT / 255.0f;
     p->draw = P->draw;
     p->draws = P->draws;
-    p->greenOnly = P->night;
+    p->greenOnly = P->green;
     p->over = over;
     p->overWidth = w;
     p->overHeight = h;

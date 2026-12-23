@@ -454,20 +454,70 @@ struct Map *Engine_Map(void)
 /* ---- 4. Software renderer (R_RenderFrame 0x486670) ---------------------- */
 static int g_video_up;
 
+/* ---- what a player's powers do to his picture ----
+ *
+ * The scripts' setPower gives bits: 1 = the IR goggles (R_DrawEntities 0x486ac0, see
+ * Scene_SetHeatVision), 2 = the picture of a remote monitor. CL_StatInfo 0x41b220 turns the second one
+ * into the console command `blackandwhite 1` or `0` when it changes; a new level says 0 as well. The command (0x482550)
+ * gives the software modes a palette of greys, (r + g + b) / 3 of the raw colours without GAMMA, and the
+ * 3D mode only green light; 0x41cd00 hides the whole status bar meanwhile. The menu takes it off while it is
+ * open (MNU_Responder 0x441220). */
+static int      g_blackAndWhite;
+static uint32_t g_powers;
+
+int Engine_BlackAndWhite(void) { return g_blackAndWhite && !Menu_IsOpen(); }
+
+static void con_cmd_blackandwhite(int argc, char **argv)
+{
+    g_blackAndWhite = argc > 1 ? argv[1][0] >= '1' && argv[1][0] <= '9' : !g_blackAndWhite;
+}
+
+void Engine_FollowPowers(uint32_t powers)
+{
+    static const struct Map *map;
+
+    if (map != g_map) {
+        map = g_map;
+        g_blackAndWhite = 0;
+        g_powers = 0u;
+    }
+    if (((powers ^ g_powers) & 2u) != 0u)
+        (void)Console_Execute((powers & 2u) != 0u ? "blackandwhite 1" : "blackandwhite 0", 0);
+    g_powers = powers;
+    Scene_SetHeatVision((powers & 1u) != 0u);
+}
+
+int Engine_ScreenPalette(uint8_t rgb[768])
+{
+    const uint8_t *raw = Tex_Palette();
+    int            i;
+
+    if (!Engine_BlackAndWhite() || raw == NULL)
+        return Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f),
+                                  Console_GetFloat("CONTRAST", 0.5f), rgb);
+    for (i = 0; i < 768; i++)
+        rgb[i] = (uint8_t)((raw[i / 3 * 3] + raw[i / 3 * 3 + 1] + raw[i / 3 * 3 + 2]) / 3);
+    return 1;
+}
+
 void Engine_ApplyPalette(int force)
 {
     static float last[3] = { -1.0f, -1.0f, -1.0f };
+    static int   grey;
+    const int    greyNow = Engine_BlackAndWhite();
     float        now[3];
     uint8_t      rgb[768];
 
     now[0] = Console_GetFloat("GAMMA", 0.8f);
     now[1] = Console_GetFloat("BRIGHTNESS", 0.5f);
     now[2] = Console_GetFloat("CONTRAST", 0.5f);
-    if (!force && now[0] == last[0] && now[1] == last[1] && now[2] == last[2])
+    if (!force && now[0] == last[0] && now[1] == last[1] && now[2] == last[2] && grey == greyNow)
         return;
     memcpy(last, now, sizeof last);
+    grey = greyNow;
+    Gpu_SetGreenOnly(grey);
     Gpu_SetGamma(now[0], now[1], now[2]);
-    if (Tex_PresentPalette(now[0], now[1], now[2], rgb))
+    if (Engine_ScreenPalette(rgb))
         (void)PAL_Video_SetPalette(rgb);
 }
 
@@ -2078,7 +2128,8 @@ static void con_register_input(void)
         { "impulse", con_cmd_impulse },         { "looktoggle", con_cmd_looktoggle },
         { "speedtoggle", con_cmd_speedtoggle }, { "aimcenter", con_cmd_aimcenter },
         { "sb_togglepdd", con_cmd_togglepdd },  { "sizeup", con_cmd_size },
-        { "sizedown", con_cmd_size },           { "writeconfig", con_cmd_writeconfig }
+        { "sizedown", con_cmd_size },           { "writeconfig", con_cmd_writeconfig },
+        { "blackandwhite", con_cmd_blackandwhite }
     };
     char   name[24];
     size_t i;

@@ -316,8 +316,11 @@ Pictures wider than 256 are cut in two halves (0x434140). (I)
 
 ### 4.7 Screen flashes and palette effects
 
-* `blackandwhite 1` (night vision, 0x482550; the mask is on faces, sprites, shadows, particles and lines): the status panels are hidden (0x41cd00). SW shows a grey palette. 3D sets the colour mask
+* `blackandwhite 1` (0x482550; it is the picture of a **remote monitor**: `RemoteMonitorThink` sets bit 2 of the player's powers with
+  `setPower`, and 0x41b220 makes the command of it; the IR goggles are bit 1, below; the mask is on faces, sprites, shadows, particles and lines): the status panels are hidden (0x41cd00). SW shows a grey palette. 3D sets the colour mask
   `DAT_006bc4a8` to 0xff00ff00: **only green light is left**, so the world is green. 2D is not changed. (P)
+* **IR goggles** (`TurnOnGoggles`, power bit 1; 0x486ac0, both modes): an actor with flag 0x80000 is drawn with sprite tint 9 (`redtint`) and
+  the glowing flag 0x400000, and is seen even if it has 0x1000000, "only through the goggles". Nothing else changes. (P)
 * Every other palette change has no effect in 3D (0x4a4640). No separate screen flash was found. (P / U)
 
 ## 5. Geometry
@@ -353,7 +356,7 @@ rhw = 1/w
 | Fluent liquid warp | Flicker of moving lights in reach |
 | Texture clamp of `CLAMP.TXT` | Smooth textures, real alpha, dither |
 | Mip 3 | See-through faces and liquids with light on them |
-| Blended lines | Green night vision (SW: grey) |
+| Blended lines | A remote monitor's picture is green (SW: grey) |
 | Gamma on everything | Gamma on light, particles and lines, not on textures and 2D |
 
 In 3D light is known only at corners, so a muzzle flash in the middle of a big floor lights nothing until a
@@ -467,7 +470,7 @@ Sprites: the player's picture was put on the blue street of MISSION and compared
 | flag 0x1000, mean colour | 30.4 / 36.3 / 34.4 | 32.9 / 37.3 / 36.7 |
 | flag 0x10, range of the pulse | 0.23 to 0.80 | 0.24 to 0.81 |
 
-Night vision: red and blue are 0 in the whole picture, with the player, a line and particles in it; green off 0.2.
+Remote monitor: red and blue are 0 in the whole picture, with the player, a line and particles in it; green off 0.2.
 
 **Second round** (same day; things were put into the running game through its own drawing functions):
 
@@ -506,7 +509,7 @@ Minimum to be like the original:
 8. **Sprites**: one colour, formulas in 4.3. Shadow black with 150/255.
 9. **Particles, lines**: palette colour through gamma, no light.
 10. **2D**: over the finished picture, without the light, raw palette.
-11. **Night vision**: keep only the green channel of every corner colour: faces, sprites, shadows, particles, lines. Not 2D.
+11. **Remote monitor** (`blackandwhite`): keep only the green channel of every corner colour: faces, sprites, shadows, particles, lines. Not 2D.
 12. **Mip**: per face, by the nearest visible corner's depth: 320 / 640 for upright world faces, 500 / 1000 for all others.
 13. **Liquids**: 8 warped pictures and their own texture place, section 3.
 

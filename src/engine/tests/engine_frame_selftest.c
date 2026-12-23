@@ -20,6 +20,8 @@
 #include "engine_subsystems.h"
 #include "menu/menu.h"
 #include "pal.h"
+#include "render/sprite/sprite.h"
+#include "tex/tex.h"
 #include "world/world.h"
 
 static int g_checks, g_fails;
@@ -180,6 +182,97 @@ static void test_script(void)
     CHECK(remove("FRAME.PPM") == 0);
 }
 
+static uint8_t g_seen[5][320 * 200];
+static void look(int n)
+{
+    uint8_t *px;
+    int      stride, h, y;
+
+    run(1, 0.0);
+    if (__real_PAL_Video_GetFramebuffer(&px, &stride, &h) == PAL_OK)
+        for (y = 0; y < 200; y++)
+            memcpy(g_seen[n] + y * 320, px + y * stride, 320);
+}
+
+static int differ(int a, int b, int x, int y, int w, int h)
+{
+    int i, k, n = 0;
+
+    for (i = y; i < y + h; i++)
+        for (k = x; k < x + w; k++)
+            n += g_seen[a][i * 320 + k] != g_seen[b][i * 320 + k];
+    return n;
+}
+
+/* setPower's bits: 2 = a remote monitor's picture (0x482550), 1 = the goggles (0x486ac0). */
+static void test_powers(void)
+{
+    WorldPlayer *me = &EnginePlayers_Table()->p[0];
+    Entity      *e;
+    uint8_t      colour[768], grey[768];
+    uint32_t     flags, was;
+    int          i, wrong = 0;
+
+    look(0);
+    CHECK(!Engine_BlackAndWhite() && Engine_ScreenPalette(colour));
+    me->powers |= 2u;
+    look(1);
+    CHECK(Engine_BlackAndWhite() && Engine_ScreenPalette(grey));
+    for (i = 0; i < 256; i++) {
+        const uint8_t *raw = Tex_Palette() + i * 3;
+
+        wrong += grey[i * 3] != (raw[0] + raw[1] + raw[2]) / 3 || grey[i * 3 + 1] != grey[i * 3] ||
+                 grey[i * 3 + 2] != grey[i * 3];
+    }
+    CHECK(wrong == 0 && memcmp(colour, grey, sizeof grey) != 0);
+    CHECK(differ(0, 1, 0, 0, 60, 34) > 500 && differ(0, 1, 262, 0, 58, 34) > 500);     /* no status bar */
+    CHECK(differ(0, 1, 0, 60, 320, 140) == 0);
+    Menu_Open();                          /* the menu has its colours */
+    CHECK(!Engine_BlackAndWhite() && Engine_ScreenPalette(grey) && memcmp(colour, grey, sizeof grey) == 0);
+    Menu_Close();
+    CHECK(Engine_BlackAndWhite());
+    me->powers &= ~2u;
+    look(1);
+    CHECK(!Engine_BlackAndWhite() && differ(0, 1, 0, 0, 320, 200) == 0);
+    Console_StuffCmd("blackandwhite", 1);                         /* without a number: the other way */
+    run(1, 0.0);
+    CHECK(Engine_BlackAndWhite());
+    Console_StuffCmd("blackandwhite", 1);
+    run(1, 0.0);
+    CHECK(!Engine_BlackAndWhite());
+    Console_StuffCmd("blackandwhite 7", 1);
+    run(1, 0.0);
+    CHECK(Engine_BlackAndWhite());
+    Console_StuffCmd("blackandwhite 0", 1);
+    run(1, 0.0);
+    CHECK(!Engine_BlackAndWhite());
+
+    /* The player himself is warm now: that shows through the goggles only. */
+    e = Entity_At(Engine_EntityPool(), me->entity);
+    was = Entity_Flags(e);                /* a player is warm by himself */
+    flags = was & ~SPRITE_AF_WARM;
+    Entity_SetRaw(e, 0x11cu / 4u, flags | SPRITE_AF_WARM);
+    look(1);
+    CHECK(differ(0, 1, 0, 0, 320, 200) == 0);
+    me->powers |= 1u;
+    look(2);
+    CHECK(differ(0, 2, 0, 0, 320, 200) > 50);
+    /* One that only they show */
+    Entity_SetRaw(e, 0x11cu / 4u, flags | SPRITE_AF_WARM | SPRITE_AF_GOGGLES);
+    look(3);
+    CHECK(differ(2, 3, 0, 0, 320, 200) == 0);
+    Entity_SetRaw(e, 0x11cu / 4u, flags | SPRITE_AF_GOGGLES);
+    look(3);
+    CHECK(differ(2, 3, 0, 0, 320, 200) > 50);
+    Entity_SetRaw(e, 0x11cu / 4u, flags | SPRITE_AF_WARM | SPRITE_AF_GOGGLES);
+    me->powers = 0u;
+    look(4);
+    CHECK(differ(3, 4, 0, 0, 320, 200) == 0);
+    Entity_SetRaw(e, 0x11cu / 4u, was);
+    look(4);
+    CHECK(differ(0, 4, 0, 0, 320, 200) == 0);
+}
+
 int main(int argc, char **argv)
 {
     char *args[] = { "t", "--vpk", "", "--vpk", "", "--map", "MAPS\\COMPANY.VBM", NULL };
@@ -196,6 +289,7 @@ int main(int argc, char **argv)
     EnginePlayers_Init();
     CHECK(Engine_SpawnWorldEntities() > 0);
     test_clocks();
+    test_powers();
     test_rules();
     test_script();
     (void)remove("FRAME.TMP");

@@ -25,7 +25,7 @@ void Gpu_SetLook(int look);
 /* All light times this before it is cut at 255; 1 = as the original. */
 void Gpu_SetBrightness(float factor);
 void Gpu_SetGamma(float gamma, float brightness, float contrast);
-void Gpu_SetNightVision(int on);
+void Gpu_SetGreenOnly(int on);
 
 /* PORT DECISION: the view was made for a screen of 4:3. On a wider one (3DS, 5:3) things keep their shape
  * and the picture shows more at both sides. */
