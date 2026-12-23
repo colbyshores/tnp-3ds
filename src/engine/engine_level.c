@@ -28,6 +28,7 @@
  *          CATHEDRA.
  */
 #include "engine_level.h"
+#include "engine_camera.h"
 
 #include <string.h>
 
@@ -498,6 +499,7 @@ static void player_adopt(EntityPool *pool, int slot)
     seti(e, O_OWNER, -1);
     Engine_SetPlayerSlot(slot);
     EnginePlayers_OnPlayerSpawned(slot);
+    EngineCamera_Spawn(slot);          /* CAM_Init: last step of P_SpawnPlayer */
 }
 
 static int carry_recreate(World *w, EntityPool *pool, const Carried *c,

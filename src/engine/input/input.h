@@ -128,6 +128,7 @@ void               Input_ResetMouse(void);   /* consume accumulated motion */
 #define INPUT_CMD_USE      0x080u
 void     Input_SetScriptDriven(int on);
 unsigned Input_CommandFlags(void);
+int      Input_LookHeld(void);       /* +look (left Alt): the camera looks ahead */
 int      Input_TakeImpulse(void);    /* 1..10 weapon keys, 0 = none */
 
 void Input_GetMoveIntent(float *forward, float *side, float *yawDeltaRad);

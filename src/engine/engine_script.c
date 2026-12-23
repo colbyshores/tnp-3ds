@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "console/console.h"
+#include "engine_camera.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "input/input.h"
@@ -92,6 +93,14 @@ static void log_state(int frame)
              (double)a[0], pool != NULL ? (unsigned)EntityPool_LiveCount(pool) : 0u,
              (double)World_Time(Engine_World()));
     PAL_Log(line);
+    {
+        float c[3], yaw, pitch, roll;
+        if (EngineCamera_View(c, &yaw, &pitch, &roll)) {
+            snprintf(line, sizeof line, "CAMERA f%d eye=%.1f,%.1f,%.1f yaw=%.2f pitch=%.3f roll=%.2f", frame,
+                     (double)c[0], (double)c[1], (double)c[2], (double)yaw, (double)pitch, (double)roll);
+            PAL_Log(line);
+        }
+    }
 }
 
 void EngineScript_Input(int frame)

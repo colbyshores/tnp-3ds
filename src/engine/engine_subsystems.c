@@ -84,6 +84,7 @@
  *   whole platform surface — `make boundary` passes on these objects, which is
  *   the mechanical form of PROJECT-SPEC §3.4.
  */
+#include "engine_camera.h"
 #include "engine_players.h"
 #include "hud/hud_statbar.h"
 #include "engine_subsystems.h"
@@ -947,6 +948,7 @@ static int Engine_SpawnPlayerEntity(void)
             Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u,
                           (Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u) & ~0x000000a0u) | 0x4u);
             Entity_SetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u, pcsav & ~0x00004000u);
+            EngineCamera_Spawn(slot);
             Clactors_SyncEntity(&g_clactors, pe, slot);
         }
         {

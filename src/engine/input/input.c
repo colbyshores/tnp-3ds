@@ -280,6 +280,7 @@ static unsigned g_cmd_flags;
 static int      g_impulse;
 
 void Input_SetScriptDriven(int on) { g_script_driven = on ? 1 : 0; }
+int Input_LookHeld(void) { return key_down(PAL_KEY_LALT); }
 unsigned Input_CommandFlags(void) { return g_cmd_flags; }
 int Input_TakeImpulse(void) { int i = g_impulse; g_impulse = 0; return i; }
 
