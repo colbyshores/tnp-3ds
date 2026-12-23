@@ -32,11 +32,13 @@ const char *Save_ResultText(SaveResult r)
     }
 }
 
-/* Every rule a retail save stores (0x47db10) that a single-player game reads. */
+/* The rules a retail save stores, in its order (0x47db10, 0x47dbf0). */
 const char *Save_RuleName(int i)
 {
     static const char *const names[SAVE_RULES] = {
-        "RULE_SKILL", "RULE_HANDICAP", "rule_netgame", "rule_respawn", "rule_monsters"
+        "rule_skill", "rule_monsters", "rule_friendlyfire", "rule_respawn", "rule_teammode",
+        "rule_gameflags", "rule_maxplayers", "rule_netgame", "rule_timelimit",
+        "rule_scorelimit", "rule_handicap"
     };
     return i >= 0 && i < SAVE_RULES ? names[i] : NULL;
 }
@@ -84,21 +86,7 @@ uint32_t Save_Crc32(uint32_t crc, const void *data, size_t n)
 
 static uint32_t scripts_crc(const PcodeObject *o)
 {
-    static const PcodeObject *seen;
-    static const uint8_t     *seenCode;
-    static size_t             seenSize;
-    static uint32_t           crc;
-
-    if (o == NULL)
-        return 0u;
-    if (o != seen || o->code != seenCode || o->codeSize != seenSize) {
-        crc = Save_Crc32(0u, o->code, o->codeSize);
-        crc = Save_Crc32(crc, o->stringHeap, o->stringHeapSize);
-        seen = o;
-        seenCode = o->code;
-        seenSize = o->codeSize;
-    }
-    return crc;
+    return o != NULL ? Save_Crc32(0u, o->blob, o->blobSize) : 0u;
 }
 
 void Save_Path(int slot, char out[32])
@@ -385,7 +373,7 @@ SaveResult Save_Write(int slot, const SaveGame *g, const PcodeObject *scripts)
     Out     *o;
     int      ok;
 
-    if (g == NULL || g->current == NULL || slot < SAVE_SLOT_FIRST || slot > SAVE_SLOT_QUICK)
+    if (g == NULL || g->current == NULL || scripts == NULL || slot < SAVE_SLOT_FIRST || slot > SAVE_SLOT_QUICK)
         return SAVE_IO;
     o = (Out *)PAL_Mem_Alloc(sizeof *o);
     if (o == NULL)
@@ -418,6 +406,8 @@ SaveResult Save_Write(int slot, const SaveGame *g, const PcodeObject *scripts)
         ok = ok && !o->failed && o->size == size && o->crc == crc;
         PAL_FS_Close(f);
         ok = ok && PAL_FS_Rename(temp, path) == PAL_OK;
+        if (!ok && PAL_FS_OpenMode(temp, &f, NULL, PAL_FS_WRITE) == PAL_OK)
+            PAL_FS_Close(f);            /* empty it: the disk may be full */
     }
     PAL_Mem_Free(o);
     return ok ? SAVE_OK : SAVE_IO;
@@ -428,6 +418,7 @@ SaveResult Save_Write(int slot, const SaveGame *g, const PcodeObject *scripts)
 typedef struct In {
     const uint8_t *p, *end;
     int            bad;             /* ran out, or a value no save can hold */
+    int            oom;             /* bad because of memory */
 } In;
 
 static const uint8_t *in_take(In *in, size_t n)
@@ -498,12 +489,14 @@ static void in_name(In *in, char out[WORLD_LEVEL_NAME], int mayBeEmpty)
 }
 
 /* Text the script object does not hold (a player's name) lives here for good: script
- * values point at it. Only as many distinct texts exist as the game makes. */
+ * values of the running game point at it. Only as many distinct texts exist as the game
+ * makes; those of a file that is refused are taken out again. NULL when full. */
+static size_t g_textUsed;
+
 static const char *keep_text(const uint8_t *b, size_t n)
 {
-    static char   pool[4096];
-    static size_t used;
-    size_t        at = 0;
+    static char pool[4096];
+    size_t      used = g_textUsed, at = 0;
 
     while (at < used) {
         size_t len = strlen(pool + at);
@@ -513,10 +506,10 @@ static const char *keep_text(const uint8_t *b, size_t n)
         at += len + 1u;
     }
     if (n + 1u > sizeof pool - used)
-        return "";
+        return NULL;
     memcpy(pool + used, b, n);
     pool[used + n] = '\0';
-    used += n + 1u;
+    g_textUsed = used + n + 1u;
     return pool + at;
 }
 
@@ -549,8 +542,8 @@ static void in_value(In *in, PcodeValue *v, const PcodeObject *scripts)
             b = in_take(in, n);
             if (b != NULL && memchr(b, 0, n) != NULL)
                 in->bad = 1;
-            else if (b != NULL)
-                v->v.s = keep_text(b, n);
+            else if (b != NULL && (v->v.s = keep_text(b, n)) == NULL)
+                in->oom = in->bad = 1;
         }
     }
 }
@@ -634,7 +627,7 @@ static void in_process(In *in, WorldCoroutine *c, const PcodeObject *scripts,
     }
 }
 
-static SaveLevel *in_level(In *in, const PcodeObject *scripts, EntityPool *pool, int *oom)
+static SaveLevel *in_level(In *in, const PcodeObject *scripts, EntityPool *pool)
 {
     SaveLevel *s;
     Entity     fresh;
@@ -645,7 +638,7 @@ static SaveLevel *in_level(In *in, const PcodeObject *scripts, EntityPool *pool,
         return NULL;
     s = (SaveLevel *)PAL_Mem_Alloc(sizeof *s);
     if (s == NULL) {
-        *oom = in->bad = 1;
+        in->oom = in->bad = 1;
         return NULL;
     }
     in_name(in, s->name, 0);
@@ -665,7 +658,11 @@ static SaveLevel *in_level(In *in, const PcodeObject *scripts, EntityPool *pool,
             uint32_t bits = in_u32(in);     /* scripts pass flags in these, not only numbers */
             memcpy(&m->p[k], &bits, sizeof bits);
         }
+        if (m->next != 0)               /* the entry was there already */
+            in->bad = 1;
         m->next = in_range(in, in_i32(in), -1, WORLD_MSG_MAX - 1);
+        if (m->next == 0)               /* that means unused */
+            in->bad = 1;
     }
     for (i = 0; i < WORLD_COROUTINE_MAX && !in->bad; i++)
         in_process(in, &s->procs[i], scripts, pool);
@@ -676,7 +673,7 @@ static SaveLevel *in_level(In *in, const PcodeObject *scripts, EntityPool *pool,
         s->faceFlags   = (uint32_t *)PAL_Mem_Alloc(n * sizeof(uint32_t));
         s->faceTexture = (uint16_t *)PAL_Mem_Alloc(n * sizeof(uint16_t));
         if (s->faceFlags == NULL || s->faceTexture == NULL)
-            *oom = in->bad = 1;
+            in->oom = in->bad = 1;
         for (i = 0; i < n && !in->bad; i++) {
             s->faceFlags[i]   = in_u32(in);
             s->faceTexture[i] = (uint16_t)in_u16(in);
@@ -699,8 +696,7 @@ static int in_actor_slot(In *in, int v, const SaveLevel *s)
     return v;
 }
 
-static void in_game(In *in, SaveGame *g, const PcodeObject *scripts, EntityPool *pool,
-                    int *oom)
+static void in_game(In *in, SaveGame *g, const PcodeObject *scripts, EntityPool *pool)
 {
     int i, n, player, camera;
 
@@ -718,21 +714,23 @@ static void in_game(In *in, SaveGame *g, const PcodeObject *scripts, EntityPool 
     g->score = in_i32(in);
     in_pdd(in, &g->pdd);
     in_values(in, g->globals, PC_GLOBALS_MAX, scripts);
-    g->current = in_level(in, scripts, pool, oom);
+    g->current = in_level(in, scripts, pool);
     if (in->bad)
         return;
     g->player = in_actor_slot(in, player, g->current);
+    if (g->player < 0)
+        in->bad = 1;                    /* no game without its player */
     g->camera = in_actor_slot(in, camera, g->current);
     n = in_range(in, (int32_t)in_u8(in), 0, SAVE_LEVELS_MAX);
     for (i = 0; i < n && !in->bad; i++)
-        g->levels[i] = in_level(in, scripts, pool, oom);
+        g->levels[i] = in_level(in, scripts, pool);
     g->respawn.player = -1;
     if (in_u8(in) != 0u) {
         in_name(in, g->respawn.from, 1);
         player = in_i32(in);
         in_values(in, g->respawn.globals, PC_GLOBALS_MAX, scripts);
         in_pdd(in, &g->respawn.pdd);
-        g->respawn.level = in_level(in, scripts, pool, oom);
+        g->respawn.level = in_level(in, scripts, pool);
         if (!in->bad)
             g->respawn.player = in_actor_slot(in, player, g->respawn.level);
     }
@@ -772,7 +770,7 @@ SaveResult Save_Parse(const void *file, size_t size, const PcodeObject *scripts,
     SaveGame      *g;
     In             in;
     SaveResult     r;
-    int            oom = 0;
+    size_t         textUsed = g_textUsed;
 
     *out = NULL;
     r = check_header(b, size, &info);
@@ -780,20 +778,21 @@ SaveResult Save_Parse(const void *file, size_t size, const PcodeObject *scripts,
         return r;
     in.p = b + SAVE_HEADER_BYTES;
     in.end = b + size;
-    in.bad = 0;
+    in.bad = in.oom = 0;
     if (get32(b + 8) != size - SAVE_HEADER_BYTES ||
         get32(b + 12) != Save_Crc32(0u, in.p, size - SAVE_HEADER_BYTES))
         return SAVE_CORRUPT;
-    if (get32(b + 16) != scripts_crc(scripts))
+    if (scripts == NULL || get32(b + 16) != scripts_crc(scripts))
         return SAVE_WRONG_VERSION;
     g = (SaveGame *)PAL_Mem_Alloc(sizeof *g);
     if (g == NULL)
         return SAVE_NO_MEMORY;
     memcpy(g->description, info.description, sizeof g->description);
-    in_game(&in, g, scripts, pool, &oom);
+    in_game(&in, g, scripts, pool);
     if (in.bad) {
+        g_textUsed = textUsed;
         Save_GameFree(g);
-        return oom ? SAVE_NO_MEMORY : SAVE_CORRUPT;
+        return in.oom ? SAVE_NO_MEMORY : SAVE_CORRUPT;
     }
     *out = g;
     return SAVE_OK;

@@ -9,11 +9,16 @@
  * PORT DECISIONS
  *   PD-SV1 One file per slot in the port's own format. Retail's is 32-bit memory images
  *          (pointers, padding, fixed 240 KB per level) and is not read or written.
- *   PD-SV2 The file names the script object it was made with (a checksum) and is refused
+ *   PD-SV2 The file names the script object it was made with (a checksum of the whole
+ *          object, tables included) and is refused
  *          with any other: code addresses and string ids have no meaning elsewhere.
  *   PD-SV3 Added to what retail keeps: world face flags/textures (engine_level PD-EL2),
- *          the random state, the camera actor and the song, so that a loaded game goes
- *          on exactly as the saved one did.
+ *          the random state, the camera actor, the song and the score, so that a loaded
+ *          game goes on exactly as the saved one did.
+ *
+ * NOT SAVED, on purpose: script naturals. No shipped routine keeps state in one: they
+ * write only message arguments, the per-frame p_Cmd* block and burninhell, which common_pre
+ * sets on every level entry. The rules among them come from the console (rule[]).
  *
  * FORMAT, all little-endian. Header (SAVE_HEADER_BYTES): "TNPS", u16 version, u16 0,
  * u32 payload bytes, u32 payload CRC-32, u32 scripts CRC-32, description, level name,
@@ -31,13 +36,13 @@
 #include "world/world_level.h"
 #include "world/world_players.h"
 
-#define SAVE_VERSION      1
+#define SAVE_VERSION      2         /* 2: all rules of a retail save */
 #define SAVE_DESC_MAX     32        /* with the NUL */
 #define SAVE_SLOT_FIRST   1         /* PINNED: 0x473c80 lists slots 1..8 */
 #define SAVE_SLOT_LAST    8
 #define SAVE_SLOT_QUICK   9         /* PINNED: 0x473d00 */
 #define SAVE_LEVELS_MAX   (WORLD_LEVEL_COUNT + 8)
-#define SAVE_RULES        5
+#define SAVE_RULES        11
 #define SAVE_HEADER_BYTES (20 + SAVE_DESC_MAX + WORLD_LEVEL_NAME + 8)
 
 /* One level as it was left. */

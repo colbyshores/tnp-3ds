@@ -1746,7 +1746,19 @@ void Engine_HandleKey(pal_key key, int down)
         { PAL_KEY_RIGHT, PDD_KEY_RIGHT }, { PAL_KEY_ENTER, PDD_KEY_ENTER },
         { PAL_KEY_ESCAPE, PDD_KEY_BACK }
     };
+    static uint8_t held[PAL_KEY_MAX];
     size_t i;
+    int    repeat;
+
+    if (key <= PAL_KEY_NONE || key >= PAL_KEY_MAX)
+        return;
+    /* A held key comes again and again (SDL). Only lists, sliders and the backspace want
+     * that; anything else acts once per press, whatever it opened or closed meanwhile. */
+    repeat = down && held[key];
+    held[key] = down != 0;
+    if (repeat && key != PAL_KEY_UP && key != PAL_KEY_DOWN && key != PAL_KEY_LEFT &&
+        key != PAL_KEY_RIGHT && key != PAL_KEY_BACKSPACE)
+        return;
 
     if (down && Menu_Typing()) {        /* the characters themselves come to engine_char */
         if (key == PAL_KEY_BACKSPACE)
@@ -1888,7 +1900,8 @@ static void CON_Update(void)
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
 int MNU_Init(void)
 {
-    static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title };
+    static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
+                                   Console_GetFloat };
 
     Menu_SetHost(&host);
     Menu_Init();

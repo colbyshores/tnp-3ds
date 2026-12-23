@@ -15,6 +15,9 @@
  *          derives them from the actor.
  *   PD-EL3 The first respawn snapshot of a game is taken with the player already
  *          spawned; retail takes it just before and spawns a new player on reload.
+ *          Score: a level load zeroes it (0x479460, also on the way through `reload`,
+ *          0x4727c0), and retail writes it to respinfo but never reads it. Powers, flags
+ *          and team stay what they are. A disk load does bring the score back.
  *   PD-EL4 A suspended script process travels with its actor. Its saved `self` is
  *          re-pointed at the actor's new slot; retail keeps the old index.
  *   PD-EL5 Choice keys step through the offered list. Retail picks by direction on the
@@ -41,6 +44,7 @@
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "hud/hud_effects.h"
+#include "hud/hud_pdd.h"
 #include "input/input.h"
 #include "map/map.h"
 #include "menu/menu.h"
@@ -101,7 +105,7 @@ typedef struct Carried {
     PcodeValue   globals[PC_GLOBALS_MAX];
 } Carried;
 
-typedef enum { REQ_NONE, REQ_WARP, REQ_MAP, REQ_RELOAD, REQ_SAVE, REQ_LOAD } Request;
+typedef enum { REQ_NONE, REQ_WARP, REQ_MAP, REQ_RELOAD, REQ_LOAD } Request;
 
 static const unsigned k_list[CARRY_LISTS]  = { O_ITEMS, O_WEAPONS, O_SUBACTORS };
 static const unsigned k_selected[2]        = { O_ITEMS + 4u, O_WEAPONS + 4u };
@@ -112,7 +116,8 @@ static struct {
     char             target[NAME_CAP];
     int              choice[CHOICES_MAX], choices, selected;
     int              disconnected;
-    int              slot;              /* REQ_SAVE / REQ_LOAD */
+    int              slot;              /* REQ_LOAD */
+    int              saving, saveSlot;  /* waits beside any request, and goes first */
     char             description[SAVE_DESC_MAX];
     SaveLevel       *saves[SAVE_LEVELS_MAX];
     SaveRespawn      respawn;
@@ -833,6 +838,7 @@ static void do_map(World *w, EntityPool *pool, const char *name)
     saves_forget();
     memset(w->vm.globals, 0, sizeof w->vm.globals);
     EnginePlayers_PddReset();
+    Hud_PddReset();
     copy_name(g_from, "");
     Engine_SetFromLevel("");
     if (!swap_map(w, name))
@@ -888,27 +894,22 @@ static void tell(const char *text)
     Hud_Effects_PushCenterprint(text, 3.0f, 0xff);
 }
 
-/* `savegame`, 0x472c30. */
-static void do_save(World *w, EntityPool *pool)
+/* The game as it stands. The other levels and the respawn snapshot are lent, not copied:
+ * whoever is done with the result either takes them over or calls game_drop. */
+static SaveGame *game_capture(World *w, EntityPool *pool)
 {
-    SaveGame    *g;
+    SaveGame    *g = (SaveGame *)PAL_Mem_Alloc(sizeof *g);
     WorldPlayer *p = &EnginePlayers_Table()->p[0];
-    SaveResult   r;
     uint32_t     hi;
     int          i;
 
-    (void)World_RunService(w, 0, "saving_pre");     /* leaves vehicles, drops item effects */
-    g = (SaveGame *)PAL_Mem_Alloc(sizeof *g);
     if (g != NULL)
         g->current = save_take(w, pool);
     if (g == NULL || g->current == NULL) {
         Save_GameFree(g);
-        tell("Game not saved: out of memory");
-        return;
+        return NULL;
     }
-    strncpy(g->description, L.description, sizeof g->description - 1u);
     copy_name(g->from, g_from);
-    /* The other levels and the respawn snapshot are lent to the writer, not copied. */
     for (i = 0; i < SAVE_LEVELS_MAX; i++)
         if (L.saves[i] != NULL && !EngineLevel_SameName(L.saves[i]->name, g->current->name))
             g->levels[i] = L.saves[i];
@@ -929,11 +930,65 @@ static void do_save(World *w, EntityPool *pool)
     hi = PcodePrims_Rand();
     g->randSeed = hi << 16 | PcodePrims_Rand();
     World_SeedRand(g->randSeed);
+    return g;
+}
 
-    r = Save_Write(L.slot, g, w->object);
+static void game_drop(SaveGame *g)
+{
+    if (g == NULL)
+        return;
     memset(g->levels, 0, sizeof g->levels);
     memset(&g->respawn, 0, sizeof g->respawn);
     Save_GameFree(g);
+}
+
+/* Go on with a captured or loaded game, whose levels and respawn snapshot become the
+ * running game's (L.saves and L.respawn are empty). 0 when its map cannot be loaded. */
+static int game_install(World *w, EntityPool *pool, SaveGame *g)
+{
+    WorldPlayer *p = &EnginePlayers_Table()->p[0];
+    int          i;
+
+    for (i = 0; i < SAVE_RULES; i++)
+        set_rule(Save_RuleName(i), g->rule[i]);
+    Engine_ShareNaturals();                         /* the _pre services read them */
+    memcpy(L.saves, g->levels, sizeof L.saves);
+    L.respawn = g->respawn;
+    memset(g->levels, 0, sizeof g->levels);
+    memset(&g->respawn, 0, sizeof g->respawn);
+    if (!enter_level(w, pool, g->current->name, g->from, g->current))
+        return 0;
+    L.disconnected = 0;
+    player_restore(pool, g);
+    memcpy(w->vm.globals, g->globals, sizeof w->vm.globals);
+    *EnginePlayers_Pdd() = g->pdd;
+    Hud_PddReset();
+    p->powers = g->powers;
+    p->flags = g->playerFlags;
+    p->enterTime = g->enterTime;
+    p->score = g->score;
+    EnginePlayers_Resume(g->cameraTarget, g->song);
+    World_SeedRand(g->randSeed);
+    return 1;
+}
+
+/* `savegame`, 0x472c30. */
+static void do_save(World *w, EntityPool *pool)
+{
+    SaveGame  *g;
+    SaveResult r;
+
+    (void)World_RunService(w, 0, "saving_pre");     /* leaves vehicles, drops item effects */
+    if (live(pool, Engine_FindPlayerSlot()) == NULL)
+        return;
+    g = game_capture(w, pool);
+    if (g == NULL) {
+        tell("Game not saved: out of memory");
+        return;
+    }
+    strncpy(g->description, L.description, sizeof g->description - 1u);
+    r = Save_Write(L.saveSlot, g, w->object);
+    game_drop(g);
     if (r == SAVE_OK) {
         char line[SAVE_DESC_MAX + 16] = "Game '";       /* 0x517d9c */
 
@@ -946,55 +1001,58 @@ static void do_save(World *w, EntityPool *pool)
     }
 }
 
-/* `loadgame`, 0x473670. The game being played is given up only for a sound save. */
+static void load_failed(SaveResult r)
+{
+    if (r == SAVE_NOT_FOUND) {
+        tell(L.slot == SAVE_SLOT_QUICK ? "'Quicksave' Not Found" : "Saved game not found");
+    } else {
+        tell("Couldn't load game:");
+        tell(Save_ResultText(r));
+    }
+}
+
+/* `loadgame`, 0x473670. The running game is kept until the loaded one stands: a map that
+ * turns out to be unusable can only be found out by loading it over the current one. */
 static void do_load(World *w, EntityPool *pool)
 {
-    SaveGame    *g = NULL;
-    SaveResult   r = Save_Read(L.slot, w->object, pool, &g);
-    WorldPlayer *p;
-    int          i;
+    SaveGame  *g = NULL, *old = NULL;
+    SaveResult r = Save_Read(L.slot, w->object, pool, &g);
+    int        i, menu = Menu_IsOpen();
 
     if (r == SAVE_OK && !EnginePlayers_LevelAvailable(g->current->name))
         r = SAVE_WRONG_VERSION;
+    if (r == SAVE_OK && !L.disconnected && live(pool, Engine_FindPlayerSlot()) != NULL &&
+        (old = game_capture(w, pool)) == NULL)
+        r = SAVE_NO_MEMORY;
     if (r != SAVE_OK) {
         Save_GameFree(g);
         if (L.disconnected)
             stop_playing();             /* there is only the menu to go back to */
-        if (r == SAVE_NOT_FOUND) {
-            tell(L.slot == SAVE_SLOT_QUICK ? "'Quicksave' Not Found" : "Saved game not found");
-        } else {
-            tell("Couldn't load game:");
-            tell(Save_ResultText(r));
-        }
+        load_failed(r);
         return;
     }
-    if (!L.disconnected)
+    if (old != NULL) {
         (void)World_RunService(w, 0, "loading_pre");
-    for (i = 0; i < SAVE_RULES; i++)
-        set_rule(Save_RuleName(i), g->rule[i]);
-    saves_forget();
-    memcpy(L.saves, g->levels, sizeof L.saves);     /* the game owns them now */
-    memset(g->levels, 0, sizeof g->levels);
-    L.respawn = g->respawn;
-    memset(&g->respawn, 0, sizeof g->respawn);
-
-    if (enter_level(w, pool, g->current->name, g->from, g->current)) {
-        L.disconnected = 0;
-        if (live(pool, g->player) != NULL)
-            player_restore(pool, g);
-        memcpy(w->vm.globals, g->globals, sizeof w->vm.globals);
-        *EnginePlayers_Pdd() = g->pdd;
-        p = &EnginePlayers_Table()->p[0];
-        p->powers = g->powers;
-        p->flags = g->playerFlags;
-        p->enterTime = g->enterTime;
-        p->score = g->score;
-        EnginePlayers_Resume(g->cameraTarget, g->song);
-        World_SeedRand(g->randSeed);
+        for (i = 0; i < SAVE_LEVELS_MAX; i++) {
+            if (old->levels[i] == NULL)
+                Save_LevelFree(L.saves[i]);         /* an older state of this level */
+            L.saves[i] = NULL;
+        }
+        memset(&L.respawn, 0, sizeof L.respawn);
+    } else {
+        saves_forget();
+    }
+    if (game_install(w, pool, g)) {
         if (Menu_IsOpen())
             Menu_Close();
         note("loaded ", Engine_LevelName());
+    } else {
+        saves_forget();
+        if (old != NULL && game_install(w, pool, old) && !menu)
+            Menu_Close();               /* swap_map had opened it */
+        tell("Couldn't load saved map");            /* 0x517c40 */
     }
+    Save_GameFree(old);
     Save_GameFree(g);
 }
 
@@ -1008,14 +1066,18 @@ void EngineLevel_Save(int slot, const char *description)
         PAL_Log("LEVEL: no such save slot");
         return;
     }
-    L.request = REQ_SAVE;
-    L.slot = slot;
+    L.saving = 1;
+    L.saveSlot = slot;
     memset(L.description, 0, sizeof L.description);
     strncpy(L.description, description, sizeof L.description - 1u);
 }
 
 void EngineLevel_Load(int slot)
 {
+    if (L.request != REQ_NONE) {        /* the accepted exit, `map` or `reload` stands */
+        PAL_Log("LEVEL: a level change is under way, not loading");
+        return;
+    }
     L.request = REQ_LOAD;
     L.slot = slot;
 }
@@ -1032,6 +1094,10 @@ void EngineLevel_Frame(void)
     EnginePlayers_Frame((float)Engine_FrameTime());
     if (w == NULL || pool == NULL || w->msg.running)
         return;
+    if (L.saving) {                     /* before the level is left, and with the offer of */
+        L.saving = 0;                   /* an exit still on screen */
+        do_save(w, pool);
+    }
     /* Leaving the menu after a game ended starts the next one. */
     if (req == REQ_NONE && L.disconnected && !Menu_IsOpen()) {
         EngineLevel_NewGame();
@@ -1045,10 +1111,6 @@ void EngineLevel_Frame(void)
     }
     memcpy(target, L.target, sizeof target);
     L.request = REQ_NONE;
-    if (req == REQ_SAVE) {              /* does not answer a pending exit */
-        do_save(w, pool);
-        return;
-    }
     if (req == REQ_LOAD) {
         text_clear();
         L.state = ENGINE_LEVEL_RUNNING;
@@ -1345,6 +1407,7 @@ void EngineLevel_Init(void)
     set_rule("rule_monsters", 1.0f);
     L.state = ENGINE_LEVEL_RUNNING;
     L.request = REQ_NONE;
+    L.saving = 0;
     L.disconnected = 0;
 }
 

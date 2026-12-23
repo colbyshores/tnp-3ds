@@ -415,6 +415,69 @@ static void test_die_and_go_on(void)
     CHECK(gi(Engine_FindPlayerSlot(), 0xec) > 0);
 }
 
+static int menu_actions(void)
+{
+    int n = 0;
+    while (Input_TakeMenuAction() != INPUT_MENU_NONE)
+        n++;
+    return n;
+}
+
+/* A held key arrives as press after press (SDL repeat): it acts once. */
+static void test_held_keys(void)
+{
+    EnginePdd *pdd = EnginePlayers_Pdd();
+    int        i;
+
+    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_TAB, 1);
+    CHECK(pdd->openSection >= 0);
+    Engine_HandleKey(PAL_KEY_TAB, 0);
+    Engine_HandleKey(PAL_KEY_TAB, 1);
+    CHECK(pdd->openSection == -1);
+    Engine_HandleKey(PAL_KEY_TAB, 0);
+
+    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_ESCAPE, 1);
+    CHECK(Menu_IsOpen() && menu_actions() == 0);
+    Engine_HandleKey(PAL_KEY_ESCAPE, 0);
+
+    Menu_Move(2); Menu_Activate();              /* Save Game */
+    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_ENTER, 1);
+    CHECK(menu_actions() == 1);                 /* one Enter: the row opens for typing */
+    Menu_Activate();
+    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_ENTER, 1);
+    CHECK(Menu_Typing() && menu_actions() == 0);    /* and is not committed */
+    Menu_Close();
+    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_ENTER, 1);
+    Input_Frame(P, Engine_FindPlayerSlot(), 1.0f / 60.0f);
+    CHECK((Input_CommandFlags() & INPUT_CMD_USE) == 0u);    /* nor held in the game */
+    Engine_HandleKey(PAL_KEY_ENTER, 0);
+    Engine_HandleKey(PAL_KEY_ENTER, 1);
+    Input_Frame(P, Engine_FindPlayerSlot(), 1.0f / 60.0f);
+    CHECK((Input_CommandFlags() & INPUT_CMD_USE) != 0u);
+    Engine_HandleKey(PAL_KEY_ENTER, 0);
+
+    Input_ClearMenuActions();
+    Menu_Open();                                /* sliders and lists do repeat */
+    for (i = 0; i < 4; i++) Engine_HandleKey(PAL_KEY_RIGHT, 1);
+    CHECK(menu_actions() == 4);
+    Engine_HandleKey(PAL_KEY_RIGHT, 0);
+    Menu_Close();
+    Input_ClearMenuActions();
+}
+
+/* `reload` goes through the level load that zeroes every score (0x4727c0 -> 0x479460);
+ * nothing reads the one in respinfo back. The other player fields are not touched. */
+static void test_reload_player_record(void)
+{
+    WorldPlayer *p = &EnginePlayers_Table()->p[0];
+
+    p->score = 7; p->powers = 5u; p->team = 2;
+    Console_StuffCmd("reload", 0);
+    EngineLevel_Frame();
+    CHECK(p->score == 0 && p->powers == 5u && p->team == 2);
+    p->powers = 0u; p->team = 0;
+}
+
 static void test_choice(void)
 {
     PcodePrim *t = PcodePrims_FindByName("transition");
@@ -571,6 +634,8 @@ int main(int argc, char **argv)
     test_provider();
     test_nothing_to_play();
     test_die_and_go_on();
+    test_reload_player_record();
+    test_held_keys();
     test_ending();
     test_cathedral();
     if (argc > 3)

@@ -525,6 +525,14 @@ void Menu_TypeChar(int c)
     }
 }
 
+/* Whatever its source, a title goes into a console command: only what may be typed. */
+static void entry_set(const char *s)
+{
+    g_entry[0] = '\0';
+    for (; *s != '\0'; s++)
+        Menu_TypeChar((unsigned char)*s);
+}
+
 int Menu_Selected(void) { return g_sel; }
 int Menu_OnVideoScreen(void) { return g_screen == MENU_VIDEO; }
 
@@ -635,7 +643,30 @@ static void activate_value_item(const menu_item *it)
         set_pending(it->cmd, 0);
 }
 
+/* Retail reads the variables themselves; the lane's copies follow them here. */
+static void values_sync(void)
+{
+    int              n = 0, vn = 0, i;
+    const menu_item *v = items(&n);
+    float           *vals = screen_values(&vn);
+
+    for (i = 0; g_host.value != NULL && vals != NULL && i < n && i < vn; i++)
+        if (v[i].type == 2 && v[i].cmd[0] != '\0')
+            (void)Menu_SetItemValue(i, g_host.value(v[i].cmd, vals[i]));
+}
+
+static void activate(void);
+
 void Menu_Activate(void)
+{
+    menu_screen was = g_screen;
+
+    activate();
+    if (g_screen != was)
+        values_sync();
+}
+
+static void activate(void)
 {
     int n = Menu_ItemCount();
     const menu_item *v = items(&n);
@@ -665,11 +696,11 @@ void Menu_Activate(void)
             break;
         if (!g_typing) {                /* a used slot offers its old text for editing */
             g_typing = 1;
-            snprintf(g_entry, sizeof g_entry, "%s", g_slotUsed[g_sel] ? g_slotText[g_sel] : "");
+            entry_set(g_slotUsed[g_sel] ? g_slotText[g_sel] : "");
         } else {                        /* 0x443550: no text means the level's title */
             char buf[64];
             if (g_entry[0] == '\0' && g_host.levelTitle != NULL)
-                snprintf(g_entry, sizeof g_entry, "%s", g_host.levelTitle());
+                entry_set(g_host.levelTitle());
             snprintf(buf, sizeof buf, "SAVEGAME %d \"%s\"", g_sel + 1, g_entry);
             set_pending(buf, 0);
             Menu_Close();

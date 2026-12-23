@@ -184,6 +184,20 @@ int main(void)
     check(ok, "all sections and keys at six buffer sizes stay inside");
     in.level = ""; in.stat = NULL; in.pdd = &pdd; pdd.openSection = PDD_MAP;
     check(draw(320, 200, 135, &in) > 0, "no level, no player: still a panel");
+    in.level = "COMPANY"; pdd.openSection = PDD_LINK;
+    pdd.notes.count = 1; pdd.notes.current = 0; pdd.notes.page[0] = 2147483647;
+    check(draw(320, 200, 135, &in) > 0, "a page number at the end of int");
+    check(draw(1, 1, 40000, &in) == 0 && Hud_PddDraw(g_buf, 40000, 1, 1, &in) == 0,
+          "sizes that would overflow are refused");
+    Hud_PddInputKey(&pdd, &st, PDD_KEY_ENTER);
+    Hud_PddInputKey(&pdd, &st, PDD_KEY_BACK); Hud_PddInputKey(&pdd, &st, PDD_KEY_ENTER);
+    Hud_PddReset();                         /* another game: no note open, map first */
+    pdd.notes.count = 2; pdd.notes.page[0] = 1; pdd.notes.page[1] = 2;
+    (void)draw(320, 200, 135, &in);
+    check(at(74, 11) == RED || at(80, 11) == RED, "reset leaves the open note");
+    pdd.openSection = -1;
+    Hud_PddInputKey(&pdd, &st, PDD_KEY_TOGGLE);
+    check(pdd.openSection == PDD_MAP, "and the section it was on");
     Hud_PddFree();
     printf("hud_pdd: %d checks, %d failures\n", checks, failures);
     return failures != 0;

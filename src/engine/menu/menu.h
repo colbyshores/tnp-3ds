@@ -71,6 +71,7 @@ typedef struct MenuHost {
     int         (*inGame)(void);                             /* something to save */
     int         (*slotText)(int slot, char *out, size_t cap); /* 1 = used; slot 1..9 */
     const char *(*levelTitle)(void);                         /* default description */
+    float       (*value)(const char *cvar, float fallback);  /* read when a screen opens */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 

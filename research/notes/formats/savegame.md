@@ -31,11 +31,11 @@ stuffs `reload`. Five seconds after death `PlayerFollowCorpse` prints "Hit USE t
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | `TNPS` |
-| 4 | 2 | version, 1 |
+| 4 | 2 | version, 2 (1 kept five rules; it is refused) |
 | 6 | 2 | 0 |
 | 8 | 4 | payload bytes |
 | 12 | 4 | CRC-32 of the payload |
-| 16 | 4 | CRC-32 of the script object's code and strings; any other object is refused |
+| 16 | 4 | CRC-32 of the whole script object, tables included; any other object is refused |
 | 20 | 32 | description |
 | 52 | 32 | level name |
 | 84 | 4 | level clock, float |
@@ -47,5 +47,15 @@ Two processes given the same input write identical bytes, so no address reaches 
 
 Beyond retail's content: world face flags and textures, the camera actor, the song and the random state. Saving draws a
 new random seed for both the running and the saved game, so saving changes which random numbers follow.
+
+The rules are retail's eleven (0x47db10, order of 0x47dbf0): skill, monsters, friendlyfire, respawn, teammode, gameflags,
+maxplayers, netgame, timelimit, scorelimit, handicap.
+
+Script naturals are not saved. In the shipped scripts the only naturals written are `AMsg*`, the per-frame `p_Cmd*` block
+and `burninhell` (cleared by `common_pre` on every level entry); `gData1..4` and `gString3/4` are neither read nor
+written, `cameraCode` is only read.
+
+Score: every level load zeroes it (0x479460), so `reload` does too; retail writes it to `respinfo` and `gameinfo` but no
+code reads it back. The port's disk load restores it.
 
 Not saved: particles, playing sounds, centre-screen text, the camera height kept in `engine_camera.c`.

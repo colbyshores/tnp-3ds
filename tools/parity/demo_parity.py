@@ -196,7 +196,7 @@ def on_wire(f):
                 **{f"f{k}": f[f"f{k}"] for k in range(5)})
 
 
-# Tolerances: one step of the encoding.
+# Tolerances: one step of the encoding. Whole-number fields (flags above all) must be equal.
 STEP = dict(e4=1.01 / 255, hscale=1.01 / 256, vscale=1.01 / 256, yaw=0.026, pitch=0.026, roll=0.026,
             radius=1.01, height=1.01)
 
@@ -234,7 +234,8 @@ def compare_start(retail, port, info, anims, out):
             if k in ("yaw", "pitch", "roll"):
                 ok = abs(math.remainder(x - y, math.tau)) <= STEP[k]
             else:
-                ok = abs(x - y) <= STEP.get(k, 1e-3 * max(1.0, abs(x)))
+                whole = isinstance(x, int) and isinstance(y, int) and k not in STEP
+                ok = x == y if whole else abs(x - y) <= STEP.get(k, 1e-3 * max(1.0, abs(x)))
             fields[k][0] += 1
             fields[k][1] += ok
             if not ok:
@@ -550,7 +551,8 @@ def verify(engine, assets, demos, work, out):
                     a, b = snap.get(k), slots.get(k)
                     checked += 1
                     wrong += a is None or b is None or any(
-                        abs(a[f] - b[f]) > 1e-4 * max(1, abs(a[f])) for f in ds.EMPTY)
+                        a[f] != b[f] if isinstance(a[f], int) and isinstance(b[f], int)
+                        else not abs(a[f] - b[f]) <= 1e-4 * max(1, abs(a[f])) for f in ds.EMPTY)
             frames += 1
         out(f"{os.path.basename(path)}: {frames} frames, {checked} actor records compared, {wrong} differ")
 

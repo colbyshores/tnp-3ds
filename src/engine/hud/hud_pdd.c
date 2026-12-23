@@ -23,6 +23,7 @@
 #define NOTE_ROWS  19                           /* 0x13 */
 #define MID_X      64
 #define RIGHT_X    262
+#define SIDE_MAX   32767                        /* times 320 still fits an int */
 
 enum { S_LEFT, S_MID, S_RIGHT, S_PIECES, S_DOT, S_RED, S_GREEN, S_DULL, S_MAP };
 static const char *const k_sheet[S_MAP] = {
@@ -136,7 +137,13 @@ const char *Hud_PddText(int table, int id)
     return g_table[t].text[id] != NULL ? g_table[t].text[id] : "";
 }
 
-void Hud_PddReset(void) { memset(&V, 0, sizeof V); }
+static int g_last = PDD_MAP;        /* section to open on */
+
+void Hud_PddReset(void)
+{
+    memset(&V, 0, sizeof V);
+    g_last = PDD_MAP;
+}
 
 void Hud_PddFree(void)
 {
@@ -403,7 +410,7 @@ static void links(Pen *p)
         if (i == s->current)
             fill(p, MID_X + 10, y, 0xb1, LINE, 0x10);       /* 0x437f70 */
         snprintf(row, sizeof row, "%c%.30s", s->seen[i] ? ' ' : '*',
-                 Hud_PddText(6, s->page[i] + 100));
+                 s->page[i] < TEXTS ? Hud_PddText(6, s->page[i] + 100) : "");
         text(p, S_RED, row, MID_X + 10, y, 0);
     }
 }
@@ -429,7 +436,8 @@ int Hud_PddDraw(uint8_t *fb, int w, int h, int panelRows, const Hud_PddInput *in
     Pen            pen = { fb, w, h, panelRows, in, 0 }, *p = &pen;
     int            section, i;
 
-    if (fb == NULL || in == NULL || in->pdd == NULL || w <= 0 || h <= 0 || panelRows <= 0)
+    if (fb == NULL || in == NULL || in->pdd == NULL || w <= 0 || h <= 0 || panelRows <= 0 ||
+        w > SIDE_MAX || panelRows > SIDE_MAX)
         return 0;
     section = in->pdd->openSection;
     if (section < 0 || section >= PDD_SECTIONS || !art(p, S_MID, 0, MID_X, 0))
@@ -505,15 +513,14 @@ static void rotate(const Dossier *t, int n, uint32_t mask, int *at, int d)
 
 int Hud_PddInputKey(EnginePdd *pdd, const NetStatState *stat, Hud_PddKey key)
 {
-    static int last = PDD_MAP;
-    int        d = key == PDD_KEY_RIGHT || key == PDD_KEY_DOWN ? 1 : -1;
+    int d = key == PDD_KEY_RIGHT || key == PDD_KEY_DOWN ? 1 : -1;
 
     if (pdd == NULL)
         return 0;
     if (pdd->openSection < 0) {
         if (key != PDD_KEY_TOGGLE)
             return 0;
-        pdd->openSection = last;
+        pdd->openSection = g_last;
         V.weapon = V.item = 0;
         return 1;
     }
@@ -523,7 +530,7 @@ int Hud_PddInputKey(EnginePdd *pdd, const NetStatState *stat, Hud_PddKey key)
     }
     if (key == PDD_KEY_TOGGLE || key == PDD_KEY_BACK) {
         if (pdd->openSection < PDD_SECTIONS)
-            last = pdd->openSection;
+            g_last = pdd->openSection;
         pdd->openSection = -1;
         V.noteOpen = 0;
         return 1;

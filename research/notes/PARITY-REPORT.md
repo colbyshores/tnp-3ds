@@ -72,7 +72,24 @@ variations that are drawn at random (`psycho_*`) or a walk/stand difference.
 * **Ammunition -1 as `01`: matches retail** (`%03d` in a font without a minus sign).
 * The VM truncated floats stored in integer variables; retail rounds. Fixed.
 
-Sections 1 and 2 give the numbers as first measured; the tool has not been rerun as a whole.
+Sections 1 and 2 give the numbers as first measured.
+
+### Rerun with exact comparison (same date, on the tree with these fixes)
+
+An audit pointed out that whole-number fields were compared with a 0.1 % tolerance, which hides
+single flag bits. They are now compared exactly.
+
+| | MISSION | BAMC | PRISON |
+|---|---|---|---|
+| Live at 0.1 s, retail / port | 279 / 285 | 326 / 335 | 301 / 301 |
+| Actors in the same place, all 20 fields equal | 107 of 107 | 145 of 145 | 152 of 155 |
+| Frame durations within one frame | 98 of 101 | 71 of 74 | 79 of 80 |
+
+The three PRISON actors differ in flag bits 0x8 (gravity) and 0x2000 (ledge stop). In the recording every
+`mate` switches between these states as it starts thinking, is hit or jumps; two were sampled before
+their first think and one in a fight. Player: forward 296 / 297, backward 222 / 223 units/s, key turn 172 to
+177 / 173 degrees/s. Later in a level the live counts drift apart (PRISON at 36 s: 440 / 370), because the
+port's player does not fight.
 
 ## 4. What cannot be compared
 

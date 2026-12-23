@@ -274,6 +274,10 @@ static void run_process(World *w, Entity *e, int slot)
         World_RecordFault(w, slot, WORLD_FAULT_ENTRY_RANGE);
         return;
     }
+    if (w->object == NULL) {            /* a process left without its code */
+        World_RecordFault(w, slot, WORLD_FAULT_ENTRY_RANGE);
+        return;
+    }
     vm_enter(w, slot);
     if (c != NULL) {
         w->vm.sp = c->sp;

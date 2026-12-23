@@ -36,12 +36,15 @@ static const char *value_text(int index)
 
 static int g_ingame;
 static int host_in_game(void) { return g_ingame; }
-static const char *host_title(void) { return "Crown Plaza"; }
+static const char *g_title = "Crown Plaza";
+static const char *host_title(void) { return g_title; }
+static float host_value(const char *cvar, float d) { return strcmp(cvar, "MIDI_VOLUME") == 0 ? 0.1f : d; }
+static const char *g_slot2 = "Bradley";
 static int host_slot(int slot, char *out, size_t cap)
 {
     if (slot != 2 && slot != 9)
         return 0;
-    snprintf(out, cap, "%s", slot == 2 ? "Bradley" : "Quicksave");
+    snprintf(out, cap, "%s", slot == 2 ? g_slot2 : "Quicksave");
     return 1;
 }
 
@@ -49,7 +52,7 @@ static void type(const char *s) { while (*s) Menu_TypeChar(*s++); }
 
 static void test_save_load(void)
 {
-    static const MenuHost host = { host_in_game, host_slot, host_title };
+    static const MenuHost host = { host_in_game, host_slot, host_title, host_value };
 
     Menu_SetHost(&host);
     g_ingame = 0;
@@ -86,6 +89,21 @@ static void test_save_load(void)
           "Escape gives the text up");
     Menu_Back();
     check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 2, "back to main");
+
+    /* Titles that did not come from the keyboard are filtered just the same. */
+    g_slot2 = "x\";quit;\001";
+    Menu_Activate(); Menu_Move(1); Menu_Activate(); Menu_Activate();
+    check(strcmp(Menu_TakePendingCommand(), "SAVEGAME 2 \"xquit\"") == 0,
+          "a slot's text cannot carry a command");
+    g_slot2 = "Bradley"; g_title = "a\";b";
+    Menu_Open(); Menu_Move(2); Menu_Activate(); Menu_Activate(); Menu_Activate();
+    check(strcmp(Menu_TakePendingCommand(), "SAVEGAME 1 \"ab\"") == 0, "nor can a level's title");
+    Menu_Open(); Menu_Move(4); Menu_Activate(); Menu_Move(1); Menu_Activate();
+    check(strcmp(Menu_Title(), "AUDIO") == 0 && nearly(Menu_ItemValue(1), 0.1f) &&
+          nearly(Menu_ItemValue(3), 0.2f), "sliders show the live variables");
+    Menu_Move(1); Menu_Adjust(1);
+    check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME 0.15") == 0, "and step from them");
+    Menu_Open(); Menu_Move(2);
 
     Menu_Move(1); Menu_Activate();
     check(strcmp(Menu_Title(), "LOAD GAME") == 0 && Menu_ItemCount() == 9, "load slots");

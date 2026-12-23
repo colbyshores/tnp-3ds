@@ -19,6 +19,7 @@
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "menu/menu.h"
+#include "resource/resource.h"
 #include "save/save.h"
 #include "world/world.h"
 
@@ -28,6 +29,8 @@ static int g_checks, g_fails;
 
 static World      *W;
 static EntityPool *P;
+static int         g_marked;            /* an actor of COMPANY with a mark on it */
+static int g_player(void) { return Engine_FindPlayerSlot(); }
 
 static uint32_t rnd(void)                   /* repeatable, and not the game's stream */
 {
@@ -210,11 +213,220 @@ static void test_write(void)
     CHECK(access("TNPSAVE0.SAV", F_OK) != 0 && access("TNPSAVE5.SAV", F_OK) != 0);
 }
 
+/* A pack holding one map whose header is fine and whose body is not. */
+static void broken_pack(void)
+{
+    uint8_t b[48 + 0x200 + 64];
+
+    memset(b, 0, sizeof b);
+    b[34] = 0x1a; memcpy(b + 35, "VPK", 3); b[38] = 1;
+    put32(b + 40, 48 + 0x200); put32(b + 44, 64);
+    memcpy(b + 48, "VBM ", 4); b[48 + 4] = 10;
+    memset(b + 48 + 0x18, 0xee, 0x40);
+    put32(b + 48 + 0x14, 0);                    /* no key-values: any game may play it */
+    memcpy(b + 48 + 0x200, "MAPS\\BROKEN.VBM", 15);
+    put32(b + 48 + 0x200 + 56, 48); put32(b + 48 + 0x200 + 60, 0x200);
+    write_file("broken.vpk", b, sizeof b);
+}
+
+/* The slot's file with its level renamed. */
+static void rename_level(int from, int to, const char *level)
+{
+    SaveGame *g = NULL;
+
+    CHECK(Save_Read(from, W->object, P, &g) == SAVE_OK);
+    if (g == NULL)
+        return;
+    memset(g->current->name, 0, sizeof g->current->name);
+    strcpy(g->current->name, level);
+    CHECK(Save_Write(to, g, W->object) == SAVE_OK);
+    Save_GameFree(g);
+}
+
+/* The map turns out to be unusable after the old one is gone: the game comes back. */
+static void test_unusable_map(void)
+{
+    int   slot = Engine_FindPlayerSlot(), live = (int)EntityPool_LiveCount(P);
+    float t = World_Time(W);
+
+    broken_pack();
+    CHECK(Resource_Mount("broken.vpk") == RESOURCE_OK);
+    CHECK(EnginePlayers_LevelAvailable("BROKEN"));
+    Console_StuffCmd("savegame 6 good", 0);
+    EngineLevel_Frame();
+    rename_level(6, 7, "BROKEN");
+    live = (int)EntityPool_LiveCount(P);
+    W->vm.globals[202].tag = (uint8_t)PCV_INT; W->vm.globals[202].v.i = 31;
+    EnginePlayers_Table()->p[0].score = 12;
+    Console_StuffCmd("loadgame 7", 0);
+    EngineLevel_Frame();
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "PRISON") && EngineLevel_InGame());
+    CHECK(!Menu_IsOpen() && Engine_FindPlayerSlot() == slot && World_Time(W) == t);
+    CHECK((int)EntityPool_LiveCount(P) == live && W->vm.globals[202].v.i == 31);
+    CHECK(EnginePlayers_Table()->p[0].score == 12);
+    frames(5);
+    CHECK(World_Time(W) > t && World_FaultCount(W) == 0u);
+    /* The visited level and the respawn snapshot are still there. */
+    Console_StuffCmd("reload", 0);
+    frames(3);
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "PRISON") && EngineLevel_InGame());
+    W->vm.globals[202].v.i = 0;
+    Console_StuffCmd("WARPTO company", 0);
+    EngineLevel_Frame();
+    CHECK(World_Time(W) > 0.9f && Entity_GetInt(Entity_At(P, g_marked), 0x3c / 4) == 0x5a5a);
+    Console_StuffCmd("WARPTO prison", 0);
+    frames(3);
+}
+
+/* Save and load beside a level change: neither takes its place. */
+static void test_with_exit(void)
+{
+    SaveInfo info;
+
+    EngineLevel_OfferGoto("COMPANY");
+    EngineLevel_Accept();
+    Console_StuffCmd("quickload", 0);
+    EngineLevel_Frame();
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY"));
+    EngineLevel_OfferGoto("PRISON");
+    EngineLevel_Accept();
+    Console_StuffCmd("savegame 8 leaving", 0);
+    EngineLevel_Frame();
+    CHECK(EngineLevel_SameName(Engine_LevelName(), "PRISON"));
+    CHECK(Save_Describe(8, &info) && strcmp(info.level, "COMPANY") == 0);
+    EngineLevel_OfferGoto("COMPANY");           /* an offer not answered yet stays */
+    Console_StuffCmd("savegame 8 thinking", 0);
+    EngineLevel_Frame();
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_GOTO && Save_Describe(8, &info) &&
+          strcmp(info.level, "PRISON") == 0);
+    EngineLevel_Cancel();
+}
+
+static void test_rules(void)
+{
+    static const char *const r[3] = { "rule_skill", "rule_friendlyfire", "rule_timelimit" };
+    float v = -1.0f;
+    int   i;
+
+    for (i = 0; i < 3; i++) (void)Console_SetFloat(Console_FindVariable(r[i]), i == 2 ? 30.0f : 1.0f);
+    Console_StuffCmd("savegame 5 rules", 0);
+    EngineLevel_Frame();
+    for (i = 0; i < 3; i++) (void)Console_SetFloat(Console_FindVariable(r[i]), 0.0f);
+    frames(2);
+    Console_StuffCmd("loadgame 5", 0);
+    EngineLevel_Frame();
+    CHECK(Console_GetFloat(r[0], 9) == 1.0f && Console_GetFloat(r[1], 9) == 1.0f &&
+          Console_GetFloat(r[2], 9) == 30.0f);
+    CHECK(World_GetNatural(W, "rule_skill", &v) && v == 1.0f);  /* the scripts see it at once */
+    (void)Console_SetFloat(Console_FindVariable(r[2]), 0.0f);
+}
+
+/* Offset of these bytes in the file, or 0. */
+static size_t find(const uint8_t *b, size_t n, const void *what, size_t k)
+{
+    size_t i;
+    for (i = 0; i + k <= n; i++)
+        if (memcmp(b + i, what, k) == 0)
+            return i;
+    return 0;
+}
+
+/* Files that are whole and still not a game. */
+static void test_unsound(void)
+{
+    static char   text[SAVE_RULES + 20][256];
+    const float   p1[4] = { 1234.5f, 2345.5f, 3456.5f, 4567.5f }, p2[4] = { 9.25f, 8.25f, 7.25f, 6.25f };
+    PcodeObject   other = *W->object;
+    uint8_t      *b, *c, *blob;
+    size_t        n, a1, a2;
+    SaveGame     *g = NULL;
+    struct stat   st;
+    int           i;
+
+    CHECK(World_PostMessage(W, g_player(), 6, p1[0], p1[1], p1[2], p1[3]));
+    CHECK(World_PostMessage(W, g_player(), 6, p2[0], p2[1], p2[2], p2[3]));
+    Console_StuffCmd("savegame 5 x", 0);
+    EngineLevel_Frame();
+    b = read_file("TNPSAVE5.SAV", &n);
+    c = malloc(n);
+    a1 = find(b, n, p1, sizeof p1);
+    a2 = find(b, n, p2, sizeof p2);
+    CHECK(a1 > 6u && a2 > 6u && parse(b, n) == SAVE_OK);
+    memcpy(c, b, n); memset(c + a1 + 16, 0, 4); reseal(c, n);
+    CHECK(parse(c, n) == SAVE_CORRUPT);         /* a queued message marked unused */
+    memcpy(c, b, n); memcpy(c + a2 - 6, c + a1 - 6, 2); reseal(c, n);
+    CHECK(parse(c, n) == SAVE_CORRUPT);         /* the same entry twice */
+
+    /* Same code and text, another table: the string ids mean something else. */
+    blob = malloc(W->object->blobSize);
+    memcpy(blob, W->object->blob, W->object->blobSize);
+    blob[W->object->blobSize - 8u] ^= 1u;
+    other.blob = blob;
+    CHECK(Save_Parse(b, n, &other, P, &g) == SAVE_WRONG_VERSION && g == NULL);
+    blob[W->object->blobSize - 8u] ^= 1u;       /* changed in place, same address */
+    CHECK(Save_Parse(b, n, &other, P, &g) == SAVE_OK);
+    Save_GameFree(g);
+    CHECK(Save_Parse(b, n, NULL, P, &g) == SAVE_WRONG_VERSION && g == NULL);
+
+    /* More text than there is room for is refused, and leaves the room as it was. */
+    CHECK(Save_Read(5, W->object, P, &g) == SAVE_OK);
+    for (i = 0; i < 20; i++) {
+        memset(text[i], 'a' + i, 255u);
+        g->globals[210 + i].tag = (uint8_t)PCV_STRING;
+        g->globals[210 + i].v.s = text[i];
+    }
+    CHECK(Save_Write(4, g, W->object) == SAVE_OK);
+    g->player = -1;
+    for (i = 0; i < 20; i++) g->globals[210 + i].tag = (uint8_t)PCV_VOID;
+    CHECK(Save_Write(3, g, W->object) == SAVE_OK);
+    g->player = g_player();
+    g->globals[210].tag = (uint8_t)PCV_STRING; g->globals[210].v.s = "one more name";
+    CHECK(Save_Write(2, g, W->object) == SAVE_OK);
+    Save_GameFree(g); g = NULL;
+    CHECK(Save_Read(4, W->object, P, &g) == SAVE_NO_MEMORY && g == NULL);
+    CHECK(Save_Read(3, W->object, P, &g) == SAVE_CORRUPT && g == NULL);     /* no player */
+    CHECK(Save_Read(2, W->object, P, &g) == SAVE_OK && strcmp(g->globals[210].v.s, "one more name") == 0);
+    Save_GameFree(g);
+
+    /* A rename that fails leaves no half-written copy filling the disk. */
+    (void)remove("TNPSAVE4.SAV");
+    CHECK(mkdir("TNPSAVE4.SAV", 0755) == 0);
+    Console_StuffCmd("savegame 4 x", 0);
+    EngineLevel_Frame();
+    CHECK(stat("TNPSAVE4.TMP", &st) == 0 && st.st_size == 0);
+    rmdir("TNPSAVE4.SAV");
+    (void)remove("TNPSAVE4.TMP");
+
+    /* A suspended process with no script object is a fault, not a crash. */
+    {
+        const PcodeObject *was = W->object;
+        uint32_t           faults = World_FaultCount(W);
+        WorldCoroutine    *co = &W->msg.co[WORLD_COROUTINE_MAX - 1];
+        int                p = g_player(), pc = Entity_GetInt(Entity_At(P, p), 0x1b0 / 4);
+
+        memset(co, 0, sizeof *co);
+        co->owner = p + 1; co->frameDepth = 1;
+        Entity_SetInt(Entity_At(P, p), 0x1b0 / 4, WORLD_COROUTINE_MAX);
+        W->object = NULL;
+        World_EnableMessagePump(W, 1);          /* as when the pack has no SCRIPTS.RPC */
+        CHECK(World_PostMessage(W, p, 6, 0, 0, 0, 0));
+        (void)World_PumpEntity(W, p);
+        CHECK(World_FaultCount(W) > faults);
+        W->object = was;
+        World_EnableMessagePump(W, 1);
+        co->owner = 0;
+        Entity_SetInt(Entity_At(P, p), 0x1b0 / 4, pc);
+        World_ResetStats(W);
+    }
+    free(b); free(c); free(blob);
+}
+
 int main(int argc, char **argv)
 {
     char *args[] = { "t", "--vpk", "", "--vpk", "", "--map", "MAPS\\COMPANY.VBM", NULL };
     int   i;
 
+    setvbuf(stdout, NULL, _IONBF, 0);
     if (argc < 3) {
         printf("SKIP: no packs given\n");
         return 0;
@@ -236,8 +448,14 @@ int main(int argc, char **argv)
     frames(30);
     test_write();
     /* A game that has been to three levels and holds a text no script has. */
+    for (g_marked = 40; !Entity_IsLive(P, g_marked) || g_marked == g_player(); g_marked++) ;
+    Entity_SetInt(Entity_At(P, g_marked), 0x3c / 4, 0x5a5a);
     Console_StuffCmd("WARPTO prison", 0);
     frames(20);
+    test_unusable_map();
+    test_with_exit();
+    test_rules();
+    test_unsound();
     Console_StuffCmd("WARPTO zoo", 0);
     frames(20);
     W->vm.globals[201].tag = (uint8_t)PCV_STRING;
