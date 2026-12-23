@@ -132,7 +132,8 @@ static SynthMap *build_map(const FaceSpec *specs, uint32_t count)
         }
         for (k = 0; k < 4u; k++) {
             MapVertex *v = &sm->verts[i * 4u + k];
-            v->x = s->v[k][0]; v->y = s->v[k][1]; v->z = s->v[k][2];
+            const float *at = s->v[3u - k];         /* the file has them clockwise */
+            v->x = at[0]; v->y = at[1]; v->z = at[2];
             sm->vptrs[i * 4u + k] = v;
             for (axis = 0; axis < 3u; axis++) {
                 const float c = s->v[k][axis];
@@ -156,8 +157,8 @@ static const FaceSpec ROOM_FACES[2] = {
       { { -200.0f, -200.0f, 0.0f }, { 200.0f, -200.0f, 0.0f },
         { 200.0f, 200.0f, 0.0f }, { -200.0f, 200.0f, 0.0f } }, 0u },
     { { -1.0f, 0.0f, 0.0f }, -50.0f,
-      { { 50.0f, -200.0f, 0.0f }, { 50.0f, 200.0f, 0.0f },
-        { 50.0f, 200.0f, 120.0f }, { 50.0f, -200.0f, 120.0f } }, 0u }
+      { { 50.0f, 200.0f, 0.0f }, { 50.0f, -200.0f, 0.0f },
+        { 50.0f, -200.0f, 120.0f }, { 50.0f, 200.0f, 120.0f } }, 0u }
 };
 
 /* A mover sized like the physics selftest (r5 h10) so the hull is predictable. */

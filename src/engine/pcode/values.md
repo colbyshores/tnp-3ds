@@ -108,7 +108,7 @@ selftest so a future change is a deliberate edit.
 
 | id | decision | why |
 |---|---|---|
-| **PD1** | `CVFI` rounds to nearest, ties to even — `floorf` plus an explicit tie rule, so the mode is fixed by the source and cannot be changed by a caller's `fesetround`. Out-of-range or NaN → `INT32_MIN`. | Pinned by §2 for the interpreter's actual context. Retail stores the low dword of the x87 integer indefinite, which is `0`; `0` would silently alias a real value, and C's out-of-range float→int cast is UB, so the port picks a value that cannot be mistaken for a plausible result. A caller that installs a chop control word truncates instead — the port has no control word and pins nearest-even. |
+| **PD1** | `CVFI` rounds to nearest, ties to even — `floorf` plus an explicit tie rule, so the mode is fixed by the source and cannot be changed by a caller's `fesetround`. Beyond int32 the low dword of the 64-bit result, NaN and beyond int64 → 0, as retail. | Pinned by §2 for the interpreter's actual context. Retail's `fistp qword` stores 64 bits and the caller takes the low dword: 2^31..2^63 wraps, and the integer indefinite `0x8000000000000000` gives 0. `Pcode_FloatToInt` computes the same without C's undefined cast; every float→int in the VM and the prims goes through it. A caller that installs a chop control word truncates instead — the port has no control word and pins nearest-even. |
 | **PD2** | `DIV` by zero is **not** an error: it reproduces the retail result (`FLT_MAX` float, or `0.0f` for `0/0`) and returns 0. | Retail prints and continues; a portable VM has no reason to be stricter. The console message is `vm.c`'s job — this file does no I/O. The guard is on the **raw bits** of the divisor, exactly like retail's `test edx,edx`, so `+0.0f` (bits 0) is caught and yields `FLT_MAX`, while `-0.0f` (bits `0x80000000`) escapes and yields `-inf`. |
 | **PD3** | int `MOD` by zero returns nonzero (`PCODE_VALUE_ERR_MODZERO`). `INT32_MIN % -1` returns 0. | Retail has no guard: `idiv` raises `#DE` and the process dies. That is not reproducible portably, so it becomes a fault the caller can attribute. `INT32_MIN % -1` traps on x86 too but is representable, so the port answers 0. |
 | **PD4** | Strings are rejected by arithmetic. | Retail treats *any* tag != 2 as the integer path, so it happily adds two string indices. Tightened to a type error. |
@@ -121,11 +121,10 @@ selftest so a future change is a deliberate edit.
 
 1. int `MOD` by zero faults instead of killing the process (PD3).
 2. `INT32_MIN % -1` answers 0 instead of faulting (PD3).
-3. `CVFI` out-of-range/NaN gives `INT32_MIN`, retail gives 0 (PD1).
-4. Strings in arithmetic are a type error; retail coerced them (PD4).
-5. String ordering is lexicographic; retail's was index order (PD5).
-6. `-0.0f` is falsy for the logical ops; retail's raw-bit test made it truthy (PD7).
-7. `CVFI` is nearest-even unconditionally; retail's depended on the ambient FPU
+3. Strings in arithmetic are a type error; retail coerced them (PD4).
+4. String ordering is lexicographic; retail's was index order (PD5).
+5. `-0.0f` is falsy for the logical ops; retail's raw-bit test made it truthy (PD7).
+6. `CVFI` is nearest-even unconditionally; retail's depended on the ambient FPU
    control word, which is chop inside the render bracket (PD1).
 
 Everything else — including the three quirks most likely to be "fixed" by

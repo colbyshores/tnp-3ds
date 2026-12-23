@@ -2423,7 +2423,7 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
             }
             PCVM_POP(n);
             if (n.v.i != 0) {
-                m = (n.tag == (uint8_t)PCV_FLOAT) ? (int32_t)lrintf(n.v.f) : n.v.i;
+                m = (n.tag == (uint8_t)PCV_FLOAT) ? Pcode_FloatToInt(n.v.f) : n.v.i;
                 r = (int32_t)PcodePrims_Rand();
                 r = (m == 0 || m == -1) ? 0 : r % m;
             }

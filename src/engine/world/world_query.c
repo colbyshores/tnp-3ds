@@ -20,9 +20,10 @@
  *          grid. Consequence: a script's unlinkActor has no effect on these queries.
  *          Slots carrying +0x11c bit 0x10000, which 0x402980 refuses to link, are
  *          left out.
- *   PD-WQ2 Within a cell actors are visited in descending slot order (retail:
- *          most recently linked first, which for actors that never moved since
- *          spawning is the same thing).
+ *   PD-WQ2 Within a cell actors and brushes count in retail's order, most recently
+ *          linked first (world_collide.h, WorldCollide_Linked). The port scans the slots
+ *          and looks at the order only where it shows: between hits at the same distance,
+ *          and in the list a gather returns.
  *   PD-WQ3 A polyobj is read from the map's own face, plane and bounds records. They
  *          are WORLD space: world_effects.c re-poses them from the owning entity at
  *          every relink, which is the pose retail's trace reads too (0x485160 caches
@@ -40,6 +41,8 @@
  * Provenance: spec-derived (GPL v2 posture), see world_query.h.
  */
 #include "world_query.h"
+
+#include "world_collide.h"
 
 #include "../engine_prof.h"
 #include "../pcode/prims.h"
@@ -142,7 +145,7 @@ static int wq_box_overlap(const float amin[3], const float amax[3],
 
 /* A polyobj reached through its owning entity (PD-WQ3). */
 typedef struct WqBrush {
-    int            slot;
+    int            slot, index;         /* its actor, its polyobj */
     const MapFace *faces;
     uint32_t       count;
     const float   *mins, *maxs;         /* world bounds */
@@ -173,6 +176,7 @@ static int wq_brush(const Entity *e, int slot, WqBrush *b)
     if (po == NULL)
         return 0;
     b->slot = slot;
+    b->index = pi;
     b->faces = &map->faces[po->startFace];
     b->count = (uint32_t)po->faceCount;
     b->mins = &map->polyobjMins[pi * 3];
@@ -196,16 +200,28 @@ static double wq_dot(const double a[3], const double b[3])
     return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
 }
 
+/* The corners 0x46d6a0 makes edge planes of: the convex outline where the loader dropped
+ * inward corners (Map_ConvexOutline; those go in retail's order), else all of them. */
+static uint32_t wq_corners(const MapFace *f)
+{ return (f->expandedCount > 2u) ? f->expandedCount - 2u : f->vertexCount; }
+
+static const MapVertex *wq_corner(const MapFace *f, uint32_t i)
+{
+    i %= wq_corners(f);
+    return f->vertices[(f->expandedCount > 2u) ? f->expandedIndices[i] : i];
+}
+
 /*
- * Outward unit normal of edge i in the face plane: edge x face normal, as
- * 0x46d6a0 builds it, times the map's winding sign (wq_edge_sign). Returns 0 for an edge too short to define one (< 0.001),
- * which retail replaces with the face plane itself, i.e. no constraint.
+ * Outward unit normal of edge i in the face plane: edge x face normal, as 0x46d6a0 builds
+ * it, times the map's winding sign (wq_edge_sign) for corners in the map's own order.
+ * Returns 0 for an edge too short to define one (< 0.001), which retail replaces with the
+ * face plane itself, i.e. no constraint.
  */
 static int wq_edge(const MapFace *f, uint32_t i, const double n[3], double m[3],
                    double v[3])
 {
-    const MapVertex *a = f->vertices[i];
-    const MapVertex *b = f->vertices[(i + 1u) % f->vertexCount];
+    const MapVertex *a = wq_corner(f, i);
+    const MapVertex *b = wq_corner(f, i + 1u);
     double           e[3], l;
 
     v[0] = a->x;
@@ -220,7 +236,8 @@ static int wq_edge(const MapFace *f, uint32_t i, const double n[3], double m[3],
     l = (double)sqrtf((float)wq_dot(m, m));
     if (l < 0.001)
         return 0;
-    l *= g_wq.edgeSign;
+    if (f->expandedCount <= 2u)
+        l *= g_wq.edgeSign;
     m[0] /= l;
     m[1] /= l;
     m[2] /= l;
@@ -230,8 +247,9 @@ static int wq_edge(const MapFace *f, uint32_t i, const double n[3], double m[3],
 /*
  * Which way edge x normal points for this map's vertex lists. Retail's loader stores
  * each face's vertices in REVERSE disk order (decomp 124178), which makes the product
- * point outward; map.c keeps disk order, which makes it point inward. Faces are convex,
- * so the centroid tells: vote over a sample rather than assume the loader's order.
+ * point outward; map.c keeps disk order, which makes it point inward. The faces looked
+ * at are convex, so the centroid tells: vote over a sample rather than assume the
+ * loader's order.
  */
 static double wq_edge_sign(const Map *map)
 {
@@ -243,7 +261,8 @@ static double wq_edge_sign(const Map *map)
         const MapFace *face = &map->faces[f];
         double         n[3], m[3], v[3], mid[3] = { 0.0, 0.0, 0.0 };
 
-        if (face->plane == NULL || face->vertices == NULL || face->vertexCount < 3u)
+        if (face->plane == NULL || face->vertices == NULL || face->vertexCount < 3u ||
+            face->expandedCount > 2u)
             continue;
         for (i = 0; i < face->vertexCount; i++) {
             mid[0] += (double)face->vertices[i]->x / face->vertexCount;
@@ -313,7 +332,7 @@ static void wq_ray_face(WqRay *ray, const MapFace *f, int slot,
         if (h[k] < (double)f->mins[k] - 0.1 || h[k] > (double)f->maxs[k] + 0.1)
             return;
     }
-    for (i = 0; i < f->vertexCount; i++) {
+    for (i = 0; i < wq_corners(f); i++) {
         double m[3], v[3];
 
         if (wq_edge(f, i, n, m, v) && wq_dot(m, h) - wq_dot(m, v) > 0.1)
@@ -382,8 +401,15 @@ static int wq_ray_cylinder(const float from[3], const float dir[3], const float 
     return 1;
 }
 
-/* One actor candidate — the actor branch of 0x463bd0 (decomp 90209). */
-static void wq_ray_actor(WqRay *ray, int slot)
+static uint64_t wq_actor_key(int slot)
+{
+    return WorldCollide_ActorKey(&g_wq.world->grids->faces, Entity_ConstAt(g_wq.pool, slot),
+                                 slot);
+}
+
+/* One actor candidate — the actor branch of 0x463bd0 (decomp 90209). `*here`: the actor
+ * of this cell the ray has hit, or -1; what was hit in an earlier cell keeps a tie. */
+static void wq_ray_actor(WqRay *ray, int slot, int *here)
 {
     const Entity *e = Entity_ConstAt(g_wq.pool, slot);
     float         o[3], r, h, t, rim, dx, dy, dz, c;
@@ -403,7 +429,9 @@ static void wq_ray_actor(WqRay *ray, int slot)
     c = sqrtf(dx * dx + dy * dy + dz * dz);
     if (rim < c)
         t += c - rim;
-    if (t < ray->best) {
+    if (t < ray->best || (t == ray->best && *here >= 0 &&
+                          wq_actor_key(slot) < wq_actor_key(*here))) {
+        *here = slot;
         ray->best = t;
         ray->kind = PCQ_HIT_ENTITY;
         ray->entity = slot;
@@ -426,24 +454,34 @@ static int wq_ray_cell(WqRay *ray, PhysGrids *g, int col, int row, uint32_t mask
     if (col < 0 || row < 0 || col >= (int)g->faces.cols || row >= (int)g->faces.rows)
         return 0;
     if ((mask & PCQ_MASK_ACTORS) != 0u) {
+        int here = -1;
+
         for (i = 0; i < ray->actorCount; i++) {
             if (ray->actor[i].col == col && ray->actor[i].row == row)
-                wq_ray_actor(ray, ray->actor[i].slot);
+                wq_ray_actor(ray, ray->actor[i].slot, &here);
         }
     }
-    if ((mask & PCQ_MASK_POLYOBJS) != 0u) {
+    while ((mask & PCQ_MASK_POLYOBJS) != 0u) {          /* the first of those left */
+        const WqBrush *b;
+        uint32_t       k;
+        int            next = -1;
+
         for (i = 0; i < ray->brushCount; i++) {
             const WqRange *r = &ray->brush[i].cells;
-            const WqBrush *b = &ray->brush[i].b;
-            uint32_t       k;
 
-            if (ray->brush[i].done || col < r->c0 || col > r->c1 || row < r->r0 ||
-                row > r->r1)
-                continue;
-            ray->brush[i].done = 1;
-            for (k = 0; k < b->count; k++)
-                wq_ray_face(ray, &b->faces[k], b->slot, p, d);
+            if (!ray->brush[i].done && col >= r->c0 && col <= r->c1 && row >= r->r0 &&
+                row <= r->r1 &&
+                (next < 0 || WorldCollide_BrushFirst(&g->polyobjs, g_wq.map, col, row,
+                                                     ray->brush[i].b.index,
+                                                     ray->brush[next].b.index)))
+                next = i;
         }
+        if (next < 0)
+            break;
+        ray->brush[next].done = 1;
+        b = &ray->brush[next].b;
+        for (k = 0; k < b->count; k++)
+            wq_ray_face(ray, &b->faces[k], b->slot, p, d);
     }
     if ((mask & PCQ_MASK_FACES) != 0u) {
         uint32_t        n = 0, k;
@@ -647,40 +685,6 @@ int WorldQuery_Trace(const float from[3], const float to[3], uint32_t mask, int 
 /* Hull overlap (checkPosition)                                        */
 /* ------------------------------------------------------------------ */
 
-/* Closest point to `c` on the outline of the face. */
-static void wq_closest_on_outline(const MapFace *f, const double c[3], double out[3])
-{
-    double   bestSq = 1.0e60;
-    uint32_t i;
-    int      k;
-
-    for (i = 0; i < f->vertexCount; i++) {
-        const MapVertex *a = f->vertices[i];
-        const MapVertex *b = f->vertices[(i + 1u) % f->vertexCount];
-        double           p[3], e[3], q[3], l2, t, d2;
-
-        p[0] = a->x;
-        p[1] = a->y;
-        p[2] = a->z;
-        e[0] = (double)b->x - p[0];
-        e[1] = (double)b->y - p[1];
-        e[2] = (double)b->z - p[2];
-        l2 = wq_dot(e, e);
-        t = 0.0;
-        if (l2 > 0.0)
-            t = ((c[0] - p[0]) * e[0] + (c[1] - p[1]) * e[1] + (c[2] - p[2]) * e[2]) / l2;
-        t = (t < 0.0) ? 0.0 : (t > 1.0) ? 1.0 : t;
-        for (k = 0; k < 3; k++)
-            q[k] = p[k] + e[k] * t;
-        d2 = (c[0] - q[0]) * (c[0] - q[0]) + (c[1] - q[1]) * (c[1] - q[1]) +
-             (c[2] - q[2]) * (c[2] - q[2]);
-        if (d2 < bestSq) {
-            bestSq = d2;
-            memcpy(out, q, 3u * sizeof (double));
-        }
-    }
-}
-
 /* Extent of the ellipsoid (r, r, h/2) along unit m: |(m.x*r, m.y*r, m.z*h/2)|. */
 static double wq_support(const double m[3], double r, double half)
 {
@@ -688,14 +692,6 @@ static double wq_support(const double m[3], double r, double half)
     double xy2 = 1.0 - z * z;
 
     return (double)sqrtf((float)((xy2 > 0.0 ? xy2 : 0.0) * r * r + z * z * half * half));
-}
-
-/* Retail's other reach measure, along unit n: r*(nx^2+ny^2) + h/2*nz^2. */
-static double wq_reach(const double n[3], double r, double half)
-{
-    double z = n[2];
-
-    return r * (1.0 - z * z) + half * z * z;
 }
 
 /*
@@ -708,8 +704,7 @@ static double wq_reach(const double n[3], double r, double half)
 static int wq_hull_face(const MapFace *f, const double c[3], double r, double half)
 {
     const double eps = -1.0e-6;
-    double       n[3], m[3], v[3], q[3], u[3], dist, d, l;
-    int          k, over = 1;
+    double       n[3], m[3], v[3], dist, d, l;
     uint32_t     i;
 
     if ((f->flags & WQ_NOT_SOLID_FACE) != 0u || f->plane == NULL ||
@@ -720,31 +715,13 @@ static int wq_hull_face(const MapFace *f, const double c[3], double r, double ha
     l = wq_support(n, r, half);
     if (d - l > eps || -d - l > eps)
         return 0;
-    for (i = 0; i < f->vertexCount; i++) {
-        double s;
-
+    for (i = 0; i < wq_corners(f); i++) {
         if (!wq_edge(f, i, n, m, v))
             continue;
-        s = wq_dot(m, c) - wq_dot(m, v);
-        if (s - wq_support(m, r, half) > eps)
+        if (wq_dot(m, c) - wq_dot(m, v) - wq_support(m, r, half) > eps)
             return 0;
-        if (s > 0.0)
-            over = 0;                       /* the centre projects past this edge */
     }
-    if (over) {
-        l = wq_reach(n, r, half);
-        return (d < -0.0001 ? d + l : d - l) <= eps;
-    }
-    wq_closest_on_outline(f, c, q);
-    for (k = 0; k < 3; k++)
-        u[k] = c[k] - q[k];
-    l = (double)sqrtf((float)wq_dot(u, u));
-    if (l > 1.0e-10) {
-        u[0] /= l;
-        u[1] /= l;
-        u[2] /= l;
-    }
-    return l - wq_reach(u, r, half) <= eps;
+    return WorldCollide_FaceTouches(f, c, r, half);
 }
 
 /* FUN_0045f6c0: two upright cylinders, with retail's slack. Centres within half a
@@ -908,7 +885,7 @@ static void wq_sweep_face(WqSweep *w, const MapFace *f, int slot,
     if (w->ceilingsOnly ? n[2] > -0.001
                         : (wq_dot(n, d) > 0.0 || wq_dot(n, c) - dist < -0.0001))
         return;
-    for (i = 0; i < f->vertexCount + 2u; i++) {
+    for (i = 0; i < wq_corners(f) + 2u; i++) {
         double g, speed, t;
 
         if (i < 2u) {                       /* front, then back of the face plane */
@@ -973,19 +950,34 @@ static void wq_sweep(WqSweep *w, PhysGrids *g, int mover, int owner, uint32_t ma
                 (move < 0.0f ? 0.0f : move);
     }
     c[2] += w->half;
+    (void)wq_range(&g->faces, lo[0] + 1.0f, lo[1] + 1.0f, hi[0] - 1.0f, hi[1] - 1.0f, &cells);
     if ((mask & PCQ_MASK_POLYOBJS) != 0u) {
+        static int16_t met[ENTITY_MAX_SLOTS];
+        int            n = 0;
+
         for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
             const Entity *e = Entity_ConstAt(g_wq.pool, slot);
-            uint32_t      fl = Entity_Flags(e), i;
-            WqBrush       b;
+            uint32_t      fl = Entity_Flags(e);
+            WqBrush       b, o;
 
             if ((fl & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) !=
                     (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) ||
                 (fl & WQ_F_NO_HULL_TEST) != 0u || !wq_brush(e, slot, &b) ||
                 !wq_box_overlap(lo, hi, b.mins, b.maxs, 0.0f))
                 continue;
-            for (i = 0; i < b.count; i++)
-                wq_sweep_face(w, &b.faces[i], slot, c, d);
+            for (k = n++; k > 0 && wq_brush(Entity_ConstAt(g_wq.pool, met[k - 1]), 0, &o) &&
+                          WorldCollide_BrushFirst(&g->polyobjs, g_wq.map, cells.c0, cells.r0,
+                                                  b.index, o.index); k--)
+                met[k] = met[k - 1];
+            met[k] = (int16_t)slot;
+        }
+        for (k = 0; k < n; k++) {               /* of equal hits the last one counts */
+            WqBrush  b;
+            uint32_t i;
+
+            if (wq_brush(Entity_ConstAt(g_wq.pool, met[k]), met[k], &b))
+                for (i = 0; i < b.count; i++)
+                    wq_sweep_face(w, &b.faces[i], met[k], c, d);
         }
     }
     if ((mask & PCQ_MASK_FACES) != 0u &&
@@ -1014,7 +1006,10 @@ static void wq_sweep(WqSweep *w, PhysGrids *g, int mover, int owner, uint32_t ma
         }
     }
     if ((mask & PCQ_MASK_ACTORS) != 0u) {
-        /* 0x45f7b0: the centre of the hull against the other cylinder grown by it. */
+        /* 0x45f7b0: the centre of the hull against the other cylinder grown by it. Of equal
+         * hits the first one counts. */
+        int here = -1;
+
         for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
             const Entity *e = Entity_ConstAt(g_wq.pool, slot);
             float         base[3], from[3], t;
@@ -1028,7 +1023,9 @@ static void wq_sweep(WqSweep *w, PhysGrids *g, int mover, int owner, uint32_t ma
             if (wq_ray_cylinder(from, w->dir, base,
                                 wq_f(e, ENTITY_O_RADIUS) + (float)w->r,
                                 wq_f(e, ENTITY_O_HEIGHT) + (float)w->half * 2.0f, &t) &&
-                (double)t < w->best) {
+                ((double)t < w->best || ((double)t == w->best && here >= 0 &&
+                                         wq_actor_key(slot) < wq_actor_key(here)))) {
+                here = slot;
                 w->best = (double)t;
                 w->hit = 1;
                 w->entity = slot;
@@ -1148,7 +1145,7 @@ int WorldQuery_SwingDirection(int door, const float pos[3])
 /* ------------------------------------------------------------------ */
 
 /* Ascending sort of distinct keys (Shell sort; n <= 512). */
-static void wq_sort(uint32_t *a, int n)
+static void wq_sort(uint64_t *a, int n)
 {
     static const int gaps[] = { 132, 57, 23, 10, 4, 1 };
     size_t           s;
@@ -1158,7 +1155,7 @@ static void wq_sort(uint32_t *a, int n)
         int gap = gaps[s];
 
         for (i = gap; i < n; i++) {
-            uint32_t v = a[i];
+            uint64_t v = a[i];
 
             for (j = i; j >= gap && a[j - gap] > v; j -= gap)
                 a[j] = a[j - gap];
@@ -1170,7 +1167,7 @@ static void wq_sort(uint32_t *a, int n)
 static int wq_gather_now(void *user, int self, const float center[3], float radius,
                          uint32_t maskA, uint32_t maskB, int *outSlots, int cap)
 {
-    uint32_t   key[ENTITY_MAX_SLOTS];
+    uint64_t   key[ENTITY_MAX_SLOTS];
     PhysGrids *g = wq_grids();
     WqRange    r;
     int        slot, n = 0, i;
@@ -1184,7 +1181,6 @@ static int wq_gather_now(void *user, int self, const float center[3], float radi
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         const Entity *e = Entity_ConstAt(g_wq.pool, slot);
         uint32_t      fl = Entity_Flags(e);
-        uint32_t      cell = 0u;
 
         if ((fl & ENTITY_FLAG_IN_USE) == 0u || (fl & WQ_F_NO_GRID) != 0u ||
             slot == self || (Entity_GetRaw(e, WQ_M(ENTITY_O_TYPEMASK_A)) & maskA) == 0u ||
@@ -1199,17 +1195,16 @@ static int wq_gather_now(void *user, int self, const float center[3], float radi
             w = wq_cell(o[1] - g->faces.originY);
             if (c < r.c0 || c > r.c1 || w < r.r0 || w > r.r1)
                 continue;
-            cell = (uint32_t)w * g->faces.cols + (uint32_t)c;
         }
-        /* cell order first, then PD-WQ2's descending slot */
-        key[n++] = cell * (uint32_t)ENTITY_MAX_SLOTS +
-                   (uint32_t)(ENTITY_MAX_SLOTS - 1 - slot);
+        /* by cell, then PD-WQ2; without a grid by slot alone, last first */
+        key[n++] = g != NULL ? WorldCollide_ActorKey(&g->faces, e, slot)
+                             : (uint64_t)(ENTITY_MAX_SLOTS - 1 - slot);
     }
     wq_sort(key, n);
     if (n > cap)
         n = cap;
     for (i = 0; i < n; i++)
-        outSlots[i] = ENTITY_MAX_SLOTS - 1 - (int)(key[i] % (uint32_t)ENTITY_MAX_SLOTS);
+        outSlots[i] = ENTITY_MAX_SLOTS - 1 - (int)(key[i] % (uint64_t)ENTITY_MAX_SLOTS);
     return n;
 }
 

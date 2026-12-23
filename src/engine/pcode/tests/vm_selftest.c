@@ -994,6 +994,34 @@ static void test_unimplemented(void)
     }
 }
 
+static uint32_t rand_1000(void *user) { (void)user; return 1000u; }
+
+/* I_RAND turns a float operand into an int as 0x43e510 does. A long of 64 bits hides the
+ * difference to lrintf; the 3DS has one of 32. */
+static void test_rand_operand(void)
+{
+    static const struct { float n; int want; } c[] = {
+        { 6.5f, 4 }, { 7.5f, 0 }, { 4294967808.0f, 488 }, { 2147483648.0f, 1000 },
+        { 1e20f, 0 }, { 0.4f, 0 }
+    };
+    PcodeVm vm;
+    Asm a;
+    size_t i;
+
+    PcodePrims_SetRandProvider(rand_1000, NULL);
+    for (i = 0; i < sizeof c / sizeof c[0]; i++) {
+        asm_reset(&a);
+        asm_b(&a, I_PUSHF);
+        asm_f32(&a, c[i].n);
+        asm_b(&a, I_RAND);
+        asm_ret(&a);
+        (void)run(&vm, &a, 0);
+        CHECKF(vm.sp == 1 && vm.stack[0].tag == PCV_INT && vm.stack[0].v.i == c[i].want,
+               "rand(%g) = %d", (double)c[i].n, vm.stack[0].v.i);
+    }
+    PcodePrims_SetRandProvider(NULL, NULL);
+}
+
 static void test_bounds_and_decode(void)
 {
     PcodeVm vm;
@@ -3941,6 +3969,7 @@ int main(void)
     test_djnz_loop(0, 5, -1);       /* zero counter: one pass, then falls through */
     test_stops();
     test_unimplemented();
+    test_rand_operand();
     test_bounds_and_decode();
     test_var_global();
     test_var_local();

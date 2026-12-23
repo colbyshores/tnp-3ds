@@ -281,3 +281,37 @@ By the drafter of `engine_script.c` (Claude Opus 5.6), 2026-12-23, for F1 and F5
 |---|---|
 | F1 | `cmd` and `warp` stay, as test features. **Added `--keys-only`**, beside `--script`: the engine exits with 2 before it starts unless the file holds only `down` and `up` lines with known keys (blank lines and `#` comments aside), and with a `+command`, `--demo-follow` or `--playdemo`. It logs "KEYS: the script holds N key events and nothing else". Tested with 15 files and on the command line |
 | F5 | Accepted. `engine_script.h` lists what a scripted run does differently: 1/30 s steps, no movies, no saved settings or bindings, no key repeat. A real-clock replay was not added |
+
+## Resolution (F3, F4)
+
+By the drafter of `world_collide.c` (Claude Opus 5.6), 2026-12-23. Checked against the listing.
+Tests: `world_collide_selftest.c` ("order of visiting"), `prims_query_selftest.c`
+(`test_link_order`), `prims_motion_selftest.c` (`test_cells`). "Old tree" = fails on 7eda2cc's code.
+Not yet verified by a second model.
+
+What the order decides in retail:
+
+| Loop | What the order changes |
+|---|---|
+| Sweep, brushes (0x45fec0) | Which triggers are touched: a solid hit shortens the sweep, a trigger does not. Of equal hits the last one counts |
+| Sweep, actors (0x45f7b0) | Equal distances only: `t < limit` is strict, the first one counts |
+| Down/up, brushes and the actors overhead (0x460430, 0x460820) | Equal distances only, the first one counts (whom one rides, whom the messages go to). No touches are recorded |
+| Down, actors (0x45f9c0) | The floor itself: every actor within reach replaces the one before, so the last one met is stood on |
+| A brush pushing (0x467650, 0x467c20) | Who is pushed, linked again and reported first: the last one met, since the chain is LIFO |
+| Sight and `clearLineOfMotion` (0x463bd0, 0x45fec0) | Equal distances only |
+| Finders and range prims | The order of the list a script gets, and who is in it when the count is capped |
+| `checkPosition` (0x45fb00) | Nothing, it answers yes or no |
+
+| Finding | Verdict | Evidence | Change | Test |
+|---|---|---|---|---|
+| F3 | Real for the floor; for the sweep only at equal distances. "`sweep_actor` overwrites the result as each candidate is visited" is **wrong** | 0x45f7b0 and 0x45f9c0 as above. Every mover is linked again on every move, also inside its cell (89445, 89533), and so is everybody a brush pushes (92568 to 92577) | Each actor has a time of linking (`WorldCollide_Linked`), set by a move, a push, `linkActor`, a spawn and a script's placing. The order (row, column, last linked first) is looked up only where two actors compete; nothing is sorted otherwise. Used by the mover, the pushes and `world_query.c` | Two crates underfoot, two actors in one place, two pushed at once, finders after moves: 8 + 9 checks fail on the old tree |
+| F3, "at minimum descending slots" | **Refuted** as sufficient | The cells go first, row by row, and a move changes the order within a cell | See above | "in two cells", "once that has moved" |
+| F4 | Real | 0x4022f0 as described | The brush cells of the physics grid now are retail's lists, back to front: a brush enters at the head, keeps its place in cells it stays in, and removing one no longer swaps the others. Sweep, down, up and the query loops all go by them, first cell first | A brush that moves, reaches into a second cell and comes back; two level brushes; a trigger in the second of a gate's cells only (retail meets the gate first and does **not** set it off): 2 + 4 checks fail on the old tree |
+| F4, "visited multiple times" | **Refuted** | Each brush is marked with the trace's number (0x6cea60) and visited once, in its first cell | None | |
+| F4, "after a load not last slot first" | **Refuted** for retail, right for the port | 0x473b00 goes up through the slots and links everybody at the head, so the highest slot comes first in every cell | The port left the brushes where the level start had put them. Setting a brush up (0x498e00, on a spawn and on a load) now files it anew | "as after a load, in slot order" |
+
+Cost, COMPANY, the first 400 frames of a scripted walk, instructions counted by callgrind: motion
+-2.2 %, effects +1.4 %, whole program -0.4 %. `--profile` over 955 frames shows no difference beyond its
+own scatter (three runs each, 1.87 to 2.09 ms against 1.93 to 1.97). Not measured on a 3DS. The old
+walks on six maps end in the same places. `routes/company_generate.keys` still reaches GENERATE:
+the same 19 level starts, 31260 frames, no script fault.

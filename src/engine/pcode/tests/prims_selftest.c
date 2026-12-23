@@ -886,10 +886,32 @@ static void test_key_value_for(void)
     rc = PcodePrim_Call(p, &vm, args, 3, &ret);
     CHECK(rc == PCODE_PRIM_OK && ret.v.f == -3.0f, "keyValueFor miss -> default");
 
-    /* A float entity index is truncated to int (retail CRT_FloatToInteger). */
+    /* A float entity index is rounded to int (retail 0x43e510). */
     args[0] = vf(0.0f); args[1] = vs("hit"); args[2] = vf(9.0f);
     rc = PcodePrim_Call(p, &vm, args, 3, &ret);
-    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 42.5f, "keyValueFor float index truncated");
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 42.5f, "keyValueFor float index");
+    args[0] = vf(0.6f);                     /* slot 1 has no key values */
+    rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+    CHECK(rc == PCODE_PRIM_OK && ret.v.f == 9.0f, "keyValueFor float index rounds up");
+
+    /* Beyond the int range retail uses the low dword of a 64-bit store: 2^32 and NaN are
+     * slot 0, 2^32 + 512 is outside the pool, 2^31 is negative. */
+    {
+        static const struct { float index, want; } far[] = {
+            { 4294967296.0f, 42.5f }, { -4294967296.0f, 42.5f }, { 1e20f, 42.5f },
+            { 4294967808.0f, 9.0f }, { 2147483648.0f, 9.0f }
+        };
+        size_t k;
+
+        for (k = 0; k < sizeof far / sizeof far[0]; k++) {
+            args[0] = vf(far[k].index);
+            rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+            CHECK(rc == PCODE_PRIM_OK && ret.v.f == far[k].want, "keyValueFor index beyond int32");
+        }
+        args[0] = vf(nanf(""));
+        rc = PcodePrim_Call(p, &vm, args, 3, &ret);
+        CHECK(rc == PCODE_PRIM_OK && ret.v.f == 42.5f, "keyValueFor NaN index is slot 0");
+    }
 
     /* Non-string key (retail tag != 3) -> -2.0f, provider not consulted. */
     g_kv_calls = 0;
@@ -1152,7 +1174,7 @@ static void test_key_string_for(void)
     CHECK(g_sid_calls == 1 && g_sid_last_index == 5 && strcmp(g_sid_last_key, "hit") == 0,
           "keyStringFor passed target kvIndex + key to provider");
 
-    /* A float entity index is truncated to int (retail CRT_FloatToInteger). */
+    /* A float entity index is rounded to int (retail 0x43e510). */
     args[0] = vf(0.0f); args[1] = vs("hit"); args[2] = vsidx(9);
     rc = PcodePrim_Call(p, &vm, args, 3, &ret);
     CHECK(rc == PCODE_PRIM_OK && ret.v.i == 7, "keyStringFor float index truncated");
@@ -2310,6 +2332,15 @@ static void test_camera_prims(void)
         CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
               ret.tag == PCV_FLOAT && ret.v.i == 4,
               "copyIntToFloat(float) rounds (fistpll) then reinterprets");
+        args[0] = vf(3000000000.0f);
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK &&
+              (uint32_t)ret.v.i == 0xb2d05e00u, "copyIntToFloat(3e9) keeps the low dword");
+        args[0] = vf(4294967296.0f);
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK && ret.v.i == 0,
+              "copyIntToFloat(2^32) is +0, not -0");
+        args[0] = vf(nanf(""));
+        CHECK(PcodePrim_Call(p, NULL, args, 1, &ret) == PCODE_PRIM_OK && ret.v.i == 0,
+              "copyIntToFloat(NaN) is +0, not -0");
         /* Lossless round trip on an int state word (the camera's usage). */
         args[0] = vi(706);
         PcodePrim_Call(p, NULL, args, 1, &ret);          /* int -> float(bits 706) */

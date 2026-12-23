@@ -77,7 +77,8 @@ static void face_box(int i)
     }
 }
 
-/* Corner a and the two edges leaving it; the visible side is u x v. */
+/* Corner a and the two edges leaving it; the visible side is u x v. Corners go in disk
+ * order, clockwise seen from there. */
 static int quad(const float a[3], const float u[3], const float v[3], uint32_t flags)
 {
     int       i = (int)T.map.faceCount++, k;
@@ -87,7 +88,7 @@ static int quad(const float a[3], const float u[3], const float v[3], uint32_t f
     MapFace  *f = &T.face[i];
 
     for (k = 0; k < 4; k++) {
-        float fu = (k == 1 || k == 2) ? 1.0f : 0.0f, fv = (k >= 2) ? 1.0f : 0.0f;
+        float fu = (k >= 2) ? 1.0f : 0.0f, fv = (k == 1 || k == 2) ? 1.0f : 0.0f;
         MapVertex *m = &T.vert[i * 4 + k];
         m->x = a[0] + u[0] * fu + v[0] * fv;
         m->y = a[1] + u[1] * fu + v[1] * fv;
@@ -405,7 +406,8 @@ static void walls(void)
     ok(pos(e, 1) > -200 + 100 && pos(e, 0) <= 40.0f, "slides along the wall");
     ok(pos(p, 1) < 200 + 60, "0x100 does not slide");
 
-    /* The same wall with its vertex order reversed must behave the same. */
+    /* The same wall wound against its plane: its edge planes face inwards, and nothing is
+     * inside all of them (0x46d6a0 goes by the winding). */
     {
         MapVertex *t0 = T.ptr[w * 4], *t1 = T.ptr[w * 4 + 1];
         T.ptr[w * 4] = T.ptr[w * 4 + 3];
@@ -416,7 +418,7 @@ static void walls(void)
     e = actor(NULL, 0, 0, 100, WC_F_SOLID);
     Entity_SetVelocity(e, 300, 0, 0);
     step(30);
-    ok(pos(e, 0) > 37.0f && pos(e, 0) <= 40.0f, "winding does not matter");
+    ok(pos(e, 0) > 100.0f, "a wall wound the wrong way is none");
 
     /* A 45 degree wall straight ahead: retail measures the step against the unscaled
      * direction (1, 1), so the sideways part comes out sqrt(2) too long. */
@@ -1252,6 +1254,155 @@ static void split_changes(void)
     near_(pos(e, 2), 60.25f, 0.3f, "an actor lands on what has become a world face");
 }
 
+/* An actor that moved a little and was put back: linked last, but otherwise as it was. */
+static void nudge(Entity *e, int slot)
+{
+    float at[3];
+
+    Entity_GetOrigin(e, at);
+    Entity_SetVelocity(e, 0, 0, 120);
+    T.world.motionFn(&T.world, e, slot, DT);
+    Entity_SetOrigin(e, at[0], at[1], at[2]);
+    Entity_SetVelocity(e, 0, 0, 0);
+}
+
+/* Who is stood on: 0x15 goes to the actor underfoot. x1, x2: two crates, the first spawned
+ * first; `moved`: which of them has moved since (3: the first, then the second). */
+static int underfoot(float x1, float x2, int moved)
+{
+    Entity *a, *b;
+    int     as, bs;
+
+    reset();
+    (void)floor_at(-400, -400, 400, 400, 0, 0);
+    start();
+    a = actor(&as, x1, 0, 0, WC_F_SOLID);
+    b = actor(&bs, x2, 0, 0, WC_F_SOLID);
+    Entity_SetFloat(a, ENTITY_O_HEIGHT / 4u, 20.0f);
+    Entity_SetFloat(b, ENTITY_O_HEIGHT / 4u, 20.0f);
+    if ((moved & 1) != 0) nudge(a, as);
+    if ((moved & 2) != 0) nudge(b, bs);
+    (void)actor(NULL, 0.5f * (x1 + x2), 0, 25, MOVER);
+    step(8);
+    if ((msg(as, 0x15, NULL) != NULL) == (msg(bs, 0x15, NULL) != NULL))
+        return 0;
+    return msg(as, 0x15, NULL) != NULL ? 1 : 2;
+}
+
+/* Who is run into: 0x11 goes to the actor or brush that was hit. */
+static int run_into(int moved)
+{
+    Entity *a, *b, *m;
+    int     as, bs;
+
+    reset();
+    (void)floor_at(-900, -900, 900, 900, -500, 0);
+    start();
+    a = actor(&as, 100, 0, 0, WC_F_SOLID);
+    b = actor(&bs, 100, 0, 0, WC_F_SOLID);
+    if ((moved & 1) != 0) nudge(a, as);
+    if ((moved & 2) != 0) nudge(b, bs);
+    m = actor(NULL, 60, 0, 0, WC_F_SOLID | WC_F_NO_SLIDE);
+    Entity_SetVelocity(m, 900, 0, 0);
+    step(3);
+    if ((msg(as, 0x11, NULL) != NULL) == (msg(bs, 0x11, NULL) != NULL))
+        return 0;
+    return msg(as, 0x11, NULL) != NULL ? 1 : 2;
+}
+
+/* Retail's cells are lists with the last linked at the head, and a move links again. */
+static void order(void)
+{
+    const float     lo[3] = { -50, -50, -10 }, hi[3] = { 50, 50, 0 };
+    const float     glo[3] = { 50, -100, -50 }, ghi[3] = { 60, 100, 50 };
+    const float     push[3] = { 12, 0, 0 };
+    Entity         *a, *b;
+    const WorldMsg *m;
+    uint32_t       *cell, n, c, t;
+    int             as, bs, i, k;
+
+    printf("order of visiting\n");
+    /* The floor is whoever is met last: linked first, or in a later cell (one starts at 24). */
+    ok(underfoot(-8, 8, 0) == 1, "on two crates: the one spawned first is the floor");
+    ok(underfoot(-8, 8, 1) == 2, "once that has moved, the other is");
+    ok(underfoot(-8, 8, 3) == 1, "once both have, the one that moved first");
+    ok(underfoot(16, 32, 0) == 2, "in two cells: the one in the second cell");
+    ok(underfoot(32, 16, 0) == 1, "whichever of them that is");
+    ok(underfoot(16, 32, 2) == 2, "and whoever moved");
+    /* The first of equal hits counts. */
+    ok(run_into(0) == 2, "running into two at once: the one spawned last is hit");
+    ok(run_into(1) == 1, "or the one that has moved since");
+    ok(run_into(3) == 2, "or the one that moved last");
+
+    /* Two brushes with one top: the rider goes by the head of the cell, the array's end. */
+    for (k = 0; k < 2; k++) {
+        reset();
+        (void)floor_at(-900, -900, 900, 900, -500, 0);
+        brush(0, lo, hi, 0);
+        brush(1, lo, hi, 0);
+        start();
+        (void)brush_actor(&as, 0, 0);
+        (void)brush_actor(&bs, 1, 0);
+        for (c = 0; k == 1 && c < T.world.grids->polyobjs.cols * T.world.grids->polyobjs.rows; c++) {
+            cell = T.world.grids->polyobjs.cells[c];
+            n = T.world.grids->polyobjs.counts[c];
+            if (n == 2u) { t = cell[0]; cell[0] = cell[1]; cell[1] = t; }
+        }
+        a = actor(NULL, 0, 0, 10, MOVER);
+        step(8);
+        ok(Entity_GetInt(a, WC_O_RIDING / 4u) == (k == 0 ? bs : as),
+           k == 0 ? "of two level brushes the one filed last is ridden" : "refiled: the other one");
+    }
+
+    /* A gate reaching over two cells (one starts at y 24) with a trigger lying on it, linked
+     * later: the gate is met first when it is alone in the first of the cells. */
+    for (k = 0; k < 2; k++) {
+        const float front[3] = { 47, k == 0 ? -100.0f : 25.0f, -50 }, back[3] = { 55, 100, 50 };
+
+        reset();
+        (void)floor_at(-900, -900, 900, 900, -500, 0);
+        brush(0, glo, ghi, 0);
+        brush(1, front, back, MAP_FF_NOCLIP);
+        start();
+        a = actor(NULL, 39.7f, 24, 0, WC_F_SOLID);
+        (void)brush_actor(&as, 0, 0);
+        (void)brush_actor(&bs, 1, 0);
+        for (i = 0; i < 10; i++) {
+            Entity_SetVelocity(a, 300, 0, 0);
+            step(1);
+        }
+        (void)msg(bs, 0x11, &i);
+        ok(k == 0 ? i >= 5 : i <= 1, k == 0 ? "a trigger in both cells of the gate goes off"
+                                            : "one in the second cell only does not");
+    }
+
+    /* A push goes the other way: whoever was met last is moved and reported first. */
+    for (k = 0; k < 4; k++) {
+        static const char *const name[4] = {
+            "pushed: the one spawned first is reported first", "once it has moved, the other is",
+            "of two cells the second goes first", "a pushed actor counts as moved"
+        };
+        reset();
+        (void)floor_at(-900, -900, 900, 900, -500, 0);
+        brush(0, glo, ghi, 0);
+        start();
+        a = actor(&as, 71, -40, 0, WC_F_SOLID);
+        b = actor(&bs, 71, k == 2 ? 40.0f : 0.0f, 0, WC_F_SOLID);
+        (void)brush_actor(&i, 0, 0);
+        if (k == 1) nudge(a, as);
+        if (k == 3) {
+            Entity_SetOrigin(b, 300, 0, 0);
+            (void)WorldCollide_PushLinear(&T.world, i, push, DT);
+            Entity_SetOrigin(a, 71, -40, 0);
+            Entity_SetOrigin(b, 71, 0, 0);
+            World_ClearMessages(&T.world, i);
+        }
+        (void)WorldCollide_PushLinear(&T.world, i, push, DT);
+        m = msg(i, 0x11, NULL);
+        ok(m != NULL && m->p[1] == (float)(k == 0 ? as : bs), name[k]);
+    }
+}
+
 int main(void)
 {
     Zone *zone;
@@ -1280,6 +1431,7 @@ int main(void)
     lists_unannounced();
     split_changes();
     hurting();
+    order();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     Zone_Destroy(zone);

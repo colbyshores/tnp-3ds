@@ -203,3 +203,24 @@ put in its place. Not yet verified by a second model.
 | A4 | Real | A page opened in the first frame was drawn over the game | The second screen is looked for before the first picture |
 | A5 | Real as hardening | No such screen exists | A screen without a size counts as none |
 | D5 | Real (comment) | As described | The comment gives the actual rule and calls the cost an estimate from the emulator |
+
+---
+
+## Resolution (C1 to C5, D1 to D3)
+
+By the drafter of the mover and of `Map_ConvexOutline` (Claude Opus 5.6), 2026-12-23. Checked against
+the listing. "Old tree" = the test fails on 7eda2cc's code. Not yet verified by a second model.
+
+| Finding | Verdict | Evidence | Change | Test |
+|---|---|---|---|---|
+| C1, D1 | Real (document), the code is right | 0x43e510 stores 64 bits, callers take the low dword; the integer indefinite gives 0 | `values.md`: PD1 says what the code does, the claimed divergence is gone | Existing ones in `values_selftest.c` |
+| C2 | Real | `keyValueFor` (0x453330) and its kin use the low dword: 2^32 and NaN are slot 0, a mask of 2^31 is one bit. The port made -1 of all of them | `arg_as_index` and `primi_int` use `Pcode_FloatToInt`. An index is as unsafe as an int argument always was, and is checked against the pool in the same places. No shipped script is known to do this | `keyValueFor` with 2^32, -2^32, 1e20, NaN (slot 0), 2^32 + 512 and 2^31 (no slot): 4 fail on the old tree. Clean under ASan/UBSan |
+| C3, D3 | Real | 0x45a370 | `Pcode_FloatToInt`, comment corrected | 3e9, 2^32, NaN: 3 fail on the old tree |
+| C4 | Real where `long` has 32 bits, as on the 3DS; invisible on a 64-bit desktop | Case 0x87 (78667) | `Pcode_FloatToInt`. `rand(2^32)` divides by zero in retail and stays 0 here | `test_rand_operand`; built with `-m32` the old code fails 2 of 6, the new one none |
+| C5, orientation | Real, and more than an approximation: 355 of the 206990 faces in the 23 maps are wound against their plane | 0x46d6a0 goes by the winding. Such a face, nearly always a sliver, has its edge planes facing inwards. The port turned them round | The winding decides (PD-WC2), corners in retail's order; the face's centre is no longer computed | "a wall wound the wrong way is none" fails on the old tree. Two test fixtures were themselves wound the wrong way and were corrected. Walks on six maps end in the same places |
+| C5, 254 corners | No case | No face of the 23 maps keeps more than 250 corners | None | |
+| C5, found besides | `world_query.c` ignored the outline altogether | The sight test (0x4640b0), the sweep and `checkPosition` (0x466c00) get their edge planes from 0x46d6a0 as well | They use the outline now; what stands in a notch is measured against the face itself, as 0x465f40 does | `test_notch`: 3 checks fail on the old tree |
+| D2 | Real (comments) | | "rounded" in `prims.c` and `prims.h`; `prims_query.c` said so already | |
+
+`prims_motion_selftest`, `prims_query_selftest` and `prims_player_selftest` were in no makefile, so
+`tools/run_tests.sh` never ran them. They are part of `pcode-prims` now.

@@ -96,7 +96,7 @@ int Seq_StartFrameForState(int s, int *o)
 /* ---- fixture ------------------------------------------------------------ */
 
 #define WALLS 2
-#define FACES (WALLS + 6)
+#define FACES (WALLS + 12)     /* the door, and a crate for test_cells */
 static Map             map;
 static MapFace         face[FACES];
 static MapPlane        plane[FACES + 2];
@@ -108,9 +108,9 @@ static char            texNames[2 * 32];
 static MapKeyValuePair kv[8];
 static int32_t         kvi[8];
 static MapWorldActor   wa[4];
-static MapPolyobj      po[1];
+static MapPolyobj      po[2];
 static MapBspNode      node[2];
-static float           pmin[3], pmax[3];
+static float           pmin[6], pmax[6];
 static EntityPool      pool;
 static World           world;
 static PcodeObject     object;
@@ -138,6 +138,7 @@ static int texture_glued(const MapFace *f)
 }
 
 static const float ORG[3] = { 100.0f, 50.0f, 0.0f };
+static const float CRATE[3] = { 700.0f, 700.0f, 0.0f };
 
 static void quad(int fi, int axis, float at, float sign, const float c[3], float half)
 {
@@ -187,7 +188,10 @@ static void build(Zone *zone, int slots[4])
     for (i = 0; i < 6; i++) {
         float sign = (i & 1) ? 1.0f : -1.0f, c[3] = { ORG[0], ORG[1], ORG[2] + 32.0f };
         quad(WALLS + i, i / 2, c[i / 2] + sign * 32.0f, sign, c, 32.0f);
+        c[0] = CRATE[0]; c[1] = CRATE[1];
+        quad(WALLS + 6 + i, i / 2, c[i / 2] + sign * 32.0f, sign, c, 32.0f);
     }
+    pmin[3] = pmin[4] = 668; pmin[5] = 0; pmax[3] = pmax[4] = 732; pmax[5] = 64;
     pmin[0] = 68; pmin[1] = 18; pmin[2] = 0; pmax[0] = 132; pmax[1] = 82; pmax[2] = 64;
     plane[FACES].normal[0] = 1.0f;     plane[FACES].dist = 200.0f;
     plane[FACES + 1].normal[0] = 1.0f; plane[FACES + 1].dist = 400.0f;
@@ -204,7 +208,9 @@ static void build(Zone *zone, int slots[4])
     wa[0].polyIndex = 0; memcpy(wa[0].origin, ORG, sizeof ORG); wa[0].kvIndices = &kvi[0]; wa[0].kvCount = 2;
     wa[1].polyIndex = -1; wa[1].kvIndices = &kvi[2]; wa[1].kvCount = 3;
     wa[2].polyIndex = -1; wa[2].kvIndices = &kvi[5]; wa[2].kvCount = 1;
+    wa[3].polyIndex = 1; memcpy(wa[3].origin, CRATE, sizeof CRATE);
     po[0].startFace = WALLS; po[0].faceCount = 6;
+    po[1].startFace = WALLS + 6; po[1].faceCount = 6;
 
     map.zone = zone;
     map.textureCount = 2; map.textures = tex; map.textureNames = texNames;
@@ -213,8 +219,8 @@ static void build(Zone *zone, int slots[4])
     map.planeCount = FACES + 2; map.planes = plane;
     map.faceCount = FACES; map.faces = face;
     map.bspCount = 2; map.bspNodes = node;
-    map.worldActorCount = 3; map.worldActors = wa;
-    map.polyobjCount = 1; map.polyobjs = po; map.polyobjMins = pmin; map.polyobjMaxs = pmax;
+    map.worldActorCount = 4; map.worldActors = wa;
+    map.polyobjCount = 2; map.polyobjs = po; map.polyobjMins = pmin; map.polyobjMaxs = pmax;
     map.worldMins[0] = -512; map.worldMins[1] = -512; map.worldMins[2] = -512;
     map.worldMaxs[0] = 1024; map.worldMaxs[1] = 1024; map.worldMaxs[2] = 512;
     map.faceGrid.cols = 6; map.faceGrid.rows = 6;
@@ -535,6 +541,59 @@ static void test_door(int d)
     CHECK(NEAR(px->plane->dist, 332) && NEAR(px->plane->normal[0], 1), "linkPoly relinks");
 }
 
+/* The brushes of a cell in retail's order, head first, as decimal digits: 1 the door, 2 the
+ * crate. The head is the end of the array. */
+static int cell_order(float x, float y)
+{
+    uint32_t        n = 0;
+    int             cell = Phys_CellIndex(&world.grids->polyobjs, x, y), v = 0;
+    const uint32_t *a = Phys_CellEntries(&world.grids->polyobjs, (uint32_t)cell, &n);
+
+    while (n-- > 0u) v = v * 10 + (int)a[n] + 1;
+    return v;
+}
+
+static void put(int slot, float x, float y)
+{
+    Entity_SetOrigin(Entity_At(&pool, slot), x, y, 0.0f);
+    WorldEffects_Tick(0.0f);
+}
+
+/* 0x4022f0: at the head of a cell it enters, unmoved in one it stays in. 0x498e00: a brush
+ * that is set up, by a spawn or by a load, enters all its cells afresh. */
+static void test_cells(int d)
+{
+    int c = Entity_Spawn(&pool, CRATE[0], CRATE[1], CRATE[2], 0, 0, 0);
+
+    Entity_SetInt(Entity_At(&pool, c), 2u, 1);
+    Entity_SetKVIndex(Entity_At(&pool, c), 3);
+    Entity_OrFlags(Entity_At(&pool, c), ENTITY_FLAG_POLYOBJ);
+    put(d, 100, 100);
+    CHECK(WorldEffects_InitPolyobj(c) == 1 && cell_order(700, 700) == 2, "the crate is filed");
+    put(c, 110, 100);
+    CHECK(cell_order(100, 100) == 21 && cell_order(700, 700) == 0, "a brush enters at the head");
+    put(d, 120, 110);
+    CHECK(cell_order(100, 100) == 21, "one that moves within the cell keeps its place");
+    put(d, 240, 110);
+    CHECK(cell_order(100, 100) == 21 && cell_order(300, 100) == 1, "also when it reaches into another");
+    put(c, 250, 110);
+    CHECK(cell_order(100, 100) == 21 && cell_order(300, 100) == 21, "where the later one is the head");
+    put(d, 300, 110);
+    CHECK(cell_order(100, 100) == 2 && cell_order(300, 100) == 21, "it leaves only the cell it left");
+    put(d, 240, 110);
+    CHECK(cell_order(100, 100) == 12 && cell_order(300, 100) == 21, "and comes back at the head");
+    (void)WorldEffects_InitPolyobj(d);
+    CHECK(cell_order(100, 100) == 12 && cell_order(300, 100) == 12, "set up again: the head everywhere");
+    (void)WorldEffects_InitPolyobj(c);
+    CHECK(cell_order(100, 100) == 21 && cell_order(300, 100) == 21, "as after a load, in slot order");
+    put(d, -5000, 0);
+    CHECK(cell_order(100, 100) == 2 && cell_order(300, 100) == 2, "outside the map: in no cell");
+    put(d, 240, 110);
+    CHECK(cell_order(100, 100) == 12 && cell_order(300, 100) == 12, "and back");
+    WorldEffects_OnDestroy(c);
+    Entity_Destroy(&pool, c);
+}
+
 static int order(const WorldFace *f, int n, int *doorAt)
 {
     int i, first = -1, w0 = -1, w1 = -1;
@@ -573,7 +632,7 @@ static void test_draw(int d)
 static void test_texture(int d)
 {
     call("polyChangeAllTextures", 2, E(d), I(0x70002));
-    CHECK(ei(d, 0x1b8) % 65536 == 2 && face[WALLS].textureId == 1 && face[FACES - 1].textureId == 1, "all faces retextured, id is 16 bit");
+    CHECK(ei(d, 0x1b8) % 65536 == 2 && face[WALLS].textureId == 1 && face[WALLS + 5].textureId == 1, "all faces retextured, id is 16 bit");
     CHECK(face[0].textureId == 0, "walls keep theirs");
     call("polyChangeAllTextures", 2, E(d), I(1));
     CHECK(face[WALLS].textureId == 0xffff && WorldEffects_Stats()->textureMissing == 1, "unloaded texture");
@@ -630,6 +689,7 @@ int main(void)
     test_door(s[0]);
     test_texture(s[0]);
     memcpy(&face[WALLS].textureId, &saved[WALLS].textureId, sizeof face[0].textureId);
+    test_cells(s[0]);
     test_draw(s[0]);
     test_grid(s[1]);
     test_anim(s[3]);

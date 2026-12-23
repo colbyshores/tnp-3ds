@@ -144,13 +144,15 @@ static void friction(Entity *e, const PhysParams *p, float dt)
 
 /* 0x402980: an actor is in the grid wherever it stands, unless barred from it. The lists
  * themselves are world_effects.c's and are rebuilt from this flag. */
-static void relink(const World *w, Entity *e)
+static void relink(const World *w, Entity *e, int slot)
 {
     float o[3];
 
     Entity_GetOrigin(e, o);
-    if (!Entity_HasFlag(e, WC_F_NO_GRID) && Phys_CellIndex(&w->grids->faces, o[0], o[1]) >= 0)
+    if (!Entity_HasFlag(e, WC_F_NO_GRID) && Phys_CellIndex(&w->grids->faces, o[0], o[1]) >= 0) {
         Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
+        WorldCollide_Linked(slot);
+    }
 }
 
 /* Riding (line 89402): the brush underfoot lends its velocity, and its turn carries the
@@ -225,7 +227,7 @@ static int wants_to_move(World *w, Entity *e, float dt, float total[3], int *car
 }
 
 /* +0x11c 0x40: no collision, no gravity, and with 0x4000000 a halving of the speed. */
-static void fly_through(const World *w, Entity *e, const float total[3], int carried, float dt)
+static void fly_through(const World *w, Entity *e, int slot, const float total[3], int carried, float dt)
 {
     float o[3], speed = sqrtf(sq3(total)), v[3];
 
@@ -235,7 +237,7 @@ static void fly_through(const World *w, Entity *e, const float total[3], int car
         setf(e, WC_O_SPEED, speed);
         setf(e, WC_O_HEADING, atan2f(total[1], total[0]));
     }
-    relink(w, e);
+    relink(w, e, slot);
     if (carried)
         clear3(e, WC_O_CARRY);
     if (Entity_HasFlag(e, WC_F_PLAYER)) {
@@ -278,7 +280,7 @@ static void motion_step(World *world, Entity *e, int slot, float dt)
         return;
     Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
     if (Entity_HasFlag(e, WC_F_GHOST)) {
-        fly_through(world, e, total, carried, dt);
+        fly_through(world, e, slot, total, carried, dt);
         return;
     }
 
@@ -298,7 +300,7 @@ static void motion_step(World *world, Entity *e, int slot, float dt)
     if (world->motionFriction && Entity_HasFlag(e, WC_F_FRICTION) &&
         Entity_HasFlag(e, WC_F_GROUNDED))
         friction(e, &world->params, dt);
-    relink(world, e);
+    relink(world, e, slot);
 }
 
 /*

@@ -44,7 +44,7 @@ RCCDIR  ?= ../../../../research/sources/rtsource/rcc-freeze
 VALUES  ?= $(PCODE)/values.c
 
 CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(RCCDIR) -I$(PAL)
-# values.c uses fmodf/lrintf (its PD notes call this out), so the harness links libm.
+# values.c uses fmodf (its PD notes call this out), so the harness links libm.
 # PAL symbols come from the stubs in vm_selftest.c, not libpal.a.
 LDLIBS  := -lm
 

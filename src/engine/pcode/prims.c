@@ -637,13 +637,12 @@ static int arg_as_float(const PcodeValue *a, float *out)
 /*
  * Resolve an entity-index argument the way the retail index-taking prims do
  * (PC_Prim_keyValueFor / _remove / _spawn / _linkActor all begin with
- * `if (tag == 2) CRT_FloatToInteger() else read raw int`): a float is truncated to
- * int, an int is used as-is. Any other tag is not a valid index. Returns 0 when the
- * tag was numeric (and writes *out), nonzero otherwise (and sets *out = -1). The
- * (FUN_0043e510 is a bare `fistp qword`, i.e. round-to-nearest, not a C cast.) The
- * float path guards the cast against non-finite / out-of-int-range values so the
- * port never invokes the undefined float->int conversion the original performs on
- * garbage.
+ * `if (tag == 2) CRT_FloatToInteger() else read raw int`): a float is rounded to the
+ * nearest int, an int is used as-is. Any other tag is not a valid index. Returns 0 when
+ * the tag was numeric (and writes *out), nonzero otherwise (and sets *out = -1).
+ * Beyond the int range a float gives what retail stores, the low dword of the 64-bit
+ * result (Pcode_FloatToInt; NaN: 0), so an index is no safer than an int argument:
+ * whoever uses it to reach memory checks it against the pool, as for every tag.
  */
 static int arg_as_index(const PcodeValue *a, int *out)
 {
@@ -661,12 +660,7 @@ static int arg_as_index(const PcodeValue *a, int *out)
         return 0;
     }
     if (a->tag == PCV_FLOAT) {
-        float f = a->v.f;
-        if (isnan(f) || f >= 2147483648.0f || f < -2147483648.0f) {
-            *out = -1;
-            return -1;
-        }
-        *out = (int)lrintf(f);          /* retail FUN_0043e510 rounds */
+        *out = Pcode_FloatToInt(a->v.f);
         return 0;
     }
     *out = -1;
@@ -1168,7 +1162,7 @@ static int prim_key_value(PcodeVm *vm, const PcodeValue *args, int argc,
  * keyValueFor(entityIndex, key, default) — PINNED name+arity+semantics
  * (PC_Prim_keyValueFor @ 0x453330, decomp tnp_decompiled.c:76650). Identical to
  * keyValue except the entity is the one named by arg0 rather than SELF:
- *   - arg0 = entity index (float truncated to int, else int) — PINNED.
+ *   - arg0 = entity index (float rounded to int, else int) — PINNED.
  *   - arg1 = key (must be a resolved string; retail tests tag == 3).
  *   - arg2 = default (read as float) — PINNED.
  * It resolves the target entity's world-actor keyed-value index from
@@ -1222,7 +1216,7 @@ static int prim_key_value_for(PcodeVm *vm, const PcodeValue *args, int argc,
 /*
  * remove(entityIndex) — PINNED name+arity+semantics (PC_Prim_remove @ 0x44ed10,
  * decomp tnp_decompiled.c:72106): resolve the entity index from arg0 (float
- * truncated to int, else int) and destroy that entity (retail Actor_Destroy).
+ * rounded to int, else int) and destroy that entity (retail Actor_Destroy).
  * Returns void — retail pushes nothing. The destroy is the entity lane's job, so it
  * runs through the host destroy provider (PcodePrims_SetDestroyProvider); with no
  * provider installed the prim is a no-op that still returns void success, matching
@@ -1333,7 +1327,7 @@ static int prim_key_string(PcodeVm *vm, const PcodeValue *args, int argc,
  * keyStringFor(entityIndex, key, default) — PINNED name+arity+semantics
  * (PC_Prim_keyStringFor @ 0x453b10, decomp tnp_decompiled.c:74666). Identical to
  * keyString except the entity is the one named by arg0 rather than SELF:
- *   - arg0 = entity index (float truncated to int, else int) — PINNED (decomp
+ *   - arg0 = entity index (float rounded to int, else int) — PINNED (decomp
  *     74675-74682).
  *   - arg1 = key (must be a resolved string; retail tests tag == 3).
  *   - arg2 = default.
@@ -1386,7 +1380,7 @@ static int prim_key_string_for(PcodeVm *vm, const PcodeValue *args, int argc,
  * Shared body for linkActor / unlinkActor. Both are PINNED name+arity+semantics
  * (PC_Prim_linkActor @ 0x45ab20, PC_Prim_unlinkActor @ 0x45ab60, decomp
  * tnp_decompiled.c:81314 / 81337): resolve the entity index from arg0 (float
- * truncated to int, else int), take the entity (EntityFromIndex), and call
+ * rounded to int, else int), take the entity (EntityFromIndex), and call
  * Actor_GridLink (0x402980) or Actor_GridUnlink (0x402a60). Both return void —
  * retail pushes nothing. The grid effect is the entity lane's job, so it runs
  * through the host actor-grid provider (PcodePrims_SetActorGridProvider); with no
@@ -1433,7 +1427,7 @@ static int prim_unlink_actor(PcodeVm *vm, const PcodeValue *args, int argc,
 /*
  * linkSubactor(actorIndex, subactorIndex) — PINNED name+arity+semantics
  * (PC_Prim_linkSubactor @ 0x45a050, decomp tnp_decompiled.c:83101): resolve the
- * actor index (arg0) and the subactor index (arg1) — each a float truncated to
+ * actor index (arg0) and the subactor index (arg1) — each a float rounded to
  * int, else an int (retail `if (tag==2) CRT_FloatToInteger else read int` on BOTH
  * args, decomp 83108-83121) — resolve both entities (EntityFromIndex), and call
  * the entity lane's subactor-link routine FUN_00402f10(actor, subactor). Returns
@@ -1469,7 +1463,7 @@ static int prim_link_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
 /*
  * offsetSubactor(actorIndex, dx, dy, dz) — PINNED name+arity+semantics
  * (PC_Prim_offsetSubactor @ 0x45a170, decomp tnp_decompiled.c:83207): resolve the
- * actor index (arg0, float truncated to int, else int — decomp 83216-83222) and
+ * actor index (arg0, float rounded to int, else int — decomp 83216-83222) and
  * three offset floats (arg1..arg3, each read as a float in both tag branches —
  * decomp 83223-83240), resolve the entity (EntityFromIndex), and call the entity
  * lane's subactor-offset routine FUN_00402fe0(actor, dx, dy, dz). Returns void —
@@ -1511,7 +1505,7 @@ static int prim_offset_subactor(PcodeVm *vm, const PcodeValue *args, int argc,
  * PINNED name+arity (scripting.csv, graded V on an explicit PC_RegisterPrim binding)
  * and PINNED arg resolution: arg0 = the emitter entity index and arg1 = the sound
  * index, each read as `if (tag == 2) CRT_FloatToInteger() else read raw int` — the
- * same float-truncated-to-int / int convention every index-taking retail prim uses
+ * same float-rounded-to-int / int convention every index-taking retail prim uses
  * (decomp FUN_00451ea0:72324-72337 for playSound, FUN_00451ef0:72357-72370 for
  * forceSound, FUN_00451fc0:72430-72442 for stopSound). All three return void —
  * retail pushes nothing.
@@ -1581,7 +1575,7 @@ static int prim_stop_sound(PcodeVm *vm, const PcodeValue *args, int argc,
 /*
  * setAnim(entityIndex, state) — PINNED name+arity+semantics (PC_Prim_setAnim @
  * 0x452410, decomp tnp_decompiled.c:75721): resolve the entity index (arg0) and
- * the animation state (arg1) — each a float truncated to int, else an int (retail
+ * the animation state (arg1) — each a float rounded to int, else an int (retail
  * `if (tag==2) CRT_FloatToInteger else read int` on BOTH args) — and call
  * SEQ_SetNextState(entityIndex, state) (0x4759a0). SEQ_SetNextState sets the
  * entity's animation-state fields at +0x00 (previous state), +0x04 (current
@@ -1625,7 +1619,7 @@ static int prim_set_anim(PcodeVm *vm, const PcodeValue *args, int argc,
 /*
  * spawn(entityIndex) — PINNED name+arity+semantics (PC_Prim_spawn @ 0x44e320,
  * decomp tnp_decompiled.c:71624): resolve the spawner index from arg0 (float
- * truncated to int, else int), create a new entity at the spawner's origin + yaw
+ * rounded to int, else int), create a new entity at the spawner's origin + yaw
  * (Actor_Create(spawner+0x68, +0x6c, +0x70, +0xa4, 0, 0) — origin x/y/z then yaw,
  * pitch/roll 0), stamp the new entity's +0x24 = spawner index and +0x64 = the
  * level clock DAT_006bc64c, and push the new index (tag int) — or -1 when creation
@@ -1670,7 +1664,7 @@ static int prim_spawn(PcodeVm *vm, const PcodeValue *args, int argc,
 /*
  * keyNormalFor(entityIndex) — PINNED name+arity+semantics (PC_Prim_keyNormalFor @
  * 0x453400, decomp tnp_decompiled.c:76702). MULTI-VALUE: pushes THREE floats.
- *   - arg0 = entity index (float truncated to int, else int) — PINNED (decomp
+ *   - arg0 = entity index (float rounded to int, else int) — PINNED (decomp
  *     76710-76716: `if (tag==2) CRT_FloatToInteger else read int`).
  *   - the entity's world-actor keyed-value index is read from the pool at +0x134
  *     (member 77, entity.h ENTITY_O_KV_INDEX) — PINNED (decomp 76717-76718).
@@ -1733,7 +1727,7 @@ static int prim_key_normal_for(PcodeVm *vm, const PcodeValue *args, int argc)
  * manyKeyValuesFor(entityIndex, key) — PINNED name+arity+semantics
  * (PC_Prim_manyKeyValuesFor @ 0x4535b0, decomp tnp_decompiled.c:7755). MULTI-VALUE:
  * pushes one float per matching key, then the count as an int.
- *   - arg0 = entity index (float truncated to int, else int) — PINNED (decomp
+ *   - arg0 = entity index (float rounded to int, else int) — PINNED (decomp
  *     76766-76772).
  *   - arg1 = key. If its tag is NOT 3 (string) -> push a single 0.0 float and return
  *     — PINNED (decomp 76774, 76790-76793: the else branch pushes one float 0).
@@ -2295,8 +2289,8 @@ static int prim_copy_float_to_int(PcodeVm *vm, const PcodeValue *args, int argc,
  *   - float input -> the float ROUNDED to int (retail fistpll), then those int
  *     bits reinterpreted as a float (NOT a bit cast — the fractional value is lost);
  *   - any other tag -> the raw slot bits tagged float.
- * The float->int round reproduces MSVC's fistpll, which yields INT_MIN for
- * NaN / out-of-int-range inputs (the same guard arg_as_index uses). Never faults.
+ * The float->int step is 0x43e510, a 64-bit store of which the low dword is used: a value
+ * beyond the int range wraps, NaN gives 0 (Pcode_FloatToInt). Never faults.
  */
 static int prim_copy_int_to_float(PcodeVm *vm, const PcodeValue *args, int argc,
                                   PcodeValue *ret)
@@ -2308,14 +2302,7 @@ static int prim_copy_int_to_float(PcodeVm *vm, const PcodeValue *args, int argc,
     }
     ret->tag = (uint8_t)PCV_FLOAT;
     if (args[0].tag == (uint8_t)PCV_FLOAT) {
-        float f = args[0].v.f;
-        int32_t t;
-        if (isnan(f) || f >= 2147483648.0f || f < -2147483648.0f) {
-            t = (int32_t)0x80000000;   /* fistpll invalid-result sentinel */
-        } else {
-            t = (int32_t)lrintf(f);    /* retail fistpll: round to nearest */
-        }
-        ret->v.i = t;                  /* rounded int bits reinterpreted as float */
+        ret->v.i = Pcode_FloatToInt(args[0].v.f);   /* its bits reinterpreted as float */
     } else {
         ret->v.i = args[0].v.i;        /* raw slot bits reinterpreted as float */
     }
@@ -2376,7 +2363,7 @@ static int prim_camera_angle_adjust2(PcodeVm *vm, const PcodeValue *args, int ar
 
 /*
  * angleToActor(a, b) — PINNED name+arity+semantics (PC_Prim_angleToActor @
- * 0x46cc60). Resolves two entity indices (each float truncated to int, else int),
+ * 0x46cc60). Resolves two entity indices (each float rounded to int, else int),
  * reads each entity's origin (+0x68 x, +0x6c y), and pushes the 2D yaw from A to B
  * in [0, 2pi) as a float. Retail: dx = B.x-A.x, dy = B.y-A.y (dz = 0); len =
  * VectorLength(dx,dy,0); if len >= 0.001 then angle = acos(dx/len) (in [0,pi]) else
@@ -2526,7 +2513,7 @@ static int prim_cross_product(PcodeVm *vm, const PcodeValue *args, int argc)
 
 /*
  * findActor(maskA, maskB) — PINNED name+arity+semantics (PC_Prim_findActor @
- * 0x44efc0). MULTI-VALUE: two type-mask arguments (each float truncated to int, else
+ * 0x44efc0). MULTI-VALUE: two type-mask arguments (each float rounded to int, else
  * int). Scans the entity pool and pushes every live entity whose two type words
  * match — `(entity+0x11c & 0x80000000) && (entity+0x54 & maskA) && (entity+0x58 &
  * maskB)` — each as PCV_ENTITY (tag 5), then the count as an int (tag 1). Retail
@@ -2575,7 +2562,7 @@ static int prim_find_actor(PcodeVm *vm, const PcodeValue *args, int argc)
 
 /*
  * spawnXYZ(spawnerIndex, x, y, z) — PINNED name+arity+semantics (PC_Prim_spawnXYZ @
- * 0x44e410). Resolves the spawner index (arg0, float truncated to int, else int) and
+ * 0x44e410). Resolves the spawner index (arg0, float rounded to int, else int) and
  * three coordinate floats (arg1..arg3), creates an entity at (x,y,z) with the
  * SPANNER's yaw (+0xa4) and pitch/roll 0, stamps +0x24 = spawner index and +0x64 =
  * the level clock, and pushes the new index (tag int) or -1 on failure. This is
@@ -2619,7 +2606,7 @@ static int prim_spawn_xyz(PcodeVm *vm, const PcodeValue *args, int argc,
  * findNonThinkingVisible(self, maskA, maskB, minDist, maxDist, maxCount, hCone,
  * vCone, pitchRef) — PINNED name+arity+argument-resolution (PC_Prim_findNonThinkingVisible
  * @ 0x46b4d0). The camera service's obstruction trace (0x11582). Argument resolution
- * is PINNED from the retail prologue: arg0 = self entity index (float truncated to
+ * is PINNED from the retail prologue: arg0 = self entity index (float rounded to
  * int, else int); arg1/arg2 = the two type masks (same int convention); arg3/arg4 =
  * min/max distance (float); arg5 = max count (int); arg6/arg7/arg8 = horizontal cone,
  * vertical cone, pitch reference (float). It pushes ONE int: the number of visible

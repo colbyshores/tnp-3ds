@@ -379,7 +379,7 @@ void PcodePrims_SetDestroyProvider(PcodePrimDestroyFn fn, void *user);
  * The `linkActor` (0x45ab20) / `unlinkActor` (0x45ab60) prims insert an entity
  * into / remove it from the runtime actor grid — the 256-unit cell grid whose
  * intrusive lists live in the entity at +0x1a4/+0x1a8 (actor-entity.md §2).
- * Retail resolves the entity index (float truncated to int, else int), takes the
+ * Retail resolves the entity index (float rounded to int, else int), takes the
  * entity pointer (EntityFromIndex), and calls Actor_GridLink (0x402980) or
  * Actor_GridUnlink (0x402a60); both return void and push nothing.
  *
@@ -403,7 +403,7 @@ void PcodePrims_SetActorGridProvider(PcodePrimActorGridFn fn, void *user);
 /*
  * The `setAnim` prim (PC_Prim_setAnim @ 0x452410) is a thin wrapper over
  * SEQ_SetNextState (0x4759a0): it resolves the entity index (arg0) and the
- * animation state (arg1) — each a float truncated to int, else an int — and calls
+ * animation state (arg1) — each a float rounded to int, else an int — and calls
  * SEQ_SetNextState(entityIndex, state), which sets the entity's animation-state
  * fields (animation.md §6.1/§6.2): +0x00 previous state, +0x04 current state,
  * +0x08 start frame (animHdr[state].startFrame) and +0x0c deadline — but ONLY
@@ -463,7 +463,7 @@ void PcodePrims_SetSpawnProvider(PcodePrimSpawnFn fn, void *user);
 /*
  * The `spawnXYZ` prim (PC_Prim_spawnXYZ @ 0x44e410) is `spawn` with an explicit
  * destination instead of the spawner's own origin: it resolves the spawner index
- * (arg0, float truncated to int, else int) and three coordinate floats (arg1..arg3),
+ * (arg0, float rounded to int, else int) and three coordinate floats (arg1..arg3),
  * then calls Actor_Create(x, y, z, spawner.yaw(+0xa4), 0, 0) — the new entity takes
  * the SPANNER's yaw but the ARGUMENT's position — stamps +0x24 = spawner index and
  * +0x64 = the level clock, and pushes the new index (tag int) or -1 on failure. The
@@ -572,7 +572,7 @@ int      PcodePrims_HasRand(void);
 /*
  * The `linkSubactor` (0x45a050) / `offsetSubactor` (0x45a170) prims attach a
  * subactor to an actor and offset a subactor's position. Retail resolves the
- * actor index (float truncated to int, else int) — and for linkSubactor the
+ * actor index (float rounded to int, else int) — and for linkSubactor the
  * subactor index the same way — then calls the entity lane's subactor routines
  * (FUN_00402f10 link / FUN_00402fe0 offset). Both return void and push nothing.
  * The subactor lists live in the entity pool, which a self-contained prim may not
@@ -599,7 +599,7 @@ void PcodePrims_SetSubactorProvider(PcodePrimSubactorFn fn, void *user);
  * over SCRIPTS.RPC + DEFAULT.RPC: playSound 129 calls, forceSound 22, stopSound 20;
  * playSoundPlayer / playSoundsOnSeq / soundIdForName are declared but never called)
  * route a positional sound effect to the audio mixer. In retail none of them calls
- * the mixer directly: each resolves the entity index (float truncated to int, else
+ * the mixer directly: each resolves the entity index (float rounded to int, else
  * int) and hands off to a net-message router — playSound and forceSound share one
  * router (net message 0x28, decomp FUN_00478fd0 @ 0x478fd0) and stopSound uses a
  * second (net message 0x29, FUN_004791d0 @ 0x4791d0) — which broadcasts the sound

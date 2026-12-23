@@ -409,10 +409,10 @@ static int prim_perform_damage(PcodeVm *vm, const PcodeValue *args, int argc,
         if (armour == -1)
             continue;
         /* Unsigned arithmetic: script-written operands may wrap, as they do in retail. */
-        roll   = ((uint32_t)lrintf((float)(int32_t)PcodePrims_Rand() * DAMAGE_ROLL) & 0xffu) >> 5;
+        roll   = ((uint32_t)Pcode_FloatToInt((float)(int32_t)PcodePrims_Rand() * DAMAGE_ROLL) & 0xffu) >> 5;
         damage = (int32_t)(roll * (uint32_t)primi_geti(a, 0x104u + 4u * i) +
                            (uint32_t)primi_geti(a, 0xf4u + 4u * i));
-        soak   = (int32_t)lrintf((float)((double)armour * DAMAGE_SOAK));
+        soak   = Pcode_FloatToInt((float)((double)armour * DAMAGE_SOAK));
         if (damage > soak) {
             through = (int32_t)((uint32_t)through + (uint32_t)damage - (uint32_t)soak);
             armour  = (int32_t)((uint32_t)armour - (uint32_t)soak);

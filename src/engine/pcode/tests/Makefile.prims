@@ -4,7 +4,7 @@
 # lane's Makefile.vm, so the pcode harnesses build and clean independently and
 # none clobbers another's objects.
 #
-# Builds one harness:
+# Builds:
 #
 #   prims_selftest   synthetic, asset-less. Exercises the registry (register /
 #                    find-by-identity / find-by-name / count, duplicate and
@@ -14,13 +14,18 @@
 #                    args). No `.RPC`, no entity system, no real PAL — a local
 #                    PAL_Log stub backs the default sink.
 #
-#   make                build the selftest
+#   prims_motion_selftest, prims_query_selftest, prims_player_selftest
+#                    the families that need a world: hand-built maps, asset-less. The
+#                    first and the last bring stubs of their own and are linked with the
+#                    sources they test, the query suite with the whole engine.
+#
+#   make                build the selftests
 #   make check          build and run it
 #   make asan           rebuild + run under ASan/UBSan
 #   make clean
 #
-# prims.c references only PAL_Log (the default sink) and libm (sinf/cosf/floorf),
-# so the harness links -lm and a stub PAL_Log from the test itself — it does not
+# prims.c references only PAL_Log (the default sink), values.c and libm (sinf/cosf/floorf),
+# so prims_selftest links -lm and a stub PAL_Log from the test itself — it does not
 # pull src/pal/libpal.a.
 #
 # Provenance: original.
@@ -36,21 +41,47 @@ CPPFLAGS := $(CSTD) $(WARN) -I$(PCODE) -I$(PAL)
 LDLIBS  := -lm
 
 SELF := prims_selftest
-SRCS  = prims_selftest.c $(PCODE)/prims.c
+SRCS  = prims_selftest.c $(PCODE)/prims.c $(PCODE)/values.c
+
+ENG     := ../..
+VM      := $(addprefix $(PCODE)/,prims.c vm.c values.c opcodes.c object.c)
+MOTION  := $(VM) $(PCODE)/prims_motion.c $(PCODE)/prims_query.c $(addprefix $(ENG)/, \
+           entity/entity.c physics/physics.c zone/zone.c render/particle.c render/world/world.c \
+           world/world_effects.c world/world_collide.c)
+PLAYER  := $(VM) $(PCODE)/prims_player.c $(ENG)/world/world_players.c
+ENGLIB  := $(ENG)/libengine.a ../../../asset/libasset.a $(PAL)/libpal.a
+ENGINC  := $(foreach d,. resource zone map render render/world render/view,-I$(ENG)/$(d)) -I../../../asset
+SDL     := $(shell pkg-config --libs sdl2 SDL2_mixer 2>/dev/null)
+WORLDLY := prims_motion_selftest prims_player_selftest prims_query_selftest
 
 .PHONY: all check asan clean
 
-all: $(SELF)
+all: $(SELF) $(WORLDLY)
+
+prims_motion_selftest: prims_motion_selftest.c $(MOTION)
+	$(CC) $(CPPFLAGS) $(ENGINC) $^ -o $@ $(LDLIBS)
+
+prims_player_selftest: prims_player_selftest.c $(PLAYER)
+	$(CC) $(CPPFLAGS) $(ENGINC) $^ -o $@ $(LDLIBS)
+
+$(ENG)/libengine.a:
+	$(MAKE) -s -C $(ENG) libengine.a
+
+prims_query_selftest: prims_query_selftest.c $(ENGLIB)
+	$(CC) $(CPPFLAGS) $(ENGINC) $^ -o $@ $(SDL) $(LDLIBS)
 
 $(SELF): $(SRCS) $(PCODE)/prims.h $(PCODE)/vm.h
 	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
 
-check: $(SELF)
+check: all
 	./$(SELF)
+	./prims_motion_selftest
+	./prims_player_selftest
+	./prims_query_selftest
 
 asan: $(SRCS)
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
 	./$(SELF)-asan
 
 clean:
-	rm -f $(SELF) $(SELF)-asan
+	rm -f $(SELF) $(SELF)-asan $(WORLDLY)

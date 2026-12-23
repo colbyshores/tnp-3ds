@@ -16,12 +16,16 @@
  * PORT DECISIONS
  *   PD-WC1 Candidates. Actors come from a scan of the entity pool instead of the
  *          intrusive cell lists: the grid-linked flag, and the actor's cell lying within
- *          one of the sweep's cells, stand in for list membership. The visiting order is
- *          slot order, which matters only where retail lets the last actor win (standing
- *          on two actors at once). Brushes are swept last slot first, see sweep().
- *   PD-WC2 Edge planes are oriented away from the face's centre rather than by winding,
- *          because the port keeps vertices in disk order and retail reverses them (line
- *          124178). Where the order itself matters, corners are visited last to first.
+ *          one of the sweep's cells, stand in for list membership. The scan is in slot
+ *          order; where retail's order shows, it is restored from the time of linking and
+ *          the order of the brush cells (world_collide.h, WorldCollide_Linked): which
+ *          triggers a sweep touches before a solid brush cuts it short, who gets a tie, and
+ *          which of several actors underfoot is the floor (the last one met).
+ *   PD-WC2 The port keeps vertices in disk order and retail reverses them on loading (line
+ *          124178), so corners are visited last to first. The winding decides which side of
+ *          an edge is the face, as in retail (0x46d6a0): 355 of 207000 faces in the shipped
+ *          maps, nearly all slivers, are wound against their plane. Their edge planes face
+ *          inwards, which leaves them solid only near their narrow end, there and here.
  *   PD-WC3 Fixed-size lists: a move keeps up to WC_MAX_TOUCH touched triggers and
  *          WC_MAX_EVENT events. Retail shares a pool of 256 touches between all moves and
  *          dies on event overflow; the port drops the excess.
@@ -102,34 +106,22 @@ static void vertex(const MapFace *f, uint32_t i, double v[3])
 }
 
 /* The corners a face is clipped by: its convex outline (Map_ConvexOutline) where the
- * loader dropped some, else all of them. Only the clip planes use it, as in 0x46d6a0. */
+ * loader dropped some, else all of them, in retail's order: anticlockwise seen from the
+ * visible side. Only the clip planes use it, as in 0x46d6a0. */
 static uint32_t corner_count(const MapFace *f)
 { return (f->expandedCount > 2u) ? f->expandedCount - 2u : f->vertexCount; }
 
 static void corner(const MapFace *f, uint32_t i, double v[3])
 {
-    i %= corner_count(f);
-    vertex(f, (f->expandedCount > 2u) ? f->expandedIndices[i] : i, v);
-}
+    const uint32_t n = corner_count(f);
 
-static void face_centre(const MapFace *f, double mid[3])
-{
-    uint32_t i, n = corner_count(f);
-    int      k;
-    double   v[3];
-
-    mid[0] = mid[1] = mid[2] = 0.0;
-    for (i = 0; i < n; i++) {
-        corner(f, i, v);
-        for (k = 0; k < 3; k++)
-            mid[k] += v[k] / (double)n;
-    }
+    i %= n;
+    vertex(f, (f->expandedCount > 2u) ? f->expandedIndices[i] : n - 1u - i, v);
 }
 
 /* Unit normal in the face plane of edge i, pointing away from the face, and the edge's
  * start. 0 for an edge under 0.001 long: retail then repeats the front plane. */
-static int edge_plane(const MapFace *f, uint32_t i, const double n[3], const double mid[3],
-                      double m[3], double a[3])
+static int edge_plane(const MapFace *f, uint32_t i, const double n[3], double m[3], double a[3])
 {
     double b[3], e[3], l;
     int    k;
@@ -144,8 +136,6 @@ static int edge_plane(const MapFace *f, uint32_t i, const double n[3], const dou
     l = (double)sqrtf((float)dot(m, m));
     if (l < 0.001)
         return 0;
-    if (dot(m, mid) > dot(m, a))                                    /* PD-WC2 */
-        l = -l;
     for (k = 0; k < 3; k++)
         m[k] /= l;
     return 1;
@@ -310,6 +300,15 @@ static int nearest_plane(const Clip *k, const MapFace *f, const double nf[3], do
     return 1;
 }
 
+int WorldCollide_FaceTouches(const MapFace *f, const double c[3], double r, double half)
+{
+    Clip   k = { .r = r, .half = half };
+    double nf[3], n[3], w, wf = face_plane(f, nf);
+
+    memcpy(k.c, c, sizeof k.c);
+    return nearest_plane(&k, f, nf, wf, n, &w) && dot(n, c) + w <= -1.0e-6;
+}
+
 /*
  * 0x4656d0 (round = 0) / 0x466cd0 (round = 1). `strict` rejects a hit that lies further
  * behind the hull than the limit lies ahead of it; only the polyobj mover's test of a
@@ -318,7 +317,7 @@ static int nearest_plane(const Clip *k, const MapFace *f, const double nf[3], do
 static int clip_face(Clip *k, const MapFace *f, const double nf[3], double wf, int round,
                      int strict)
 {
-    double   back[3] = { -nf[0], -nf[1], -nf[2] }, mid[3], m[3], a[3], n[3], w, vd, t;
+    double   back[3] = { -nf[0], -nf[1], -nf[2] }, m[3], a[3], n[3], w, vd, t;
     double   s = reach(k, nf), v0[3];
     uint32_t i;
 
@@ -326,9 +325,8 @@ static int clip_face(Clip *k, const MapFace *f, const double nf[3], double wf, i
     k->t = -3.4e38;
     if (!clip_plane(k, nf, -(dot(nf, v0) + s)) || !clip_plane(k, back, dot(nf, v0) - s))
         return 0;
-    face_centre(f, mid);
     for (i = 0; i < corner_count(f); i++)
-        if (edge_plane(f, i, nf, mid, m, a) &&
+        if (edge_plane(f, i, nf, m, a) &&
             !clip_plane(k, m, -(dot(m, a) + reach(k, m))))
             return 0;
     if (round && nearest_plane(k, f, nf, wf, n, &w)) {
@@ -548,9 +546,69 @@ static int actor_in_way(const WorldMove *m, int slot, const Entity *e)
              (m->spawner == spawner && spawner != -1));
 }
 
+static uint32_t g_linkedAt[ENTITY_MAX_SLOTS], g_linkClock;
+
+void WorldCollide_Linked(int slot)
+{
+    if (slot >= 0 && slot < ENTITY_MAX_SLOTS)
+        g_linkedAt[slot] = ++g_linkClock;
+}
+
+void WorldCollide_LinkNew(int slot)
+{
+    if (slot >= 0 && slot < ENTITY_MAX_SLOTS)
+        g_linkedAt[slot] = UINT32_MAX;
+}
+
+uint32_t WorldCollide_LinkedAt(int slot) { return g_linkedAt[slot]; }
+uint32_t WorldCollide_LinkClock(void) { return g_linkClock; }
+
+static uint64_t actor_key(uint32_t cell, int slot)
+{
+    return ((uint64_t)cell << 41) | ((uint64_t)(UINT32_MAX - g_linkedAt[slot]) << 9) |
+           (uint64_t)(ENTITY_MAX_SLOTS - 1 - slot);
+}
+
+uint64_t WorldCollide_ActorKey(const PhysGrid *g, const Entity *e, int slot)
+{
+    const int col = cell_of(getf(e, ENTITY_O_ORIGIN_X), g->originX, g->cols, 1);
+    const int row = cell_of(getf(e, ENTITY_O_ORIGIN_Y), g->originY, g->rows, 1);
+
+    return actor_key((uint32_t)row * g->cols + (uint32_t)col, slot);
+}
+
+int WorldCollide_BrushFirst(const PhysGrid *g, const Map *map, int col, int row, int a, int b)
+{
+    const int       pi[2] = { a, b };
+    int             at[2][2], i;
+    uint32_t        n = 0u;
+    const uint32_t *list;
+
+    for (i = 0; i < 2; i++) {                   /* the first cell of the trace it lies in */
+        const float *lo = &map->polyobjMins[pi[i] * 3];
+        const int    c = cell_of(lo[0], g->originX, g->cols, 1);
+        const int    r = cell_of(lo[1], g->originY, g->rows, 1);
+
+        at[i][0] = r > row ? r : row;
+        at[i][1] = c > col ? c : col;
+    }
+    if (at[0][0] != at[1][0])
+        return at[0][0] < at[1][0];
+    if (at[0][1] != at[1][1])
+        return at[0][1] < at[1][1];
+    list = Phys_CellEntries(g, (uint32_t)at[0][0] * g->cols + (uint32_t)at[0][1], &n);
+    while (list != NULL && n-- > 0u) {
+        if (list[n] == (uint32_t)a)
+            return 1;
+        if (list[n] == (uint32_t)b)
+            return 0;
+    }
+    return a > b;
+}
+
 /*
- * Who can be in the way at all: the solid actors and the brushes, in ascending slot order
- * (it decides ties), found by one scan of the pool instead of one per trace. Flags and
+ * Who can be in the way at all: the solid actors and the brushes, in ascending slot order,
+ * found by one scan of the pool instead of one per trace. Flags and
  * owners are read again at every use, so a list only has to contain too many, never too
  * few: as soon as an actor comes, goes, turns solid, becomes a brush or gets another height
  * it is made anew (Entity_roleChanges). Where the actors stand is kept too, and stays good as long as nobody
@@ -562,7 +620,7 @@ static int actor_in_way(const WorldMove *m, int slot, const Entity *e)
  * Positions are kept as grid coordinates. Whoever moves an actor while the lists are up
  * calls lists_moved. -DWC_CHECK_LISTS compares every use with a full scan.
  */
-typedef struct ListBrush { const float *lo, *hi; int slot; } ListBrush;
+typedef struct ListBrush { const float *lo, *hi; int slot, poly; } ListBrush;
 static struct {
     const World *world;
     int          kept;                          /* a motion pass holds them open */
@@ -610,6 +668,7 @@ static void lists_build(const World *w)
 
             if (brush_of(w->map, e, &n, &b->lo, &b->hi) != NULL) {
                 b->slot = slot;
+                b->poly = geti(e, ENTITY_O_UNION_08);
                 if (!(b->hi[2] <= L.roof))
                     L.roof = b->hi[2];
                 L.brushes++;
@@ -648,6 +707,8 @@ void WorldCollide_Reset(void)
 {
     heights_free();
     memset(&L, 0, sizeof L);
+    memset(g_linkedAt, 0, sizeof g_linkedAt);
+    g_linkClock = 0u;
     memset(&g_worldFaces, 0, sizeof g_worldFaces);
 }
 
@@ -667,6 +728,9 @@ static Near near_cells(const PhysGrid *g, const Cells *c)
     n.y1 = (float)(c->r1 + 2 < (int)g->rows ? c->r1 + 2 : (int)g->rows);
     return n;
 }
+
+static uint64_t near_key(const PhysGrid *g, int i)      /* as WorldCollide_ActorKey, of L.actor[i] */
+{ return actor_key((uint32_t)(int)L.y[i] * g->cols + (uint32_t)(int)L.x[i], L.actor[i]); }
 
 static inline int is_near(const Near *n, float x, float y)
 { return x >= n->x0 && x < n->x1 && y >= n->y0 && y < n->y1; }
@@ -792,7 +856,8 @@ static int ray_cylinder(const float from[3], const float d[3], const float base[
     return 1;
 }
 
-/* 0x45f7b0: the sweep against one actor. */
+/* 0x45f7b0: the sweep against one actor. Retail also turns away a hit AT the limit; that is
+ * the caller's to decide, who knows which of two actors comes first. */
 static int sweep_actor(const WorldMove *m, int slot, const Entity *e, float limit,
                        WorldHit *h)
 {
@@ -813,7 +878,7 @@ static int sweep_actor(const WorldMove *m, int slot, const Entity *e, float limi
     }
     from[2] += half;
     o[2] -= half;
-    if (!ray_cylinder(from, d, o, m->radius + r, tall + m->height, &t, n) || !(t < limit))
+    if (!ray_cylinder(from, d, o, m->radius + r, tall + m->height, &t, n) || !(t <= limit))
         return 0;
     h->hit = 1;
     h->type = WC_HIT_ACTOR;
@@ -826,17 +891,25 @@ static int sweep_actor(const WorldMove *m, int slot, const Entity *e, float limi
     return 1;
 }
 
-/* 0x45f9c0: standing on an actor. Replaces whatever floor was found before it. */
-static void floor_actor(WorldMove *m, int slot, const Entity *e, float drop)
+/* 0x45f9c0, the part that does not depend on the length of the drop. */
+static int over_actor(const WorldMove *m, const Entity *e)
 {
-    float o[3], top, dx, dy, r = m->radius + getf(e, ENTITY_O_RADIUS);
+    float o[3], dx, dy, r = m->radius + getf(e, ENTITY_O_RADIUS);
 
     Entity_GetOrigin(e, o);
-    top = o[2] + getf(e, ENTITY_O_HEIGHT);
     dx = o[0] - m->origin[0];
     dy = o[1] - m->origin[1];
-    if (!(top <= m->origin[2] + 1.0f && m->origin[2] - drop <= top + 1.0f &&
-          dx * dx + dy * dy < r * r + 1.0f))
+    return dx * dx + dy * dy < r * r + 1.0f &&
+           o[2] + getf(e, ENTITY_O_HEIGHT) <= m->origin[2] + 1.0f;
+}
+
+/* 0x45f9c0: standing on an actor. Replaces whatever floor was found before it, unless it is
+ * more than 1 below that: the last of several actors met is the floor. */
+static void floor_actor(WorldMove *m, int slot, const Entity *e)
+{
+    float top = getf(e, ENTITY_O_ORIGIN_Z) + getf(e, ENTITY_O_HEIGHT);
+
+    if (!(m->origin[2] - m->floor.dist <= top + 1.0f))
         return;
     m->floor.hit = 1;
     m->floor.type = WC_HIT_ACTOR;
@@ -850,24 +923,23 @@ static void floor_actor(WorldMove *m, int slot, const Entity *e, float drop)
 
 /* 0x460820's actor branch: the underside of an actor overhead, as the downward-facing
  * square 0x463690 makes out of it. */
-static void ceiling_actor(WorldMove *m, int slot, const Entity *e, float limit)
+static int ceiling_actor(const WorldMove *m, int slot, const Entity *e, float limit, WorldHit *h)
 {
     MapVertex  v[4], *vp[4];
     MapPlane   pl;
     MapFace    f;
-    WorldHit   h;
     float      o[3], r = getf(e, ENTITY_O_RADIUS);
     int        i;
 
     Entity_GetOrigin(e, o);
     if (!(m->origin[2] + m->height <= o[2]))
-        return;
+        return 0;
     memset(&f, 0, sizeof f);
     memset(&pl, 0, sizeof pl);
     memset(v, 0, sizeof v);
     for (i = 0; i < 4; i++) {
-        v[i].x = o[0] + ((i == 0 || i == 3) ? -r : r);
-        v[i].y = o[1] + (i < 2 ? r : -r);
+        v[i].x = o[0] + ((i == 0 || i == 3) ? -r : r);          /* in disk order */
+        v[i].y = o[1] + (i < 2 ? -r : r);
         v[i].z = o[2];
         vp[i] = &v[i];
     }
@@ -881,12 +953,11 @@ static void ceiling_actor(WorldMove *m, int slot, const Entity *e, float limit)
         f.maxs[i] = o[i] + r;
     }
     f.mins[2] = f.maxs[2] = o[2];
-    memset(&h, 0, sizeof h);
-    if (test_face(m, UP, &f, WC_HIT_ACTOR, slot, limit, &h) &&
-        (!m->ceiling.hit || h.dist < m->ceiling.dist)) {
-        m->ceiling = h;
-        m->ceiling.face = NULL;                 /* the square does not outlive the call */
-    }
+    memset(h, 0, sizeof *h);
+    if (!test_face(m, UP, &f, WC_HIT_ACTOR, slot, limit, h))
+        return 0;
+    h->face = NULL;                             /* the square does not outlive the call */
+    return 1;
 }
 
 /* ---- traces ------------------------------------------------------------- */
@@ -900,6 +971,42 @@ static void swept_box(WorldMove *m, const float d[3])                       /* 0
         m->mins[i] = m->origin[i] - r - 1.0f + (d[i] < 0.0f ? d[i] : 0.0f);
         m->maxs[i] = m->origin[i] + r + h + 1.0f + (d[i] > 0.0f ? d[i] : 0.0f);
     }
+}
+
+/* Is the whole trace higher than `top`, with more to spare than any test's tolerance (one
+ * unit, or half the hull in the sweep against actors)? Things that rise for ever, as the
+ * items a monster will drop do until it dies, then cost next to nothing. */
+static int above(const WorldMove *m, float top)
+{
+    return m->mins[2] - fabsf(m->height) - 4.0f > top;
+}
+
+/* The brushes whose box the trace meets, in the order retail visits them: indices into
+ * L.brush[], good until the next call. */
+static int brushes_met(const World *w, const WorldMove *m, const Cells *c, const int16_t **out)
+{
+    static int16_t met[ENTITY_MAX_SLOTS];
+    int            i, k, n = 0;
+
+    *out = met;
+    if ((m->mask & M_POLYOBJS) == 0u || above(m, L.roof))
+        return 0;
+    for (i = 0; i < L.brushes; i++) {
+        const ListBrush *b = &L.brush[i];
+
+        if (!(b->lo[2] <= m->maxs[2] && m->mins[2] <= b->hi[2] &&
+              b->lo[0] <= m->maxs[0] && m->mins[0] <= b->hi[0] &&
+              b->lo[1] <= m->maxs[1] && m->mins[1] <= b->hi[1]) ||
+            (Entity_Flags(&w->pool->slots[b->slot]) &
+             (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) !=
+                (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ))
+            continue;
+        for (k = n++; k > 0 && WorldCollide_BrushFirst(&w->grids->polyobjs, w->map, c->c0, c->r0,
+                                                       b->poly, L.brush[met[k - 1]].poly); k--)
+            met[k] = met[k - 1];
+        met[k] = (int16_t)i;
+    }
+    return n;
 }
 
 static void sweep_brush(World *w, WorldMove *m, int slot, const Entity *e)
@@ -1064,12 +1171,11 @@ static void trace_faces(World *w, WorldMove *m, int kind, const Cells *c, WorldH
     }
 }
 
-/* Is the whole trace higher than `top`, with more to spare than any test's tolerance (one
- * unit, or half the hull in the sweep against actors)? Things that rise for ever, as the
- * items a monster will drop do until it dies, then cost next to nothing. */
-static int above(const WorldMove *m, float top)
+/* A tie between actors: does `slot` come before the one already hit? */
+static int met_before(const PhysGrid *g, int slot, const WorldHit *hit)
 {
-    return m->mins[2] - fabsf(m->height) - 4.0f > top;
+    return hit->hit && hit->type == WC_HIT_ACTOR &&
+           near_key(g, L.at[slot]) < near_key(g, L.at[hit->owner]);
 }
 
 /* 0x45fec0: the sweep along m->delta; brushes, then world, then actors, nearest wins. */
@@ -1079,7 +1185,8 @@ static void sweep(World *w, WorldMove *m)
     float           l = len3(m->delta);
     Cells           c;
     Near            near;
-    int             i;
+    const int16_t  *met;
+    int             i, n;
 
     memset(&m->wall, 0, sizeof m->wall);
     m->wall.owner = -1;
@@ -1095,25 +1202,12 @@ static void sweep(World *w, WorldMove *m)
     near = near_cells(g, &c);
     lists_need(w);
     lists_check(w, m, &c);
-    /* Last slot first. Retail puts a brush at the head of its cells' lists (0x4022f0, line
-     * 1071), so the sweep meets the brush linked last first (PD-WC1: slot order stands in for
-     * the order of linking). It matters because a solid hit shortens what is left of the sweep:
-     * a trigger lying on a solid brush, which level makers add after it, must be met before it.
-     * The other way round, a player pressed against DOME's exit gate does not set it off. */
-    if ((m->mask & M_POLYOBJS) != 0u && !above(m, L.roof))
-        for (i = L.brushes - 1; i >= 0; i--) {
-            const ListBrush *b = &L.brush[i];
-            const Entity    *e;
-
-            if (!(b->lo[2] <= m->maxs[2] && m->mins[2] <= b->hi[2] &&
-                  b->lo[0] <= m->maxs[0] && m->mins[0] <= b->hi[0] &&
-                  b->lo[1] <= m->maxs[1] && m->mins[1] <= b->hi[1]))
-                continue;
-            e = &w->pool->slots[b->slot];
-            if ((Entity_Flags(e) & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) ==
-                (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ))
-                sweep_brush(w, m, b->slot, e);
-        }
+    /* The order matters because a solid hit shortens what is left of the sweep: a trigger lying
+     * on a solid brush, which level makers add after it, must be met before it. The other way
+     * round, a player pressed against DOME's exit gate does not set it off. */
+    n = brushes_met(w, m, &c, &met);
+    for (i = 0; i < n; i++)
+        sweep_brush(w, m, L.brush[met[i]].slot, &w->pool->slots[L.brush[met[i]].slot]);
     if ((m->mask & M_FACES) != 0u)
         trace_faces(w, m, SWEEP, &c, &m->wall);
     if ((m->mask & M_ACTORS) != 0u && !above(m, L.crest))
@@ -1122,7 +1216,8 @@ static void sweep(World *w, WorldMove *m)
             const Entity *e = &w->pool->slots[slot];
             WorldHit      h;
             if (is_near(&near, L.x[i], L.y[i]) && actor_in_way(m, slot, e) &&
-                sweep_actor(m, slot, e, m->wall.dist, &h))
+                sweep_actor(m, slot, e, m->wall.dist, &h) &&
+                (h.dist < m->wall.dist || met_before(g, slot, &m->wall)))
                 m->wall = h;
         }
 }
@@ -1132,10 +1227,12 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
 {
     const PhysGrid *g = &w->grids->faces;
     WorldHit       *out = (kind == DOWN) ? &m->floor : &m->ceiling;
+    static int16_t  under[ENTITY_MAX_SLOTS];
     const float     d[3] = { 0.0f, 0.0f, (kind == DOWN) ? -dist : dist };
     Cells           c;
     Near            near;
-    int             j, i;
+    const int16_t  *met;
+    int             j, i, k, n;
 
     memset(out, 0, sizeof *out);
     out->owner = -1;
@@ -1147,42 +1244,43 @@ static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
     near = near_cells(g, &c);
     lists_need(w);
     lists_check(w, m, &c);
-    if ((m->mask & M_POLYOBJS) != 0u && !above(m, L.roof))
-        for (j = 0; j < L.brushes; j++) {
-            const int      slot = L.brush[j].slot;
-            const Entity  *e;
-            const float   *lo = L.brush[j].lo, *hi = L.brush[j].hi;
-            const MapFace *f;
-            WorldHit       h;
-            int            n;
-            /* every face test starts with this box, height included */
-            if (lo[2] > m->maxs[2] || m->mins[2] > hi[2] ||
-                lo[0] > m->maxs[0] || lo[1] > m->maxs[1] ||
-                m->mins[0] > hi[0] || m->mins[1] > hi[1])
-                continue;
-            e = &w->pool->slots[slot];
-            if ((Entity_Flags(e) & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) !=
-                    (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) ||
-                (f = brush_of(w->map, e, &n, &lo, &hi)) == NULL)
-                continue;
-            for (i = 0; i < n; i++)
-                if (test_face(m, kind, &f[i], WC_HIT_POLYOBJ, slot, out->dist, &h) &&
-                    (!out->hit || h.dist < out->dist))
-                    *out = h;
-        }
+    n = brushes_met(w, m, &c, &met);
+    for (j = 0; j < n; j++) {
+        const int      slot = L.brush[met[j]].slot;
+        const float   *lo, *hi;
+        const MapFace *f = brush_of(w->map, &w->pool->slots[slot], &k, &lo, &hi);
+        WorldHit       h;
+
+        for (i = 0; f != NULL && i < k; i++)
+            if (test_face(m, kind, &f[i], WC_HIT_POLYOBJ, slot, out->dist, &h) &&
+                (!out->hit || h.dist < out->dist))
+                *out = h;
+    }
     if ((m->mask & M_FACES) != 0u)
         trace_faces(w, m, kind, &c, out);
-    if ((m->mask & M_ACTORS) != 0u && !above(m, L.crest))
-        for (i = 0; i < L.actors; i++) {
-            const int     slot = L.actor[i];
-            const Entity *e = &w->pool->slots[slot];
-            if (!is_near(&near, L.x[i], L.y[i]) || !actor_in_way(m, slot, e))
-                continue;
-            if (kind == DOWN)
-                floor_actor(m, slot, e, out->dist);
-            else
-                ceiling_actor(m, slot, e, out->dist);
+    if ((m->mask & M_ACTORS) == 0u || above(m, L.crest))
+        return;
+    n = 0;
+    for (i = 0; i < L.actors; i++) {
+        const int     slot = L.actor[i];
+        const Entity *e = &w->pool->slots[slot];
+        WorldHit      h;
+
+        if (!is_near(&near, L.x[i], L.y[i]) || !actor_in_way(m, slot, e))
+            continue;
+        if (kind == UP) {
+            if (ceiling_actor(m, slot, e, out->dist, &h) &&
+                (!out->hit || h.dist < out->dist ||
+                 (h.dist == out->dist && met_before(g, slot, out))))
+                *out = h;
+        } else if (over_actor(m, e)) {
+            for (k = n++; k > 0 && near_key(g, i) < near_key(g, under[k - 1]); k--)
+                under[k] = under[k - 1];
+            under[k] = (int16_t)i;
         }
+    }
+    for (i = 0; i < n; i++)
+        floor_actor(m, L.actor[under[i]], &w->pool->slots[L.actor[under[i]]]);
 }
 
 /* ---- events ------------------------------------------------------------- */
@@ -1359,7 +1457,7 @@ static void slope_slide(World *w, WorldMove *m, const float n[3], float dt)
  * (0x4652c1) writes and the probe has just set; the bare distance is +0x10 (0x46da19). */
 static float ledge_angle(const WorldMove *probe, const float from[3], const float d[3])
 {
-    double   n[3], mid[3], m[3], a[3], u[3], best = 1e30, l;
+    double   n[3], m[3], a[3], u[3], best = 1e30, l;
     float    angle = atan2f(d[1], d[0]) + PI_F;
     uint32_t i;
     Clip     k;
@@ -1371,10 +1469,9 @@ static float ledge_angle(const WorldMove *probe, const float from[3], const floa
         u[i] = (double)d[i] / l;
     clip_begin(&k, probe->origin, probe->radius, probe->height, d, 0.0);
     (void)face_plane(probe->floor.face, n);
-    face_centre(probe->floor.face, mid);
     for (i = 0; i < corner_count(probe->floor.face); i++) {
         double vd, t, at[3] = { (double)from[0], (double)from[1], (double)from[2] };
-        if (!edge_plane(probe->floor.face, i, n, mid, m, a))
+        if (!edge_plane(probe->floor.face, i, n, m, a))
             continue;
         vd = dot(m, u);
         if (!(fabs(vd) > 0.0001))
@@ -1784,6 +1881,8 @@ static float shove(World *w, int brush, int slot, const float d[3], float dt, Wo
             went[i] = m->origin[i] - old[i];
         Entity_SetOrigin(e, m->origin[0], m->origin[1], m->origin[2]);
         lists_moved(w, slot);
+        if (!Entity_HasFlag(e, WC_F_NO_GRID))
+            WorldCollide_Linked(slot);                                  /* line 92577 */
         Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, flags1_of(e) & ~WC_F1_RESTING);
         far = len3(went);
     }
@@ -1807,11 +1906,36 @@ static const MapFace *push_begin(World *w, int slot, float dt, WorldMove *m, int
     return brush_of(w->map, Entity_ConstAt(w->pool, slot), count, lo, hi);
 }
 
+/* Retail notes everybody in the way first, each at the head of a chain, and then goes along
+ * the chain: the one met last is pushed, linked again and reported first (0x467650 with
+ * 0x45e640; for a turn the second half of 0x467c20, line 92785). A chain draws on a pool of
+ * 256; whoever is beyond that is not pushed (PD-WC3). */
+typedef struct Pushed { uint64_t key; int slot; float dist, delta[3]; } Pushed;
+enum { MAX_PUSHED = 256 };
+static Pushed g_pushed[MAX_PUSHED];             /* pushes do not nest */
+
+static int push_note(const World *w, int n, int slot, float dist, const float delta[3])
+{
+    Pushed p;
+    int    k;
+
+    p.key = WorldCollide_ActorKey(&w->grids->faces, &w->pool->slots[slot], slot);
+    p.slot = slot;
+    p.dist = dist;
+    memcpy(p.delta, delta, sizeof p.delta);
+    if (n >= MAX_PUSHED)
+        return n;
+    for (k = n; k > 0 && p.key > g_pushed[k - 1].key; k--)
+        g_pushed[k] = g_pushed[k - 1];
+    g_pushed[k] = p;
+    return n + 1;
+}
+
 static float push_linear(World *w, int slot, const float step[3], float dt)
 {
     WorldMove      m, other;
     const float   *lo, *hi;
-    int            count, i, s, any = 0;
+    int            count, i, s, p, n = 0;
     float          l = len3(step), take = l;
     const MapFace *f = push_begin(w, slot, dt, &m, &count, &lo, &hi);
 
@@ -1824,17 +1948,18 @@ static float push_linear(World *w, int slot, const float step[3], float dt)
     }
     for (s = 0; s < ENTITY_MAX_SLOTS; s++) {
         WorldHit h;
-        float    d[3], k, went[3];
-        int      held;
 
         memset(&h, 0, sizeof h);
         h.dist = l + 1.0f;
-        if (!brush_meets(w, &m, f, count, s, l + 1.0f, &h))
-            continue;
-        any = 1;
-        if ((m.flags1 & WC_F1_NO_PUSH) != 0u)
-            break;
-        k = (l + 1.0f - h.dist) / l;
+        if (brush_meets(w, &m, f, count, s, l + 1.0f, &h))
+            n = push_note(w, n, s, h.dist, step);
+    }
+    for (p = 0; p < n && (m.flags1 & WC_F1_NO_PUSH) == 0u; p++) {
+        const float dist = g_pushed[p].dist, k = (l + 1.0f - dist) / l;
+        float       d[3], went[3];
+        int         held;
+
+        s = g_pushed[p].slot;
         for (i = 0; i < 3; i++)
             d[i] = step[i] * k;
         if (len3(d) <= 0.5f)
@@ -1845,13 +1970,13 @@ static float push_linear(World *w, int slot, const float step[3], float dt)
         if (held) {
             /* Not d: 0x468125-0x46814c read the pushed actor's own block +0x1c..+0x24
              * (it starts at esp+0x120) after the mover ran, and that clears its z. */
-            float room = (h.dist - 1.5f + (went[0] * other.delta[0] + went[1] * other.delta[1] +
+            float room = (dist - 1.5f + (went[0] * other.delta[0] + went[1] * other.delta[1] +
                                            went[2] * other.delta[2]) / len3(d)) * 0.95f;
             if (room < take)
                 take = room;
         }
     }
-    if ((m.flags1 & WC_F1_CRUSH) != 0u || !any)
+    if ((m.flags1 & WC_F1_CRUSH) != 0u || n == 0)
         return 1.0f;
     if ((m.flags1 & WC_F1_NO_PUSH) != 0u || take < 0.0f)
         return 0.0f;
@@ -1864,7 +1989,7 @@ static float push_turn(World *w, int slot, const float turn[3], float dt)
     const float   *lo, *hi;
     float          from[3], to[3], frac = 1.0f, limit;
     const Entity  *brush;
-    int            count, i, s, any = 0;
+    int            count, i, s, p, n = 0;
     const MapFace *f = push_begin(w, slot, dt, &m, &count, &lo, &hi);
 
     limit = fabsf(turn[0]) + fabsf(turn[1]) + fabsf(turn[2]);
@@ -1882,42 +2007,45 @@ static float push_turn(World *w, int slot, const float turn[3], float dt)
     limit *= m.radius + 64.0f;
     for (s = 0; s < ENTITY_MAX_SLOTS; s++) {
         WorldHit h;
-        float    p[3], d[3], k, l, went[3], far;
-        int      held;
+        float    at[3], d[3], k, l;
 
         if (!Entity_IsLive(w->pool, s))
             continue;
         /* The displacement of the actor's far side: its origin pushed out by its radius. */
-        Entity_GetOrigin(Entity_ConstAt(w->pool, s), p);
+        Entity_GetOrigin(Entity_ConstAt(w->pool, s), at);
         for (i = 0; i < 3; i++)
-            d[i] = p[i] - m.origin[i];
+            d[i] = at[i] - m.origin[i];
         l = len3(d);
         if (l < 1e-6f)
             continue;                                                       /* PD-WC4 */
         k = (getf(Entity_ConstAt(w->pool, s), ENTITY_O_RADIUS) + l) / l;
         for (i = 0; i < 3; i++)
-            p[i] = m.origin[i] + d[i] * k;
-        WorldCollide_TurnOffset(m.origin, from, to, p, m.delta);
+            at[i] = m.origin[i] + d[i] * k;
+        WorldCollide_TurnOffset(m.origin, from, to, at, m.delta);
         l = len3(m.delta);
         memset(&h, 0, sizeof h);
         h.dist = limit;
-        if (!(l > 1.0f) || !brush_meets(w, &m, f, count, s, limit, &h))
+        if (l > 1.0f && brush_meets(w, &m, f, count, s, limit, &h))
+            n = push_note(w, n, s, h.dist, m.delta);
+    }
+    for (p = 0; p < n && (m.flags1 & WC_F1_NO_PUSH) == 0u; p++) {
+        const float dist = g_pushed[p].dist, l = len3(g_pushed[p].delta);
+        const float k = (l + 1.0f - dist) / l;
+        float       d[3], went[3], far;
+        int         held;
+
+        s = g_pushed[p].slot;
+        if (dist > l)
             continue;
-        any = 1;
-        if ((m.flags1 & WC_F1_NO_PUSH) != 0u)
-            break;
-        if (h.dist > l)
-            continue;
-        k = (l + 1.0f - h.dist) / l;
         for (i = 0; i < 3; i++)
-            d[i] = m.delta[i] * k;
+            d[i] = g_pushed[p].delta[i] * k;
         if (len3(d) <= 0.5f)
             continue;
         far = shove(w, slot, s, d, dt, &other, went, &held);
-        if (held && (far + h.dist) * 0.95f / l < frac)
-            frac = (far + h.dist) * 0.95f / l;
+        if (held && (far + dist) * 0.95f / l < frac)
+            frac = (far + dist) * 0.95f / l;
     }
-    if ((m.flags1 & WC_F1_CRUSH) != 0u || !any)
+    if ((m.flags1 & WC_F1_CRUSH) != 0u || n == 0)
         return 1.0f;
     if ((m.flags1 & WC_F1_NO_PUSH) != 0u || frac < 0.0f)
         return 0.0f;

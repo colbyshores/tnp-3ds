@@ -117,6 +117,8 @@ static void build_level(Zone *zone)
         g_map.worldMins[c] = -1024.0f;
         g_map.worldMaxs[c] = 1023.0f;
     }
+    g_map.faceGrid.cols = g_map.faceGrid.rows = 8;
+    g_map.faceGrid.originX = g_map.faceGrid.originY = -1024.0f;
     g_map.faces = g_faces;       g_map.faceCount = N_FACES;
     g_map.planes = g_planes;     g_map.planeCount = N_FACES;
     g_map.vertices = g_verts;    g_map.vertexCount = N_FACES * 4;
@@ -407,6 +409,41 @@ static void test_sight(void)
     CALL("clearLineOfSight", E_(a), E_(b));          want_i("noclip door", PCV_INT, 1);
 }
 
+/* A wall with an inward corner is as solid as its outline without it (0x46d6a0 makes the
+ * edge planes of 0x7d/0x80, which the loader fills): x = 100, corners (y, z) (-200, 0),
+ * (200, 0), (-100, 40), (-200, 120). */
+static void test_notch(void)
+{
+    static uint8_t kept[8];
+    MapFace       *f = &g_faces[1];
+    uint32_t       i, n;
+    int            a, b;
+
+    for (i = 0; i < 4u; i++)
+        if (f->vertices[i]->y > 0.0f && f->vertices[i]->z > 0.0f) {
+            f->vertices[i]->y = -100.0f;
+            f->vertices[i]->z = 40.0f;
+        }
+    n = Map_ConvexOutline(f, kept, sizeof kept);
+    CHECK(n == 3u, "the inward corner goes, %u left", (unsigned)n);
+    f->expandedIndices = kept;
+    f->expandedCount = (uint8_t)(n + 2u);
+    reset();
+    CALL("clearLineOfSightPosPosVerbose", F(0), F(-100), F(60), F(180), F(-100), F(60));
+    want_verbose("in the notch", 100, -100, 60, 0x4000, 2);
+    CALL("clearLineOfSightPosPosVerbose", F(0), F(-100), F(100), F(180), F(-100), F(100));
+    want_verbose("above the outline", 0, 0, 0, 0, 0);
+    a = spawn(0, -100, 60, 0, 1, 2);
+    b = spawn(180, -100, 60, 0, 1, 2);
+    CALL("clearLineOfMotion", E_(a), E_(b));         want_i("a walk into the notch", PCV_INT, 0);
+    /* what stands there is measured against the face itself (0x466c00) */
+    CALL("checkPosition", E_(a), F(100), F(-100), F(60)); want_i("standing in it", PCV_INT, 1);
+    CALL("checkPosition", E_(a), F(100), F(-100), F(39.5f)); want_i("touching its corner", PCV_INT, 0);
+    CALL("checkPosition", E_(a), F(100), F(0), F(5)); want_i("in the wall", PCV_INT, 0);
+    f->expandedIndices = NULL;
+    f->expandedCount = 0;
+}
+
 static void test_position(void)
 {
     int a, b, d;
@@ -545,6 +582,65 @@ static void test_counts(void)
     CALL("countActorsInRange", E_(s[1]), I(3), I(3), F(150)); want_i("around another", PCV_INT, 2);
     Entity_Destroy(&g_pool, s[3]);
     CALL("countActors", I(3), I(3));                 want_i("dead not counted", PCV_INT, 2);
+}
+
+/* A tick as the engine has it, seen from here: the actor went somewhere and is linked again. */
+static void moved(int s, float x, float y, float z)
+{
+    place(s, x, y, z);
+    WorldEffects_Tick(0.0f);
+}
+
+/* Within a cell the actor linked last comes first (0x402980), and a move links again. */
+static void test_link_order(void)
+{
+    int me, a, b, c, d;
+
+    reset();
+    me = spawn(-900, 500, 0.25f, 0, 5, 40);
+    a = spawn(-890, 520, 0, 0, 5, 40);
+    b = spawn(-890, 540, 0, 0, 5, 40);
+    c = spawn(-890, 560, 0, 0, 5, 40);
+    WorldEffects_Tick(0.0f);
+#define NEAR_ME(what, ...) \
+    CALL("findVisibleNoActorActorsInRange", E_(me), I(1), I(1), I(0), I(200), I(0), F(PI2), F(PI2)); \
+    LIST(what, __VA_ARGS__)
+    NEAR_ME("as spawned, last first", c, b, a);
+    moved(a, -890, 521, 0);
+    NEAR_ME("the one that moved is first", a, c, b);
+    moved(c, -890, 561, 0);
+    NEAR_ME("then the next", c, a, b);
+    CALL("unlinkActor", E_(b));
+    CALL("linkActor", E_(b));
+    NEAR_ME("linkActor links again", b, c, a);
+    CALL("linkActor", E_(a));
+    NEAR_ME("but not one that is linked", b, c, a);
+    WorldEffects_OnDestroy(a);
+    Entity_Destroy(&g_pool, a);
+    g_pool.cursor = (uint32_t)a;
+    d = spawn(-890, 520, 0, 0, 5, 40);
+    CHECK(d == a, "the slot is used again");
+    NEAR_ME("a new actor is first at once", d, b, c);
+    WorldEffects_Tick(0.0f);
+    moved(b, -890, 541, 0);
+    NEAR_ME("and has its place from then on", b, d, c);
+
+    /* Of two actors in the same place a trace hits the first. */
+    reset();
+    me = spawn(-900, 500, 0.25f, 0, 5, 40);
+    a = spawn(-700, 500, 0, 0, 5, 40);
+    b = spawn(-700, 500, 0, 0, 5, 40);
+    WorldEffects_Tick(0.0f);
+    CALL("findVisibleActorsInRange", E_(me), I(1), I(1), I(0), I(400), I(0), F(PI2), F(PI2));
+    LIST("sees the one spawned last", b);
+    CALL("clearLineOfMotion", E_(me), E_(b));        want_i("walks into it", PCV_INT, 1);
+    CALL("clearLineOfMotion", E_(me), E_(a));        want_i("not into the other", PCV_INT, 0);
+    moved(a, -700, 501, 0);
+    moved(a, -700, 500, 0);
+    CALL("findVisibleActorsInRange", E_(me), I(1), I(1), I(0), I(400), I(0), F(PI2), F(PI2));
+    LIST("sees the one that moved since", a);
+    CALL("clearLineOfMotion", E_(me), E_(a));        want_i("walks into that", PCV_INT, 1);
+    CALL("clearLineOfMotion", E_(me), E_(b));        want_i("not into the other", PCV_INT, 0);
 }
 
 static void test_finders(void)
@@ -708,9 +804,12 @@ int main(void)
         test_position();
         test_motion();
         test_swing();
+        if (g_reversed != 0)
+            test_notch();
     }
     test_counts();
     test_finders();
+    test_link_order();
     test_non_thinking();
     test_edges();
 

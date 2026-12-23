@@ -120,6 +120,7 @@ static struct {
     float             lastPos[ENTITY_MAX_SLOTS][2];
     uint8_t           wasLive[ENTITY_MAX_SLOTS];
     uint8_t           scriptUnlinked[ENTITY_MAX_SLOTS];
+    uint32_t          linkClock;        /* WorldCollide_LinkClock at the last upkeep */
     WorldEffectsStats stats;
 } S;
 
@@ -204,9 +205,11 @@ static void grid_set(int slot, int link)
     if (e == NULL || S.gridHeads == NULL)
         return;
     grid_rebuild();                                              /* PD-WE4 */
-    if (link)
+    if (link) {
+        if (!Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED | ENTITY_FLAG_BLOCK_GRID))
+            WorldCollide_Linked(slot);
         grid_insert(slot, e);
-    else
+    } else
         (void)Entity_GridUnlink(&S.grid, S.pool, slot);
     S.scriptUnlinked[slot] = (uint8_t)!link;
 }
@@ -222,15 +225,22 @@ static void grid_upkeep(void)
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         Entity *e = live(slot);
         float   x, y;
+        int     fresh;
 
         if (e == NULL) {
             S.wasLive[slot] = 0u;
+            WorldCollide_LinkNew(slot);
             continue;
         }
         x = getf(e, ENTITY_O_ORIGIN_X);
         y = getf(e, ENTITY_O_ORIGIN_Y);
-        if (!S.wasLive[slot] || x != S.lastPos[slot][0] || y != S.lastPos[slot][1])
+        fresh = !S.wasLive[slot] || WorldCollide_LinkedAt(slot) == UINT32_MAX;
+        if (fresh || x != S.lastPos[slot][0] || y != S.lastPos[slot][1]) {
             S.scriptUnlinked[slot] = 0u;
+            /* new, or put elsewhere by a script (0x401560); a mover has seen to it itself */
+            if (fresh || WorldCollide_LinkedAt(slot) <= S.linkClock)
+                WorldCollide_Linked(slot);
+        }
         S.wasLive[slot] = 1u;
         S.lastPos[slot][0] = x;
         S.lastPos[slot][1] = y;
@@ -239,6 +249,7 @@ static void grid_upkeep(void)
         else
             Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
     }
+    S.linkClock = WorldCollide_LinkClock();
     grid_rebuild();
 }
 
@@ -279,6 +290,10 @@ static float dot3(const float a[3], const float b[3])
 
 /* ---- polyobj collision grid (0x4022f0) ---------------------------------- */
 
+/* A cell's array is retail's list back to front: the head, where a brush goes that enters
+ * the cell, is the last entry. A brush that stays in a cell keeps its place. The order
+ * counts, see WorldCollide_BrushFirst. */
+
 static void cell_remove(PhysGrid *g, uint32_t cell, uint32_t pi)
 {
     uint32_t *a = g->cells[cell];
@@ -286,7 +301,8 @@ static void cell_remove(PhysGrid *g, uint32_t cell, uint32_t pi)
 
     for (i = 0; i < n; i++) {
         if (a[i] == pi) {
-            a[i] = a[n - 1u];
+            for (; i + 1u < n; i++)
+                a[i] = a[i + 1u];
             g->counts[cell] = n - 1u;
             g->totalEntries--;
             return;
@@ -311,9 +327,40 @@ static void cell_add(Zone *zone, PhysGrid *g, uint32_t cell, uint32_t pi)
     g->totalEntries++;
 }
 
+static PhysGrids *poly_grids(void)
+{
+    PhysGrids *g = (S.world != NULL) ? S.world->grids : NULL;
+
+    return g != NULL && g->built && g->zone != NULL && g->polyobjs.cells != NULL &&
+           g->polyobjs.counts != NULL ? g : NULL;
+}
+
+/* Out of every cell. Until it is filed for the first time that is a look everywhere. */
+static void poly_unfile(uint32_t pi)
+{
+    PhysGrids *grids = poly_grids();
+    Poly      *p = &S.polys[pi];
+    uint32_t   x, y;
+
+    if (grids == NULL)
+        return;
+    if (!p->filed) {
+        for (x = 0; x < grids->polyobjs.cols * grids->polyobjs.rows; x++)
+            cell_remove(&grids->polyobjs, x, pi);
+    } else if (!p->outside) {
+        for (y = p->cells.row0; y <= p->cells.row1; y++)
+            for (x = p->cells.col0; x <= p->cells.col1; x++)
+                cell_remove(&grids->polyobjs, y * grids->polyobjs.cols + x, pi);
+    }
+    p->filed = p->outside = 1;
+}
+
+static int in_range(const PhysCellRange *r, uint32_t x, uint32_t y)
+{ return x >= r->col0 && x <= r->col1 && y >= r->row0 && y <= r->row1; }
+
 static void poly_refile(uint32_t pi)
 {
-    PhysGrids    *grids = (S.world != NULL) ? S.world->grids : NULL;
+    PhysGrids    *grids = poly_grids();
     PhysGrid     *g;
     Poly         *p = &S.polys[pi];
     const float  *lo = &S.map->polyobjMins[pi * 3u], *hi = &S.map->polyobjMaxs[pi * 3u];
@@ -321,8 +368,7 @@ static void poly_refile(uint32_t pi)
     uint32_t      x, y;
     int           inside;
 
-    if (grids == NULL || !grids->built || grids->zone == NULL ||
-        grids->polyobjs.cells == NULL || grids->polyobjs.counts == NULL)
+    if (grids == NULL)
         return;
     g = &grids->polyobjs;
     memset(&now, 0, sizeof now);
@@ -331,19 +377,18 @@ static void poly_refile(uint32_t pi)
         (!inside || (now.col0 == p->cells.col0 && now.col1 == p->cells.col1 &&
                      now.row0 == p->cells.row0 && now.row1 == p->cells.row1)))
         return;
-    if (!p->filed) {                /* unknown history: look everywhere once */
-        for (x = 0; x < g->cols * g->rows; x++)
-            cell_remove(g, x, pi);
-    } else if (!p->outside) {
+    if (!p->filed || !inside)
+        poly_unfile(pi);
+    if (!p->outside)
         for (y = p->cells.row0; y <= p->cells.row1; y++)
             for (x = p->cells.col0; x <= p->cells.col1; x++)
-                cell_remove(g, y * g->cols + x, pi);
-    }
+                if (!in_range(&now, x, y))
+                    cell_remove(g, y * g->cols + x, pi);
     if (inside)
         for (y = now.row0; y <= now.row1; y++)
             for (x = now.col0; x <= now.col1; x++)
-                cell_add(grids->zone, g, y * g->cols + x, pi);
-    p->filed   = 1;
+                if (p->outside || !in_range(&p->cells, x, y))
+                    cell_add(grids->zone, g, y * g->cols + x, pi);
     p->outside = !inside;
     p->cells   = now;
 }
@@ -593,6 +638,7 @@ static int poly_claim(int slot, Entity *e)
     setf(e, ENTITY_O_RADIUS, radius);
     setf(e, ENTITY_O_HEIGHT, p->maxs0[2] - p->mins0[2]);
     setf(e, ENTITY_O_E4, p->maxs0[2] - getf(e, ENTITY_O_ORIGIN_Z));
+    poly_unfile((uint32_t)pi);      /* 0x498e00 links it afresh, on a spawn and on a load */
     poly_link(e, 1);
     return 1;
 }
@@ -758,6 +804,8 @@ static void poly_move(int slot, Entity *e, float dt)
     } else {
         setf(e, O_HEADING, wrap_pi(getf(e, ENTITY_O_YAW)));
     }
+    if (!Entity_HasFlag(e, ENTITY_FLAG_BLOCK_GRID))
+        WorldCollide_Linked(slot);              /* 0x462920 links every mover again */
 }
 
 /* ---- subactors ---------------------------------------------------------- */
@@ -1383,6 +1431,7 @@ void WorldEffects_OnDestroy(int slot)
         grid_rebuild();
         (void)Entity_GridUnlink(&S.grid, S.pool, slot);
     }
+    WorldCollide_LinkNew(slot);
 }
 
 void WorldEffects_Tick(float dt)

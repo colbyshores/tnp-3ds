@@ -23,16 +23,13 @@
 #define PRIMI_LIVE     0x80000000u
 
 /* Integer/entity/string-index argument: a float goes through retail's
- * FUN_0043e510 (bare `fistp qword` => ROUND TO NEAREST, not truncation), any other
- * tag is the raw dword. Guarded against NaN / out-of-range (-1). */
+ * FUN_0043e510 (bare `fistp qword` => ROUND TO NEAREST, not truncation; beyond the int
+ * range its low dword, NaN 0), any other tag is the raw dword. Either way it can be any
+ * int: check it before it reaches memory. */
 static inline int primi_int(const PcodeValue *a)
 {
-    if (a->tag == (uint8_t)PCV_FLOAT) {
-        float f = a->v.f;
-        if (!(f >= -2147483648.0f && f < 2147483648.0f))
-            return -1;
-        return (int)lrintf(f);
-    }
+    if (a->tag == (uint8_t)PCV_FLOAT)
+        return Pcode_FloatToInt(a->v.f);
     return a->v.i;
 }
 
