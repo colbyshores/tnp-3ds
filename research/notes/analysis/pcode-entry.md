@@ -179,6 +179,10 @@ the port has not registered most host natives yet, so services now run past thei
 fault at the first unregistered prim. That is a separate (prims-registration) lane, not the
 entry/CALL lane.
 
+*Since then:* all 136 primitives that `SCRIPTS.RPC` calls exist, and the shipped levels run without a
+script fault (`docs/CONFORMANCE.md`, Scripts and VM). `world_realtest` still shows faults, because it does
+not install what the engine provides.
+
 ---
 
 ## 6. OPEN / not established

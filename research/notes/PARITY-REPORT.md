@@ -91,6 +91,21 @@ their first think and one in a fight. Player: forward 296 / 297, backward 222 / 
 177 / 173 degrees/s. Later in a level the live counts drift apart (PRISON at 36 s: 440 / 370), because the
 port's player does not fight.
 
+## 3b. Rerun on commit `ad3479f` (2026-12-23)
+
+| | MISSION | BAMC | PRISON |
+|---|---|---|---|
+| Live at 0.1 s, retail / port | 279 / 279 | 326 / 324 | 301 / 302 |
+| Same slot number as on the retail server | 251 | 100 | 301 |
+| Actors in the same place, all 20 fields equal | 108 of 108 | 145 of 145 | 152 of 155 |
+| Frame durations within one frame | 98 of 101 | 77 of 80 | 89 of 91 |
+| Median speeds within 8 % | 13 of 20 | 10 of 15 | 8 of 10 |
+
+Player: forward 297 (retail 296), backward 223 (222), key turn 173 degrees/s (172 to 177). The slot numbers
+found two faults that the comparison of fields had not shown: helper scripts of the levels did not run
+(`a86ef72`), and destroyed actors left their weapons behind (`7750406`). In MISSION and BAMC scripts give out
+equipment by chance, which moves the numbers. The three PRISON actors are the ones of section 3a.
+
 ## 4. What cannot be compared
 
 * **Anything the recorded player caused:** shots, gore, dropped items, deaths, and every actor

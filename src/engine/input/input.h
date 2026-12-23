@@ -6,14 +6,10 @@
  * from the "Input" phase, before SV_Update/World_Tick so the motion hook sees
  * the velocity this frame.
  *
- * SCOPE (port decision, not an RE claim): the retail player movement is driven
- * by pcode + the client move (`CL_SendMove`), and the cvar speeds
- * (`cl_forwardspeed` etc.) are not pinned in the RE record. This module provides
- * the smallest playable control seam: WASD/arrows + shift, mouse yaw, applied to
- * the designated player entity's velocity and yaw. The motion/physics hook then
- * slides the entity with collision. Speeds and sensitivities are documented
- * defaults, not reconstructed constants. Movement through the retail scripted
- * intent is a later fidelity pass.
+ * In the game the scripts move the player, as in retail: this module gathers keys, mouse and pad
+ * into the intent they read (0x43d520; Input_GetMoveIntent, the p_Cmd* variables) and runs the
+ * key bindings. Only without scripts, in tests, does it set the actor's velocity and yaw itself;
+ * the speeds for that are the port's own.
  *
  * Provenance: original; numbers taken from retail are cited where used.
  */

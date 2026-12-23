@@ -69,9 +69,6 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_004211f0` | centerprint expiry/display | per-slot time decrement/compaction; pinned panel origin | `hud/hud_effects.c`, `hud_text.c` | `hud-panels.md` |
 | `FUN_0041b0f0` | `CL_Score` | per-player + 4-team delta table | `hud/hud_effects.c` | `hud-panels.md` |
 | `FUN_00486670` / `FUN_004a4200` / `FUN_004a4310` | screen scale/auto-detect | eased sub-rect, 1:1 letterbox present, software auto-detect=1 | `engine_frame.c`, `pal/pal_video.c` | `render-present.md` |
-| `FUN_0048ca50` (frame wiring) | particle frame integration | spawn chain, think/age, draw view/raster into world sub-rect | `engine_subsystems.c`, `engine_frame.c` | `particle-frame.md` PASS |
-| `FUN_0048ca50` | `R_DrawSprites` particle draw | projection/size/reject/clamp/vertex walk; colour/raster/z seams | `render/particle.c` | `particle-draw.md` PASS |
-| `FUN_004878f0` / `FUN_0048bb00` / `FUN_00487860` / `FUN_0048bd30` | particle pool/emit/classifier/thinker | bounded pool, emit switch, case 0/deterministic emits, thinker aging/free, thinker spawns, render walk+class; RNG bodies/draw unpinned | `render/particle.c` | `render-fx.md`, `particle-thinker.md` |
 | `FUN_0041b6b0` | `CL_ActivePulse` | clear-bit record reset (LSB-first) | `render/activepulse.c` | `render-fx.md` |
 | `FUN_00459280` (Translate*) | weapon/item/armor animation services | run service with AMsg key -> SEQ state -> sfd/frame descriptor; pixel provider seam | `hud/hud_frames.c` | `hud-frames.md` PASS |
 | `FUN_0041d090` | six-row weapon list | recovered icon/text/hl tables, scroll-pin rows 1..4, 60x17 0xe9 highlight | `hud/hud_icons.c`, `hud_frames.c` | `hud-weapon-list.md` PASS |
@@ -80,7 +77,6 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0041f340` (scroll keys) | chat scroll key table | PE key-name table 0x4f0760 -> Input_ChatScrollCode; responder owner still unported | `input/input.c` | `input-chat-keys.md` PASS |
 | `FUN_0041f340` / `FUN_0041f400` | `CL_ReadFixedStringMsg` / `CL_ReadStringMsg` | chat 50x30 read cursor/window (stuck-31 quirk) and ALT 50x31 shift-ring/19-wrap; per-line color/seams disclosed | `hud/hud_effects.c`, `hud/hud_text.c` | `hud-text-window.md` PASS WITH FINDINGS |
 | `FUN_0041ce50` / `FUN_0041d290` / `FUN_0041ff20` | statbar icon draw | pinned overlay origins (0/260/64), default SFD glyph provider, drawer seam wired to Hud_Draw/scripts/stat | `hud/hud_glyphs.c`, `hud_frames.c` | `hud-glyphs.md` PASS |
-| `FUN_0048cfc0` / `FUN_00482920` / `FUN_0048d230` | particle colour/box fill | colour-kind classification, palette lookup, software box fill; RNG colours/blend/seams | `render/particle_color.c` | `particle-color.md` PASS |
 | `FUN_0041ce50` / `FUN_0041d090` / `FUN_0041d290` / `FUN_0041ff20` | statbar weapon/item/armor icon selection | list/current/ammo/count, six-row window (scroll-pin seam), sticky armor rotation | `hud/hud_icons.c` | `hud-icons-text.md` PASS WITH FINDINGS |
 | `FUN_00443050` | menu value bar | type-2 bar draw semantics | `menu/menu.c` | `menu-values.md` PASS |
 | `FUN_00403d30` / `FUN_00403d80` / `FUN_00403da0` / `FUN_004a4680` | presentation flip-vs-blit selector | DAT_0051b830: 1=flip/lock-present-unlock, 0=blit; default 1; read presentation-side | `pal/pal.h`, `pal/desktop/pal_video.c` | `pal-present-gate.md` PASS |
@@ -91,7 +87,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_00459d70` | script lookup | routine/name index resolution | `pcode/object.c`, `engine_subsystems.c` | script-spawn audit |
 | `FUN_00459280` | `PC_CallScriptFunction` | name → routine call | `world/world_script.c`, `pcode` | script-spawn audit |
 | `FUN_00451ea0` / `FUN_00451ef0` / `FUN_00451fc0` | playSound / forceSound / stopSound prims | prim names/arity/order; played through `EngineAudio_SoundProvider` | `pcode/prims.c` | prims audit |
-| `FUN_004542c0` | particle prim | particle fields; spawn not ported | `pcode/prims.c` | prims audit |
+| `FUN_004542c0` | particle prim | particle fields; the effect itself is `0x4878f0` below | `pcode/prims.c` | prims audit |
 | `FUN_0047f7a0` | `WinMain` | init → frame → shutdown lifecycle | `engine_main.c` | engine tests |
 | `FUN_004a47a0` | `VID_SwapBuffers` thunk | present/page flip | `engine_frame.c` | renderer notes |
 | `FUN_00449830` | demo step | demo/VCR phase | `engine_frame.c` | engine_frame notes |
@@ -123,13 +119,24 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `0x415570` to `0x415fb0`, `0x416200`, `0x416290` | queue of movies and commands, demo loop, endings | `engine_flic.c` | `cutscenes.md` |
 | `0x404c40`, `0x414660` to `0x414e60`, `0x40a2f0` | movie player | `pal/common/avi_play.c`, `engine_flic.c` | `cutscenes.md`, ffmpeg comparison |
 | `0x4a25d0`, `0x41b010` | CD pause and resume, choice of MIDI or CD | `engine_players.c`, `pal/desktop/pal_cd.c` | `cutscenes.md` F-01, F-07 |
-| `0x43b4d0`, `0x43b7a0`, `0x4f0760`, `0x445150`, `0x444390` | bindings, key names, remapping | `input/bind.c` | tests; `menu-options-bindings.md` (open) |
-| `0x43dba0`, `0x43da50` | item and weapon keys | `input/inventory.c` | tests; `menu-options-bindings.md` (open) |
+| `0x43b4d0`, `0x43b7a0`, `0x4f0760`, `0x445150`, `0x444390` | bindings, key names, remapping | `input/bind.c` | `menu-options-bindings.md`, `menu-fixes-round2.md` |
+| `0x43dba0`, `0x43da50` | item and weapon keys | `input/inventory.c` | `menu-options-bindings.md`, `menu-fixes-round2.md` |
 | `0x416fa0` during playback | level change in a recording | `engine_demo.c` `next_level` | `demo-parity.md` F9 |
+| `0x486b90`, `0x491851` | moving lights on faces and sprites | `scene/scene.c` | `lights-particles.md` |
+| `0x486430`, `0x484480` | glowing lightmaps (`DIM_GLOW`) | `scene/scene.c` | `lights-particles.md` |
+| `0x487450`, `0x48bb00`, `0x48bc20`, `0x48bd30`, `0x4878f0`, `0x48d230`, `0x48cfc0` | particles: pool, emitters, movement, effects, picture, colours (replaces an earlier partial port that took `0x48ca50`, the 3D card's drawer, for the software one) | `render/particle.c` | `lights-particles.md` |
+| `0x4907a0`, table `0x4efc08`, `0x421a10` | effects of actors: smoke, flames, beams, trails (26 of 61 numbers) | `scene/actor_fx.c` | `actor-effects.md` |
+| `0x476600` | an important sound replaces another | `audio/engine_audio.c` | `lights-particles.md` |
+| `0x402b80` | order of a tick: brushes, then actors | `world/world_motion.c`, `world_effects.c` | `brush-order.md` |
+| `0x402980`, `0x402a60`, `0x4022f0`, `0x401370` | grid of actors and brushes, linked at birth | `world/world_effects.c`, `entity/entity.c` | `grid-birth.md`, `brush-order.md` |
+| `0x401460`, `0x402660` | reuse of a slot, destruction with inventory | `entity/entity.c`, `world/world_level.c` | `level-start.md` |
+| `0x474b10`, `0x473b00` | copied actors are linked again | `world/world_effects.c` `WorldEffects_Relink` | `state-jump.md` |
+| `PC_Interpret` cases `0x76`, `0x77` | jump on zero, on the bare value | `pcode/vm.c` | `state-jump.md` |
 
 ## Frontier — referenced but not lifted
 
-Moving lights (`0x6b82e0`) have no counterpart in the port; `scene.c` marks the place ("PORT GAP").
+Not ported at all: the 3D card's renderer (its particle drawer `0x48ca50`, coloured light by actor flag
+`0x100000`), and `0x463100`, whose caller is not known.
 
 These are anchors used in port comments but whose behavior is not (fully) ported. They are the
 next naming/lifting candidates; keep the row even if the name is still a `FUN_*`.
@@ -154,8 +161,6 @@ next naming/lifting candidates; keep the row even if the name is still a `FUN_*`
 | `FUN_00478fd0` / `FUN_004791d0` | sound net routers | `pcode/prims.h` | referenced |
 | `FUN_0047e360` | view effect | `render/view` | referenced |
 | `FUN_0047f190` / `FUN_0047f210` | `Sys_Error` / `Sys_Log` | `zone/zone.c` | referenced |
-| `FUN_004878f0` | `FX_DispatchEffect` particle spawner | store-only 64-request ring; 49-case/2048-pool spawner unported | `hud/hud_effects.c` | `hud-effects-more.md` PASS |
-| `FUN_0048cfc0` | surface selector | `render/project` | referenced |
 | `FUN_0048d890` | `R_DrawFace` front half | `render/project` | partial |
 | `FUN_0048f460` | view transform | `render/view` | partial |
 | `FUN_0048fe80` | bbox rejection | `render/project` | referenced |

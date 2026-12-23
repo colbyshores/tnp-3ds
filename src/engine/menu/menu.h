@@ -14,7 +14,7 @@
  *   Single Player: Recruit / Mercenary / Commando / Legionnaire / Back
  *   Multiplayer: Host Game / Join Game / Back        (parked: netcode)
  *   Options: Controls / Audio / Video / Back
- *     Controls (0x507A78): Remap Controls(parked) / Joystick / X,Y JoySensitivity
+ *     Controls (0x507A78): Remap Controls / Joystick / X,Y JoySensitivity
  *                          / Mouse / X,Y MouseSensitivity / Back
  *     Audio    (0x50BA28): MIDI / MIDI Volume / CD / CD Volume / SFX /
  *                          SFX Volume / Back

@@ -1,7 +1,7 @@
 # Conformance report
 
-State of commit `9fcedc9`, 2026-12-23. One section per subsystem (PROJECT-SPEC 3.3). Every claim names
-its evidence; numbers marked † were measured again on this commit. What nobody checked is listed as such.
+State of commit `ad3479f`, 2026-12-23. One section per subsystem (PROJECT-SPEC 3.3). Every claim names
+its evidence; numbers marked † were measured on this commit. What nobody checked is listed as such.
 
 ## How to read the ratings
 
@@ -23,13 +23,14 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 | Textures, colour | Retail (one frame) | - |
 | Maps | Retail | - |
 | Collision | Audited | last-bit equality with x87 never checked |
-| Renderer | Retail (one frame), Audited | see-through faces and liquids never compared with a retail picture |
-| Scene, visibility | Self | moving lights missing |
-| Sprites, HUD | Retail (one frame), Audited | random particle looks |
+| Renderer | Retail (one frame), Audited | see-through faces, liquids and moving lights never compared with a retail picture; no coloured light |
+| Scene, visibility | Self | - |
+| Sprites, HUD | Retail (one frame), Audited | - |
+| Particles, actor effects | Audited, Self | never compared with a retail picture |
 | Animation | Retail | - |
-| Scripts, VM | Audited, Self | - |
+| Scripts, VM | Audited, Self | operators on strings and a few other types stop a script; no shipped script does that |
 | Entities, world | Retail (level start) | the later course of a level cannot be compared |
-| Physics | Retail (speeds), Audited | 15 of 43 compared speeds differ by more than 8 % |
+| Physics | Retail (speeds), Audited | 14 of 45 compared speeds differ by more than 8 % |
 | Camera | Retail (start view) | heights, ceilings and death view not compared |
 | Input, key bindings | Audited (partly), Self | default keys differ from retail on purpose |
 | Console, settings | Audited (partly), Self | the `+%%name` forms are missing |
@@ -43,42 +44,46 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 | PAL, desktop | Self | only Linux was built |
 | PAL, 3DS | Self (emulator) | never run on a console |
 | Asset tools | Retail | lighting simpler than FACIFY's; no MnuGen |
-| Played through | Self (bot) | 14 of 15 levels reached were left again; no ending |
+| Played through | Self (bot) | menu to ending on Recruit; RIVER, MALL and the other skills not played |
 
 ## Wrong or missing in the port
 
-Nothing is known that stops the single-player game on the levels played so far. Open:
+Nothing is known that stops the single-player game on Recruit. Open:
 
-1. **Moving lights** (`0x6b82e0`) light neither walls nor sprites (`scene.c`, "PORT GAP").
-2. **A sound is dropped when all 31 voices are busy.** Retail lets important sounds replace others.
-3. **Particles that retail draws at random** look different.
-4. **No multiplayer**, no video modes.
-5. **Parity tool.** `asset_checks.py` still calls the format of the recordings unknown and gives four
-   warnings, three of them for that. More under Network.
-6. `world_realtest` ends with exit code 0 although it counts 1135 script faults†, because it lacks the
-   providers the engine installs. It proves nothing, and `tools/run_tests.sh` does not run it.
-7. **Three audits have no resolution yet**, and their findings were not checked for this report:
-   `menu-options-bindings.md` (17 findings, verdict "fail": settings on the 3DS, damaged or large
-   settings files, two video options not saved, keys stuck after the window loses focus),
-   `playthrough.md` (7: among them the order in which actors and moving brushes are met) and
-   `bottom-screen-clock-outline.md` (touch on a PDD tab also turns the view, the clock while paused).
+1. **No multiplayer** and no video modes.
+2. **No coloured light, no graphics chip.** The port draws in software only. As far as found, the original has
+   coloured light only when it runs on a 3D card (actor flag `0x100000`, `scene.c`). Its 3D drawer for
+   particles is not ported either.
+3. **Scripts:** operators on strings, bit operators on floats, and POP and CALL with other types stop a
+   script, where retail goes on with the bare value. No shipped script was found that does this
+   (`state-jump.md` B2 to B4).
+4. `0x463100`, which compares two command arguments and then moves actors, is not modelled. Who uses it is
+   not known (`level-start.md`).
+5. `world_realtest` ends without an error although its scripts fail in it, because it lacks what the engine
+   provides. `tools/run_tests.sh` does not run it.
 
-Found by the first version of this report and fixed since: the default camera view, see-through faces
-(15,370 faces on 23 maps), menu options without effect, a pack codec ported from a source without a
-licence, and test suites that passed without testing.
+Not checked by a second model: the answers to the findings of `lights-particles.md` and `actor-effects.md`.
+
+Found and fixed since `9fcedc9`: helper scripts of every level never ran (`a86ef72`: PROVING's blades,
+GENERATE's setup); a destroyed actor left its weapons behind (`7750406`); no water, slime or acid in games
+started from the menu (`d057fe7`); particles and actor effects were not drawn (`69b89b8`, `e453471`); a
+crouching player could not fire (`b422cc3`); a diagonal jump was 0.71 as fast as it should be (`5f4863b`);
+a player in actor slot 0 stood still (`3da466b`); brushes moved after the actors instead of before them
+(`e6dc59b`).
 
 ## Tests run for this report
 
 | What | Result |
 |---|---|
-| `tools/run_tests.sh` with both packs | 43 suites pass, none fails, 2 skipped for lack of movies and recordings† |
-| the two skipped ones and `scene-demo`, with `TC/` | 3 pass: 14 of 14 movies equal to ffmpeg; demo loop 828 checks; 1799 frames of DEMO1 without an untextured face† |
-| `assettool verify` on both packs, `vpktool repack` | see Asset tools† |
-| `tools/parity` selftest and asset suite | 7 pass; 22 pass, 4 warnings, 1 skipped† |
+| `PACKS=TC tools/run_tests.sh` | 49 suites, all pass, none skipped† |
+| `routes/ending_recruit.keys` on the plain engine | 68,078 frames, 27 level starts, `faults=0`† |
+| `routes/mission_sewer.keys` | 24,379 frames, 14 level starts, ends in SEWER, `faults=0`† |
+| `routes/ending_recruit_flics.keys`, movies on | all six end movies shown in full, then the menu's demo loop, `faults=0`† |
 | `demo_parity.py` on all three recordings | 405 of 408 actors equal; details below† |
 | 23 maps, 200 frames with movement and fire | `faults=0`, `dropped=0` on every map† |
-| the bot's recorded keys on the plain engine | 18 level entries, `faults=0`† |
-| 3DS build of this commit in the emulator, 23 maps | runs, `faults=0`; times in `PORT-3DS.md`† |
+| 3DS build of this commit in the emulator | times in `PORT-3DS.md`† |
+| `assettool verify` on both packs, `vpktool repack` | see Asset tools; both packs come back byte for byte† |
+| `tools/parity` asset suite | 22 pass, 1 warning, 1 skipped† |
 
 ---
 
@@ -96,7 +101,7 @@ folder.
 ## Zone memory — Audited, Self
 
 **Matches.** Header layout, first fit, tags and purging follow `0x43fdc0`/`0x440140`
-(`resource-zone-audit.md`, `phase3-res-mm-audit.md`); 178 checks†.
+(`resource-zone-audit.md`, `phase3-res-mm-audit.md`); 179 checks†.
 **Port decisions.** Sizes are checked for overflow. On 64-bit systems the records are wider.
 **Not verified.** That allocations happen in the same order as in retail. Nothing depends on it.
 
@@ -125,9 +130,10 @@ retail's behaviour. The loaded map is the same either way (`map/tests/map_header
 
 **Matches.** `world_collide.c` ports the mover `0x461700` and brush pushing `0x467c20`. The audit
 (`actor-physics.md`) raised two objections that the machine code refuted, and four that were fixed.
-Collision uses the face outline without inward corners, as the loader builds it (`31c1e33`). Brushes are
-swept in falling slot order (`9fcedc9`), which is retail's order as long as none was linked again. For
-moving brushes and for actors a new audit says otherwise (`playthrough.md` F3, F4; open).
+Collision uses the face outline without inward corners, as the loader builds it (`31c1e33`). Actors and
+brushes are met in retail's order, by the time they were linked (`7c28a84`; `playthrough.md` F3, F4,
+`visiting-order-round2.md`). Brushes move before the actors, as in `0x402b80`, and being in the actor grid
+is a state as in `0x402980` (`brush-order.md`, `grid-birth.md`, `state-jump.md`).
 **Known difference.** Results can differ in the last bits: retail computes with x87 at 24 bits.
 **Not verified.** The clipping arithmetic case by case (`actor-physics.md`, "What I did NOT verify").
 
@@ -139,19 +145,24 @@ the same view there: median difference 2.3 levels, 50 % of the pixels within 2, 
 player included†. On the lit floor the mean colour differs by 0.2 levels or less, single pixels by 1.3 to
 2.9; on the patterned walls and the desk by 9 to 10†. The capture is 640x480 and was reduced to 320x200,
 which accounts for part of that.
+The figures of the live game are from frame 400. In the first seconds the port shows a message at the top
+("Slade, read the Link file ..."), which the capture does not have.
 See-through faces, textures with holes and moving liquids follow `0x4934c0`, `0x493970`, `0x4860c0` and
 `TEXT\LIQUID.TXT`; faces nearer than 20 units are cut as in `0x48fc10`. An audit with 14 findings is
-resolved (`see-through-faces.md`). In the captured view hardly any of this is visible.
-**Gaps.** Moving lights are not added.
+resolved (`see-through-faces.md`). Moving lights (up to 16, such as muzzle flashes) follow `0x486b90`, glowing
+lightmaps `0x486430` (`lights-particles.md`). In the captured view hardly any of this is visible.
+**Gaps.** Coloured light, see the list above. Dimmers named `DIM_FLASH` and `DIM_FLICKER`: no shipped map has
+any.
 **Port decisions.** Coverage and depth are organised differently from retail's spans; pictures were
 compared before and after each change (`frame-time.md`, `see-through-faces.md`). On the 3DS at most 64K
-texels of light are computed per frame, and a coarser mip fills in.
+texels of light are computed per frame, and a coarser mip fills in. A second processor draws bands of rows;
+pictures are the same with and without it (`engine_twocores_selftest`, 32 checks†; `two-cores.md`).
 **Not verified.** Any second pose and any other map against retail. No picture with water, glass, a
-fight, a door or an explosion was compared.
+muzzle flash, a door or an explosion was compared.
 
 ## Scene and visibility — Self
 
-**Matches.** The order of the tree walk was audited (`phase3-render-audit.md`). The first 1799 frames of
+**Matches.** The order of the tree walk was audited (`phase3-render-audit.md`). 1798 frames of
 DEMO1 play back without an untextured face†.
 **Port decisions.** Extra culling of subtrees and hidden boxes. Tests show that it changes no picture,
 not that the picture is retail's.
@@ -163,46 +174,59 @@ not that the picture is retail's.
 HUD corners 1.9 and 2.5 levels, with a different ammunition count†. An ammunition of -1 shows as `01`,
 as in retail (`PARITY-REPORT.md` 3a). Weapon list, chat, text windows and icon selection were audited
 (`hud-*.md`).
-**Gaps.** Particle looks that retail draws at random are the port's own. The keys of the chat panel are
-not ported.
+**Gaps.** The keys of the chat panel are not ported.
 **Not verified.** Chat, scores, weapon list and pickup messages against retail pictures. Sprite types
 other than those in the one capture.
 
+## Particles and actor effects — Audited, Self
+
+**Matches.** The particle pool, its movement and effects follow `0x487450`, `0x48bd30` and `0x4878f0`. The 26 actor
+effects that the shipped scripts use (flames, laser beams, smoke, trails) follow the table `0x4efc08`.
+Audits: `lights-particles.md`, `actor-effects.md`. 2295 checks†.
+**Port decisions.** Both use random numbers of their own, so that a picture cannot change a fight; retail has
+one generator for everything. The 3DS draws half of the flamethrower's glow and smoke. An actor's trail
+begins anew after a jump that its speed does not explain.
+**Not verified.** Any effect against a retail picture. Not every particle effect was compared one by one.
+
 ## Animation — Retail
 
-**Matches.** Frame durations of the three recordings: 250 of 255 transitions seen at least 5 times on
-both sides agree within one frame†. Of 408 actors in the same place 364 show the same frame, 27
-another phase of the same animation and 17 another animation (idle variations are random)†.
+**Matches.** Frame durations of the three recordings: 264 of 272 transitions seen at least 5 times on
+both sides agree within one frame†. Of 408 actors in the same place 366 show the same frame, 20
+another phase of the same animation and 22 another animation (idle variations are random)†.
 **Not verified.** Animations that never occur in the recordings.
 
 ## Scripts and VM — Audited, Self
 
 **Matches.** The opcode table agrees with the recovered compiler header and with the interpreter
 `0x455a40` (`phase3-pcode-opcodes-audit.md`). Every one of the 136 primitives that `SCRIPTS.RPC` calls
-exists in the port†. All 23 maps run 200 frames without a script fault†, and so does the bot's run of
-17 minutes over 15 levels†. Message pump and argument names: `message-pump.md`,
+exists in the port†. All 23 maps run 200 frames without a script fault†, and so does the whole game
+from the menu to the ending†. A jump on zero looks at the bare value whatever its type, as cases `0x76` and
+`0x77` do. Message pump and argument names: `message-pump.md`,
 `analysis/pcode-messages.md`.
 **Port decisions.** A faulty script stops its actor and is counted. Retail would read stray memory.
-**Known difference.** Two latent cases of texts from outside the string table (`script-names-stack.md`,
-F4 to F6).
+**Known differences.** Two latent cases of texts from outside the string table (`script-names-stack.md`,
+F4 to F6); the types in the list above.
 **Not verified.** That each primitive does what retail's does: the audits took samples, and the fixes
 that followed `script-prims.md` were not audited again.
 
 ## Entities and world — Retail (level start)
 
-**Matches.** At 0.1 s MISSION has 285 live actors (retail 279), BAMC 335 (326), PRISON 301 (301)†.
-Actors in the same place: 405 of 408 equal in all 20 transmitted fields; the other three are `mate`
-actors caught in another state†. PRISON's four measured doors open at retail's speeds†.
-**Known differences.** The surplus in MISSION and BAMC is put down to chance items; that is not proven.
-Counts drift apart later because the port's player does not fight.
+**Matches.** At 0.1 s MISSION has 279 live actors (retail 279), BAMC 324 (326), PRISON 302 (301)†. In
+PRISON all 301 recorded actors have the slot number they had on the retail server, in MISSION 251, in BAMC
+100†. Actors in the same place: 405 of 408 equal in all 20 transmitted fields; the other three are `mate`
+actors caught in another state†. PRISON's four measured doors open at retail's speeds (`PARITY-REPORT.md` 1).
+Destroying an actor destroys what it carries (`0x402660`).
+**Known differences.** BAMC's and MISSION's different numbers are put down to equipment that scripts give out
+by chance; that is not proven. Counts drift apart later because the port's player does not fight.
 **Not verified.** Health, script variables and monster decisions: a recording does not contain them.
 
 ## Physics — Retail (speeds), Audited
 
-**Matches.** Gravity -2400 units/s2 and four projectile speeds agree†. Player: forward 297 (retail 296),
-backward 223 (222), turning 173 degrees/s (172 to 177)†.
-**Known differences.** Of 43 animations with enough samples on both sides, 28 move within 8 % of
-retail's median speed†. Most of the other 15 are attacks and jumps in fights that only the recorded
+**Matches.** Gravity -2400 units/s2 and four projectile speeds agree (`PARITY-REPORT.md` 1). Player: forward 297 (retail 296),
+backward 223 (222), turning 173 degrees/s (172 to 177)†. Forward and sideways
+add up without a common limit, as in `0x43d520`.
+**Known differences.** Of 45 animations with enough samples on both sides, 31 move within 8 % of
+retail's median speed†. Most of the other 14 are attacks and jumps in fights that only the recorded
 player fought. For `master_walk`, `beret_ready` and `beret_walk` this was shown
 (`PARITY-REPORT.md` 3a). For the rest it is an assumption.
 **Not verified.** Jump heights, swimming, conveyor and wind effects, falling damage.
@@ -218,17 +242,17 @@ COMPANY start the eye is at 960, -824, 432.4, yaw -90.0, pitch -65.0†; the run
 ## Input and key bindings — Audited (partly), Self
 
 **Matches.** Actions, key names and the capture of a new key follow `0x43b4d0`, `0x4f0760`, `0x444390`;
-mouse and joystick use retail's variables and law; the turn rate is retail's 160. Tests: 102 checks†.
+mouse and joystick use retail's variables and law; the turn rate is retail's 160. Tests: 103 checks†.
+The findings of `menu-options-bindings.md` and `menu-fixes-round2.md` are fixed, refuted or declared.
 **Port decisions.** `bind.h` PD-B1 to PD-B3: WASD and Space as jump by default (`bind LoadRetail` gives
 retail's set), P for the PDD. `input.c` PD-I2: a mouse movement turns equally far at every frame rate.
-**Open.** `menu-options-bindings.md`, see the list above.
 **Not verified.** The feel of the mouse against the original.
 
 ## Console and settings — Audited (partly), Self
 
 **Matches.** Separators, `wait`, variables and `exec` were audited (`console-core.md`, `console-ui.md`).
 `TNP.CFG` and `userdef.cfg` are read at start; settings are written on exit and when the menu closes
-(`settings_selftest`, 55 checks†).
+(`settings_selftest`, 74 checks†).
 **Gaps.** The arithmetic forms `+%%name`.
 **Port decisions.** Settings are read and written only in a game somebody watches, not in tests.
 
@@ -265,7 +289,7 @@ files 425 are 8-bit; `ROCKS.WAV` and `SURVDETH.WAV` are 16-bit. The port reads t
 heard: `SURVDETH.WAV` is not in the sound table, and for `ROCKS.WAV` (sound 219) no script names the
 number for playing and no map asks for it. An audit found no animation frame with it either
 (`audio-audit.md`).
-**Gaps.** With all voices busy a new sound is dropped; retail lets important sounds replace others.
+With all voices busy an important sound replaces another, by retail's rule (`0x476600`, `69b89b8`).
 **Not verified.** The sound itself against retail, by ear or by measurement.
 
 ## Music — Self
@@ -280,37 +304,24 @@ number for playing and no map asks for it. An audit found no animation frame wit
 ## Cutscenes and demo loop
 
 **Matches.** All 14 shipped movies, 2516 pictures and 3,700,397 samples, decode as in ffmpeg†. The queue,
-the fades and the endings follow `0x414660` to `0x416290`; 166 checks†. Audit resolved (`cutscenes.md`).
-The demo loop shows menu, title picture and the three recordings (`0x416200`); 828 checks†.
+the fades and the endings follow `0x414660` to `0x416290`; 166 checks†. The ending was also
+reached by playing. Audit resolved (`cutscenes.md`).
+The demo loop shows menu, title picture and the three recordings (`0x416200`); 839 checks†.
 **Port decisions.** `engine_flic.h` PD-FL1 to PD-FL8, among them: any key skips a movie, and effects are
 silent during one.
-**Not verified.** An ending reached by playing: the tests start them by command.
+**Known difference.** Retail's game time runs on during a movie shown over a level; the port holds it
+(`bottom-screen-clock-outline.md`, B1).
+**Not verified.** The order and the fades against a recording of the original.
 
 ## Network and recordings — Retail (reading), Self (rest)
 
 **Matches.** All three recordings decode to the last byte, by two decoders that agree on all 232,515
-actor records compared†. They play back in the port, also across a level change
+actor records compared (on `9fcedc9`). They play back in the port, also across a level change
 (tested with DEMO1 and DEMO2 joined).
 **Gaps.** There is no multiplayer game: no hosting, joining or other players. DirectPlay and IPX are
 gone; a UDP link exists (`--netudp`) and is tested only against itself. Recording is not possible.
-**Findings of `demo-parity.md` that were left**, checked against the code:
-
-| Finding | State | Where |
-|---|---|---|
-| F2 old layout in the tool's text | open, harmless | `tools/parity/DESIGN.md:87-94`, `asset_checks.py:685-734` |
-| F3 Python decoder ignores reliable framing | open; the shipped files have none: all 11,957 messages are class 0, the longest is 861 bytes† | `demo_stream.py:176-195` |
-| F4 the decoders treat damaged counts differently | open, damaged files only; no shipped message has type 0x42† | `demo_stream.py:133-173`, `dispatch.c:70, 108, 314, 370, 433` |
-| F5 two fields should be floats | refuted: retail stores the integers unchanged (`0x41bd28`, `0x41bd40`) | `clactors_entity.c:83-109` |
-| F6 the writer cuts off, retail rounds | open; only the tests call the writer | `sizebuf.c:120-149`, `entity_delta.c:266` |
-| F7 one-shot flag cleared in one case less | open in the text, without effect: after every write the baseline lacks the flag, so a set flag always shows as a change | `entity_delta.c:270` |
-| F8 a damaged message is applied in part | not a defect: retail applies it record by record as well. The comment on `tmp` is misleading | `dispatch.c:447, 594` |
-| F11 choice of the recorded player, `--map` not compared with the recording | open, `--demo-follow` only; right for the three shipped files | `engine_demo.c:210-217, 580-592, 620` |
-| F12 old bytes in a client record after an actor is removed | open, without effect: nothing reads them | `clactors_entity.c:95-112` |
-
-Two findings of `level-players-camera.md` are open too: F9, the comment `engine_frame.c:20-67` still says that
-the camera's script cannot run; F11, `engine_script.c:55-90, 204`: a word longer than 7 letters or a line
-longer than 127 is misread without a warning, and `shot` does not refuse a row length of 0 or less. Both
-concern readers and testers, not players.
+All findings of `demo-parity.md` and `level-players-camera.md` are fixed, refuted or accepted as limits of the
+method (their second Resolution tables).
 **Not verified.** Any exchange with the original program.
 
 ## PAL, desktop — Self
@@ -321,8 +332,9 @@ than one monitor.
 
 ## PAL, 3DS — Self (emulator)
 
-**Matches.** The engine sources of this commit build unmodified and run all 23 maps in the Azahar
-emulator set to Old 3DS†. Damaged card writes and crashes were simulated there (`see-through-faces.md`,
+**Matches.** The engine sources of this commit build unmodified and run in the Azahar emulator set to Old
+3DS†. The second processor and the caches were audited (`two-cores.md`, `day-fixes.md`). Damaged card writes and crashes were simulated
+there (`see-through-faces.md`,
 F-08).
 The sound mixer starts and runs when the emulator is given a stand-in for the DSP firmware†; nobody
 listened to it for this report.
@@ -341,31 +353,33 @@ loading a file made here.
 
 ## Played through — Self
 
-A recording of key presses, 13,194 lines with nothing but `down` and `up`, starts at the main menu,
-picks Recruit and plays on the plain engine without the bot. Replayed for this report: 18 level entries
-after COMPANY, no script fault, no dropped message, 17 minutes of game†
-(`tools/playthrough/README.md`; the keys were not in the repository at this commit, they are being added).
+`tools/playthrough/routes/ending_recruit.keys` holds 31,928 key presses and releases and nothing else, which
+`--keys-only` checks before the start†. It begins at the main menu and picks Recruit. Replayed for this
+report on the plain engine: 68,078 frames, 38 minutes of game, 27 level starts in 17 different levels, no
+script fault†. At its end the game asks for its last movies and disconnects, as the script `co_End` says.
 
-*What it shows.* The way from COMPANY to GENERATE can be played: doors, lifts, keys, exits, vehicles and
-fights work well enough, across 15 of the 23 maps, without a script fault.
+`ending_recruit_flics.keys` is a second run, with the movies on: after the last panel `END1_1` to `END1_6` play in
+full and the demo loop begins†. The script also asks for a movie `type2mon`, which is not among the shipped
+files; it is skipped. `mission_sewer.keys` leaves MISSION on foot and
+by boat, and ends in SEWER†.
+
+*What it shows.* The game can be finished on Recruit: passcodes, the bosses' devices, the crystal, the last
+control panel. All three levels of the shipped recordings have been played to an exit.
 
 *What it does not show.*
-- That a person could do it. The bot reads the whole state of the game: every actor, brush and polygon.
-  It tries each level several times and goes on with its healthiest result. The run has fixed steps of
-  1/30 s, no movies and no saved settings.
-- That the levels play as in retail. There is nothing to compare with: the shipped recordings hold what
-  the server sent, not the keys, and each covers about 90 seconds of one level.
-- MISSION and PROVING: the bot only passes through. PROVING's gauntlet and MISSION's station were not
-  played, and TRANSIT and ZOO are partly crossed again on the way back.
-- The end of the game. It stops at GENERATE. COLOSSUS, CATHEDRA, SEWER, RIVER and MALL have not been
-  entered in play; the three KAW maps are for several players. Work on the ending is running.
-- The other skills. Mercenary was played on COMPANY and PRISON only (README, not repeated here).
+- That a person could do it. The keys come from a bot that reads the whole state of the game: every actor,
+  brush and polygon. It tried levels several times and went on with its healthiest result. The run has fixed
+  steps of 1/30 s and no saved settings.
+- That the levels play as in retail. There is nothing to compare with, see below.
+- RIVER and MALL, the three KAW maps (made for several players), and what MISSION, SEWER and CATHEDRA hold
+  beside these routes. The other three skills: COMPANY and PRISON on Mercenary only, on an old build
+  (`tools/playthrough/README.md`).
 
 ---
 
 ## Provenance
 
-`python3 tools/provenance_check.py`: 411 source files, none without a statement, none marked
+`python3 tools/provenance_check.py`: 421 source files, none without a statement, none marked
 `source-derived`†. The script reads what a file claims; it cannot know whether the claim is true.
 `src/engine/net/huffman.c` contains 256 numbers read out of `tnp.exe`; without them no packet of the game
 can be decoded.
@@ -374,7 +388,7 @@ can be decoded.
 
 | Criterion | State |
 |---|---|
-| Demo levels play to completion with replay parity | **Not met.** The recordings are on MISSION, BAMC and PRISON. *Completion:* the bot crosses PRISON and BAMC from an entry to an exit; MISSION is only passed through. *Replay parity:* measured at the start of these levels and for speeds, timing and doors. No recording covers a whole level or contains keys, so parity over a level's course has not been shown and cannot be shown with this material |
+| Demo levels play to completion with replay parity | **Not met as it is written; half of it is shown.** *Completion:* shown. The recordings are on MISSION, BAMC and PRISON; all three are played to an exit, and the game to its end, by recorded keys. *Replay parity:* shown at the start of these levels and for speeds, timing and doors, **not over a level's course**. The recordings are about 90 s long and contain no keys, so it cannot be shown with them |
 | No platform API outside the PAL, core compiles unmodified elsewhere | Met: `make boundary`†, 3DS build of the same sources† |
 | Provenance per source file | Met as far as a statement in every file goes† |
 | Full asset set loads from the user's copy, nothing bundled | Met for `.VBM`, `.TEX`, `.SFD`, `.SEQ`, `.MDS`, `.WAV`, `.AVI` and `SCRIPTS.RPC`†. No game file is in the repository† |

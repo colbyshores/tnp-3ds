@@ -12,21 +12,22 @@ What matches retail, how that is known and what is missing: `docs/CONFORMANCE.md
 | Area | State | Evidence |
 |---|---|---|
 | Assets, maps, textures, animation tables | done | shipped files load and rebuild; `assettool verify` |
-| Scripts, message pump, level start | done; no script fault in 200 frames on any of the 23 maps | `message-pump.md`, `script-prims.md`, `script-names-stack.md` |
-| Actors, collision, motion | done; 405 of 408 compared actors equal to retail at level start | `actor-physics.md`, `PARITY-REPORT.md` |
+| Scripts, message pump, level start | done; no script fault in the whole recorded game | `message-pump.md`, `script-names-stack.md`, `level-start.md`, `state-jump.md` |
+| Actors, collision, motion | done; order of visiting, grid and brushes as in retail; all 301 slot numbers of PRISON equal | `visiting-order-round2.md`, `brush-order.md`, `grid-birth.md`, `PARITY-REPORT.md` |
 | Level changes, saved games, menus, PDD | done | `level-players-camera.md`, `save-menu-pdd.md` |
-| Key bindings, working options, saved settings | done; 17 audit findings open | `2268ac8`, `settings_selftest`, `menu-options-bindings.md` |
-| Playback of retail recordings, demo loop | done, level change included | `demo-parity.md`, `engine_demo_selftest` |
-| World renderer | done with see-through faces, holes and liquids; moving lights missing; compared with retail in one view | `see-through-faces.md`, `render-surface-mapping.md` |
+| Key bindings, working options, saved settings | done, two audits resolved | `menu-options-bindings.md`, `menu-fixes-round2.md` |
+| Playback of retail recordings, demo loop | done | `demo-parity.md`, `engine_demo_selftest` |
+| World renderer | done with see-through faces, liquids, moving lights and glowing lightmaps; no coloured light; compared with retail in one view | `see-through-faces.md`, `lights-particles.md` |
+| Particles, flames, lasers, smoke | done; never compared with a retail picture | `lights-particles.md`, `actor-effects.md` |
 | Camera | done; the start view equals retail's | `CONFORMANCE.md` |
-| Sound, music, CD tracks | done; no sound priorities; never compared with retail by ear | `audio-*.md`, `pal-n3ds-mds.md` |
+| Sound, music, CD tracks | done, sound priorities included; never compared with retail by ear | `audio-*.md`, `lights-particles.md` |
 | Cutscenes | done; decoding equals ffmpeg's | `cutscenes.md` |
 | Authoring tools, pack codec | done except MnuGen and the 3ds Max exporter | `authoring-tools.md`, `rle-codec-similarity.md`, `level-tools-similarity.md` |
 | Known original defects (3.2.5) | done, switchable | `CONFORMANCE.md`, Maps and Sound effects |
-| Provenance per file (3.4) | done: 411 files | `tools/provenance_check.py` |
-| All tests in one command | done: 45 suites | `tools/run_tests.sh` |
-| 3DS | runs in the emulator, 26 to 48 ms per frame; no console run | `PORT-3DS.md` |
-| Playing it through | a bot's keys go from COMPANY to GENERATE on Recruit; ending, five side levels and higher skills open | `tools/playthrough/README.md` |
+| Provenance per file (3.4) | done: 421 files | `tools/provenance_check.py` |
+| All tests in one command | done: 49 suites | `tools/run_tests.sh` |
+| 3DS | two processors, mean 20 to 31 ms per frame in five levels, emulated; no console run | `PORT-3DS.md`, `two-cores.md` |
+| Playing it through | **done on Recruit, menu to ending, recorded keys only**; RIVER, MALL and other skills not | `tools/playthrough/README.md` |
 | Multiplayer, video modes | missing | `CONFORMANCE.md` |
 
 ---
@@ -323,6 +324,13 @@ Independent deepseek audits of the previously coordinator-only renderer work:
 
 ## Log
 
+- 2026-12-23 (evening) — **The game is played to its ending.** 68,078 frames of recorded keys on Recruit, 17
+  levels, no script fault (`2617ddc`, `ad3479f`). On the way: helper scripts of every level run
+  (`a86ef72`), inventory goes with its actor (`7750406`), moving lights, particles and actor effects
+  (`69b89b8`, `e453471`), liquids in menu games (`d057fe7`), retail's order of visiting, brushes before
+  actors, the actor grid as a state (`7c28a84`, `e6dc59b`, `0f693b0`), jump on zero for every type
+  (`b422cc3`), and the second processor of the 3DS (`af0fdd1`). Documents measured again on `ad3479f`.
+  Criterion 3.4 stays open for replay parity over whole levels, 4.4 for want of a console.
 - 2026-12-23 (later) — **The gaps of the conformance report closed.** Camera default, see-through faces and
   liquids (`96ce32a`), menu options, bindings and `userdef.cfg` (`2268ac8`), a pack codec without the Raven
   source (`9b583c3`), cutscenes and CD music (`f89a043`), demo loop (`1513d55`), near clip (`1a48511`), and a

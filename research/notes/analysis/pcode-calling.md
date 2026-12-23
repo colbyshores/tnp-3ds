@@ -29,6 +29,9 @@ Grades: **PINNED** = code-evidenced (function@addr + decompiled line). **DOC** =
 
 ## 0. Headline
 
+> *Out of date since 2026-12-22:* naturals are bound to console variables by name
+> (`src/engine/world/world_msg.h`, commit `3e7e29a`). The rest of this paragraph is history.
+>
 > **PORT-DECISION-N (audit):** the port currently models N with a *private* `nats[]`
 > array (`PC_NATS_MAX`) in `PcodeVm`, **not** the runtime console-variable natural block
 > below. The pinned retail mechanism is the `CON_AddVariable`-backed naturals

@@ -1,6 +1,6 @@
 # Nintendo 3DS port — decisions, controls, budgets
 
-Status of commit `9fcedc9`, 2026-12-23. Everything here is measured or marked as not yet done.
+Status of commit `ad3479f`, 2026-12-23. Everything here is measured or marked as not yet done.
 Verified in the Azahar emulator only; **no run on console hardware has happened yet**.
 
 ## Build and install
@@ -22,7 +22,10 @@ skipped.
 
 | Topic | Decision | Why |
 |---|---|---|
-| Renderer | Software, on the ARM11, into the engine's 8-bit frame | In the one pose compared with retail the lit floor agrees within one colour level (`CONFORMANCE.md`, Renderer), and with a coverage buffer it draws tens of faces per frame, not thousands. PICA would need every lit surface as its own texture. Revisit only if the frame target cannot be met. |
+| Renderer | Software, on the ARM11, into the engine's 8-bit frame | In the one pose compared with retail the lit floor agrees within one colour level (`CONFORMANCE.md`, Renderer), and with a coverage buffer it draws tens of faces per frame, not thousands. PICA would need every lit surface as its own texture. The graphics chip is not used at all. |
+| Second processor | The system's core draws bands of rows, turns the finished picture into the panel's colours beside the next frame, and mixes sound (`src/pal/common/jobs.c`) | An Old 3DS lends up to 80 % of it. The port asks for 80, 50, then 30 %; without it the game does everything itself. Pictures are the same either way (`two-cores.md`) |
+| Effects | Half of the flamethrower's glow and smoke is left out | Its sprites lie on top of each other and cost the most (`actor_fx.h`) |
+| Coloured light | Not there | As far as found, the original has it only on a 3D card |
 | Resolution | 320x200 internal, scaled at present to the full 400x240 top screen (x1.25 by x1.2) | Within 4 % of uniform, no bars, and all pinned HUD coordinates stay valid |
 | Colour | Palette lookup to RGB565 at present time | Gamma and palette effects cost nothing in the renderer |
 | Assets | Read the original packs in place; no repacking | The packs are random access and members load on demand, so per-level subsetting saves SD space but no memory |
@@ -48,9 +51,12 @@ Light is baked at most 64K texels per frame (`SCENE_BAKE_BUDGET`); a coarser mip
 the fine one is ready. The values are in `src/pal/n3ds/Makefile` and `main_n3ds.c`.
 
 **Measured** in the emulator with a build that writes the heap's size in front of every log line. Largest
-heap, in million bytes: 23.3 to 26.8 over the 23 maps (200 frames with movement and fire; MISSION is the
-largest), 30.2 in a longer fight on COMPANY, 25.5 after five changes of level. The program itself adds 2.9
-and the linear heap 4. That makes about 37 at most, of 64 MB.
+heap, in million bytes: MISSION 27.4, ZOO 26.9, DOWNTOWN 26.6, GENERATE 25.4, KAW1 24.7 (200 frames with movement
+and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2 and the linear heap 4. That makes about
+38 at most, of 64 MB. The other maps were not measured on this commit.
+
+From the start of the program until everything is loaded: 1.6 s (KAW1) to 4.3 s (DOWNTOWN) on these maps,
+emulated. How fast a real card is, is unknown.
 
 *Open:* free memory on a real Old 3DS, as `.3dsx` and as `.cia`; memory during a cutscene; a session of
 an hour.
@@ -67,68 +73,72 @@ an hour.
 | Y | use |
 | X (or ZL) | run |
 | START | menu |
-| SELECT | accept |
-| Touch drag | turn (mouse look) |
+| SELECT, pressed alone | accept |
+| SELECT held + D-Pad | up: previous weapon; down: medkit; left: crouch; right: stand up |
+| SELECT held + L / R | aim down / up |
+| SELECT held + B / A | aim level / drop weapon |
+| SELECT held + Y / X | camera mode / run lock |
+| SELECT held + START | quick save |
+| Touch drag | turn (mouse look); not when the drag begins on a tab |
 | Touch, a tab of the PDD | open that section |
 
-No button drops things, chooses a weapon backwards, changes the camera or aims up and down, and there is
-no text entry (saved games keep the suggested name). Saving and loading go through the menu.
-`userdef.cfg` in `sdmc:/3ds/tnp/` keeps the settings; it can hold other bindings.
+There is no text entry (saved games keep the suggested name). Quick load is in the menu. `userdef.cfg` in
+`sdmc:/3ds/tnp/` keeps the settings; it can hold other bindings, and Remap Controls works.
 
 ## Bottom screen
 
 The PDD is always there and never covers the game. It starts with the area map. Its eight tabs are
 touch buttons, and a script that opens a section turns to that page. At a level exit it shows the
-choice of destinations. Because a redraw costs about 65 ms on an Old 3DS (emulated, `25beeac`), the page
+choice of destinations. A redraw costs 22 ms on an Old 3DS (emulated, `e453471`; 63 before). The page
 is drawn only when it changes: at once for a new page, four times a second at an exit, and otherwise at
 most every two seconds and only if its data differ (`Engine_SecondScreen`).
 
 ## Performance
 
-Azahar, set to Old 3DS. Milliseconds per frame; the target of 30 frames per second is 33.3. Player standing
-at the start of the level, mean of frames 61 to 180, sound off.
+Azahar, set to Old 3DS. Milliseconds per frame; the target of 30 frames per second is 33.3.
+
+**What these figures are worth.** As far as known the emulator has no model of the caches and puts no limit
+on the second processor, which a real console does; this was not checked for this document. Sound is off unless said otherwise. So a console can be slower, and
+nobody knows by how much.
+
+**Four places a map**, standing and then turning while shooting, 1411 frames each. "Before" is the build
+without the second processor, on the morning of the same day.
+
+| Map | Before, mean | Mean | Within 33 ms | Worst |
+|---|---|---|---|---|
+| COMPANY | 55.8 | 27.4 | 93 % | 73 |
+| BAMC | 60.4 | 31.1 | 68 % | 62 |
+| PRISON | 49.4 | 25.3 | 92 % | 76 |
+| MISSION | 53.4 | 27.3 | 74 % | 98 |
+| SEWER | 41.1 | 20.6 | 96 % | 72 |
+
+**With sound** (an empty stand-in for the DSP firmware, so the mixer runs but nothing is heard): COMPANY 28.5,
+BAMC 32.2. That is about 1 ms more.
+
+**Every map**, player standing at the start, mean of frames 61 to 180:
 
 | Map | Mean | Worst | Map | Mean | Worst |
 |---|---|---|---|---|---|
-| COLOSSUS | 26.3 | 26.8 | MISSION | 36.6 | 37.2 |
-| MALL | 27.0 | 27.6 | MCC | 38.4 | 45.4 |
-| KAW1 | 27.9 | 29.6 | **COMPANY** | 38.7 | 41.0 |
-| ILABS | 28.7 | 29.6 | CAMPUS | 39.8 | 43.1 |
-| DOME | 30.9 | 43.5 | **SEWER** | 40.4 | 42.3 |
-| **RIVER** | 33.7 | 42.4 | GENERATE | 40.6 | 52.1 |
-| MDEPOT | 34.4 | 41.3 | BAMC | 41.6 | 43.7 |
-| PROVING | 34.5 | 37.5 | **PRISON** | 43.5 | 46.7 |
-| KAW3 | 35.5 | 36.6 | NUCLEAR | 43.8 | 47.9 |
-| CATHEDRA | 35.8 | 37.0 | KAW2 | 46.5 | 50.6 |
-| **TRANSIT** | 35.9 | 38.6 | ZOO | 47.5 | 48.2 |
-| DOWNTOWN | 36.4 | 49.8 | | | |
+| COLOSSUS | 10.3 | 11.4 | PRISON | 20.4 | 30.4 |
+| KAW1 | 12.3 | 17.2 | GENERATE | 20.5 | 32.4 |
+| ILABS | 12.4 | 14.0 | MISSION | 20.5 | 21.8 |
+| MALL | 16.6 | 17.5 | PROVING | 21.2 | 25.6 |
+| CATHEDRA | 16.8 | 18.5 | KAW2 | 21.9 | 24.7 |
+| KAW3 | 17.1 | 19.6 | NUCLEAR | 25.5 | 28.0 |
+| DOWNTOWN | 17.9 | 27.2 | CAMPUS | 26.4 | 29.4 |
+| BAMC | 19.5 | 21.2 | DOME | 26.9 | 30.6 |
+| TRANSIT | 19.6 | 21.7 | MDEPOT | 28.1 | 31.4 |
+| COMPANY | 19.6 | 46.3 | SEWER | 28.2 | 33.0 |
+| RIVER | 20.2 | 23.2 | ZOO | 32.8 | 41.9 |
+| MCC | 20.2 | 32.5 | | | |
 
-| Other runs | Mean | Worst |
-|---|---|---|
-| COMPANY, scripted gunfight, 360 frames | 42.4 | 79.4 |
-| DEMO1 played back, 1140 frames | 34.0 | 68.4 |
-| COMPANY, standing, **with sound** | 40.7 | 43.7 |
-| COMPANY, gunfight, **with sound** | 45.2 | 83.0 |
+All 23 maps stay below 33.3 ms on average when nothing happens; ZOO is the closest. A scripted gunfight on
+COMPANY (360 frames) takes 21.5 on average, 46.5 at worst; DEMO1 played back (1140 frames) 22.6 and
+41.7.
 
-So 5 of 23 maps reach the target when nothing happens, and the game runs at 21 to 38 frames per second. The
-emulator plays sound only if a file `dspfirm.cdc` is present; without it the mixer does not run. The two
-runs with sound used an empty stand-in file. They cost 2 to 3 ms more, so all other figures are too low by
-about that much.
-
-From the start of the program until everything is loaded: 1.6 to 4.4 s (KAW1 and DOWNTOWN), emulated. The
-emulator reads the card faster or slower than a real one; that is unknown.
-
-| History, COMPANY standing | ms |
-|---|---|
-| 2026-12-22, before the work | 357 |
-| `83b814d` | 70 |
-| `c47cba9` | 61 |
-| `fbdfb73` | 43.5 |
-| `96ce32a`, right view and see-through faces | 37.9 |
-| `9fcedc9` | 38.7 |
-
-The older figures are from the commit messages. Those before `96ce32a` were taken with the camera looking
-straight down and without see-through faces.
+> **OPEN — whole game on the emulated 3DS.** The recorded game (`routes/ending_recruit.keys`, 68,078 frames)
+> is being run in the emulator with `--profile`. Result: **[to be filled in]** (reaches the ending or not,
+> script faults, mean and worst frame, largest heap).
 
 **Old 3DS hardware:** no figures. **New 3DS:** not measured.
 
@@ -136,19 +146,20 @@ straight down and without see-through faces.
 
 There has been no run on hardware at all. In particular nobody knows:
 
-- the frame times, and whether the emulator's are right;
+- the frame times, what the caches cost, and how much of the second processor the system gives;
 - **sound**: effects, music and the sound of movies through the real DSP and a real `dspfirm.cdc`;
 - leaving through the **HOME** menu, sleep mode, and returning from either;
-- the **D-pad**: next weapon, choosing and using an item (`2268ac8`);
+- the **D-pad** and the combinations with SELECT;
 - the **crash handler** and the log's last lines (simulated in the emulator only);
 - the speed of the **SD card**: loading a level, reading a movie, writing the log and a saved game;
-- the touch screen's tabs (a drag across one also turns the view, `bottom-screen-clock-outline.md` A1, open), the Circle Pad's dead zone, the `.cia`.
+- a write to the card that is cut short (the recovery of settings and saves is tested on the desktop only);
+- the touch screen's tabs, the Circle Pad's dead zone, the `.cia`.
 
 ## Exit criteria of Phase 4 (PROJECT-SPEC 4.4)
 
 | Criterion | State |
 |---|---|
-| A demo level playable on Old 3DS hardware at a stable target framerate, memory budget met | **Not met.** No hardware run; in the emulator most maps miss 30 frames per second. The memory budget holds in the emulator |
+| A demo level playable on Old 3DS hardware at a stable target framerate, memory budget met | **Open** until there is real hardware. In the emulator five levels run at 20 to 31 ms on average, with 4 to 32 % of the frames over 33 ms; the memory budget holds there |
 | No bundled assets; works on the user's copy | Met. The packs are read as they are, there is no packer |
 | Both screens used without breaking the original's meaning | Done, tested in the emulator |
 | Every substitution documented | Met: the table of decisions above |
