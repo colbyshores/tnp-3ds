@@ -301,6 +301,7 @@ static struct {
     LightEvent room;                     /* a ready picture has been sent */
     Pace       pace;
     u16       *buffer[3];
+    int        newest;                   /* the last one that was finished, -1 = none */
     unsigned   bank;                     /* the system keeps two; it is given the other one each time */
     int        up;
 } top;
@@ -351,6 +352,7 @@ static void top_start(void)
 {
     pace_init(&top.pace, 0u, 1);
     top.bank = 0u;
+    top.newest = -1;
     top.up = 1;
     gspSetEventCallback(GSPGPU_EVENT_VBlank0, on_refresh, NULL, false);
 }
@@ -441,6 +443,7 @@ pal_result PAL_Init(void)
 
 void PAL_Shutdown(void)
 {
+    PAL_Gpu_Close();                     /* nothing when the engine has done it; not so after a fatal error */
     helper_stop();
     if (g_up) {
         const Pace *p = &top.pace;
@@ -656,6 +659,7 @@ static void present(void *unused)
     }
     GSPGPU_FlushDataCache(dst, TOP_W * TOP_H * sizeof *dst);
     LightLock_Lock(&top.lock);
+    top.newest = buffer;
     pace_ready(&top.pace, buffer);
     LightLock_Unlock(&top.lock);
 }
@@ -709,9 +713,12 @@ int n3ds_top_take(void)
     return i;
 }
 
+u16 *n3ds_top_newest(void) { return top.newest >= 0 ? top.buffer[top.newest] : NULL; }
+
 void n3ds_top_ready(int i)
 {
     LightLock_Lock(&top.lock);
+    top.newest = i;
     pace_ready(&top.pace, i);
     LightLock_Unlock(&top.lock);
 }

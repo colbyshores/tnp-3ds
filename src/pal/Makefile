@@ -64,7 +64,7 @@ all: $(LIB)
 $(LIB): $(OBJS)
 	$(AR) rcs $@ $^
 
-HEADERS := $(wildcard common/*.h)
+HEADERS := $(wildcard common/*.h desktop/*.h)
 common/%.o: common/%.c pal.h $(HEADERS)
 	$(CC) $(CFLAGS) -O2 -c $< -o $@
 

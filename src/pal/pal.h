@@ -1052,7 +1052,7 @@ typedef struct pal_gpu_picture {
     float                line[2], ambient;    /* slope, and base in 0..1; the least light, 0..1 */
     const pal_gpu_draw  *draw;            /* in this order; depth is tested (not farther) and written */
     int                  draws;
-    int                  greenOnly;       /* night vision: only the green of the draws is seen */
+    int                  greenOnly;       /* a remote monitor: only the green of the draws is seen */
     const uint8_t       *over;            /* an 8 bit picture over all that, 0 = clear; or NULL */
     int                  overWidth, overHeight;
     const uint8_t       *overPalette;     /* 768 bytes */
@@ -1069,7 +1069,7 @@ int  PAL_Gpu_Open(void);
 void PAL_Gpu_Close(void);
 int  PAL_Gpu_Info(pal_gpu_info *out);     /* 0 while it is not open */
 
-/* A texture of w x h, both powers of two from 8 to 1024, with that many mips; 0 = no room. It repeats
+/* A texture of w x h, both powers of two from 8 to 1024, with that many mips, none under 8; 0 = no room. It repeats
  * unless told otherwise. PAL_Gpu_TextureLoad fills a mip; rgba says what the 256 values look like, and
  * their alpha is 0 or 255. A texture that is freed may still be used by pictures shown before. */
 #define PAL_GPU_CLAMP_U 1u

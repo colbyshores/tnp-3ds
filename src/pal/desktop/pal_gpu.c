@@ -165,7 +165,8 @@ static int start(void)
     int                      i;
 
 #define FETCH(ret, name, args) \
-    if ((p##name = (ret (APIENTRY *) args)SDL_GL_GetProcAddress("gl" #name)) == NULL) { \
+    if ((p##name = (ret (APIENTRY *) args)SDL_GL_GetProcAddress("gl" #name)) == NULL && \
+        (p##name = (ret (APIENTRY *) args)SDL_GL_GetProcAddress("gl" #name "EXT")) == NULL) { \
         PAL_Log("GPU: no gl" #name); return 0; }
     FUNCTIONS(FETCH)
     BASIC(FETCH)
@@ -178,8 +179,10 @@ static int start(void)
         pBindAttribLocation(G->program, (GLuint)i, attribute[i]);
     pLinkProgram(G->program);
     pGetProgramiv(G->program, GL_LINK_STATUS, &ok);
-    if (!ok)
+    if (!ok) {
+        PAL_Log("GPU: the shaders do not go together");
         return 0;
+    }
     for (i = 0; i < UNIFORMS; i++)
         G->uniform[i] = pGetUniformLocation(G->program, g_uniform[i]);
     pGenBuffers(2, G->vertices);
@@ -208,8 +211,12 @@ int PAL_Gpu_Open(void)
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
     window = pal_video_window_for_gl(1);
-    if (window == NULL || (G = calloc(1, sizeof *G)) == NULL)
+    if (window == NULL)
         return 0;
+    if ((G = calloc(1, sizeof *G)) == NULL) {
+        (void)pal_video_window_for_gl(0);
+        return 0;
+    }
     G->context = SDL_GL_CreateContext(window);
     if (G->context == NULL || !start()) {
         snprintf(line, sizeof line, "GPU: cannot be used: %.150s", SDL_GetError());
@@ -239,7 +246,8 @@ int PAL_Gpu_Info(pal_gpu_info *out)
 {
     if (G == NULL)
         return 0;
-    pal_video_picture_size(&out->width, &out->height);
+    out->width = G->w;                    /* of the last picture: what PAL_Gpu_ReadPixels has */
+    out->height = G->h;
     out->lights = 16;
     out->bytes = 256 << 20;
     return 1;
@@ -249,7 +257,7 @@ int PAL_Gpu_Texture(int w, int h, int mips, unsigned flags)
 {
     int i;
 
-    for (i = 1; G != NULL && i < PAL_GPU_TEXTURES; i++)
+    for (i = 1; G != NULL && gpu_size_ok(w, h, mips) && i < PAL_GPU_TEXTURES; i++)
         if (G->texture[i] == 0u) {
             pGenTextures(1, &G->texture[i]);
             pBindTexture(GL_TEXTURE_2D, G->texture[i]);
@@ -266,13 +274,12 @@ void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint
     int      w, h, i;
     uint32_t color[256];
 
-    if (G == NULL || texture <= 0 || texture >= PAL_GPU_TEXTURES || G->texture[texture] == 0u)
+    if (G == NULL || texture <= 0 || texture >= PAL_GPU_TEXTURES || G->texture[texture] == 0u || mip < 0 ||
+        mip > 7 || G->size[texture][0] >> mip < 8 || G->size[texture][1] >> mip < 8)
         return;
     memcpy(color, rgba, sizeof color);
     w = G->size[texture][0] >> mip;
     h = G->size[texture][1] >> mip;
-    w = w < 1 ? 1 : w;
-    h = h < 1 ? 1 : h;
     for (i = 0; i < w * h; i++)
         G->rgba[i] = color[pixels[i]];
     pBindTexture(GL_TEXTURE_2D, G->texture[texture]);
@@ -358,6 +365,8 @@ static void lay_over(const uint8_t *px, int w, int h, int stride, const uint8_t 
     uint32_t color[256];
     int      i, x, y;
 
+    if (w <= 0 || h <= 0 || w > 1024 || h > 1024)
+        return;
     for (i = 0; i < 256; i++) {
         const uint8_t c[4] = { palette[i * 3], palette[i * 3 + 1], palette[i * 3 + 2],
                                (uint8_t)(i == 0 && clear ? 0 : 255) };
