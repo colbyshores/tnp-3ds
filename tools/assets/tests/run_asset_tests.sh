@@ -8,7 +8,7 @@
 #   tests/run_asset_tests.sh /path/to/TNP.VPK /path/to/MAPS.VPK
 #
 # The strongest oracle is the repack check: reading an archive, re-running the
-# ported RLE codec and rewriting the container must reproduce the original file
+# RLE codec and rewriting the container must reproduce the original file
 # byte for byte. Any drift in the codec, the index layout or the 25 % gate shows
 # up as a cmp failure.
 #

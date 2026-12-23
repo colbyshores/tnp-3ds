@@ -9,6 +9,7 @@ real archive opens: the output-driven RLE loop, the terminator test, and the
 index arithmetic.
 
 SPEC SOURCE: `research/notes/formats/vpk.md`, `research/notes/formats/vpack-writer.md`,
+`research/notes/formats/rle-codec.md` (the codec),
 `research/notes/analysis/resource-layer.md` §3–§8.
 
 ## Why it is a separate library
@@ -47,7 +48,7 @@ Two contracts worth knowing before calling anything:
    size from the 6-byte container header, then `vpk_rle_decompress` fills a
    buffer of exactly that size. The decoder is **output-cursor driven** — it
    fills until `oSize` bytes exist and only *then* requires the next input byte
-   to be `0x97` (`CCompressor::Decompress`, `research/sources/vpacksrc/VPACK.CPP:865-912`).
+   to be `0x97` (`rle-codec.md`, section 4).
    A decoder that scans the input for `0x97` decodes past the terminator and
    silently returns the wrong length; that bug produced 213 bogus `.TEX`
    failures in the parity harness before it was caught.
@@ -60,7 +61,7 @@ Two contracts worth knowing before calling anything:
 
 ```sh
 make          # -> libasset.a
-make test     # tests/test_asset.c — 104 synthetic checks, 0 failures
+make test     # tests/test_asset.c — 230 synthetic checks, 0 failures
 make check-core   # nm -u gate: only <string.h> helpers may be undefined
 ```
 
@@ -83,7 +84,6 @@ archives as arguments:
 
 ## Provenance
 
-The sentinel-RLE codec is a C port of `CCompressor::ChooseSentinel / Compress /
-Decompress` in the recovered `VPACK.CPP` (Raven Software, "(c) 1997 Raven
-Software Corp."), which states no licence, so it is not GPL (`docs/CONFORMANCE.md`, open questions). Everything
+The sentinel-RLE codec is original: it is written from `research/notes/formats/rle-codec.md`, a
+description made by observing the shipped packs and the behaviour of the earlier codec. Everything
 else is derived from the Phase 1/2 written specs.

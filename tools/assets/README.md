@@ -267,7 +267,7 @@ establish is the stronger inference that a single run of the original tool wrote
 both packs: identical residue is consistent with that, but a deterministic stack
 or a copied header would look the same.
 
-That byte-exactness is the load-bearing result: the ported codec, the sentinel
+That byte-exactness is the load-bearing result: the codec, the sentinel
 choice, the 25 % gate and the index layout all have to be right simultaneously
 for it to hold.
 
@@ -278,28 +278,20 @@ reports.
 
 ## Codec notes
 
-The sentinel RLE codec is a port of the recovered original in
-`research/sources/vpacksrc/VPACK.CPP`; see the provenance note in `src/vpk.h`.
-Three behaviours are load-bearing and are pinned by unit tests:
+The sentinel RLE codec is written from `research/notes/formats/rle-codec.md`, which has worked
+examples; see the provenance note in `src/asset/vpk.h`.
+These behaviours are load-bearing and are pinned by unit tests:
 
 - The sentinel byte is the *least* populated top-3-bit bucket, ties going to the
-  lowest index (`VPACK.CPP:757-763`). A tie over 256 distinct bytes yields 0.
+  lowest index. A tie over 256 distinct bytes yields 0.
 - Compression is applied only to `.SFD`/`.TEX`, and only when it saves strictly
-  more than 25 % (`VPACK.CPP:420-421`, integer arithmetic). `.VBM` is stored
+  more than a quarter, compared exactly (not in whole percent). `.VBM` is stored
   even when its payload is 8192 identical bytes.
-- The compressor refuses an empty input: the original codec cannot round-trip a
-  zero-length stream. The container can hold an empty entry, and `repack` keeps
-  one; `pack` does not make them.
-- The decoder is **output-driven**, like the original. `CCompressor::Decompress`
-  (`VPACK.CPP:865-910`) loops while the *output* pointer is short of
-  `sptr + oSize`, then tests `(input[n] != 0x97) || (ptr != sptr + oSize)`. Both
-  operands describe the output stream: it never compares the input cursor against
-  `iSize`, so bytes stored after the `0x97` terminator are ignored, not rejected.
-  An earlier revision of this port required the terminator to be the final stored
-  byte and attributed that rule to the original, which does not support it. All
-  1,184 compressed entries in the shipped archives do put the terminator last, so
-  the two rules agree on real data; the port now follows the original so it cannot
-  refuse a pack the original would read.
+- The compressor refuses an empty input. The container can hold an empty entry,
+  and `repack` keeps one; `pack` does not make them.
+- The decoder is **output-driven**: it takes tokens until the declared size is
+  reached and only then wants `0x97`. Bytes stored after that are ignored, not
+  rejected. All 1,184 compressed entries of the shipped packs end with it.
 
 ## The SEQ frame-list rule
 

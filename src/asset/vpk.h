@@ -10,21 +10,13 @@
  *
  * SPEC SOURCE (not the binary):
  *   research/notes/formats/vpk.md            — container layout, compression
- *   research/notes/formats/vpack-writer.md   — writer rules, §4 gate, §5 codec
+ *   research/notes/formats/vpack-writer.md   — writer rules
+ *   research/notes/formats/rle-codec.md      — the codec and the size gate
  *   research/notes/analysis/resource-layer.md §5/§6.1 — reader-side confirmation
  *
- * PROVENANCE (PROJECT-SPEC.md §3.1.1 — GPL v2 derivative posture):
- *   The sentinel-RLE codec below (vpk_rle_choose_sentinel / vpk_rle_compress /
- *   vpk_rle_decompress) is a C port of CCompressor::ChooseSentinel /
- *   CCompressor::Compress / CCompressor::Decompress in
- *   research/sources/vpacksrc/VPACK.CPP:736-912 (recovered Raven Software
- *   source, "(c) 1997 Raven Software Corp."). Bounds checks were added where
- *   the original read out of bounds; the accept/reject verdict is unchanged.
- *   The decoder's terminator test is output-driven — it checks output
- *   completion, not input EOF — exactly like VPACK.CPP:865-912, which is
- *   byte-identical to the in-engine CCompressor_Decompress at tnp.exe 0x46fcb0
- *   (resource-layer.md §6.1). Everything else here derives from the Phase 1/2
- *   written specs, not from the recovered source and not from the binary.
+ * THE CODEC (vpk_rle_*) is written from research/notes/formats/rle-codec.md,
+ *   which describes the stream and the encoder's choices from observation of the
+ *   shipped packs. Its output is byte-identical to the shipped streams.
  *
  * LAYERING — what makes this a library and not a tool module:
  *   - No file I/O. Every entry point works on caller-owned memory buffers, so
@@ -41,8 +33,8 @@
  *
  * Portable C11, -Wall -Wextra -Wpedantic clean.
  *
- * Provenance: source-derived for the RLE codec (VPACK.CPP states no licence, so it is not
- * GPL-derived whatever the posture; open question); the rest is spec-derived (vpk.md).
+ * Provenance: original for the run-length codec, written from
+ * research/notes/formats/rle-codec.md; the rest is spec-derived (vpk.md).
  */
 #ifndef TNP_ASSET_VPK_H
 #define TNP_ASSET_VPK_H
@@ -71,12 +63,9 @@ extern "C" {
  * Negative codes; success is 0. Functions documented as returning a byte count
  * return a non-negative count on success and one of these codes on failure.
  *
- * VPK_ERR_REJECTED is pinned to -1 on purpose: the sentinel-RLE codec's failure
- * value is -1, matching the slice-1 tool's contract (the original returned 0
- * for "rejected", CCompressor::Decompress VPACK.CPP:865-912) and the value the
- * tool's validated 167-check suite asserts. The reason a stream is rejected is
- * not actionable for any caller — every caller treats it as "this blob is not a
- * valid compressed entry" — so the codec does not subdivide it. */
+ * VPK_ERR_REJECTED is pinned to -1: it is the run-length codec's only failure
+ * value, and the tests of the tools assert it. The codec does not say why a stream
+ * was rejected, because no caller could act on it. */
 typedef enum vpk_status {
     VPK_OK           =  0,
     VPK_ERR_REJECTED = -1,  /* the sentinel-RLE codec rejected the stream      */
@@ -136,25 +125,25 @@ typedef struct {
  * ASCII path of M_StrUpper. */
 void vpk_normalize_name(const char *in, char *out, size_t outsz);
 
-/* --- sentinel-RLE codec (ported, see the provenance note above) ------------- */
+/* --- run-length codec (research/notes/formats/rle-codec.md) ---------------- */
 
-/* Least-populated 5-bit bucket index, 0..7 (VPACK.CPP:736-763). */
+/* The escape group for this data, 0..7: the least used value of the top three
+ * bits, the lowest one among equals. 0 for no data. */
 int vpk_rle_choose_sentinel(const uint8_t *in, size_t inlen);
 
-/* Pass 1 of the two-pass contract (resource-layer.md §4.5/§8.6): the stored
- * uncompressed size from the container header, or VPK_ERR_REJECTED (-1) when
- * the buffer is not a valid compressed container header. */
+/* The size of the decoded data, from the first six bytes of a stream (more may
+ * be passed). VPK_ERR_REJECTED if they are not the start of a stream. */
 long vpk_rle_decompressed_size(const uint8_t *in, size_t inlen);
 
-/* Pass 2: decode into out (capacity outcap). Returns the byte count produced,
- * or VPK_ERR_REJECTED (-1) if the stream is not acceptable — bad header,
- * truncated tokens, missing 0x97 terminator, or an output too small for the
- * declared size. */
+/* Decode a stream into out. Returns the decoded size, or VPK_ERR_REJECTED if the
+ * stream is damaged or outcap is less than that size. Never reads beyond inlen
+ * or writes beyond the size the stream declares; after a rejection the bytes up
+ * to that size are undefined. Bytes after the end mark are ignored. */
 long vpk_rle_decompress(const uint8_t *in, size_t inlen,
                         uint8_t *out, size_t outcap);
 
-/* Encode. Returns bytes written, or 0 when the output capacity is too small or
- * inlen == 0 (which the original codec cannot round-trip). */
+/* Encode data. Returns the stream size, or 0 for no data or if outcap is too
+ * small; 2 * inlen + 9 bytes are always enough. */
 size_t vpk_rle_compress(const uint8_t *in, size_t inlen,
                         uint8_t *out, size_t outcap);
 

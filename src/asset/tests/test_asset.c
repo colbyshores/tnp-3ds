@@ -236,8 +236,8 @@ static void t_rle_rejections(void)
               "sentinel 4 stream was rejected");
     }
 
-    /* Output-driven terminator test: bytes stored after 0x97 are ignored by the
-     * original and must be ignored here (parity-harness finding #1). */
+    /* Output-driven terminator test: bytes stored after 0x97 are ignored
+     * (parity-harness finding #1). */
     {
         uint8_t trail[64];
         memcpy(trail, good, badlen);
@@ -253,6 +253,57 @@ static void t_rle_rejections(void)
         CHECK(vpk_rle_compress(&one, 0, out, sizeof(out)) == 0,
               "empty input was compressed");
     }
+}
+
+/* The worked examples of research/notes/formats/rle-codec.md: the exact bytes of
+ * the encoder, and the same bytes decoded. `pad` further copies of the last data
+ * byte are appended to the data. */
+static void t_rle_examples(void)
+{
+    static const struct {
+        size_t  len, pad, clen;
+        uint8_t data[12], stream[20];
+    } ex[] = {
+        { 4, 0, 13, {0x41,0x42,0x43,0x43}, {0,1,4,0,0,0, 0,0,0x41,0x42,2,0x43,0x97} },
+        { 1, 0, 8, {0}, {1,1,1,0,0,0, 0,0x97} },
+        { 8, 0, 16, {0,0x20,0x40,0x60,0x80,0xA0,0xC0,0xE0},
+          {0,1,8,0,0,0, 1,0,0x20,0x40,0x60,0x80,0xA0,0xC0,0xE0,0x97} },
+        { 9, 2, 18, {0,0x20,0x40,0x60,0x80,0xA0,0xC0,0xE0,0},
+          {1,1,11,0,0,0, 0,0x21,0x20,0x40,0x60,0x80,0xA0,0xC0,0xE0,0x23,0,0x97} },
+        { 1, 31, 12, {0x41}, {0,1,32,0,0,0, 0,0,0x1F,0x41,0x41,0x97} },
+        { 1, 39, 13, {0x41}, {0,1,40,0,0,0, 0,0,0x1F,0x41,9,0x41,0x97} },
+        { 1, 0, 10, {0x97}, {0,1,1,0,0,0, 0,0,0x97,0x97} },
+        { 8, 22, 16, {0,0x20,0x40,0x60,0xA0,0xC0,0xE0,0x41},
+          {4,1,30,0,0,0, 0,0x20,0x40,0x60,0xA0,0xC0,0xE0,0x97,0x41,0x97} },
+    };
+    /* A run of 0 copies in the middle; runs that end past the declared size. */
+    static const uint8_t zero_run[] = {0,1,3,0,0,0, 0,0x41,2,0x42,0x43,0x97};
+    static const uint8_t too_long[] = {0,1,3,0,0,0, 4,0x41,0x97,0x97};
+    static const uint8_t no_value[] = {0,1,3,0,0,0, 3};
+    static const uint8_t none[] = {0,1,0,0,0,0,0x97};
+    uint8_t data[64], out[64];
+    size_t i, n, cap;
+
+    section("RLE worked examples");
+    for (i = 0; i < sizeof(ex) / sizeof(ex[0]); i++) {
+        n = ex[i].len + ex[i].pad;
+        memcpy(data, ex[i].data, ex[i].len);
+        memset(data + ex[i].len, ex[i].data[ex[i].len - 1], ex[i].pad);
+        CHECK(vpk_rle_compress(data, n, out, sizeof(out)) == ex[i].clen &&
+              memcmp(out, ex[i].stream, ex[i].clen) == 0, "example %zu: stream differs", i);
+        for (cap = 0; cap < ex[i].clen; cap++) {
+            CHECK(vpk_rle_compress(data, n, out, cap) == 0, "example %zu: fits in %zu", i, cap);
+        }
+        CHECK(vpk_rle_decompress(ex[i].stream, ex[i].clen, out, n) == (long)n &&
+              memcmp(out, data, n) == 0, "example %zu: decoded data differs", i);
+    }
+    CHECK(vpk_rle_decompress(zero_run, sizeof(zero_run), out, 3) == 3 &&
+          memcmp(out, "BBC", 3) == 0, "run of 0 copies");
+    out[3] = 0x5A;
+    CHECK(vpk_rle_decompress(too_long, sizeof(too_long), out, sizeof(out)) < 0 &&
+          out[3] == 0x5A, "run past the declared size");
+    CHECK(vpk_rle_decompress(no_value, sizeof(no_value), out, sizeof(out)) < 0, "run without value");
+    CHECK(vpk_rle_decompress(none, sizeof(none), out, 0) == 0, "declared size 0");
 }
 
 static void t_ext_and_normalize(void)
@@ -544,6 +595,7 @@ int main(void)
     printf("libasset unit tests (asset-less)\n");
     t_rle_roundtrip();
     t_rle_rejections();
+    t_rle_examples();
     t_ext_and_normalize();
     t_header();
     t_index();

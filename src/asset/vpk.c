@@ -4,11 +4,12 @@
  *
  * No file I/O, no allocation, no PAL: <string.h> is the only external surface.
  *
- * Provenance: source-derived for the RLE codec (VPACK.CPP, no licence stated); the rest
- * is spec-derived. See vpk.h.
+ * Provenance: original for the run-length codec, written from
+ * research/notes/formats/rle-codec.md; the rest is spec-derived. See vpk.h.
  */
 #include "vpk.h"
 
+#include <limits.h>
 #include <string.h>
 
 /* --- little-endian field access --------------------------------------------
@@ -70,139 +71,154 @@ void vpk_normalize_name(const char *in, char *out, size_t outsz)
     out[i] = '\0';
 }
 
-/* --- sentinel RLE codec (ported from VPACK.CPP:736-912, see vpk.h) ---------- */
+/* --- run-length codec -------------------------------------------------------
+ * Written from research/notes/formats/rle-codec.md; the section numbers below are
+ * that note's. A "group" is the 32 byte values that share their top three bits.
+ * `byte - base`, unsigned, is the copy count if the byte is a run token of the
+ * escape group starting at `base`, and GROUP_SPAN or more for any other byte. */
 
+enum {
+    GROUPS      = 8,
+    GROUP_SPAN  = 32,             /* values per group                          */
+    LONGEST_RUN = GROUP_SPAN - 1, /* the largest count a run token can hold    */
+    SHORT_RUN   = 4,              /* most runs are no longer than this         */
+    PREFIX_SIZE = 6               /* escape group, 01, size of the data        */
+};
+
+/* Section 3: the emptiest group, the lowest one among equals. */
 int vpk_rle_choose_sentinel(const uint8_t *in, size_t inlen)
 {
-    uint32_t counts[8];
-    size_t i;
-    int best = 0;
-    uint32_t min = 0xFFFFFFFFu;
+    size_t population[GROUPS] = {0};
+    int group, emptiest = 0;
 
     if (in == NULL) return 0;
-    for (i = 0; i < 8; i++) counts[i] = 0;
-    for (i = 0; i < inlen; i++) counts[in[i] >> 5]++;
-    /* Strict '<' keeps the lowest index on a tie, matching VPACK.CPP:757-763. */
-    for (i = 0; i < 8; i++) {
-        if (counts[i] < min) {
-            min = counts[i];
-            best = (int)i;
-        }
+    while (inlen > 0) population[in[--inlen] / GROUP_SPAN]++;
+    for (group = 1; group < GROUPS; group++) {
+        if (population[group] < population[emptiest]) emptiest = group;
     }
-    return best;
+    return emptiest;
 }
 
 long vpk_rle_decompressed_size(const uint8_t *in, size_t inlen)
 {
-    /* The codec's failure value is -1, not a vpk_status: the original returned
-     * 0 for "rejected" (CCompressor::Decompress, VPACK.CPP:865-912), the slice-1
-     * tool settled on -1, and the distinction between *why* a stream is rejected
-     * is not actionable for any caller — every caller treats it as "this blob is
-     * not a valid compressed entry". Container-level failures keep their
-     * vpk_status codes. */
-    if (in == NULL || inlen < 6) return -1;
-    if (in[0] > 7) return -1;
-    if (in[1] != 1) return -1;
-    return (long)rd32(in + 2);
+    uint32_t size;
+
+    if (in == NULL || inlen < PREFIX_SIZE) return VPK_ERR_REJECTED;
+    if (in[0] >= GROUPS || in[1] != 1) return VPK_ERR_REJECTED;
+    size = rd32(in + 2);
+#if LONG_MAX < UINT32_MAX
+    if (size > LONG_MAX) return VPK_ERR_REJECTED;
+#endif
+    return (long)size;
 }
 
+/* Section 4. `missing` counts the output still to come, `unread` the stream
+ * bytes still there. Each round takes a stretch of literals and then one run. */
 long vpk_rle_decompress(const uint8_t *in, size_t inlen,
                         uint8_t *out, size_t outcap)
 {
-    long oSize;
-    size_t n, o = 0;
-    uint8_t sentinel;
+    const long size = vpk_rle_decompressed_size(in, inlen);
+    size_t missing, unread;
+    unsigned base;
 
-    oSize = vpk_rle_decompressed_size(in, inlen);
-    if (oSize < 0) return -1;
-    if ((size_t)oSize > outcap) return -1;
-    sentinel = in[0];
+    if (size < 0 || (size_t)size > outcap) return VPK_ERR_REJECTED;
+    if (out == NULL && size > 0) return VPK_ERR_REJECTED;
 
-    n = 6; /* sentinel + marker + dword size */
-    while (o < (size_t)oSize) {
-        if (n >= inlen) return -1;
-        if ((in[n] >> 5) == sentinel) {
-            unsigned cnt;
-            uint8_t v;
-            if (n + 1 >= inlen) return -1;
-            v = in[n + 1];
-            cnt = (unsigned)(in[n] & 31);
-            /* The original wrote the whole run first and only caught overshoot
-             * on the final *output*-pointer test (`ptr != sptr + oSize`);
-             * rejecting here is equivalent and safe. */
-            if (o + (size_t)cnt > (size_t)oSize) return -1;
-            for (; cnt > 0; cnt--) out[o++] = v;
-            n += 2;
-        } else {
-            out[o++] = in[n++];
+    base = in[0] * (unsigned)GROUP_SPAN;
+    in += PREFIX_SIZE;
+    unread = inlen - PREFIX_SIZE;
+    missing = (size_t)size;
+
+    while (missing > 0) {
+        /* A literal moves both counts by one, so one limit covers both. */
+        size_t left = missing < unread ? missing : unread;
+        const size_t limit = left;
+        unsigned copies = GROUP_SPAN;
+        uint8_t value;
+
+        while (left > 0) {
+            const uint8_t byte = *in;
+            copies = byte - base;
+            if (copies < GROUP_SPAN) break;
+            *out++ = byte;
+            in++;
+            left--;
         }
+        missing -= limit - left;
+        unread -= limit - left;
+        if (missing == 0) break;
+
+        /* A run, or the stream is used up. */
+        if (unread < 2 || copies > missing) return VPK_ERR_REJECTED;
+        value = in[1];
+        if (copies <= SHORT_RUN && missing >= SHORT_RUN) {
+            /* Always four stores: what is too much is still output to come. */
+            out[0] = value;
+            out[1] = value;
+            out[2] = value;
+            out[3] = value;
+        } else {
+            memset(out, value, copies);
+        }
+        out += copies;
+        missing -= copies;
+        unread -= 2;
+        in += 2;
     }
-    if (n >= inlen) return -1;
-    if (in[n] != VPK_RLE_TERMINATOR) return -1;
-    /* Output-driven, exactly like the original. CCompressor::Decompress
-     * (VPACK.CPP:865-910) loops while the *output* pointer is short of
-     * sptr + oSize and then tests `(input[n] != 0x97) || (ptr != sptr + oSize)`.
-     * Both operands are about the output stream: it never compares the input
-     * cursor against iSize, so bytes stored after the terminator are ignored,
-     * not rejected. Requiring the terminator to be the final stored byte would
-     * refuse a blob the original accepted, so that rule is deliberately not
-     * imposed here. */
-    return (long)o;
+
+    if (unread == 0 || *in != VPK_RLE_TERMINATOR) return VPK_ERR_REJECTED;
+    return size;
 }
 
+/* Section 3. One pass, piece by piece. `stop` is where the end mark goes at the
+ * latest, so a token may fill the output up to there. */
 size_t vpk_rle_compress(const uint8_t *in, size_t inlen,
                         uint8_t *out, size_t outcap)
 {
-    int sentinel;
-    size_t o = 0, i;
-    unsigned repCount = 0, repVal = 0;
+    const uint8_t *const start = out;
+    const uint8_t *stop;
+    unsigned base;
+    int group;
 
-    /* The original codec emits a zero-length run for empty input, which its own
-     * decoder then rejects (the 0x97 test lands on the run token). Refuse
-     * rather than produce a stream that cannot round-trip. */
     if (in == NULL || out == NULL || inlen == 0) return 0;
+#if SIZE_MAX > UINT32_MAX
+    if (inlen > UINT32_MAX) return 0; /* the size field has 32 bits */
+#endif
+    if (outcap < PREFIX_SIZE + 1) return 0;
+    stop = out + outcap - 1;
 
-#define VPK_PUT(byte)                                     \
-    do {                                                  \
-        if (o >= outcap) return 0;                        \
-        out[o++] = (uint8_t)(byte);                       \
-    } while (0)
+    group = vpk_rle_choose_sentinel(in, inlen);
+    base = (unsigned)group * GROUP_SPAN;
+    out[0] = (uint8_t)group;
+    out[1] = 1;
+    wr32(out + 2, (uint32_t)inlen);
+    out += PREFIX_SIZE;
 
-    sentinel = vpk_rle_choose_sentinel(in, inlen);
-    VPK_PUT(sentinel);
-    VPK_PUT(1);
-    if (o + 4 > outcap) return 0;
-    wr32(out + o, (uint32_t)inlen);
-    o += 4;
+    if (group == 0 && *in != 0) { /* the lead-in: 0 copies of 00 */
+        if (stop - out < 2) return 0;
+        *out++ = 0;
+        *out++ = 0;
+    }
 
-    for (i = 0; i < inlen; i++) {
-        if (in[i] == repVal) {
-            if (repCount == 31) {
-                VPK_PUT((sentinel << 5) + 31);
-                VPK_PUT(repVal);
-                repCount = 0;
-            }
-            repCount++;
-        } else {
-            if (repCount > 1 || ((repVal >> 5) == (unsigned)sentinel)) {
-                VPK_PUT((sentinel << 5) + repCount);
-                VPK_PUT(repVal);
-            } else if (repCount > 0) {
-                VPK_PUT(repVal);
-            }
-            repCount = 1;
-            repVal = in[i];
+    while (inlen > 0) {
+        const uint8_t value = *in;
+        const unsigned longest = inlen < LONGEST_RUN ? (unsigned)inlen : LONGEST_RUN;
+        unsigned piece = 1;
+
+        while (piece < longest && in[piece] == value) piece++;
+        in += piece;
+        inlen -= piece;
+
+        if (piece > 1 || value - base < GROUP_SPAN) {
+            if (stop - out < 2) return 0;
+            *out++ = (uint8_t)(base + piece);
+        } else if (out == stop) {
+            return 0;
         }
+        *out++ = value;
     }
-    if (repCount > 1 || ((repVal >> 5) == (unsigned)sentinel)) {
-        VPK_PUT((sentinel << 5) + repCount);
-        VPK_PUT(repVal);
-    } else if (repCount > 0) {
-        VPK_PUT(repVal);
-    }
-    VPK_PUT(VPK_RLE_TERMINATOR);
-#undef VPK_PUT
-    return o;
+    *out++ = VPK_RLE_TERMINATOR;
+    return (size_t)(out - start);
 }
 
 int vpk_ext_is_compressible(const char *name)

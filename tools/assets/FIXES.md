@@ -74,15 +74,14 @@ parameterised builder `build_seq_frames(nexts, pcCount, starts, animCount)`:
 
 ## Defect 2 — RLE justification was wrong (behaviour kept, rationale corrected)
 
+> Later: the codec this entry speaks of was replaced by one written from
+> `research/notes/formats/rle-codec.md`. The behaviour below still holds.
+
 **Audit finding (R, §3, P1 #7).** The comment on `vpk_rle_decompress` claimed the
 original "rejected unless the input pointer had landed exactly on `sptr + oSize`,
 so the terminator must be the last stored byte", and the code enforced it with
 `if (n + 1 != inlen) return -1;`. The original is output-driven:
-
-```c
-while (ptr < (sptr+oSize)) { if (n >= iSize) return 0; ... }
-if ((input[n] != 0x97) || (ptr != (sptr+oSize))) return 0;   /* VPACK.CPP:865-910 */
-```
+its last test asks for `0x97` at the input cursor and for a complete output.
 
 Both operands describe the **output** stream; `iSize` is never compared against
 the input cursor, so trailing bytes after `0x97` are ignored. The comment had

@@ -74,6 +74,9 @@ Sibling reader-side tables from the same pass (`loader-validation.md` §2.2), al
 
 ## Compression (`CCompressor`, `vpack.cpp:736-912`)
 
+> The codec and the size gate are specified, with worked examples, in `rle-codec.md`; `src/asset/vpk.c`
+> is written from that note.
+
 Only `.SFD` and `.TEX` files are compressed, and only when the result beats 25% (`vpack.cpp:373-375`, `410-420`). All other types are stored verbatim.
 
 Compressed stream layout (written by `Compress`, `vpack.cpp:770-863`):

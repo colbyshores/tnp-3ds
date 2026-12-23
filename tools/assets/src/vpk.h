@@ -20,14 +20,8 @@
  * SPEC SOURCE: research/notes/formats/vpk.md, formats/vpack-writer.md,
  *              analysis/resource-layer.md §5/§6.1.
  *
- * PROVENANCE (PROJECT-SPEC.md §3.1.1 — GPL/derivative posture): the codec this
- * facade forwards to is a C port of CCompressor::ChooseSentinel / Compress /
- * Decompress in research/sources/vpacksrc/VPACK.CPP:736-912 (recovered Raven
- * Software source, "(c) 1997 Raven Software Corp."), which states no licence;
- * see src/asset/vpk.h for the full note. Everything else is derived from the
- * Phase 1/2 written specs, not from the recovered source.
- *
- * Provenance: original facade; the codec behind it is source-derived, see src/asset/vpk.h.
+ * Provenance: original facade; the codec behind it is original too, written from
+ * research/notes/formats/rle-codec.md, see src/asset/vpk.h.
  */
 #ifndef TNP_VPK_H
 #define TNP_VPK_H

@@ -234,25 +234,22 @@ static void t_rle_reject(void)
     bad[3] = bad[4] = bad[5] = 0;
     CHECK(vpk_rle_decompress(bad, goodn, out, sizeof(out)) == -1,
           "oversized declared size was accepted");
-    /* Trailing bytes after the terminator are ignored, as in the original: its
-     * Decompress loops on the output pointer and its final test is
-     * `(input[n] != 0x97) || (ptr != sptr + oSize)` — output completion, never
-     * input EOF. Rejecting here would refuse a blob the original accepted. */
+    /* Bytes after the end mark are ignored (rle-codec.md, section 4). */
     memcpy(bad, good, goodn);
     bad[goodn] = 0x5A;
     CHECK(vpk_rle_decompress(bad, goodn + 1, out, sizeof(out)) == 16,
-          "trailing byte after the terminator was rejected (original accepts it)");
+          "trailing byte after the terminator was rejected");
     CHECK(memcmp(out, src, sizeof(src)) == 0,
           "payload changed when trailing bytes followed the terminator");
     bad[goodn] = 0x00;
     bad[goodn + 1] = 0x00;
     CHECK(vpk_rle_decompress(bad, goodn + 2, out, sizeof(out)) == 16,
-          "two trailing bytes were rejected (original accepts them)");
+          "two trailing bytes were rejected");
     /* too short to even hold a container */
     CHECK(vpk_rle_decompressed_size(good, 5) == -1, "5-byte container accepted");
     /* empty input is refused rather than emitted as a broken stream */
     CHECK(vpk_rle_compress(good, 0, out, sizeof(out)) == 0,
-          "empty input was compressed (original codec cannot round-trip it)");
+          "empty input was compressed");
 }
 
 static void t_rle_sentinel(void)
@@ -261,7 +258,7 @@ static void t_rle_sentinel(void)
     int i;
 
     SECTION("rle sentinel selection");
-    /* All buckets equal -> tie -> lowest index wins (VPACK.CPP:757-763). */
+    /* All buckets equal -> tie -> lowest index wins (rle-codec.md, section 3). */
     for (i = 0; i < 256; i++) buf[i] = (uint8_t)i;
     CHECK(vpk_rle_choose_sentinel(buf, 256) == 0, "tie did not pick bucket 0");
     /* Bucket 3 empty, others populated -> picks 3. */
@@ -272,7 +269,7 @@ static void t_rle_sentinel(void)
     }
     CHECK(vpk_rle_choose_sentinel(buf, sizeof(buf)) == 3,
           "did not pick the empty bucket 3");
-    /* Empty input -> 0, matching the original's first-minimum rule. */
+    /* Empty input: all groups equal -> 0. */
     CHECK(vpk_rle_choose_sentinel(buf, 0) == 0, "empty input sentinel != 0");
 }
 

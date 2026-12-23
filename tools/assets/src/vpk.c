@@ -375,10 +375,9 @@ int vpk_writer_add(vpk_writer_t *w, const char *name,
         comp = (uint8_t *)malloc(cap);
         if (comp != NULL) {
             size_t csz = vpk_rle_compress(data, len, comp, cap);
-            /* The original gate, VPACK.CPP:420-421: strictly greater than 25 %
-             * savings, integer arithmetic. */
-            if (csz > 0 &&
-                (100 - (int)((int64_t)csz * 100 / (int64_t)len)) > 25) {
+            /* Kept if more than a quarter is saved, compared exactly
+             * (research/notes/formats/rle-codec.md, section 5). */
+            if (csz > 0 && 4 * (uint64_t)csz < 3 * (uint64_t)len) {
                 payload = comp;
                 stored = csz;
                 ctype = 1;

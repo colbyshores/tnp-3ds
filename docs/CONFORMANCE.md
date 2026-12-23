@@ -19,7 +19,7 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 
 | Subsystem | Rating | Largest known gap |
 |---|---|---|
-| Resource, VPK | Retail | codec is ported from a source without a licence |
+| Resource, VPK | Retail | - |
 | Zone memory | Audited, Self | - |
 | Textures, colour | Retail (one frame) | - |
 | Maps | Retail | - |
@@ -76,10 +76,13 @@ All open. Items 1 to 3 are visible to a player; 4 and 5 concern the project itse
 3. **Menu items without effect.** `SND_VOLUME`, `CD_ACTIVE`, `CD_VOLUME`, `JOYSTICK`, `MOUSE` and the
    four sensitivities are registered and can be changed, but nothing reads them†.
    `Audio_SetMaster`, made for the sound volume, has no caller.
-4. **The RLE codec was labelled GPL-derived.** `src/asset/vpk.c` ports `VPACK.CPP`, a recovered
-   Raven source that states no licence (`research/notes/sources.md`). PROJECT-SPEC 3.1 calls such
-   sources "not copyable into shipped code". The label is corrected; the question is open. A codec
-   written from `research/notes/formats/vpk.md` would close it.
+4. **The RLE codec was a port of a source without a licence. Replaced.** `src/asset/vpk.c` ported
+   `VPACK.CPP`, a recovered Raven source (`research/notes/sources.md`) that PROJECT-SPEC 3.1 calls
+   "not copyable into shipped code". The codec is now written from
+   `research/notes/formats/rle-codec.md`, a description made from the shipped packs and from the
+   output of the earlier codec, by an author who had read neither source, apart from single lines
+   quoted in notes and search results. Both packs are reproduced byte for byte, and 420,000
+   generated inputs give the same streams as before.
 5. **Tests that pass without testing.** The collected run (`alltests.sh`, not in the repository)
    gives the map tests the wrong pack, so they report `0/0 .VBM entries ... ALL OK`; it only
    builds the scene, trace and two pcode harnesses; and it does not reach the tests of `zone`,
@@ -344,8 +347,8 @@ loading a file made here.
 
 `python3 tools/provenance_check.py` lists every source file whose header does not say where it comes
 from. Before this report 327 of 373 files had no statement. Now 75 are left; other work was open on
-them, and the lines for them were handed over as a patch. Two files are marked `source-derived`
-(`src/asset/vpk.c`, `vpk.h`), see item 4 above. `src/engine/net/huffman.c` contains 256 numbers read
+them, and the lines for them were handed over as a patch. No file is marked
+`source-derived` any more, see item 4 above. `src/engine/net/huffman.c` contains 256 numbers read
 out of `tnp.exe`; without them no packet of the game can be decoded.
 
 ## Exit criteria of Phase 3 (PROJECT-SPEC 3.4)
@@ -354,5 +357,5 @@ out of `tnp.exe`; without them no packet of the game can be decoded.
 |---|---|
 | Demo levels play to completion with replay parity | **Not met.** Parity is measured at level start and for speeds and timing. No level has been shown to be finished; work on that is running |
 | No platform API outside the PAL, core compiles unmodified elsewhere | Met (`make boundary`†; 3DS build in the emulator) |
-| Provenance per source file | Nearly: 75 files wait for a patch, one licence question is open |
+| Provenance per source file | Nearly: 75 files wait for a patch |
 | Full asset set loads from the user's copy, nothing bundled | Met for `.VBM`, `.TEX`, `.SFD`, `.SEQ`, `.MDS`, `.WAV` and `SCRIPTS.RPC`†; `.AVI` is not played. No game file is in the repository† |
