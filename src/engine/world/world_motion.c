@@ -1,220 +1,286 @@
 /*
- * world_motion.c — the mover-motion half of the runtime tick driver: Phase 3,
- * C11. This is the ONLY world-lane translation unit that calls into the physics
- * core, so it is the only one that pulls in physics.c (and, transitively, the
- * zone/map layers Phys_BuildGrids needs). world.c keeps its link surface free of
- * `Phys_*` symbols by driving this through the World.motionFn hook (see world.h).
+ * world_motion.c — the per-actor physics driver behind World.motionFn: what retail's
+ * Actor_TickEntities (0x402b80, line 1344) does to an actor after its script ran.
+ * Spec-derived (GPL v2 posture); the binary is specification only.
  *
- * WHAT IT DOES (per live mover entity, after the per-frame script step):
- *   read velocity -> gravity -> friction -> build PhysMoveBlock -> Phys_SlideMove
- *   -> write origin + velocity back, killing the velocity along the blocked
- *   normal. The field sources and the gate are documented in world.h's motion
- *   section (PD-W7..PD-W10); this file implements exactly that.
+ *   turn        0x46f1b0  pitch / roll / yaw toward their targets, with messages
+ *   move        0x462920  sleep tests, riding, the mover, messages, friction
+ *   friction    0x46f0b0
  *
- * FIELD SOURCES (PINNED, cited):
- *   origin   entity +0x68/+0x6c/+0x70  (entity.h ENTITY_O_ORIGIN_*; audit §3 row
- *            "+0x04..+0x0c origin xyz from entity +0x68/6c/70")
- *   velocity entity +0x74/+0x78/+0x7c  (entity.h ENTITY_O_VELOCITY_*; audit row
- *            31: move-block +0x10 velocity is copied FROM entity +0x74..7c, so the
- *            entity field is +0x74..7c and the block's +0x10 is the copy)
- *   delta    velocity * dt             (audit row 32 / §11.2: delta is
- *            velocity*frametime, NOT entity +0x80)
- *   radius/height entity +0xdc/+0xe0   (entity.h ENTITY_O_RADIUS/HEIGHT; audit §3
- *            "+0x34/+0x38 radius/height from entity +0xdc/+0xe0")
- *   flags0/flags1   entity +0x11c/+0x120 (audit §3 "+0x44/+0x48 entity flags")
- *   spawner  entity +0x24              (audit row 35 / §3 "+0x40 is the spawner
- *            index from entity +0x24")
- *   sweepMask faces|actors|polyobjs = 7 (audit #37: the entity move-block builder
- *            defaults the mask to 7)
+ * The mover itself (sweeps, floors, steps) is world_collide.c. Polyobjs and subactors
+ * are moved by world_effects.c, which also runs last in a frame.
  *
- * PORT DECISIONS recorded in world.h: PD-W7 (gate = live + non-zero velocity, no
- * pinned mover flag), PD-W8 (gravity folded into the persisted velocity so free
- * fall accumulates and delta.z carries the pinned g·dt²; airborne/grounded split
- * unpinned), PD-W9 (Phys_SlideMove does not touch block->velocity — physics.h
- * PD-P9 defers the write-back to a later slice — so the world lane derives the
- * post-collision velocity by removing the component along the hit normal, the
- * slide model's horizontal-contour result).
+ * WHEN AN ACTOR MOVES (0x462920). Horizontal speed of 1 unit/s or less per axis counts as
+ * none. An actor that came to rest on world floor (+0x120 0x20000) then sleeps until
+ * something gives it speed; one with gravity that has not come to rest keeps falling even
+ * at zero speed; anything else at zero speed is left alone. +0x80 is extra velocity for
+ * this frame only.
  *
- * Platform surface: <string.h> (memset) and <math.h> (fabsf) only, plus the
- * physics/zone/map entry points reached through physics.h. Licensing posture:
- * GPL v2 derivative; decompiled bodies are cited by address as specification
- * only, nothing here is copied from the binary.
+ * FRICTION runs after the move, only with +0x11c bit 1 and only on the ground (0x800).
+ *
+ * PORT DECISIONS
+ *   PD-WM1 Order. Retail runs every actor's script, then moves every brush, then every
+ *          actor. World_Tick calls this hook right after each actor's own script, and
+ *          brushes move at the end of the frame, i.e. before the next frame's actors.
+ *          An actor therefore moves before the scripts of later slots have run.
+ *   PD-WM2 The gravity and friction switches of world.h are test aids and have no retail
+ *          counterpart; both are on in the game.
+ *   PD-WM3 Gravity and friction constants come from World.params, not from the live
+ *          a_* console variables, which this lane does not see.
  */
 #include "world.h"
 
+#include "world_collide.h"
+#include "world_msg.h"
+
 #include "../physics/physics.h"
 
-#include <math.h>     /* fabsf */
-#include <string.h>   /* memset */
+#include <math.h>
+#include <string.h>
 
-/* Member indices (byte offset / 4) for the typed getters that take a dword index. */
-#define WORLD_MEMBER_RADIUS   (ENTITY_O_RADIUS / 4u)        /* +0xdc */
-#define WORLD_MEMBER_HEIGHT   (ENTITY_O_HEIGHT / 4u)        /* +0xe0 */
-#define WORLD_MEMBER_SPAWNER  (ENTITY_O_SPAWNER / 4u)       /* +0x24 */
-#define WORLD_MEMBER_FLAGS1   (ENTITY_O_PCSAV_FLAG / 4u)    /* +0x120 */
+#define PI_F         3.1415927f
+#define TWO_PI       6.2831855f
+#define MAX_SPEED    10000.0f       /* 0x402b80: anything faster is stopped instead */
 
-/*
- * The motion hook. Installed into World.motionFn by World_SetMotion and called by
- * World_Tick once per live entity after its script step. `world->motionOn`,
- * `world->map` and `world->grids` are guaranteed set when this runs (World_Tick
- * only calls a non-NULL hook, and World_SetMotion only installs it once the grids
- * exist).
- */
+#define O_TURN_SPEED 0xc4u          /* pitch, roll, yaw; radians per second */
+#define O_TURN_DEST  0xd0u
+#define O_BEAM_KIND  0x130u         /* >= 5: a beam whose collider spans two points */
+
+static float   getf(const Entity *e, unsigned off) { return Entity_GetFloat(e, off / 4u); }
+static void    setf(Entity *e, unsigned off, float v) { Entity_SetFloat(e, off / 4u, v); }
+static int32_t geti(const Entity *e, unsigned off) { return Entity_GetInt(e, off / 4u); }
+
+static void get3(const Entity *e, unsigned off, float v[3])
+{ int i; for (i = 0; i < 3; i++) v[i] = getf(e, off + 4u * (unsigned)i); }
+static void clear3(Entity *e, unsigned off)
+{ int i; for (i = 0; i < 3; i++) setf(e, off + 4u * (unsigned)i, 0.0f); }
+static float sq3(const float v[3]) { return v[0] * v[0] + v[1] * v[1] + v[2] * v[2]; }
+
+static float wrap_pi(float a)                                               /* 0x43fc10 */
+{
+    if (fabsf(a) > 94.2477822303772f)
+        a = atan2f(sinf(a), cosf(a));
+    while (a < -PI_F) a += TWO_PI;
+    while (a >= PI_F) a -= TWO_PI;
+    return a;
+}
+
+/* 0x402b80, line 1370: a beam's collider is the box between its two end points. Its far
+ * end is stored in the angle members; a subactor's near end is relative to its parent. */
+static void beam_collider(const World *w, Entity *e)
+{
+    float near[3], v[3], dx, dy;
+    int   i;
+
+    if (geti(e, O_BEAM_KIND) < 5)
+        return;
+    Entity_GetOrigin(e, near);
+    if (Entity_HasFlag(e, WC_F_SUBACTOR)) {
+        const Entity *p = Entity_ConstAt(w->pool, geti(e, ENTITY_O_SPAWNER));
+        if (p == NULL)
+            return;
+        Entity_GetOrigin(p, near);
+        Entity_GetVelocity(e, v);
+        for (i = 0; i < 3; i++)
+            near[i] += v[i];
+    }
+    dx = getf(e, ENTITY_O_PITCH) - near[0];
+    dy = getf(e, ENTITY_O_ROLL) - near[1];
+    setf(e, ENTITY_O_RADIUS, sqrtf(dx * dx + dy * dy));
+    setf(e, ENTITY_O_HEIGHT, fabsf(getf(e, ENTITY_O_YAW) - near[2]));
+}
+
+/* 0x46f1b0: each axis turns at its own speed and stops on the target; with +0x120 bit
+ * 0x10 the arrival is announced (0x39 pitch, 0x3a roll, 0x38 yaw). */
+static void turn(World *w, Entity *e, int slot, float dt)
+{
+    static const unsigned angle[3] = { ENTITY_O_PITCH, ENTITY_O_ROLL, ENTITY_O_YAW };
+    static const int      msg[3]   = { 0x39, 0x3a, 0x38 };
+    int                   i;
+
+    for (i = 0; i < 3; i++) {
+        unsigned step = 4u * (unsigned)i;
+        float    speed = getf(e, O_TURN_SPEED + step), dest = getf(e, O_TURN_DEST + step);
+        float    now = getf(e, angle[i]), dir = (now <= dest) ? 1.0f : -1.0f;
+
+        if (!(fabsf(speed) > 0.001f))
+            continue;
+        if (!(fabsf(dest - now) < 0.01f)) {
+            now += dir * dt * speed;
+            if (((now <= dest) ? 1.0f : -1.0f) == dir) {
+                setf(e, angle[i], now);
+                continue;
+            }
+        }
+        setf(e, angle[i], dest);
+        setf(e, O_TURN_SPEED + step, 0.0f);
+        if ((Entity_GetRaw(e, ENTITY_O_PCSAV_FLAG / 4u) & WC_F1_TURN_MSG) != 0u)
+            (void)World_PostMessage(w, slot, msg[i], 0.0f, 0.0f, -1.0f, -1.0f);
+    }
+}
+
+/* 0x46f0b0. The speed that is damped is the full 3-D one; only x and y are scaled. */
+static void friction(Entity *e, const PhysParams *p, float dt)
+{
+    float v[3], speed, left;
+
+    Entity_GetVelocity(e, v);
+    speed = sqrtf(sq3(v));
+    left = speed - (speed <= p->a_momentummin ? p->a_momentummin : speed) * p->a_friction * dt;
+    left = (left > 0.0f) ? left / speed : 0.0f;
+    Entity_SetVelocity(e, v[0] * left, v[1] * left, v[2]);
+}
+
+/* 0x402980: an actor is in the grid wherever it stands, unless barred from it. The lists
+ * themselves are world_effects.c's and are rebuilt from this flag. */
+static void relink(const World *w, Entity *e)
+{
+    float o[3];
+
+    Entity_GetOrigin(e, o);
+    if (!Entity_HasFlag(e, WC_F_NO_GRID) && Phys_CellIndex(&w->grids->faces, o[0], o[1]) >= 0)
+        Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
+}
+
+/* Riding (line 89402): the brush underfoot lends its velocity, and its turn carries the
+ * rider round. It lends no vertical speed; a rising brush pushes instead. */
+static void ride(World *w, Entity *e, float dt)
+{
+    const Entity *on = Entity_ConstAt(w->pool, geti(e, WC_O_RIDING));
+    float         extra[3], v[3], turned[3], now[3], before[3], o[3], p[3], by[3];
+    int           i;
+
+    Entity_SetInt(e, WC_O_RIDING / 4u, -1);
+    if (on == NULL)
+        return;
+    get3(e, WC_O_CARRY, extra);
+    get3(on, WC_O_CARRY, v);
+    extra[0] += v[0];
+    extra[1] += v[1];
+    get3(on, WC_O_TURN_DELTA, turned);
+    if (sq3(turned) > 1e-7f) {
+        now[0] = getf(on, ENTITY_O_PITCH);
+        now[1] = getf(on, ENTITY_O_ROLL);
+        now[2] = getf(on, ENTITY_O_YAW);
+        for (i = 0; i < 3; i++)
+            before[i] = now[i] + turned[i];
+        Entity_GetOrigin(on, o);
+        Entity_GetOrigin(e, p);
+        WorldCollide_TurnOffset(o, before, now, p, by);
+        for (i = 0; i < 3; i++)
+            extra[i] += by[i] / dt;
+        setf(e, ENTITY_O_YAW, getf(e, ENTITY_O_YAW) - turned[2]);
+    }
+    for (i = 0; i < 3; i++)
+        setf(e, WC_O_CARRY + 4u * (unsigned)i, extra[i]);
+}
+
+/* The sleep tests of 0x462920 (lines 89345-89440). 0 = nothing to do this frame. On 1,
+ * `total` is the velocity to move with and *carried says it includes +0x80. */
+static int wants_to_move(World *w, Entity *e, float dt, float total[3], int *carried)
+{
+    uint32_t fl = Entity_Flags(e), fl1 = Entity_GetRaw(e, ENTITY_O_PCSAV_FLAG / 4u);
+    int      resting = (fl1 & WC_F1_RESTING) != 0u, still, i;
+    float    extra[3];
+
+    Entity_GetVelocity(e, total);
+    still = fabsf(total[0]) <= 1.0f && fabsf(total[1]) <= 1.0f;
+    if (still) {
+        total[0] = total[1] = 0.0f;
+        if (resting && total[2] < 1.0f && (fl & WC_F_GHOST) == 0u) {
+            Entity_SetVelocity(e, 0.0f, 0.0f, 0.0f);
+            return 0;
+        }
+        Entity_SetVelocity(e, 0.0f, 0.0f, total[2]);
+    }
+    get3(e, WC_O_CARRY, extra);
+    *carried = geti(e, WC_O_RIDING) >= 0 || sq3(extra) >= 0.01f;
+    if (!*carried)
+        return !still || fabsf(total[2]) > 1.0f || ((fl & WC_F_GRAVITY) != 0u && !resting);
+
+    if (geti(e, WC_O_RIDING) >= 0) {
+        ride(w, e, dt);
+        get3(e, WC_O_CARRY, extra);
+    }
+    for (i = 0; i < 3; i++)
+        total[i] += extra[i];
+    still = fabsf(total[0]) <= 1.0f && fabsf(total[1]) <= 1.0f;
+    if (still && ((resting && total[2] < 1.0f) ||
+                  (fabsf(total[2]) <= 1.0f && ((fl & WC_F_GRAVITY) == 0u || resting)))) {
+        clear3(e, WC_O_CARRY);
+        return 0;
+    }
+    return 1;
+}
+
+/* +0x11c 0x40: no collision, no gravity, and with 0x4000000 a halving of the speed. */
+static void fly_through(const World *w, Entity *e, const float total[3], int carried, float dt)
+{
+    float o[3], speed = sqrtf(sq3(total)), v[3];
+
+    Entity_GetOrigin(e, o);
+    Entity_SetOrigin(e, o[0] + total[0] * dt, o[1] + total[1] * dt, o[2] + total[2] * dt);
+    if (speed >= 1e-6f) {
+        setf(e, WC_O_SPEED, speed);
+        setf(e, WC_O_HEADING, atan2f(total[1], total[0]));
+    }
+    relink(w, e);
+    if (carried)
+        clear3(e, WC_O_CARRY);
+    if (Entity_HasFlag(e, WC_F_PLAYER)) {
+        Entity_GetVelocity(e, v);
+        Entity_SetVelocity(e, v[0] * 0.5f, v[1] * 0.5f, v[2] * 0.5f);
+    }
+}
+
 static void world_motion_apply(World *world, Entity *e, int slot, float dt)
 {
-    float          vel[3];
-    float          org[3];
-    PhysMoveBlock  block;
-    float          n[3];
-    int            blocked = 0;
-    int            grounded = 0;
-    float          g;
+    static WorldMove m;             /* large; moves do not nest through the driver */
+    float            v[3], total[3];
+    int              carried = 0, i;
 
-    if (!world->motionOn || world->map == NULL || world->grids == NULL) {
+    if (!world->motionOn || world->map == NULL || world->grids == NULL || !(dt > 0.0f) ||
+        Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ))
         return;
-    }
-
-    /* Polyobjs are geometry, not movers (audit). */
-    if (Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ)) {
+    beam_collider(world, e);
+    if (Entity_HasFlag(e, WC_F_SUBACTOR))
         return;
-    }
-    /* --- velocity source: entity +0x74/78/7c (PINNED, audit row 31) --------- */
-    Entity_GetVelocity(e, vel);
-
-    /* Engine intent wins over a script-written velocity at the motion boundary
-     * (the player_ai routine runs before motion and may steer the actor). The
-     * hook runs before the non-finite check so it can replace a script's bad
-     * X/Y with finite intent; the post-hook value is still fully validated. */
-    if (world->preMotion != NULL) {
+    if (world->preMotion != NULL)
         world->preMotion(world, e, slot);
-        Entity_GetVelocity(e, vel);
+    Entity_GetVelocity(e, v);
+    if (!(fabsf(v[0]) <= MAX_SPEED && fabsf(v[1]) <= MAX_SPEED && fabsf(v[2]) <= MAX_SPEED)) {
+        Entity_SetVelocity(e, 0.0f, 0.0f, 0.0f);        /* also catches a NaN */
+        return;
     }
-    /* Non-finite velocity is not physics: drop it rather than feed NaN/Inf into
-     * the float->long casts downstream (audit). */
-    if (vel[0] != vel[0] || vel[1] != vel[1] || vel[2] != vel[2] ||
-        fabsf(vel[0]) > 1e30f || fabsf(vel[1]) > 1e30f || fabsf(vel[2]) > 1e30f) {
+    turn(world, e, slot, dt);
+
+    setf(e, WC_O_HEADING, wrap_pi(getf(e, ENTITY_O_YAW)));
+    setf(e, WC_O_SPEED, 0.0f);
+    if (!wants_to_move(world, e, dt, total, &carried))
+        return;
+    Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
+    if (Entity_HasFlag(e, WC_F_GHOST)) {
+        fly_through(world, e, total, carried, dt);
         return;
     }
 
-    /* GATE (PD-W7): a static prop has zero velocity and is never moved. Checked on
-     * the entity's CURRENT velocity, before gravity, so a prop never starts to
-     * fall and a mover whose velocity a wall killed stops being driven. */
-    if (!(vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2] > WORLD_MOTION_MIN_SPEED_SQ)) {
-        return;
+    WorldCollide_Begin(world, slot, dt, &m);            /* the mask still sees "resting" */
+    m.flags1 &= ~(WC_F1_RESTING | WC_F1_ON_ACTOR);
+    Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, m.flags1);
+    for (i = 0; i < 3; i++)
+        m.delta[i] = total[i] * dt;
+    if (!world->motionGravity)
+        m.mask &= ~WC_MASK_GRAVITY;
+    if (WorldCollide_Move(world, &m, dt)) {
+        if (carried)
+            clear3(e, WC_O_CARRY);
+        WorldCollide_Finish(world, &m, dt);
     }
-
-    /* --- origin + ground probe ---------------------------------------------
-     * A mover resting exactly on a floor sweeps INTO it at t=0 when gravity is
-     * folded into delta before the sweep, and the horizontal-plane slide branch
-     * then zeroes the whole move. Detect a walkable floor *before* building the
-     * vertical delta and suppress downward velocity/gravity for the tick. The
-     * probe reaches a little below the feet plus this tick's fall distance, so a
-     * mover lands a frame early rather than tunnelling. */
-    Entity_GetOrigin(e, org);
-    {
-        PhysMoveBlock gb;
-        /* A ground *contact* probe, not a landing predictor: 1/32 unit below
-         * the feet. A mover further above the floor falls normally and lands
-         * through the slide; once it is within the skin it is held for the tick
-         * so the all-horizontal sweep cannot collapse into the floor. */
-        const float probe = 0.03125f;
-        memset(&gb, 0, sizeof gb);
-        gb.origin[0] = org[0];
-        gb.origin[1] = org[1];
-        gb.origin[2] = org[2];
-        gb.delta[2] = -probe;
-        gb.radius = Entity_GetFloat(e, WORLD_MEMBER_RADIUS);
-        gb.height = Entity_GetFloat(e, WORLD_MEMBER_HEIGHT);
-        gb.flags0 = Entity_Flags(e);
-        gb.selfIndex = slot;
-        gb.sweepMask = PHYS_MASK_FACES | PHYS_MASK_ACTORS | PHYS_MASK_POLYOBJS;
-        /* NOTE: the physics actor sweep does not yet honour block.selfIndex, so a
-         * mover whose own actor brush overlaps its origin could ground against
-         * itself. COMPANY's player has no actor brush at the spawn (the probe
-         * reports a FACE), so this is latent; see physics-resting-contact.md N1. */
-        (void) Phys_SweepActorsAndPolyobjs(world->map, world->grids, &gb);
-        if (gb.traceA.hit != 0u && Phys_GroundIsWalkable(&gb.traceA) &&
-            vel[2] <= 0.0f) {
-            grounded = 1;
-            vel[2] = 0.0f;             /* grounded: no downward drift this tick */
-        }
-    }
-
-    /* --- gravity (PD-W8): velocity.z -= g*dt, so delta.z = velocity.z*dt carries
-     * the pinned g·dt² (audit §8 item 1) and free fall accumulates across ticks.
-     * A grounded mover keeps vz=0, so gravity is skipped for that tick. */
-    if (world->motionGravity && !grounded) {
-        g = world->params.lowGravity ? world->params.a_lowgravity : world->params.a_gravity;
-        vel[2] -= g * dt;
-    }
-
-    /* --- friction: the Quake PM_Friction law on velocity.xy (note §8, audit
-     * #100). The ground/air split is unpinned (PD-W8); the port applies it to
-     * movers and lets the floor hold a grounded mover. */
-    if (world->motionFriction) {
-        PhysParams fp = world->params;
-        fp.frametime = dt;            /* friction on the tick dt, like gravity/delta (audit) */
-        Phys_ApplyFriction(vel, &fp);
-    }
-
-    /* --- build the move block from the entity (PINNED sources above) --------- */
-    memset(&block, 0, sizeof block);
-    block.origin[0]   = org[0];
-    block.origin[1]   = org[1];
-    block.origin[2]   = org[2];
-    block.velocity[0] = vel[0];
-    block.velocity[1] = vel[1];
-    block.velocity[2] = vel[2];
-    block.delta[0]    = vel[0] * dt;   /* delta = velocity*dt (audit row 32) */
-    block.delta[1]    = vel[1] * dt;
-    block.delta[2]    = vel[2] * dt;
-    block.radius      = Entity_GetFloat(e, WORLD_MEMBER_RADIUS);
-    block.height      = Entity_GetFloat(e, WORLD_MEMBER_HEIGHT);
-    block.spawnerIndex = Entity_GetInt(e, WORLD_MEMBER_SPAWNER);
-    block.flags0      = Entity_Flags(e);
-    block.flags1      = Entity_GetRaw(e, WORLD_MEMBER_FLAGS1);
-    block.selfIndex   = slot;
-    block.sweepMask   = PHYS_MASK_FACES | PHYS_MASK_ACTORS | PHYS_MASK_POLYOBJS;
-
-    /*
-     * Capture the FIRST blocking normal before the slide loop runs. Phys_SlideMove
-     * re-sweeps each iteration and its last (free) iteration clears traceA.hit, so
-     * the hit normal is not recoverable from the block afterwards; a single sweep
-     * over the same origin/delta records it. Phys_SweepActorsAndPolyobjs is the
-     * same sweep the slide loop uses (all three grids, nearest hit wins).
-     */
-    (void) Phys_CellBoxFromBlock(&block);
-    (void) Phys_SweepActorsAndPolyobjs(world->map, world->grids, &block);
-    if (block.traceA.hit != 0u) {
-        blocked = 1;
-        n[0] = block.traceA.normal[0];
-        n[1] = block.traceA.normal[1];
-        n[2] = block.traceA.normal[2];
-    }
-
-    /* --- advance the mover (the iterating slide loop, physics.h §Phys_SlideMove) */
-    (void) Phys_SlideMove(world->map, world->grids, &block, &world->params);
-
-    /* --- write origin back to +0x68/6c/70 ----------------------------------- */
-    Entity_SetOrigin(e, block.origin[0], block.origin[1], block.origin[2]);
-
-    /*
-     * Velocity write-back (PD-W9). On a blocked move the surface stops the
-     * component of velocity along its normal — the slide model's remainder is the
-     * horizontal contour, i.e. exactly the velocity with the normal component
-     * removed. Only kill it when the mover is actually moving INTO the surface
-     * (dot(v, n) < 0); a stray away-facing normal must not add energy.
-     */
-    if (blocked) {
-        float vn = vel[0] * n[0] + vel[1] * n[1] + vel[2] * n[2];
-        if (vn < 0.0f) {
-            vel[0] -= vn * n[0];
-            vel[1] -= vn * n[1];
-            vel[2] -= vn * n[2];
-        }
-    }
-
-    Entity_SetVelocity(e, vel[0], vel[1], vel[2]);
+    WorldCollide_SendMessages(world, &m, total);
+    if (world->motionFriction && Entity_HasFlag(e, WC_F_FRICTION) &&
+        Entity_HasFlag(e, WC_F_GROUNDED))
+        friction(e, &world->params, dt);
+    relink(world, e);
 }
 
 int World_SetMotion(World *world, const Map *map, const PhysParams *params)

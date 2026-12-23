@@ -14,7 +14,6 @@
 #define World_Stats Ren_World_Stats
 #include "render/world/world.h"
 #undef World_Stats
-#include "anim/anim.h"
 #include "entity/entity.h"
 #include "map/map.h"
 #include "pal.h"
@@ -89,8 +88,8 @@ int Seq_AnimCount(void) { return 3; }
 int Seq_FrameCount(void) { return 6; }
 int Seq_FrameAt(int i, SeqFrame *o)
 { if (i < 0 || i > 5 || !o) return 0; *o = frames[i]; return 1; }
-int Anim_StartFrameForState(int s, int *o)
-{ if (s < 0 || s > 2) return 0; *o = starts[s]; return 1; }
+int Seq_StartFrameForState(int s, int *o)
+{ *o = -1; if (s < 0 || s > 2) return 0; *o = starts[s]; return 1; }
 
 /* ---- fixture ------------------------------------------------------------ */
 

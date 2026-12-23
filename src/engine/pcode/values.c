@@ -553,6 +553,7 @@ int Pcode_ValueConvert(int op, PcodeValue in, PcodeValue *out)
         return PCODE_VALUE_ERR_NULL;
     }
     pcv_clear(out);
+    in = pcv_raw(in);
 
     switch (op) {
     case PCODE_OPCODE_CVIF:

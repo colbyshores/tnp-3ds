@@ -1,0 +1,1498 @@
+/*
+ * world_collide.c — see world_collide.h. Spec-derived (GPL v2 posture); retail functions
+ * are cited by address, line numbers are those of the decompiled listing.
+ *
+ * SHAPE OF A MOVE (0x461700, line 88718): lift the actor by its step height and by any
+ * upward motion, slide it horizontally, then drop it back. Whatever the drop lands on is
+ * the floor; landing leaves the actor 0.25 above world floor and 1.0 above a polyobj, so
+ * "standing" actors are never in contact and the horizontal sweep does not catch.
+ *
+ * HULL. Against a face the mover is an ellipsoid (radius, radius, height/2) round its
+ * middle, clipped against the face's front, back and edge planes pushed out by the
+ * ellipsoid's reach (0x465080, 0x4656d0). Players (+0x11c 0x4000000) also clip against a
+ * plane facing the nearest point of the face, which rounds edges off (0x466cd0). Actors
+ * are upright cylinders to each other (0x45f7b0, 0x4658a0).
+ *
+ * PORT DECISIONS
+ *   PD-WC1 Candidates. Actors come from a scan of the entity pool instead of the
+ *          intrusive cell lists: the grid-linked flag, and the actor's cell lying within
+ *          one of the sweep's cells, stand in for list membership. The visiting order is
+ *          slot order, which matters only where retail lets the last actor win (standing
+ *          on two actors at once).
+ *   PD-WC2 Edge planes are oriented away from the face's centre rather than by winding,
+ *          because the port keeps vertices in disk order and retail reverses them.
+ *   PD-WC3 Fixed-size lists: a move keeps up to WC_MAX_TOUCH touched triggers and
+ *          WC_MAX_EVENT events. Retail shares a pool of 256 touches between all moves and
+ *          dies on event overflow; the port drops the excess.
+ *   PD-WC4 PushTurn moves each actor by the exact rigid displacement. Retail subtracts
+ *          two matrices, one of the turn and one of the brush's other angles, which is
+ *          the same thing unless the brush is tilted on a second axis. An actor whose
+ *          origin is the pivot itself is not pushed.
+ */
+#include "world_collide.h"
+
+#include <math.h>
+#include <string.h>
+
+#include "world_msg.h"
+
+#include "../entity/entity.h"
+#include "../map/map.h"
+#include "../pcode/prims.h"
+#include "../physics/physics.h"
+
+#define M_FACES      0x001u
+#define M_ACTORS     0x002u
+#define M_POLYOBJS   0x004u
+#define M_SLIDE      0x008u
+#define M_STEP       0x010u
+#define M_GRAVITY    WC_MASK_GRAVITY
+#define M_GROUNDED   0x080u
+#define M_NO_ASLIDE  0x200u
+#define M_RESTING    0x400u
+#define M_QUIET      0x800u
+
+#define FF_LIQUID    0x00000008u
+#define FF_80        0x00000080u
+#define FF_WALKABLE  0x00100000u   /* counts as level ground however steep */
+#define FF_SURFACE   0x0e000000u   /* periodic message 0x16                */
+
+#define WALK_NZ      0.707
+#define PI_F         3.1415927f
+#define TWO_PI       6.2831855f
+
+/* ---- small helpers ------------------------------------------------------ */
+
+static float   getf(const Entity *e, unsigned off) { return Entity_GetFloat(e, off / 4u); }
+static void    setf(Entity *e, unsigned off, float v) { Entity_SetFloat(e, off / 4u, v); }
+static int32_t geti(const Entity *e, unsigned off) { return Entity_GetInt(e, off / 4u); }
+static uint32_t flags1_of(const Entity *e) { return Entity_GetRaw(e, ENTITY_O_PCSAV_FLAG / 4u); }
+
+static float len3(const float v[3]) { return sqrtf(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]); }
+static double dot(const double a[3], const double b[3])
+{ return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+static float bits_as_float(uint32_t u) { float f; memcpy(&f, &u, sizeof f); return f; }
+
+/* Out of the plane's stored form: n.x + w = 0, n on the visible side (0x46dab0). */
+static double face_plane(const MapFace *f, double n[3])
+{
+    double s = (f->flags & MAP_FF_DISAGREE) != 0u ? -1.0 : 1.0;
+    int    i;
+
+    for (i = 0; i < 3; i++)
+        n[i] = s * (double)f->plane->normal[i];
+    return -s * (double)f->plane->dist;
+}
+
+static float face_nz(const MapFace *f)
+{
+    return (f->flags & MAP_FF_DISAGREE) != 0u ? -f->plane->normal[2] : f->plane->normal[2];
+}
+
+static void vertex(const MapFace *f, uint32_t i, double v[3])
+{
+    const MapVertex *a = f->vertices[i % f->vertexCount];
+    v[0] = (double)a->x; v[1] = (double)a->y; v[2] = (double)a->z;
+}
+
+static void face_centre(const MapFace *f, double mid[3])
+{
+    uint32_t i;
+    int      k;
+    double   v[3];
+
+    mid[0] = mid[1] = mid[2] = 0.0;
+    for (i = 0; i < f->vertexCount; i++) {
+        vertex(f, i, v);
+        for (k = 0; k < 3; k++)
+            mid[k] += v[k] / (double)f->vertexCount;
+    }
+}
+
+/* Unit normal in the face plane of edge i, pointing away from the face, and the edge's
+ * start. 0 for an edge under 0.001 long: retail then repeats the front plane. */
+static int edge_plane(const MapFace *f, uint32_t i, const double n[3], const double mid[3],
+                      double m[3], double a[3])
+{
+    double b[3], e[3], l;
+    int    k;
+
+    vertex(f, i, a);
+    vertex(f, i + 1u, b);
+    for (k = 0; k < 3; k++)
+        e[k] = b[k] - a[k];
+    m[0] = e[1] * n[2] - e[2] * n[1];
+    m[1] = e[2] * n[0] - e[0] * n[2];
+    m[2] = e[0] * n[1] - e[1] * n[0];
+    l = (double)sqrtf((float)dot(m, m));
+    if (l < 0.001)
+        return 0;
+    if (dot(m, mid) > dot(m, a))                                    /* PD-WC2 */
+        l = -l;
+    for (k = 0; k < 3; k++)
+        m[k] /= l;
+    return 1;
+}
+
+/* ---- hull against one face --------------------------------------------- */
+
+typedef struct Clip {
+    double c[3], d[3];          /* middle of the hull, unit direction */
+    double r, half;             /* semi-axes                          */
+    double limit;               /* exit distance so far               */
+    double t, n[3], w;          /* entry distance and its plane       */
+} Clip;
+
+static double reach(const Clip *k, const double n[3])
+{
+    double x = n[0] * k->r, y = n[1] * k->r, z = n[2] * k->half;
+    return (double)sqrtf((float)(x * x + y * y + z * z));
+}
+
+static void clip_take(Clip *k, const double n[3], double w, double t)
+{
+    memcpy(k->n, n, sizeof k->n);
+    k->w = w;
+    k->t = t;
+}
+
+/* One plane of the loop in 0x4656d0 / 0x466cd0. 0 = the hull misses the face. */
+static int clip_plane(Clip *k, const double n[3], double w)
+{
+    double vd = dot(n, k->d), in = dot(n, k->c) + w, t;
+
+    if (fabs(vd) < 0.001) {
+        if (in > -0.001)
+            return 0;
+    } else {
+        t = -(in / vd);
+        if (vd <= 0.0) {
+            if (t > k->t)
+                clip_take(k, n, w, t);
+        } else {
+            if (t < 0.001)
+                return 0;
+            if (t < k->limit)
+                k->limit = t;
+        }
+    }
+    return !(k->limit < k->t);
+}
+
+/* 0x465f40: the plane through the hull's surface that faces the point of the face
+ * nearest to the hull's middle. `wf` is the face plane's own w. */
+static void nearest_plane(const Clip *k, const MapFace *f, const double nf[3], double wf,
+                          const double mid[3], double n[3], double *w)
+{
+    double   p[3], q[3] = { 0.0, 0.0, 0.0 }, m[3], a[3], b[3], e[3], v[3], s = 1.0;
+    double   above = dot(nf, k->c) + wf, best = 1e60, l;
+    uint32_t i;
+    int      c, inside = 1;
+
+    for (c = 0; c < 3; c++)
+        p[c] = k->c[c] - nf[c] * above;
+    for (i = 0; i < f->vertexCount && inside; i++)
+        if (edge_plane(f, i, nf, mid, m, a) && dot(m, p) > dot(m, a))
+            inside = 0;
+    if (inside) {
+        memcpy(n, nf, 3u * sizeof *n);
+        memcpy(q, p, sizeof q);
+        if (above < -0.0001)
+            s = -1.0;
+    } else {
+        for (i = 0; i < f->vertexCount; i++) {
+            double t, d2;
+            vertex(f, i, a);
+            vertex(f, i + 1u, b);
+            for (c = 0; c < 3; c++) {
+                e[c] = b[c] - a[c];
+                v[c] = k->c[c] - a[c];
+            }
+            l = dot(e, e);
+            t = (l > 1e-12) ? dot(e, v) / l : 0.0;
+            t = (t < 0.0) ? 0.0 : (t > 1.0) ? 1.0 : t;
+            for (c = 0; c < 3; c++)
+                v[c] -= e[c] * t;
+            d2 = dot(v, v);
+            if (d2 < best) {
+                best = d2;
+                for (c = 0; c < 3; c++)
+                    q[c] = a[c] + e[c] * t;
+            }
+        }
+        for (c = 0; c < 3; c++)
+            n[c] = k->c[c] - q[c];
+        l = (double)sqrtf((float)dot(n, n));
+        for (c = 0; c < 3; c++)
+            n[c] = (l > 1e-10) ? n[c] / l : 0.0;
+    }
+    *w = -(n[0] * (q[0] + s * n[0] * k->r) + n[1] * (q[1] + s * n[1] * k->r) +
+           n[2] * (q[2] + s * n[2] * k->half));
+}
+
+/*
+ * 0x4656d0 (round = 0) / 0x466cd0 (round = 1). `strict` rejects a hit that lies further
+ * behind the hull than the limit lies ahead of it; only the polyobj mover's test of a
+ * rounded hull goes without (0x467860).
+ */
+static int clip_face(Clip *k, const MapFace *f, const double nf[3], double wf, int round,
+                     int strict)
+{
+    double   back[3] = { -nf[0], -nf[1], -nf[2] }, mid[3], m[3], a[3], n[3], w, vd, t;
+    double   s = reach(k, nf), v0[3];
+    uint32_t i;
+
+    vertex(f, 0u, v0);
+    k->t = -3.4e38;
+    if (!clip_plane(k, nf, -(dot(nf, v0) + s)) || !clip_plane(k, back, dot(nf, v0) - s))
+        return 0;
+    face_centre(f, mid);
+    for (i = 0; i < f->vertexCount; i++)
+        if (edge_plane(f, i, nf, mid, m, a) &&
+            !clip_plane(k, m, -(dot(m, a) + reach(k, m))))
+            return 0;
+    if (round) {
+        nearest_plane(k, f, nf, wf, mid, n, &w);
+        vd = dot(n, k->d);
+        t  = dot(n, k->c) + w;
+        if (fabs(vd) < 1e-6) {
+            if (t > -1e-6)
+                return 0;
+        } else {
+            t = -(t / vd);
+            if (vd <= 0.0) {
+                if (t > k->t - 0.001)
+                    clip_take(k, n, w, t);
+            } else {
+                if (t < 0.001)
+                    return 0;
+                if (t < k->limit)
+                    k->limit = t;
+            }
+        }
+        if (k->limit < k->t)
+            return 0;
+    }
+    return !strict || !(fabs(k->limit) < fabs(k->t));
+}
+
+static void clip_begin(Clip *k, const float feet[3], float radius, float height,
+                       const float dir[3], double limit)
+{
+    double l;
+    int    i;
+
+    memset(k, 0, sizeof *k);
+    for (i = 0; i < 3; i++) {
+        k->c[i] = (double)feet[i];
+        k->d[i] = (double)dir[i];
+    }
+    k->c[2] += 0.5 * (double)height;
+    k->r = (double)radius;
+    k->half = 0.5 * (double)height;
+    k->limit = limit;
+    l = (double)sqrtf((float)dot(k->d, k->d));
+    for (i = 0; i < 3 && l > 0.0; i++)
+        k->d[i] /= l;
+}
+
+static void clip_result(const Clip *k, const MapFace *f, int type, int owner, WorldHit *h)
+{
+    int i;
+
+    h->hit = 1;
+    h->type = type;
+    h->dist = (float)k->t;
+    h->face = f;
+    h->owner = owner;
+    h->w = (float)k->w;
+    for (i = 0; i < 3; i++)
+        h->n[i] = (float)k->n[i];
+}
+
+/* A face the mover ignores: no-clip, or see-through to everyone but the few actors with
+ * +0x120 0x1000000 (the test reads the block's copy of +0x120, 0x45eee0). */
+static int face_open(const WorldMove *m, const MapFace *f)
+{
+    return (f->flags & MAP_FF_NOCLIP) != 0u ||
+           ((f->flags & MAP_FF_SKIP_UNLESS) != 0u && (m->flags1 & WC_F1_FACE10000) == 0u);
+}
+
+static int face_usable(const MapFace *f)
+{ return f->plane != NULL && f->vertices != NULL && f->vertexCount >= 3u; }
+
+static int face_in_box(const WorldMove *m, const MapFace *f)
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        if (!(f->mins[i] <= m->maxs[i] && m->mins[i] <= f->maxs[i]))
+            return 0;
+    return 1;
+}
+
+/* Which trace a face test belongs to. */
+enum { SWEEP, DOWN, UP };
+
+/* 0x45ec80 / 0x45eee0 / 0x45f130: does the hull hit this face within `limit`? */
+static int test_face(const WorldMove *m, int kind, const MapFace *f, int type, int owner,
+                     float limit, WorldHit *h)
+{
+    static const float dirs[3][3] = { { 0 }, { 0.0f, 0.0f, -1.0f }, { 0.0f, 0.0f, 1.0f } };
+    const float *dir = (kind == SWEEP) ? m->delta : dirs[kind];
+    double       n[3], w;
+    Clip         k;
+
+    if (!face_usable(f) || !face_in_box(m, f))
+        return 0;
+    if (kind != SWEEP) {
+        /* the vertical traces bound z by the hull itself, not by the padded box */
+        float lo = m->origin[2] - (kind == DOWN ? limit : 0.0f);
+        float hi = m->origin[2] + m->height + (kind == UP ? limit : 0.0f);
+        if (f->mins[2] > hi || f->maxs[2] < lo || face_open(m, f))
+            return 0;
+    }
+    w = face_plane(f, n);
+    clip_begin(&k, m->origin, m->radius, m->height, dir, (double)limit);
+    if (kind == SWEEP) {
+        if (n[0] * (double)dir[0] + n[1] * (double)dir[1] + n[2] * (double)dir[2] > 0.0 ||
+            dot(n, k.c) + w < -0.0001)
+            return 0;
+    } else if (kind == DOWN ? n[2] < 0.001 : n[2] > -0.001) {
+        return 0;
+    }
+    if (!clip_face(&k, f, n, w, (m->flags0 & WC_F_PLAYER) != 0u, 1))
+        return 0;
+    clip_result(&k, f, type, owner, h);
+    return 1;
+}
+
+/* ---- candidates --------------------------------------------------------- */
+
+typedef struct Cells { int c0, c1, r0, r1; } Cells;
+
+static int cell_of(float v, float origin, uint32_t n, int clamp)
+{
+    float c = floorf((v - origin) * PHYS_CELL_SCALE);
+
+    if (!(c >= 0.0f))
+        return clamp ? 0 : -2;
+    if (c >= (float)n)
+        return clamp ? (int)n - 1 : (int)n + 1;
+    return (int)c;
+}
+
+/* 0x46dd60: cells under the hull along `d`, clamped to the grid. */
+static Cells cells_under(const PhysGrid *g, const WorldMove *m, float dx, float dy)
+{
+    Cells c;
+
+    c.c0 = cell_of(m->origin[0] - m->radius + (dx < 0.0f ? dx : 0.0f), g->originX, g->cols, 1);
+    c.c1 = cell_of(m->origin[0] + m->radius + (dx > 0.0f ? dx : 0.0f), g->originX, g->cols, 1);
+    c.r0 = cell_of(m->origin[1] - m->radius + (dy < 0.0f ? dy : 0.0f), g->originY, g->rows, 1);
+    c.r1 = cell_of(m->origin[1] + m->radius + (dy > 0.0f ? dy : 0.0f), g->originY, g->rows, 1);
+    return c;
+}
+
+static uint32_t next_epoch(PhysGrids *g, const Map *map)
+{
+    if (++g->epoch == 0u) {
+        if (g->faceEpoch != NULL)
+            memset(g->faceEpoch, 0, (size_t)map->faceCount * sizeof *g->faceEpoch);
+        if (g->polyobjEpoch != NULL)
+            memset(g->polyobjEpoch, 0, (size_t)map->polyobjCount * sizeof *g->polyobjEpoch);
+        g->epoch = 1u;
+    }
+    return g->epoch;
+}
+
+/* The port's face grid also lists polyobj faces; they lie behind the world's own and are
+ * reached through their owner instead. */
+static uint32_t world_face_count(const Map *map)
+{
+    uint32_t i, end = map->faceCount;
+
+    for (i = 0; i < map->polyobjCount; i++)
+        if (map->polyobjs[i].faceCount > 0 && map->polyobjs[i].startFace >= 0 &&
+            (uint32_t)map->polyobjs[i].startFace < end)
+            end = (uint32_t)map->polyobjs[i].startFace;
+    return end;
+}
+
+/* The brush of a live polyobj actor: face range and box, as currently posed. */
+static const MapFace *brush_of(const Map *map, const Entity *e, int *count,
+                               const float **mins, const float **maxs)
+{
+    int               pi = geti(e, ENTITY_O_UNION_08);
+    const MapPolyobj *po;
+
+    if (pi < 0 || (uint32_t)pi >= map->polyobjCount || map->polyobjMins == NULL ||
+        map->polyobjMaxs == NULL)
+        return NULL;
+    po = &map->polyobjs[pi];
+    if (po->startFace < 0 || po->faceCount <= 0 ||
+        (uint32_t)po->startFace + (uint32_t)po->faceCount > map->faceCount)
+        return NULL;
+    *count = po->faceCount;
+    *mins = &map->polyobjMins[pi * 3];
+    *maxs = &map->polyobjMaxs[pi * 3];
+    return &map->faces[po->startFace];
+}
+
+/* The filter in front of every actor test (e.g. 0x45fec0, line 87930): solid, not a
+ * brush, not the mover, and neither of the two is or shares the other's owner. */
+static int actor_in_way(const WorldMove *m, const PhysGrid *g, const Cells *c, int slot,
+                        const Entity *e)
+{
+    const uint32_t need = ENTITY_FLAG_IN_USE | WC_F_SOLID | ENTITY_FLAG_GRID_LINKED;
+    int            spawner, col, row;
+
+    if ((Entity_Flags(e) & (need | ENTITY_FLAG_POLYOBJ)) != need || slot == m->self)
+        return 0;
+    spawner = geti(e, ENTITY_O_SPAWNER);
+    if (spawner == m->self || m->spawner == slot ||
+        (m->spawner == spawner && spawner != -1))
+        return 0;
+    col = cell_of(getf(e, ENTITY_O_ORIGIN_X), g->originX, g->cols, 0);
+    row = cell_of(getf(e, ENTITY_O_ORIGIN_Y), g->originY, g->rows, 0);
+    return col >= c->c0 - 1 && col <= c->c1 + 1 && row >= c->r0 - 1 && row <= c->r1 + 1;
+}
+
+/* ---- actor against actor ------------------------------------------------ */
+
+/* 0x4658a0: a ray against an upright cylinder standing at `base`. A start inside has a
+ * negative entry distance and misses, so overlapping actors can walk apart. */
+static int ray_cylinder(const float from[3], const float d[3], const float base[3],
+                        float r, float h, float *t, float n[3])
+{
+    float  rx = from[0] - base[0], ry = from[1] - base[1];
+    float  hl = sqrtf(d[0] * d[0] + d[1] * d[1]), in, out;
+    int    cap = 0, k;
+
+    if (hl >= 1e-10f) {
+        float off = fabsf((d[1] * rx - d[0] * ry) / hl), mid, half;
+        if (!(off <= r))
+            return 0;
+        mid = -(rx * d[0] + ry * d[1]) / (hl * hl);
+        half = sqrtf(r * r - off * off) / hl;
+        in = mid - half;
+        out = mid + half;
+    } else {
+        if (r < sqrtf(rx * rx + ry * ry))
+            return 0;
+        in = -3.4028235e+38f;
+        out = 3.4028235e+38f;
+    }
+    if (fabsf(d[2]) < 1e-10f) {
+        if (from[2] <= base[2] || from[2] >= base[2] + h)
+            return 0;
+    } else {
+        for (k = 0; k < 2; k++) {                       /* underside, then top */
+            float at = (base[2] + (k == 0 ? 0.0f : h) - from[2]) / d[2];
+            if (k == 0 ? d[2] > 0.0f : d[2] < 0.0f) {
+                if (out < at)
+                    return 0;
+                if (in < at) {
+                    in = at;
+                    cap = (k == 0) ? -1 : 1;
+                }
+            } else {
+                if (at < in)
+                    return 0;
+                if (at < out)
+                    out = at;
+            }
+        }
+    }
+    if (!(in < out && in >= -0.001f))
+        return 0;
+    *t = in;
+    n[0] = n[1] = 0.0f;
+    n[2] = (float)cap;
+    if (cap == 0) {
+        float x = rx + in * d[0], y = ry + in * d[1], l = sqrtf(x * x + y * y);
+        n[0] = (l > 0.0f) ? x / l : 0.0f;
+        n[1] = (l > 0.0f) ? y / l : 0.0f;
+    }
+    return 1;
+}
+
+/* 0x45f7b0: the sweep against one actor. */
+static int sweep_actor(const WorldMove *m, int slot, const Entity *e, float limit,
+                       WorldHit *h)
+{
+    float o[3], from[3], d[3], n[3], t, l = len3(m->delta), half = 0.5f * m->height;
+    float r = getf(e, ENTITY_O_RADIUS), tall = getf(e, ENTITY_O_HEIGHT);
+    int   i;
+
+    Entity_GetOrigin(e, o);
+    if (o[2] + tall + half + 0.001f < m->mins[2] || o[2] - half - 0.001f > m->maxs[2] ||
+        l <= 0.0f)
+        return 0;
+    for (i = 0; i < 2; i++)
+        if (m->mins[i] > o[i] + r + 0.001f || o[i] - r - 0.001f > m->maxs[i])
+            return 0;
+    for (i = 0; i < 3; i++) {
+        from[i] = m->origin[i];
+        d[i] = m->delta[i] / l;
+    }
+    from[2] += half;
+    o[2] -= half;
+    if (!ray_cylinder(from, d, o, m->radius + r, tall + m->height, &t, n) || !(t < limit))
+        return 0;
+    h->hit = 1;
+    h->type = WC_HIT_ACTOR;
+    h->dist = t;
+    h->face = NULL;
+    memcpy(h->n, n, sizeof h->n);
+    h->w = -(n[0] * (from[0] + d[0] * t) + n[1] * (from[1] + d[1] * t) +
+             n[2] * (from[2] + d[2] * t));
+    h->owner = slot;
+    return 1;
+}
+
+/* 0x45f9c0: standing on an actor. Replaces whatever floor was found before it. */
+static void floor_actor(WorldMove *m, int slot, const Entity *e, float drop)
+{
+    float o[3], top, dx, dy, r = m->radius + getf(e, ENTITY_O_RADIUS);
+
+    Entity_GetOrigin(e, o);
+    top = o[2] + getf(e, ENTITY_O_HEIGHT);
+    dx = o[0] - m->origin[0];
+    dy = o[1] - m->origin[1];
+    if (!(top <= m->origin[2] + 1.0f && m->origin[2] - drop <= top + 1.0f &&
+          dx * dx + dy * dy < r * r + 1.0f))
+        return;
+    m->floor.hit = 1;
+    m->floor.type = WC_HIT_ACTOR;
+    m->floor.dist = m->origin[2] - top - 0.25f;
+    m->floor.face = NULL;
+    m->floor.n[0] = m->floor.n[1] = 0.0f;
+    m->floor.n[2] = 1.0f;
+    m->floor.w = -top;
+    m->floor.owner = slot;
+}
+
+/* 0x460820's actor branch: the underside of an actor overhead, as the downward-facing
+ * square 0x463690 makes out of it. */
+static void ceiling_actor(WorldMove *m, int slot, const Entity *e, float limit)
+{
+    MapVertex  v[4], *vp[4];
+    MapPlane   pl;
+    MapFace    f;
+    WorldHit   h;
+    float      o[3], r = getf(e, ENTITY_O_RADIUS);
+    int        i;
+
+    Entity_GetOrigin(e, o);
+    if (!(m->origin[2] + m->height <= o[2]))
+        return;
+    memset(&f, 0, sizeof f);
+    memset(&pl, 0, sizeof pl);
+    memset(v, 0, sizeof v);
+    for (i = 0; i < 4; i++) {
+        v[i].x = o[0] + ((i == 0 || i == 3) ? -r : r);
+        v[i].y = o[1] + (i < 2 ? r : -r);
+        v[i].z = o[2];
+        vp[i] = &v[i];
+    }
+    pl.normal[2] = -1.0f;
+    pl.dist = -o[2];
+    f.plane = &pl;
+    f.vertices = vp;
+    f.vertexCount = 4u;
+    for (i = 0; i < 2; i++) {
+        f.mins[i] = o[i] - r;
+        f.maxs[i] = o[i] + r;
+    }
+    f.mins[2] = f.maxs[2] = o[2];
+    memset(&h, 0, sizeof h);
+    if (test_face(m, UP, &f, WC_HIT_ACTOR, slot, limit, &h) &&
+        (!m->ceiling.hit || h.dist < m->ceiling.dist)) {
+        m->ceiling = h;
+        m->ceiling.face = NULL;                 /* the square does not outlive the call */
+    }
+}
+
+/* ---- traces ------------------------------------------------------------- */
+
+static void swept_box(WorldMove *m, const float d[3])                       /* 0x460c40 */
+{
+    int i;
+
+    for (i = 0; i < 3; i++) {
+        float r = (i < 2) ? m->radius : 0.0f, h = (i < 2) ? 0.0f : m->height;
+        m->mins[i] = m->origin[i] - r - 1.0f + (d[i] < 0.0f ? d[i] : 0.0f);
+        m->maxs[i] = m->origin[i] + r + h + 1.0f + (d[i] > 0.0f ? d[i] : 0.0f);
+    }
+}
+
+static void sweep_brush(World *w, WorldMove *m, int slot, const Entity *e)
+{
+    const float   *lo, *hi;
+    int            n, i, any = 0;
+    const MapFace *f = brush_of(w->map, e, &n, &lo, &hi);
+    WorldHit       h, best = { 0 };
+    float          limit = m->wall.dist;
+
+    if (f == NULL)
+        return;
+    for (i = 0; i < 3; i++)
+        if (!(lo[i] <= m->maxs[i] && m->mins[i] <= hi[i]))
+            return;
+    for (i = 0; i < n; i++) {
+        if (test_face(m, SWEEP, &f[i], WC_HIT_POLYOBJ, slot, limit, &h)) {
+            best = h;
+            limit = h.dist;
+            any = 1;
+        }
+    }
+    if (!any)
+        return;
+    if (!face_open(m, best.face) && (Entity_Flags(e) & WC_F_GHOST) == 0u) {
+        m->wall = best;
+    } else if ((m->mask & M_QUIET) == 0u && m->touchCount < WC_MAX_TOUCH) {
+        WorldTouch *t = &m->touch[m->touchCount++];
+        t->dist = best.dist;
+        t->face = best.face;
+        t->owner = slot;
+    }
+}
+
+/* World faces of one trace; the nearest goes to *out, whose dist is the limit. */
+static void trace_faces(World *w, WorldMove *m, int kind, const Cells *c, WorldHit *out)
+{
+    PhysGrids *g = w->grids;
+    uint32_t   worldFaces = world_face_count(w->map), epoch = next_epoch(g, w->map);
+    int        x, y;
+
+    for (y = c->r0; y <= c->r1; y++) {
+        for (x = c->c0; x <= c->c1; x++) {
+            uint32_t        n = 0u, i;
+            const uint32_t *list = Phys_CellEntries(
+                &g->faces, (uint32_t)y * g->faces.cols + (uint32_t)x, &n);
+            for (i = 0; list != NULL && i < n; i++) {
+                const MapFace *f;
+                WorldHit       h;
+                if (list[i] >= worldFaces)
+                    continue;
+                if (g->faceEpoch != NULL) {
+                    if (g->faceEpoch[list[i]] == epoch)
+                        continue;
+                    g->faceEpoch[list[i]] = epoch;
+                }
+                f = &w->map->faces[list[i]];
+                if (kind == SWEEP && face_open(m, f))
+                    continue;
+                if (test_face(m, kind, f, WC_HIT_FACE, -1, out->dist, &h) &&
+                    (kind == SWEEP || !out->hit || h.dist < out->dist))
+                    *out = h;
+            }
+        }
+    }
+}
+
+/* 0x45fec0: the sweep along m->delta; brushes, then world, then actors, nearest wins. */
+static void sweep(World *w, WorldMove *m)
+{
+    const PhysGrid *g = &w->grids->faces;
+    float           l = len3(m->delta);
+    Cells           c;
+    int             slot;
+
+    memset(&m->wall, 0, sizeof m->wall);
+    m->wall.owner = -1;
+    if ((m->flags0 & WC_F_GHOST) != 0u)
+        return;
+    if (!(l >= 0.001f)) {
+        m->delta[0] = m->delta[1] = m->delta[2] = 0.0f;
+        return;
+    }
+    m->wall.dist = l;
+    swept_box(m, m->delta);
+    c = cells_under(g, m, m->delta[0], m->delta[1]);
+    if ((m->mask & M_POLYOBJS) != 0u)
+        for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+            const Entity *e = Entity_ConstAt(w->pool, slot);
+            if ((Entity_Flags(e) & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) ==
+                (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ))
+                sweep_brush(w, m, slot, e);
+        }
+    if ((m->mask & M_FACES) != 0u)
+        trace_faces(w, m, SWEEP, &c, &m->wall);
+    if ((m->mask & M_ACTORS) != 0u)
+        for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+            const Entity *e = Entity_ConstAt(w->pool, slot);
+            WorldHit      h;
+            if (actor_in_way(m, g, &c, slot, e) && sweep_actor(m, slot, e, m->wall.dist, &h))
+                m->wall = h;
+        }
+}
+
+/* 0x460430 (DOWN, into m->floor) and 0x460820 (UP, into m->ceiling). */
+static void trace_vertical(World *w, WorldMove *m, int kind, float dist)
+{
+    const PhysGrid *g = &w->grids->faces;
+    WorldHit       *out = (kind == DOWN) ? &m->floor : &m->ceiling;
+    const float     d[3] = { 0.0f, 0.0f, (kind == DOWN) ? -dist : dist };
+    Cells           c;
+    int             slot, i;
+
+    memset(out, 0, sizeof *out);
+    out->owner = -1;
+    out->dist = dist;
+    if ((m->flags0 & WC_F_GHOST) != 0u)
+        return;
+    swept_box(m, d);
+    c = cells_under(g, m, 0.0f, 0.0f);
+    if ((m->mask & M_POLYOBJS) != 0u)
+        for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+            const Entity  *e = Entity_ConstAt(w->pool, slot);
+            const float   *lo, *hi;
+            const MapFace *f;
+            WorldHit       h;
+            int            n;
+            if ((Entity_Flags(e) & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) !=
+                    (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) ||
+                (f = brush_of(w->map, e, &n, &lo, &hi)) == NULL ||
+                lo[0] > m->maxs[0] || lo[1] > m->maxs[1] ||
+                m->mins[0] > hi[0] || m->mins[1] > hi[1])
+                continue;
+            for (i = 0; i < n; i++)
+                if (test_face(m, kind, &f[i], WC_HIT_POLYOBJ, slot, out->dist, &h) &&
+                    (!out->hit || h.dist < out->dist))
+                    *out = h;
+        }
+    if ((m->mask & M_FACES) != 0u)
+        trace_faces(w, m, kind, &c, out);
+    if ((m->mask & M_ACTORS) != 0u)
+        for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+            const Entity *e = Entity_ConstAt(w->pool, slot);
+            if (!actor_in_way(m, g, &c, slot, e))
+                continue;
+            if (kind == DOWN)
+                floor_actor(m, slot, e, out->dist);
+            else
+                ceiling_actor(m, slot, e, out->dist);
+        }
+}
+
+/* ---- events ------------------------------------------------------------- */
+
+static void add_event(WorldMove *m, int kind, const WorldHit *h)
+{
+    WorldEvent *ev;
+
+    if ((m->mask & M_QUIET) != 0u || m->eventCount >= WC_MAX_EVENT)
+        return;
+    ev = &m->event[m->eventCount++];
+    memset(ev, 0, sizeof *ev);
+    ev->kind = kind;
+    if (h != NULL) {
+        ev->other = h->owner;
+        ev->faceFlags = (h->face != NULL) ? h->face->flags : 0u;
+        memcpy(ev->n, h->n, sizeof ev->n);
+    }
+}
+
+/* 0x460d80: contact with a face of a special surface; tells the actor about it at random,
+ * five times a second on average. 1 when the face is of that sort. */
+static int surface_contact(World *w, const WorldMove *m, const MapFace *f, float dt)
+{
+    long every;
+
+    if (f == NULL || (m->mask & M_QUIET) != 0u || (f->flags & FF_SURFACE) == 0u)
+        return 0;
+    every = lrintf(0.2f / dt);
+    if (every < 1)
+        every = 1;                          /* PORT GUARD: retail divides by zero */
+    if ((lrintf((float)PcodePrims_Rand() * 0.0077822199f) & 0xff) % every == 0)
+        (void)World_PostMessage(w, m->self, 0x16, (float)((f->flags >> 25) & 7u),
+                                (float)f->flags, -1.0f, -1.0f);
+    return 1;
+}
+
+/* Entering or leaving a kind of surface underfoot: message once per change. The second
+ * parameter is the flags dword itself, not a number. */
+static void surface_change(World *w, WorldMove *m, const MapFace *f, uint32_t faceBit,
+                           uint32_t stateBit, int msg)
+{
+    int on = (f->flags & faceBit) != 0u;
+
+    if (on == ((m->flags1 & stateBit) != 0u))
+        return;
+    if ((m->mask & M_QUIET) == 0u)
+        (void)World_PostMessage(w, m->self, msg, on ? 0.0f : 1.0f, bits_as_float(f->flags),
+                                -1.0f, -1.0f);
+    m->flags1 ^= stateBit;
+}
+
+/* ---- the move ----------------------------------------------------------- */
+
+static void advance(WorldMove *m, float k)
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        m->origin[i] += m->delta[i] * k;
+}
+
+/* What a horizontal or slope hit reports (shared by 0x460eb0 and 0x4612c0). */
+static void report_wall(World *w, WorldMove *m, int faceEvent, float dt)
+{
+    (void)surface_contact(w, m, m->wall.face, dt);
+    if (m->wall.type != WC_HIT_FACE)
+        add_event(m, 0, &m->wall);
+    else if (faceEvent)
+        add_event(m, 1, &m->wall);
+}
+
+/* 0x460eb0: up to two sweeps. A hit takes 95% of the way to it; the rest of the step
+ * goes along the wall, slowed by ph_friction, and one unit away from it. */
+static void slide(World *w, WorldMove *m, float dt)
+{
+    int pass;
+
+    for (pass = 0; pass < 2; pass++) {
+        float l = len3(m->delta), f, tx, ty, along, tl;
+
+        if (l * l < 0.01f) {
+            memset(&m->wall, 0, sizeof m->wall);
+            m->wall.owner = -1;
+            return;
+        }
+        sweep(w, m);
+        if (!m->wall.hit) {
+            advance(m, 0.99f);
+            return;
+        }
+        report_wall(w, m, pass == 0, dt);
+        if (m->wall.dist < 0.0f)
+            return;
+        f = m->wall.dist / l;
+        advance(m, f * 0.95f);
+        if ((m->mask & M_SLIDE) == 0u || pass > 0 ||
+            (m->wall.type == WC_HIT_ACTOR && (m->mask & M_NO_ASLIDE) != 0u) ||
+            (m->wall.n[0] == 0.0f && m->wall.n[1] == 0.0f))
+            return;
+        if (fabsf(m->wall.n[0]) <= fabsf(m->wall.n[1])) {
+            tx = 1.0f;
+            ty = -(m->wall.n[0] / m->wall.n[1]);
+        } else {
+            tx = -(m->wall.n[1] / m->wall.n[0]);
+            ty = 1.0f;
+        }
+        along = m->delta[0] * tx + m->delta[1] * ty;
+        if (along < 0.0f) {
+            tx = -tx;
+            ty = -ty;
+            along = -along;
+        }
+        tl = sqrtf(tx * tx + ty * ty);
+        along *= (1.0f - f) * w->params.ph_friction / tl;   /* `along` is not per unit */
+        m->delta[0] = along * tx + m->wall.n[0];
+        m->delta[1] = along * ty + m->wall.n[1];
+        m->delta[2] = 0.0f;
+    }
+}
+
+/* 0x4612c0: down the fall line of a floor too steep to stand on, at ph_slopeslide. */
+static void slope_slide(World *w, WorldMove *m, const float n[3], float dt)
+{
+    float tx, ty, d[3], l, speed = w->params.ph_slopeslide, k = 0.0f;
+    int   i;
+
+    if (n[0] == 0.0f && n[1] == 0.0f)
+        return;                             /* level: retail's 1e-6 test, before 0/0 */
+    if (fabsf(n[0]) <= fabsf(n[1])) {
+        ty = -(n[0] / n[1]);
+        tx = 1.0f;
+    } else {
+        ty = 1.0f;
+        tx = -(n[1] / n[0]);
+    }
+    d[0] = ty * n[2];
+    d[1] = -(tx * n[2]);
+    d[2] = tx * n[1] - n[0] * ty;
+    l = len3(d);
+    if (l < 1e-6f)
+        return;
+    l = (d[2] > 0.0f) ? -1.0f / l : 1.0f / l;
+    for (i = 0; i < 3; i++)
+        m->delta[i] = d[i] * l * speed * dt;
+    /* As shipped: both components get the x direction (0x4613f3-0x461406). */
+    m->velocity[0] = m->velocity[1] = d[0] * l * speed;
+    sweep(w, m);
+    if (!m->wall.hit) {
+        advance(m, 0.99f);
+        return;
+    }
+    report_wall(w, m, 1, dt);
+    l = len3(m->delta);
+    if (l >= 1.0f && m->wall.dist >= 0.0f)
+        k = m->wall.dist / l * 0.99f;
+    advance(m, k);
+}
+
+/* The direction message 0x10 gives for a ledge (0x4615e0): square to the edge of the
+ * floor that the walk crosses first, or straight back when there is none. */
+static float ledge_angle(const WorldMove *probe, const float from[3], const float d[3])
+{
+    double   n[3], mid[3], m[3], a[3], u[3], best = 1e30, l;
+    float    angle = atan2f(d[1], d[0]) + PI_F;
+    uint32_t i;
+    Clip     k;
+
+    l = (double)len3(d);
+    if (l <= 0.01 || probe->floor.face == NULL)
+        return angle;
+    for (i = 0; i < 3u; i++)
+        u[i] = (double)d[i] / l;
+    clip_begin(&k, probe->origin, probe->radius, probe->height, d, 0.0);
+    (void)face_plane(probe->floor.face, n);
+    face_centre(probe->floor.face, mid);
+    for (i = 0; i < probe->floor.face->vertexCount; i++) {
+        double vd, t, at[3] = { (double)from[0], (double)from[1], (double)from[2] };
+        if (!edge_plane(probe->floor.face, i, n, mid, m, a))
+            continue;
+        vd = dot(m, u);
+        t = -((dot(m, at) - dot(m, a) - reach(&k, m)) / vd);
+        if (fabs(vd) > 0.0001 && t > 0.0 && t < best) {
+            best = t;
+            angle = atan2f((float)m[1], (float)m[0]) + PI_F;
+        }
+    }
+    return angle;
+}
+
+/* A walker that will not leave its floor: is there floor under the start but only a drop
+ * under the end (line 89140)? */
+static int at_ledge(World *w, WorldMove *m, const float start[3], const float delta[3])
+{
+    WorldMove probe = *m;
+    float     landing = m->origin[2] - m->floor.dist, drop = start[2] + 2.0f - landing;
+
+    probe.mask &= ~M_ACTORS;
+    probe.eventCount = probe.touchCount = 0;
+    probe.origin[0] = start[0];
+    probe.origin[1] = start[1];
+    probe.origin[2] = start[2] + 1.0f;
+    if ((m->flags0 & WC_F_PLAYER) == 0u)
+        probe.radius = 1.0f;
+    trace_vertical(w, &probe, DOWN, drop);
+    if (!probe.floor.hit || !(landing < start[2] + 1.0f - probe.floor.dist))
+        return 0;
+    if ((m->mask & M_QUIET) == 0u) {
+        int had = m->eventCount;
+        add_event(m, 4, NULL);
+        if (m->eventCount > had) {
+            memcpy(m->event[had].at, start, sizeof m->event[had].at);
+            m->event[had].angle = ledge_angle(&probe, start, delta);
+        }
+    }
+    return 1;
+}
+
+/* Landing (from line 88961). `fall` is the wanted vertical move, <= 0 plus the lift. */
+static void land(World *w, WorldMove *m, float fall, float dt)
+{
+    const WorldHit *h = &m->floor;
+    float           rest = 0.25f, nz = (h->type == WC_HIT_ACTOR) ? h->n[2] : face_nz(h->face);
+    int             quiet = (m->mask & M_QUIET) != 0u, special = 0;
+
+    if (h->type != WC_HIT_ACTOR) {
+        special = surface_contact(w, m, h->face, dt);
+        surface_change(w, m, h->face, FF_80, WC_F1_FACE80, 0x17);
+        surface_change(w, m, h->face, FF_LIQUID, WC_F1_LIQUID, 0x43);
+    }
+    if ((m->mask & M_GROUNDED) == 0u && !quiet) {
+        if (h->type == WC_HIT_FACE) {
+            add_event(m, (double)nz <= WALK_NZ ? 1 : 2, h);
+        } else {
+            (void)World_PostMessage(w, m->self, 0x13, (float)h->owner, 0.0f, nz,
+                                    m->velocity[2]);
+            (void)World_PostMessage(w, h->owner, 0x11, nz, (float)m->self, 0.0f, 1.0f);
+        }
+    }
+    if (h->type != WC_HIT_FACE && !quiet) {
+        const Entity *o = Entity_ConstAt(w->pool, h->owner);
+        WorldHit      on = *h;
+
+        on.face = NULL;                                     /* reported flags are 0 */
+        add_event(m, 3, &on);
+        if ((Entity_Flags(o) & ENTITY_FLAG_POLYOBJ) != 0u &&
+            (flags1_of(o) & WC_F1_NO_RIDERS) == 0u) {
+            Entity_SetInt(Entity_At(w->pool, m->self), WC_O_RIDING / 4u, h->owner);
+            rest = 1.0f;
+        }
+        if ((m->mask & M_RESTING) != 0u)
+            (void)World_PostMessage(w, h->owner, 0x11, nz, (float)m->self, 0.0f, 1.0f);
+    }
+    m->origin[2] += rest + ((h->dist <= 1.0f - fall) ? -h->dist : fall);
+    if (m->velocity[2] < 0.0f)
+        m->velocity[2] *= 1.0f - fabsf(h->n[2]);
+    m->flags0 |= WC_F_GROUNDED;
+    if (h->type == WC_HIT_ACTOR) {
+        if (getf(Entity_ConstAt(w->pool, h->owner), ENTITY_O_HEIGHT) > 32.0f) {
+            m->flags1 |= WC_F1_ON_ACTOR;
+            m->flags0 &= ~WC_F_GROUNDED;
+        }
+    } else if ((h->face->flags & FF_WALKABLE) == 0u && (double)h->n[2] <= WALK_NZ) {
+        m->flags0 &= ~WC_F_GROUNDED;
+    } else if (h->type == WC_HIT_FACE && !special) {
+        m->flags1 |= WC_F1_RESTING;
+    }
+}
+
+/* Raise the hull by `up` (wanted motion) and *lift (room to step), as far as the ceiling
+ * allows. Returns the part of `up` that was possible. */
+static float rise(World *w, WorldMove *m, float up, float *lift, float dt)
+{
+    float           reachUp = up + *lift + 1.0f;
+    const WorldHit *c = &m->ceiling;
+
+    trace_vertical(w, m, UP, reachUp);
+    if (c->hit) {
+        if (c->type != WC_HIT_ACTOR)
+            (void)surface_contact(w, m, c->face, dt);
+        if (c->dist < 0.0f) {
+            *lift = 0.0f;
+            return 0.0f;
+        }
+        if (c->dist < reachUp) {
+            if (c->dist - 1.0f < up) {
+                add_event(m, 1, c);
+                *lift = 0.0f;
+                up = (c->dist > 1.0f) ? c->dist - 1.0f : 0.0f;
+            } else {
+                *lift = c->dist - 1.0f - up;
+            }
+        }
+    }
+    m->origin[2] += up + *lift;
+    return up;
+}
+
+int WorldCollide_Move(World *w, WorldMove *m, float dt)
+{
+    const int falls = (m->mask & M_GRAVITY) != 0u &&
+                      (m->flags0 & (WC_F_PLAYER | WC_F_GHOST)) != (WC_F_PLAYER | WC_F_GHOST);
+    const int player = (m->flags0 & WC_F_PLAYER) != 0u;
+    float     pull = 0.0f, dz, down, up, lift, stepUp = 0.0f, below, start[3], delta[3];
+    int       across, retried = 0;
+
+    if (w->grids == NULL || !(dt > 0.0f))
+        return 0;
+    if (falls) {
+        pull = dt * ((m->flags0 & WC_F_LOW_GRAVITY) != 0u ? w->params.a_lowgravity
+                                                          : w->params.a_gravity);
+        m->delta[2] -= pull * dt;
+    }
+    dz = m->delta[2];
+    down = (dz <= 0.0f) ? dz : 0.0f;
+    up = (dz <= 0.0f) ? 0.0f : dz;
+    m->delta[2] = 0.0f;
+    memcpy(delta, m->delta, sizeof delta);
+    memcpy(start, m->origin, sizeof start);
+    across = delta[0] * delta[0] + delta[1] * delta[1] > 0.001f;
+    if (across && (m->mask & M_STEP) != 0u)
+        stepUp = m->step;
+
+    for (lift = stepUp;; lift = 0.0f) {
+        float radius = m->radius;
+
+        m->eventCount = 0;
+        if (up + lift > 0.001f)
+            up = rise(w, m, up, &lift, dt);
+        if (across)
+            slide(w, m, dt);
+        below = player ? 0.0f : m->step;
+        if (player)
+            m->flags1 &= ~WC_F1_AIRBORNE;
+        else if ((m->flags0 & WC_F_LEDGE_STOP) != 0u)
+            m->radius = 1.0f;
+        trace_vertical(w, m, DOWN, 1.0f + below + lift - down);
+        m->radius = radius;
+        if (!m->floor.hit || m->floor.dist >= 1.0f - (down - lift))
+            break;
+        if (m->floor.dist < 0.0f)
+            m->floor.dist = 0.0f;
+        if ((m->floor.type != WC_HIT_ACTOR && (m->floor.face->flags & FF_WALKABLE) != 0u) ||
+            (double)m->floor.n[2] > WALK_NZ)
+            break;
+        if (retried || stepUp <= 0.001f || up >= 0.001f) {
+            /* Steep: settle onto it, slide down it, look for the floor again. */
+            const float n[3] = { m->floor.n[0], m->floor.n[1], m->floor.n[2] };
+            float       fall = down - lift;
+            if (m->floor.dist <= 1.0f - fall) {
+                m->origin[2] -= m->floor.dist;
+                lift = 1.0f - fall - m->floor.dist;
+            } else {
+                m->origin[2] += fall;
+                lift = 1.0f;
+            }
+            down = 0.0f;
+            slope_slide(w, m, n, dt);
+            m->origin[2] += 1.0f;
+            trace_vertical(w, m, DOWN, 1.0f + lift + below);
+            break;
+        }
+        /* The step only led onto something steep: do it over at floor level. */
+        retried = 1;
+        memcpy(m->origin, start, sizeof start);
+        memcpy(m->delta, delta, sizeof delta);
+        m->touchCount = 0;
+    }
+
+    if (m->floor.hit && m->floor.dist < 1.0f - (down - lift)) {
+        if (m->floor.dist < 0.0f)
+            m->floor.dist = 0.0f;
+        land(w, m, down - lift, dt);
+        return 1;
+    }
+    if (!m->floor.hit)
+        m->floor.dist = 1.0f + below + lift - down;
+    if (player && (m->velocity[2] < -100000.0f || -down - lift < m->floor.dist))
+        m->flags1 |= WC_F1_AIRBORNE;
+    if ((m->flags0 & WC_F_LEDGE_STOP) != 0u && dz < 0.0f && below + lift < m->floor.dist &&
+        at_ledge(w, m, start, delta))
+        return 0;
+    m->flags0 &= ~WC_F_GROUNDED;
+    m->origin[2] += down - lift;
+    if (falls)
+        m->velocity[2] -= pull;
+    return 1;
+}
+
+/* ---- entity in, entity out ---------------------------------------------- */
+
+void WorldCollide_Begin(const World *w, int slot, float dt, WorldMove *m)   /* 0x46d150 */
+{
+    const Entity *e = Entity_ConstAt(w->pool, slot);
+    int           i;
+
+    memset(m, 0, sizeof *m);
+    Entity_GetOrigin(e, m->origin);
+    Entity_GetVelocity(e, m->velocity);
+    for (i = 0; i < 3; i++)
+        m->delta[i] = m->velocity[i] * dt;
+    m->radius  = getf(e, ENTITY_O_RADIUS);
+    m->height  = getf(e, ENTITY_O_HEIGHT);
+    m->step    = getf(e, WC_O_STEP);
+    m->self    = slot;
+    m->spawner = geti(e, ENTITY_O_SPAWNER);
+    m->flags0  = Entity_Flags(e);
+    m->flags1  = flags1_of(e);
+    m->wall.owner = m->floor.owner = m->ceiling.owner = -1;
+    m->mask = (m->flags0 & WC_F_WORLD_ONLY) != 0u ? M_FACES
+                                                  : M_FACES | M_ACTORS | M_POLYOBJS;
+    if (m->flags0 & WC_F_GRAVITY)       m->mask |= M_GRAVITY;
+    if (m->flags0 & WC_F_STEPS)         m->mask |= M_STEP;
+    if (!(m->flags0 & WC_F_NO_SLIDE))   m->mask |= M_SLIDE;
+    if (m->flags0 & WC_F_GROUNDED)      m->mask |= M_GROUNDED;
+    if (m->flags1 & WC_F1_RESTING)      m->mask |= M_RESTING;
+    if (m->flags1 & WC_F1_NO_ASLIDE)    m->mask |= M_NO_ASLIDE;
+}
+
+static float wrap_pi(float a)                                               /* 0x43fc10 */
+{
+    if (fabsf(a) > 94.2477822303772f)
+        a = atan2f(sinf(a), cosf(a));
+    while (a < -PI_F) a += TWO_PI;
+    while (a >= PI_F) a -= TWO_PI;
+    return a;
+}
+
+void WorldCollide_Finish(World *w, const WorldMove *m, float dt)            /* 0x46d470 */
+{
+    Entity *e = Entity_At(w->pool, m->self);
+    float   old[3], moved[3];
+    int     i;
+
+    Entity_GetOrigin(e, old);
+    for (i = 0; i < 3; i++)
+        moved[i] = m->origin[i] - old[i];
+    Entity_SetOrigin(e, m->origin[0], m->origin[1], m->origin[2]);
+    Entity_SetVelocity(e, m->velocity[0], m->velocity[1], m->velocity[2]);
+    Entity_SetFlags(e, m->flags0);
+    Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, m->flags1);
+    if (fabsf(moved[0]) <= 1e-6f && fabsf(moved[1]) <= 1e-6f) {
+        setf(e, WC_O_HEADING, wrap_pi(getf(e, ENTITY_O_YAW)));
+        setf(e, WC_O_SPEED, 0.0f);
+    } else {
+        setf(e, WC_O_HEADING, atan2f(moved[1], moved[0]));
+        setf(e, WC_O_SPEED, len3(moved) / dt);
+    }
+}
+
+static float turned_round(float a)
+{
+    a += PI_F;
+    return (a >= PI_F) ? a - TWO_PI : a;
+}
+
+void WorldCollide_SendMessages(World *w, const WorldMove *m, const float total[3])
+{
+    int i;
+
+    for (i = 0; i < m->eventCount; i++) {                                   /* 0x45e790 */
+        const WorldEvent *ev = &m->event[i];
+        float             angle = atan2f(ev->n[1], ev->n[0]);
+
+        switch (ev->kind) {
+        case 0:         /* ran into an actor or polyobj: both are told */
+            (void)World_PostMessage(w, m->self, 0x11, ev->n[2], (float)ev->other, angle, 1.0f);
+            (void)World_PostMessage(w, ev->other, 0x11, ev->n[2], (float)m->self,
+                                    turned_round(angle), 0.0f);
+            break;
+        case 1:         /* the first parameter is the flags dword itself */
+            (void)World_PostMessage(w, m->self, 0x0f, bits_as_float(ev->faceFlags), angle,
+                                    ev->n[2], -1.0f);
+            break;
+        case 2:
+            (void)World_PostMessage(w, m->self, 0x12, total[2], (float)ev->faceFlags, angle,
+                                    ev->n[2]);
+            break;
+        case 3:
+            (void)World_PostMessage(w, ev->other, 0x15, (float)ev->faceFlags, (float)m->self,
+                                    -1.0f, -1.0f);
+            break;
+        default:
+            (void)World_PostMessage(w, m->self, 0x10, ev->at[0], ev->at[1], ev->at[2],
+                                    ev->angle);
+            break;
+        }
+    }
+    /* Triggers passed through, latest first, up to where the last sweep ended (tail of
+     * 0x462920). */
+    for (i = m->touchCount - 1; i >= 0; i--) {
+        const WorldTouch *t = &m->touch[i];
+        double            n[3];
+
+        if (t->dist > m->wall.dist)
+            continue;
+        (void)face_plane(t->face, n);
+        (void)World_PostMessage(w, t->owner, 0x11, (float)n[2], (float)m->self,
+                                turned_round(atan2f((float)n[1], (float)n[0])), 0.0f);
+    }
+}
+
+/* ---- brushes pushing actors (0x467c20) ---------------------------------- */
+
+void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const float to[3],
+                             const float point[3], float out[3])
+{
+    /* World = Rz(yaw) Rx(pitch) Ry(-roll) local, as brushes are posed (0x43eb10). Undo
+     * the old pose, then apply the new one. */
+    float sp = sinf(from[0]), cp = cosf(from[0]), sr = sinf(from[1]), cr = cosf(from[1]);
+    float sy = sinf(from[2]), cy = cosf(from[2]);
+    float x = point[0] - pivot[0], y = point[1] - pivot[1], z = point[2] - pivot[2];
+    float a, b, c, v;
+
+    a = cy * x + sy * y;   v = -sy * x + cy * y;
+    b = cp * v + sp * z;   v = -sp * v + cp * z;
+    c = -sr * a + cr * v;  a = cr * a + sr * v;
+    sp = sinf(to[0]); cp = cosf(to[0]); sr = sinf(to[1]); cr = cosf(to[1]);
+    sy = sinf(to[2]); cy = cosf(to[2]);
+    v = sr * a + cr * c;   a = cr * a - sr * c;
+    c = sp * b + cp * v;   b = cp * b - sp * v;
+    out[0] = cy * a - sy * b - x;
+    out[1] = sy * a + cy * b - y;
+    out[2] = c - z;
+}
+
+/* 0x467860: would the brush, moving by m->delta, run into this actor? The sweep is done
+ * the other way round: the actor against the brush. `limit` and h->dist shrink. */
+static int brush_meets(const World *w, const WorldMove *m, const MapFace *f, int count,
+                       int slot, float limit, WorldHit *h)
+{
+    const Entity *e = Entity_ConstAt(w->pool, slot);
+    float         o[3], r = getf(e, ENTITY_O_RADIUS), tall = getf(e, ENTITY_O_HEIGHT);
+    const float   dir[3] = { -m->delta[0], -m->delta[1], -m->delta[2] };
+    const uint32_t need = ENTITY_FLAG_IN_USE | WC_F_SOLID | ENTITY_FLAG_GRID_LINKED;
+    int           i, any = 0;
+
+    if ((Entity_Flags(e) & (need | ENTITY_FLAG_POLYOBJ | WC_F_WORLD_ONLY)) != need ||
+        slot == m->self || slot == m->spawner || geti(e, ENTITY_O_SPAWNER) == m->self)
+        return 0;
+    Entity_GetOrigin(e, o);
+    if (m->maxs[0] < o[0] - r || m->maxs[1] < o[1] - r || m->maxs[2] < o[2] ||
+        o[0] + r < m->mins[0] || o[1] + r < m->mins[1] || o[2] + tall < m->mins[2] ||
+        dir[0] * dir[0] + dir[1] * dir[1] + dir[2] * dir[2] < 0.001f)
+        return 0;
+    for (i = 0; i < count; i++) {
+        double n[3], wf;
+        Clip   k;
+
+        if (!face_usable(&f[i]))
+            continue;
+        wf = face_plane(&f[i], n);
+        clip_begin(&k, o, r, tall, dir, (double)limit);
+        if (n[0] * (double)dir[0] + n[1] * (double)dir[1] + n[2] * (double)dir[2] > -0.001 ||
+            dot(n, k.c) + wf < -0.0001)
+            continue;
+        if (clip_face(&k, &f[i], n, wf, (Entity_Flags(e) & WC_F_PLAYER) != 0u,
+                      (Entity_Flags(e) & WC_F_PLAYER) == 0u) && k.t < (double)h->dist) {
+            clip_result(&k, &f[i], WC_HIT_ACTOR, slot, h);
+            limit = h->dist;
+            any = 1;
+        }
+    }
+    return any;
+}
+
+/* Shove one actor by `d`. Returns how far it went and tells the brush: 0x11 when it gave
+ * way by at least half, else 0x14 (`*held` = 1). */
+static float shove(World *w, int brush, int slot, const float d[3], float dt, WorldMove *m,
+                   float went[3], int *held)
+{
+    Entity *e = Entity_At(w->pool, slot);
+    float   old[3], far = 0.0f, want = len3(d);
+    int     i;
+
+    WorldCollide_Begin(w, slot, dt, m);
+    memcpy(m->delta, d, sizeof m->delta);
+    m->mask &= ~(M_ACTORS | M_SLIDE | M_GRAVITY);
+    went[0] = went[1] = went[2] = 0.0f;
+    if (WorldCollide_Move(w, m, dt)) {
+        Entity_GetOrigin(e, old);
+        for (i = 0; i < 3; i++)
+            went[i] = m->origin[i] - old[i];
+        Entity_SetOrigin(e, m->origin[0], m->origin[1], m->origin[2]);
+        Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, flags1_of(e) & ~WC_F1_RESTING);
+        far = len3(went);
+    }
+    *held = far < want * 0.5f;
+    if (*held)
+        (void)World_PostMessage(w, brush, 0x14, (float)slot, 0.0f, -1.0f, -1.0f);
+    else
+        (void)World_PostMessage(w, brush, 0x11, 0.0f, (float)slot, -1.0f, -1.0f);
+    return far;
+}
+
+static const MapFace *push_begin(World *w, int slot, float dt, WorldMove *m, int *count,
+                                 const float **lo, const float **hi)
+{
+    if (w == NULL || w->pool == NULL || w->map == NULL || w->grids == NULL ||
+        !(dt > 0.0f) || !Entity_IsLive(w->pool, slot))
+        return NULL;
+    WorldCollide_Begin(w, slot, dt, m);
+    if ((m->flags0 & WC_F_GHOST) != 0u)
+        return NULL;
+    return brush_of(w->map, Entity_ConstAt(w->pool, slot), count, lo, hi);
+}
+
+float WorldCollide_PushLinear(World *w, int slot, const float step[3], float dt)
+{
+    WorldMove      m, other;
+    const float   *lo, *hi;
+    int            count, i, s, any = 0;
+    float          l = len3(step), take = l;
+    const MapFace *f = push_begin(w, slot, dt, &m, &count, &lo, &hi);
+
+    if (f == NULL || l * l < 0.01f)
+        return 1.0f;
+    memcpy(m.delta, step, sizeof m.delta);
+    for (i = 0; i < 3; i++) {
+        m.mins[i] = lo[i] + (step[i] < 0.0f ? step[i] : 0.0f);
+        m.maxs[i] = hi[i] + (step[i] > 0.0f ? step[i] : 0.0f);
+    }
+    for (s = 0; s < ENTITY_MAX_SLOTS; s++) {
+        WorldHit h;
+        float    d[3], k, went[3];
+        int      held;
+
+        memset(&h, 0, sizeof h);
+        h.dist = l + 1.0f;
+        if (!brush_meets(w, &m, f, count, s, l + 1.0f, &h))
+            continue;
+        any = 1;
+        if ((m.flags1 & WC_F1_NO_PUSH) != 0u)
+            break;
+        k = (l + 1.0f - h.dist) / l;
+        for (i = 0; i < 3; i++)
+            d[i] = step[i] * k;
+        if (len3(d) <= 0.5f)
+            continue;
+        (void)shove(w, slot, s, d, dt, &other, went, &held);
+        Entity_SetRaw(Entity_At(w->pool, s), ENTITY_O_PCSAV_FLAG / 4u,
+                      flags1_of(Entity_ConstAt(w->pool, s)) & ~WC_F1_RESTING);
+        if (held) {
+            /* other.delta has lost its z in the move, as retail's block has */
+            float room = (h.dist - 1.5f + (went[0] * other.delta[0] + went[1] * other.delta[1] +
+                                           went[2] * other.delta[2]) / len3(d)) * 0.95f;
+            if (room < take)
+                take = room;
+        }
+    }
+    if ((m.flags1 & WC_F1_CRUSH) != 0u || !any)
+        return 1.0f;
+    if ((m.flags1 & WC_F1_NO_PUSH) != 0u || take < 0.0f)
+        return 0.0f;
+    return take / l;
+}
+
+float WorldCollide_PushTurn(World *w, int slot, const float turn[3], float dt)
+{
+    WorldMove      m, other;
+    const float   *lo, *hi;
+    float          from[3], to[3], frac = 1.0f, limit;
+    const Entity  *brush;
+    int            count, i, s, any = 0;
+    const MapFace *f = push_begin(w, slot, dt, &m, &count, &lo, &hi);
+
+    limit = fabsf(turn[0]) + fabsf(turn[1]) + fabsf(turn[2]);
+    if (f == NULL || !(limit > 0.0f))
+        return 1.0f;
+    brush = Entity_ConstAt(w->pool, slot);
+    from[0] = getf(brush, ENTITY_O_PITCH);
+    from[1] = getf(brush, ENTITY_O_ROLL);
+    from[2] = getf(brush, ENTITY_O_YAW);
+    for (i = 0; i < 3; i++) {
+        to[i] = from[i] + turn[i];
+        m.mins[i] = m.origin[i] - m.radius;
+        m.maxs[i] = m.origin[i] + m.radius;
+    }
+    limit *= m.radius + 64.0f;
+    for (s = 0; s < ENTITY_MAX_SLOTS; s++) {
+        WorldHit h;
+        float    p[3], d[3], k, l, went[3], far;
+        int      held;
+
+        if (!Entity_IsLive(w->pool, s))
+            continue;
+        /* The displacement of the actor's far side: its origin pushed out by its radius. */
+        Entity_GetOrigin(Entity_ConstAt(w->pool, s), p);
+        for (i = 0; i < 3; i++)
+            d[i] = p[i] - m.origin[i];
+        l = len3(d);
+        if (l < 1e-6f)
+            continue;                                                       /* PD-WC4 */
+        k = (getf(Entity_ConstAt(w->pool, s), ENTITY_O_RADIUS) + l) / l;
+        for (i = 0; i < 3; i++)
+            p[i] = m.origin[i] + d[i] * k;
+        WorldCollide_TurnOffset(m.origin, from, to, p, m.delta);
+        l = len3(m.delta);
+        memset(&h, 0, sizeof h);
+        h.dist = limit;
+        if (!(l > 1.0f) || !brush_meets(w, &m, f, count, s, limit, &h))
+            continue;
+        any = 1;
+        if ((m.flags1 & WC_F1_NO_PUSH) != 0u)
+            break;
+        if (h.dist > l)
+            continue;
+        k = (l + 1.0f - h.dist) / l;
+        for (i = 0; i < 3; i++)
+            d[i] = m.delta[i] * k;
+        if (len3(d) <= 0.5f)
+            continue;
+        far = shove(w, slot, s, d, dt, &other, went, &held);
+        if (held && (far + h.dist) * 0.95f / l < frac)
+            frac = (far + h.dist) * 0.95f / l;
+    }
+    if ((m.flags1 & WC_F1_CRUSH) != 0u || !any)
+        return 1.0f;
+    if ((m.flags1 & WC_F1_NO_PUSH) != 0u || frac < 0.0f)
+        return 0.0f;
+    return frac;
+}

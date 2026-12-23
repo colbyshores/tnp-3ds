@@ -98,18 +98,23 @@ $(MSG): $(MSG_SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(MSG_SRCS) -o $@ $(LDLIBS)
 
 MOTION      := world_motiontest
-MOTION_SRCS = world_motiontest.c $(WORLD)/world.c $(WORLD)/world_msg.c $(WORLD)/world_motion.c \
+MOTION_LIB  = $(WORLD)/world.c $(WORLD)/world_msg.c $(WORLD)/world_motion.c \
+              $(WORLD)/world_collide.c \
               $(ENT)/entity.c \
               $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
               $(PCODE)/object.c $(PCODE)/prims.c \
               $(PHYS)/physics.c $(MAP)/map.c \
               $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
-MOTION_HDRS = $(HDRS) $(WORLD)/world.h $(PHYS)/physics.h
+MOTION_SRCS = world_motiontest.c $(MOTION_LIB)
+COLLIDE      := world_collide_selftest
+COLLIDE_SRCS  = world_collide_selftest.c $(MOTION_LIB)
+MOTION_HDRS = $(HDRS) $(WORLD)/world_collide.h $(WORLD)/world.h $(PHYS)/physics.h
 
-check: $(SELF) $(MOTION) $(SCRIPT) $(MSG)
+check: $(SELF) $(MOTION) $(COLLIDE) $(SCRIPT) $(MSG)
 	./$(MSG)
 	./$(SELF)
 	./$(MOTION)
+	./$(COLLIDE)
 	./$(SCRIPT)
 
 asan: $(SRCS) $(HDRS)
@@ -131,6 +136,9 @@ realtest: $(REAL_SRCS) $(HDRS)
 $(MOTION): $(MOTION_SRCS) $(MOTION_HDRS)
 	$(CC) $(CPPFLAGS) $(MOTION_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $@
 
+$(COLLIDE): $(COLLIDE_SRCS) $(MOTION_HDRS)
+	$(CC) $(CPPFLAGS) $(COLLIDE_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(REAL_LIBS) -o $@
+
 motiontest: $(MOTION)
 
 # Synthetic-only motion checks (no pack needed).
@@ -148,4 +156,4 @@ motionasan: $(MOTION_SRCS) $(MOTION_HDRS)
 
 clean:
 	rm -f $(SCRIPT)
-	rm -f $(SELF) $(SELF)-asan $(REAL) $(MOTION) $(MOTION)-asan
+	rm -f $(SELF) $(SELF)-asan $(REAL) $(MOTION) $(MOTION)-asan $(COLLIDE)

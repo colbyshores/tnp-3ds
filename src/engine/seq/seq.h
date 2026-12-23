@@ -131,6 +131,14 @@ int Seq_StateFromName(const char *type);
 int Seq_FrameForState(int state, SeqFrame *out);
 
 /*
+ * Seq_StartFrameForState — the authored start frame INDEX of animation `state`, what
+ * retail reads at DAT_0068e590 + 4 + state * 8 (0x475c70, decomp 103758; 0x475910,
+ * 103514). Returns 1 and writes *startFrameOut, or 0 (and -1) for a bad state or an
+ * unloaded registry. startFrameOut may be NULL.
+ */
+int Seq_StartFrameForState(int state, int *startFrameOut);
+
+/*
  * Seq_FrameAt — fill *out with the frame record at absolute frame-table index
  * `frameIndex`. Returns 1 on success, 0 for out-of-range/NULL/unloaded.
  */

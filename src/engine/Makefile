@@ -63,10 +63,13 @@ $(BIN): $(OBJS) $(PAL_LIB) $(ASSET_LIB)
 run: $(BIN)
 	./$(BIN) --frames 3
 
+# Engine-internal prefixes plus the C runtime the engine may use.
+BOUNDARY_OK := ^(memcmp|__[a-z]+_chk|sincosf|Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldCollide_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|EngineScript_|EngineCamera_|EngineDemo_|Demo_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)
+
 boundary: $(OBJS)
 	@echo "engine-object undefined symbols:"; \
-	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true; \
-	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '^(Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strchr|snprintf|lrintf|PAL_|Resource_|Zone_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)' || true); \
+	 nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | sort -u | grep -vE '$(BOUNDARY_OK)' || true; \
+	 bad=$$(nm -u $(OBJS) | awk '$$1=="U"{print $$2}' | grep -vE '$(BOUNDARY_OK)' || true); \
 	 test -z "$$bad" || { echo "VIOLATION: platform symbols in engine objects: $$bad"; exit 1; }; \
 	 echo "PAL boundary OK"
 

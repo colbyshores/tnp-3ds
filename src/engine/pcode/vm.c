@@ -1943,6 +1943,14 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
             PcodeValue out;
 
             PCVM_POP(a);
+            /* PINNED 0x457eb4: CVFI only relabels a non-float. StockBackpack (0x34380)
+             * relies on it: an item name crosses a float member as its string reference
+             * and BackpackPickup casts it back. Here that reference is the table index. */
+            if (a.tag == (uint8_t)PCV_STRING) {
+                uint32_t index;
+                if (pc_string_index_of(vm, a.v.s, &index))
+                    a = pc_string_index(index);
+            }
             if (Pcode_ValueConvert(pcode_value_op(instr.opcode), a, &out) != 0) {
                 pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, -1);
                 PCVM_SET_FAULT(PCVM_TYPE);

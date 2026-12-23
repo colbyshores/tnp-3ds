@@ -292,6 +292,17 @@ int Seq_FrameForState(int state, SeqFrame *out)
     return 1;
 }
 
+int Seq_StartFrameForState(int state, int *startFrameOut)
+{
+    if (startFrameOut != NULL)
+        *startFrameOut = -1;
+    if (!g_loaded || state < 0 || state >= g_animCount)
+        return 0;
+    if (startFrameOut != NULL)
+        *startFrameOut = (int)g_animStart[state];
+    return 1;
+}
+
 int Seq_FrameAt(int frameIndex, SeqFrame *out)
 {
     if (!g_loaded || out == NULL || frameIndex < 0 || frameIndex >= g_frameCount)

@@ -480,7 +480,14 @@ static void test_convert(void)
     /* largest float that survives a round-to-nearest into int32 */
     expect_int(Pcode_ValueConvert(I_CVFI, vf(2147483520.0f), &o), o, 2147483520,
                "CVFI 2^31-128 is the last in-range float");
-    expect_conv_type_error(I_CVFI, vs("7"), "CVFI string rejected");
+    expect_conv_type_error(I_CVFI, vs("7"), "CVFI on a string with no index rejected");
+    {   /* PINNED 0x457eb4: any non-float is relabelled, value unchanged */
+        PcodeValue in = vi(41);
+        in.tag = PCV_STRING_INDEX;
+        expect_int(Pcode_ValueConvert(I_CVFI, in, &o), o, 41, "CVFI string index -> int");
+        in.tag = PCV_ENTITY;
+        expect_int(Pcode_ValueConvert(I_CVFI, in, &o), o, 41, "CVFI entity -> int");
+    }
 
     /* NULL out / outBool are rejected, not dereferenced */
     CHECK(Pcode_ValueArith(I_ADD, vi(1), vi(1), NULL) != 0, "arith NULL out");

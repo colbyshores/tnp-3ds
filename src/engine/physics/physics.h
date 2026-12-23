@@ -32,6 +32,19 @@
  * the entity and pcode lanes). Where the slide loop would push an event record,
  * the port records the hit in the trace slot only (PD-P9).
  *
+ * STATUS: THE GAME DOES NOT USE THE TRACE AND MOVEMENT FUNCTIONS BELOW. Actors move
+ * through src/engine/world/world_collide.c, a port of the whole mode-1 mover against live
+ * actors and moved polyobjs; it takes only the grids, the cell accessors and PhysParams
+ * from here. The functions remain for physics_selftest, and re-reading 0x461700, 0x45eee0
+ * and 0x45ec80 for that port showed three statements in this header to be wrong:
+ *   - face flag 0x100000 makes a floor walkable HOWEVER steep; it does not forbid steps
+ *     (line 88904: landing is accepted for `flag || normal.z > 0.707`);
+ *   - mover flag 0x800 means "grounded", and is set by landing on walkable floor (line
+ *     89122), not by steep floor;
+ *   - the mover bit that makes 0x10000 faces solid is read from +0x120 (block +0x48),
+ *     not from +0x11c / flags0.
+ * There is likewise no 1.0-unit step limit: the step height is the actor's +0x16c.
+ *
  * EVIDENCE (every offset/constant below cites one of these; the audit is the
  * authority wherever it disagrees with the draft note):
  *   research/notes/analysis/physics-collision.md   — the corrected subsystem note

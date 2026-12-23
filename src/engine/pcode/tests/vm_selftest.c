@@ -3276,6 +3276,32 @@ static void test_member_resolved_string_index(void)
     expect_clean(&vm, rc);
     expect_string_index_top(&vm, 0u);
 
+    /* StockBackpack 0x34380 / BackpackPickup 0x33ea7: a string crosses a FLOAT member
+     * through CVFI (0x457eb4 relabels a non-float) and comes back as the same string. */
+    /* index 0 resolves to text when pushed; 1 is past the table and stays an index */
+    for (int k = 0; k < 2; k++) {
+        memset(ent, 0xaa, sizeof ent);
+        asm_reset(&a);
+        asm_b(&a, I_PUSHS); asm_i16(&a, (int16_t)k);
+        asm_b(&a, I_CVFI);
+        asm_self(&a);
+        asm_var(&a, I_DPMF, 1);
+        asm_self(&a);
+        asm_var(&a, I_EXMF, 1);
+        asm_b(&a, I_CVFI);
+        asm_self(&a);
+        asm_var(&a, I_DPMS, 2);
+        asm_self(&a);
+        asm_var(&a, I_EXMS, 2);
+        asm_ret(&a);
+        PcodeVm_Init(&vm);
+        PcodeVm_BindObject(&vm, o);
+        PcodeVm_SetSelfEntity(&vm, ent);
+        rc = PcodeVm_Execute(&vm, a.code, a.len, 0);
+        expect_clean(&vm, rc);
+        expect_string_index_top(&vm, (uint32_t)k);
+    }
+
     Object_Free(o);
 }
 

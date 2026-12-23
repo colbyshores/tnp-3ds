@@ -420,12 +420,13 @@ int World_Tick(World *world, float dt)
             world_tick_script(world, slot, e, &runs);
         }
 
-        /* 2. mover motion (C11). The hook is NULL unless World_SetMotion installed
-         * it, so world.c never names a Phys_* symbol. A script may have destroyed
-         * its own entity above; re-check liveness before moving it. */
-        if (world->motionFn != NULL && Entity_IsLive(world->pool, slot)) {
-            world->motionFn(world, e, slot, dt);
-        }
+    }
+    /* 2. mover motion (C11), after every script has run (0x402b80 makes it a separate
+     * pass). The hook is NULL unless World_SetMotion installed it, so world.c never
+     * names a Phys_* symbol. */
+    for (slot = 0; world->motionFn != NULL && slot < WORLD_MAX_SCRIPTS; slot++) {
+        if (Entity_IsLive(world->pool, slot))
+            world->motionFn(world, Entity_At(world->pool, slot), slot, dt);
     }
 
     return runs;

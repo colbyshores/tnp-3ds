@@ -6,10 +6,7 @@
  *   PD-WE1  One geometry. Retail keeps two transformed copies per polyobj (client at
  *           +0x1c, server at +0x74); the port has one, so WorldEffects_Tick re-links a
  *           brush whenever its actor's origin/angles changed, not only on linkPoly.
- *   PD-WE2  Movers are not pushed and doors are not blocked: PH_MovePolyobj 0x467c20
- *           sweeps the brush, pushes touching actors (messages 0x11/0x14) and shortens
- *           its own move. Here a polyobj always completes its move, as retail's does
- *           for actors with +0x11c bit 0x40 / +0x120 bit 0x40000.
+ *   PD-WE2  (retired) Pushing actors and being held up by them is world_collide.c.
  *   PD-WE3  Retail ORs FF_COLORZERO (0x80000) into polyobj faces. The scene draws only
  *           opaque faces and classes that bit as translucent, so it is not set.
  *   PD-WE4  The actor grid is rebuilt from the "linked" flags before each use, because
@@ -27,9 +24,9 @@
 #include "render/world/world.h"
 #undef World_Stats
 #include "world.h"
+#include "world_collide.h"
 #include "world_msg.h"
 
-#include "anim/anim.h"
 #include "entity/entity.h"
 #include "map/map.h"
 #include "pal.h"
@@ -112,8 +109,6 @@ static struct {
     WorldFace        *faceScratch;      /* map->faceCount    */
     int32_t          *leafHead;         /* bspCount * 2: polys per BSP leaf */
     int32_t          *leafNext;         /* polyobjCount */
-    int              *stateStart;       /* per animation state: start frame + 1, 0 = ? */
-    int               stateCount;
     EntityGrid        grid;
     int32_t          *gridHeads;
     float             lastPos[ENTITY_MAX_SLOTS][2];
@@ -434,7 +429,13 @@ static void poly_retire(uint32_t pi, int retire)
     }
 }
 
-/* InitializePolyobjData 0x498200 (decomp 126622): private, actor-local copies. */
+/* InitializePolyobjData 0x498200 (decomp 126622): private, actor-local copies.
+ * The brush starts retired. Retail sets no such face bit (126788 adds only the nodraw /
+ * noclip keys), because there a brush without an owner cannot be reached at all: the
+ * collision cells are filled by 0x4022f0, called only from the two actor-driven links
+ * (0x485160, 0x498e00), and drawing goes from a net entity's +0x24 to the brush (0x4850e0,
+ * 115465). The port's grid lists every brush from the map load on, so "no owner" has to
+ * be marked on the faces; poly_claim takes the mark off again. */
 static int poly_prepare(uint32_t pi, uint32_t wa)
 {
     Poly             *p  = &S.polys[pi];
@@ -651,8 +652,8 @@ static float wrap_pi(float a)                               /* 0x43fc10 */
 }
 
 /*
- * PH_PhysicsStep 0x462920 restricted to polyobjs, with the unblocked half of
- * PH_MovePolyobj 0x467c20 (decomp 92353; PD-WE2) and the write-back 0x46d470.
+ * PH_PhysicsStep 0x462920 restricted to polyobjs, with PH_MovePolyobj
+ * 0x467c20 (decomp 92353), whose pushing half is WorldCollide_Push*, and the write-back 0x46d470.
  *   - Linear: each axis moves by velocity*dt but not past the destination +0x98; an
  *     axis that would overshoot lands on it and loses its velocity. A step shorter
  *     than 0.1 unit is not taken at all (retail's threshold on the squared step).
@@ -665,7 +666,7 @@ static void poly_move(int slot, Entity *e, float dt)
     static const unsigned angOff[3] = { ENTITY_O_PITCH, ENTITY_O_ROLL, ENTITY_O_YAW };
     static const int      angMsg[3] = { 0x39, 0x3a, 0x38 };
     float    vel[3], step[3], org[3], old[3], turn[3], moved[3];
-    float    turn2 = 0.0f;
+    float    turn2 = 0.0f, turned;
     uint32_t flags = Entity_Flags(e), flags1 = (uint32_t)geti(e, ENTITY_O_PCSAV_FLAG);
     int      i, slow;
 
@@ -696,19 +697,36 @@ static void poly_move(int slot, Entity *e, float dt)
     for (i = 0; i < 3; i++)
         step[i] = vel[i] * dt;
     if (dot3(step, step) >= 0.01f) {
+        int   last[3];
+        float free;
         for (i = 0; i < 3; i++) {
             float dest = getf(e, O_MOVE_DEST + 4u * (unsigned)i), to = org[i] + step[i];
-            if ((step[i] < 0.0f && to < dest - 0.001f) ||
-                (step[i] > 0.0f && to > dest + 0.001f)) {
-                to = dest;
+            last[i] = (step[i] < 0.0f && to < dest - 0.001f) ||
+                      (step[i] > 0.0f && to > dest + 0.001f);
+            if (last[i])
+                step[i] = dest - org[i];
+        }
+        free = WorldCollide_PushLinear(S.world, slot, step, dt);
+        for (i = 0; i < 3; i++) {
+            org[i] += step[i] * free;
+            if (last[i] && free > 0.99f) {
+                org[i] = getf(e, O_MOVE_DEST + 4u * (unsigned)i);
                 vel[i] = 0.0f;
             }
-            org[i] = to;
-            setf(e, O_CARRY_VEL + 4u * (unsigned)i, (to - old[i]) / dt);
+            setf(e, O_CARRY_VEL + 4u * (unsigned)i, (org[i] - old[i]) / dt);
         }
         Entity_SetOrigin(e, org[0], org[1], org[2]);
         Entity_SetVelocity(e, vel[0], vel[1], vel[2]);
     }
+    for (i = 0; i < 3; i++) {
+        float before = getf(e, angOff[i]), dest = getf(e, O_TURN_DEST + 4u * (unsigned)i);
+        float dir = (before <= dest) ? 1.0f : -1.0f;
+        step[i] = (fabsf(turn[i]) > 0.001f) ? dir * turn[i] * dt : 0.0f;
+        /* pitch and roll stop at the target; retail lets the yaw sweep run past it */
+        if (i < 2 && ((before + step[i] <= dest) ? 1.0f : -1.0f) * dir < 0.0f)
+            step[i] = dest - before;
+    }
+    turned = WorldCollide_PushTurn(S.world, slot, step, dt);
     for (i = 0; i < 3; i++) {
         float before, now, dest, dir;
         if (!(fabsf(turn[i]) > 0.001f))
@@ -716,7 +734,7 @@ static void poly_move(int slot, Entity *e, float dt)
         before = getf(e, angOff[i]);
         dest   = getf(e, O_TURN_DEST + 4u * (unsigned)i);
         dir    = (before <= dest) ? 1.0f : -1.0f;
-        now    = before + dir * turn[i] * dt;
+        now    = before + dir * turned * turn[i] * dt;
         if (((now <= dest) ? 1.0f : -1.0f) * dir < 0.0f || fabsf(dest - now) < 0.01f) {
             now = dest;
             setf(e, O_TURN_SPEED + 4u * (unsigned)i, 0.0f);
@@ -804,21 +822,8 @@ static int state_start(int state)
 {
     int start = -1;
 
-    if (state < 0 || state >= S.stateCount || S.stateStart == NULL)
-        return -1;
-    if (S.stateStart[state] == 0)
-        S.stateStart[state] = Anim_StartFrameForState(state, &start) ? start + 1 : -1;
-    return (S.stateStart[state] > 0) ? S.stateStart[state] - 1 : -1;
-}
-
-static void state_table_init(void)
-{
-    int n;
-
-    if (S.stateStart != NULL || !Seq_IsLoaded() || (n = Seq_AnimCount()) <= 0)
-        return;
-    S.stateStart = (int *)PAL_Mem_Alloc((size_t)n * sizeof *S.stateStart);
-    S.stateCount = (S.stateStart != NULL) ? n : 0;
+    (void)Seq_StartFrameForState(state, &start);
+    return start;
 }
 
 /* `start` of the new state plus its deadline: duration * speed + now + up to 0.127 s of
@@ -844,7 +849,6 @@ static void anim_set(int slot, int state, int mode)
 
     if (e == NULL || S.world == NULL || Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ))
         return;                                                      /* PD-WE5 */
-    state_table_init();
     start = state_start(state);
     if (start < 0)
         return;
@@ -891,7 +895,6 @@ int WorldEffects_AdvanceAnimation(int slot, float now)
     if (e == NULL || S.world == NULL || Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ) ||
         geti(e, ENTITY_O_ANGLE_DIRTY) >= 5 || !Seq_IsLoaded())
         return 0;
-    state_table_init();
     if (!(getf(e, ENTITY_O_ANIM_END) > 0.0f) || getf(e, ENTITY_O_ANIM_END) > now)
         return 0;
     /* PORT GUARD: a ring of zero-duration frames would never leave this loop. */
@@ -1351,7 +1354,6 @@ void WorldEffects_Uninstall(void)
     PAL_Mem_Free(S.faceScratch);
     PAL_Mem_Free(S.leafHead);
     PAL_Mem_Free(S.leafNext);
-    PAL_Mem_Free(S.stateStart);
     PAL_Mem_Free(S.gridHeads);
     memset(&S, 0, sizeof S);
 }

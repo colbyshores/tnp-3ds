@@ -23,9 +23,11 @@
  *   PD-WQ2 Within a cell actors are visited in descending slot order (retail:
  *          most recently linked first, which for actors that never moved since
  *          spawning is the same thing).
- *   PD-WQ3 A polyobj is posed from its entity's CURRENT origin and angles. Retail
- *          reads a pose cached at the entity's last relink (0x485160). Instead of
- *          rewriting vertices the port carries the query into the loaded pose.
+ *   PD-WQ3 A polyobj is read from the map's own face, plane and bounds records. They
+ *          are WORLD space: world_effects.c re-poses them from the owning entity at
+ *          every relink, which is the pose retail's trace reads too (0x485160 caches
+ *          it, 0x463bd0 tests the world ray against it, decomp 90321). Without
+ *          WorldEffects installed a brush stays where the loader put it.
  *   PD-WQ4 checkPosition's bounding-box reject ignores the entity's velocity, which
  *          retail folds in (0x460c40). The box only pre-filters; the overlap test
  *          that decides is static in retail too.
@@ -49,7 +51,6 @@
 #define WQ_F_NO_HULL_TEST 0x00000040u  /* +0x11c bit 6: 0x45fb00 returns "free"      */
 #define WQ_F_NO_GRID      0x00010000u  /* +0x11c bit 16: 0x402980 will not link it   */
 #define WQ_F_FACES_ONLY   0x02000000u  /* +0x11c bit 25: 0x46d150 narrows mask to 1  */
-#define WQ_MAX_POLY       2048u
 
 #define WQ_M(off)         ((off) / 4u)
 
@@ -59,9 +60,6 @@ static struct {
     EntityPool *pool;
     uint32_t    worldFaces;                 /* faces [0, worldFaces) are static world */
     double      edgeSign;                   /* +1/-1: turns edge x normal outward      */
-    uint8_t     polyNoclip[WQ_MAX_POLY];    /* owner's "noclip" key, per polyobj       */
-    uint8_t     polyTurned[WQ_MAX_POLY];    /* owner has angle / pitch / yaw keys      */
-    float       polyAngles[WQ_MAX_POLY][3]; /* those keys in radians: angle,pitch,yaw  */
 } g_wq;
 
 /* ------------------------------------------------------------------ */
@@ -139,92 +137,13 @@ static int wq_box_overlap(const float amin[3], const float amax[3],
            amin[2] <= bmax[2] + slop && bmin[2] - slop <= amax[2];
 }
 
-/* A polyobj reached through its owning entity: its face range and its pose, i.e.
- * world = turn * (loaded - pivot) + org. `turn` is orthonormal. */
+/* A polyobj reached through its owning entity (PD-WQ3). */
 typedef struct WqBrush {
     int            slot;
     const MapFace *faces;
     uint32_t       count;
-    double         turn[3][3];
-    double         pivot[3], org[3];
-    float          mins[3], maxs[3];     /* world bounds */
+    const float   *mins, *maxs;         /* world bounds */
 } WqBrush;
-
-static void wq_mat_mul(double a[3][3], double b[3][3], double out[3][3])
-{
-    int i, j;
-
-    for (i = 0; i < 3; i++) {
-        for (j = 0; j < 3; j++)
-            out[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
-    }
-}
-
-/*
- * Rows of the engine's rotation Rz(a) * Rx(b) * Ry(c), where each factor turns by
- * MINUS its angle in the x-row-first form [c s; -s c] (0x43eb10). `sign` +1 gives
- * that matrix; -1 gives the pre-rotation InitializePolyobjData bakes into a
- * polyobj's local vertices (0x498200), which undoes it for a single-axis angle.
- */
-static void wq_rotation(float a, float b, float c, float sign, double out[3][3])
-{
-    double sa = (double)(sign * sinf(a)), ca = (double)cosf(a);
-    double sb = (double)(sign * sinf(b)), cb = (double)cosf(b);
-    double sc = (double)(sign * sinf(c)), cc = (double)cosf(c);
-    double z[3][3] = { { ca, -sa, 0.0 }, { sa, ca, 0.0 }, { 0.0, 0.0, 1.0 } };
-    double x[3][3] = { { 1.0, 0.0, 0.0 }, { 0.0, cb, -sb }, { 0.0, sb, cb } };
-    double y[3][3] = { { cc, 0.0, -sc }, { 0.0, 1.0, 0.0 }, { sc, 0.0, cc } };
-    double t[3][3];
-
-    wq_mat_mul(x, y, t);
-    wq_mat_mul(z, t, out);
-}
-
-/* The pose of polyobj `pi` owned by `e`, with `extraYaw` added to its yaw. */
-static void wq_pose(const Entity *e, int pi, float extraYaw, WqBrush *b)
-{
-    static const float none[3] = { 0.0f, 0.0f, 0.0f };
-    const float       *keys;
-    int   wa = (int)Entity_KVIndex(e);
-    float org[3];
-    int   i, j, k;
-
-    Entity_GetOrigin(e, org);
-    for (k = 0; k < 3; k++) {
-        b->org[k] = (double)org[k];
-        b->pivot[k] = (wa >= 0 && (uint32_t)wa < g_wq.map->worldActorCount)
-                          ? (double)g_wq.map->worldActors[wa].origin[k] : b->org[k];
-    }
-    /* At rest, which is nearly always: skip the trigonometry. */
-    keys = ((uint32_t)pi < WQ_MAX_POLY) ? g_wq.polyAngles[pi] : none;
-    if (extraYaw == 0.0f && wq_f(e, ENTITY_O_YAW) == keys[0] &&
-        wq_f(e, ENTITY_O_PITCH) == 0.0f && wq_f(e, ENTITY_O_ROLL) == 0.0f &&
-        keys[1] == 0.0f && keys[2] == 0.0f) {
-        memset(b->turn, 0, sizeof b->turn);
-        b->turn[0][0] = b->turn[1][1] = b->turn[2][2] = 1.0;
-        return;
-    }
-    wq_rotation(wq_f(e, ENTITY_O_YAW) + extraYaw, wq_f(e, ENTITY_O_PITCH),
-                wq_f(e, ENTITY_O_ROLL), 1.0f, b->turn);
-    if ((uint32_t)pi < WQ_MAX_POLY && g_wq.polyTurned[pi] != 0u) {
-        const float *a = g_wq.polyAngles[pi];
-        double       live[3][3], baked[3][3];
-
-        memcpy(live, b->turn, sizeof live);
-        wq_rotation(a[0], a[1], a[2], -1.0f, baked);
-        wq_mat_mul(live, baked, b->turn);
-    }
-    /* A resting polyobj comes out as identity plus rounding: make it exact, so its
-     * faces meet the world's where the map put them. */
-    for (i = 0; i < 3; i++) {
-        for (j = 0; j < 3; j++) {
-            if (fabsf((float)(b->turn[i][j] - (i == j ? 1.0 : 0.0))) > 1.0e-5f)
-                return;
-        }
-    }
-    memset(b->turn, 0, sizeof b->turn);
-    b->turn[0][0] = b->turn[1][1] = b->turn[2][2] = 1.0;
-}
 
 static const MapPolyobj *wq_polyobj(const Entity *e, int *outIndex)
 {
@@ -245,44 +164,17 @@ static const MapPolyobj *wq_polyobj(const Entity *e, int *outIndex)
 static int wq_brush(const Entity *e, int slot, WqBrush *b)
 {
     const Map        *map = g_wq.map;
-    int               pi = -1, i, j;
+    int               pi = -1;
     const MapPolyobj *po = wq_polyobj(e, &pi);
 
-    if (po == NULL || ((uint32_t)pi < WQ_MAX_POLY && g_wq.polyNoclip[pi] != 0u))
+    if (po == NULL)
         return 0;
     b->slot = slot;
     b->faces = &map->faces[po->startFace];
     b->count = (uint32_t)po->faceCount;
-    wq_pose(e, pi, 0.0f, b);
-    /* Bounds of the turned loaded box: exact at rest, generous when turned. */
-    for (i = 0; i < 3; i++) {
-        double lo = b->org[i], hi = b->org[i];
-
-        for (j = 0; j < 3; j++) {
-            double u = b->turn[i][j] * ((double)map->polyobjMins[pi * 3 + j] - b->pivot[j]);
-            double v = b->turn[i][j] * ((double)map->polyobjMaxs[pi * 3 + j] - b->pivot[j]);
-
-            lo += (u < v) ? u : v;
-            hi += (u < v) ? v : u;
-        }
-        b->mins[i] = (float)lo;
-        b->maxs[i] = (float)hi;
-    }
+    b->mins = &map->polyobjMins[pi * 3];
+    b->maxs = &map->polyobjMaxs[pi * 3];
     return 1;
-}
-
-/* World vector or point into the brush's loaded pose. */
-static void wq_to_loaded(const WqBrush *b, const double in[3], int isPoint,
-                         double out[3])
-{
-    double v[3];
-    int    k;
-
-    for (k = 0; k < 3; k++)
-        v[k] = isPoint ? in[k] - b->org[k] : in[k];
-    for (k = 0; k < 3; k++)
-        out[k] = b->turn[0][k] * v[0] + b->turn[1][k] * v[1] + b->turn[2][k] * v[2] +
-                 (isPoint ? b->pivot[k] : 0.0);
 }
 
 /* Effective face plane: n.x = d on the plane, n pointing out of the solid. */
@@ -391,13 +283,12 @@ typedef struct WqRay {
  * retail's: facing 0.001 on the unnormalised move, 0.0001 in front of the plane,
  * 0.1 on the bounding box and on each edge. An upward ray is not subject to the
  * facing tests against a walkable-slope floor, so floors also block from below.
- * `p` and `d` are the ray's start and direction in the pose of brush `b`, or in world
- * space with b == NULL.
+ * `p` and `d` are the ray's start and direction; `slot` owns the brush, -1 = the world.
  */
-static void wq_ray_face(WqRay *ray, const MapFace *f, const WqBrush *b,
+static void wq_ray_face(WqRay *ray, const MapFace *f, int slot,
                         const double p[3], const double d[3])
 {
-    double   n[3], h[3], dist, front, denom, t, nz;
+    double   n[3], h[3], dist, front, denom, t;
     uint32_t i;
     int      k;
 
@@ -405,10 +296,9 @@ static void wq_ray_face(WqRay *ray, const MapFace *f, const WqBrush *b,
         f->vertices == NULL || f->vertexCount < 3u)
         return;
     dist = wq_plane(f, n);
-    nz = (b != NULL) ? wq_dot(b->turn[2], n) : n[2];
     front = wq_dot(n, p) - dist;
     denom = wq_dot(n, d);
-    if (!(nz > 0.707 && ray->delta[2] > 0.0f)) {
+    if (!(n[2] > 0.707 && ray->delta[2] > 0.0f)) {
         if (denom * (double)ray->len > -0.001 || front < -0.0001)
             return;
     }
@@ -427,9 +317,9 @@ static void wq_ray_face(WqRay *ray, const MapFace *f, const WqBrush *b,
             return;
     }
     ray->best = (float)t;
-    ray->kind = (b != NULL) ? PCQ_HIT_ENTITY : PCQ_HIT_WORLD;
-    ray->entity = (b != NULL) ? b->slot : -1;
-    ray->faceFlags = (b != NULL) ? 0u : f->flags;
+    ray->kind = (slot >= 0) ? PCQ_HIT_ENTITY : PCQ_HIT_WORLD;
+    ray->entity = slot;
+    ray->faceFlags = (slot >= 0) ? 0u : f->flags;
 }
 
 /*
@@ -523,7 +413,7 @@ static void wq_ray_actor(WqRay *ray, int slot)
 static int wq_ray_cell(WqRay *ray, PhysGrids *g, int col, int row, uint32_t mask)
 {
     const MapFace *faces = g_wq.map->faces;
-    double         p[3], d[3], bp[3], bd[3];
+    double         p[3], d[3];
     int            i;
 
     for (i = 0; i < 3; i++) {
@@ -548,10 +438,8 @@ static int wq_ray_cell(WqRay *ray, PhysGrids *g, int col, int row, uint32_t mask
                 row > r->r1)
                 continue;
             ray->brush[i].done = 1;
-            wq_to_loaded(b, p, 1, bp);
-            wq_to_loaded(b, d, 0, bd);
             for (k = 0; k < b->count; k++)
-                wq_ray_face(ray, &b->faces[k], b, bp, bd);
+                wq_ray_face(ray, &b->faces[k], b->slot, p, d);
         }
     }
     if ((mask & PCQ_MASK_FACES) != 0u) {
@@ -571,7 +459,7 @@ static int wq_ray_cell(WqRay *ray, PhysGrids *g, int col, int row, uint32_t mask
             }
             if (wq_box_overlap(ray->mins, ray->maxs, faces[fi].mins, faces[fi].maxs,
                                0.1f))
-                wq_ray_face(ray, &faces[fi], NULL, p, d);
+                wq_ray_face(ray, &faces[fi], -1, p, d);
         }
     }
     return ray->kind != PCQ_HIT_NONE;
@@ -790,40 +678,31 @@ static void wq_closest_on_outline(const MapFace *f, const double c[3], double ou
     }
 }
 
-/* World-space z of a unit vector given in the pose of `b` (NULL = world). The hull
- * is round in world x/y, so this is all a rotated face needs. */
-static double wq_world_z(const WqBrush *b, const double m[3])
-{
-    return (b != NULL) ? wq_dot(b->turn[2], m) : m[2];
-}
-
 /* Extent of the ellipsoid (r, r, h/2) along unit m: |(m.x*r, m.y*r, m.z*h/2)|. */
-static double wq_support(const WqBrush *b, const double m[3], double r, double half)
+static double wq_support(const double m[3], double r, double half)
 {
-    double z = wq_world_z(b, m);
+    double z = m[2];
     double xy2 = 1.0 - z * z;
 
     return (double)sqrtf((float)((xy2 > 0.0 ? xy2 : 0.0) * r * r + z * z * half * half));
 }
 
 /* Retail's other reach measure, along unit n: r*(nx^2+ny^2) + h/2*nz^2. */
-static double wq_reach(const WqBrush *b, const double n[3], double r, double half)
+static double wq_reach(const double n[3], double r, double half)
 {
-    double z = wq_world_z(b, n);
+    double z = n[2];
 
     return r * (1.0 - z * z) + half * z * z;
 }
 
 /*
  * Static hull against one face — 0x466c00 (decomp 91756) with the planes of
- * 0x465080 and the closest feature of 0x465f40. `c` is the hull centre in the face's
- * loaded pose. First the centre must lie inside the face's prism grown by the hull
+ * 0x465080 and the closest feature of 0x465f40. `c` is the hull centre. First the centre must lie inside the face's prism grown by the hull
  * support (both sides of the plane, and every edge); then the hull must actually
  * reach the closest point of the face, where retail measures its reach along unit n
  * as r*(nx^2+ny^2) + h/2*nz^2.
  */
-static int wq_hull_face(const MapFace *f, const WqBrush *b, const double c[3], double r,
-                        double half)
+static int wq_hull_face(const MapFace *f, const double c[3], double r, double half)
 {
     const double eps = -1.0e-6;
     double       n[3], m[3], v[3], q[3], u[3], dist, d, l;
@@ -835,7 +714,7 @@ static int wq_hull_face(const MapFace *f, const WqBrush *b, const double c[3], d
         return 0;
     dist = wq_plane(f, n);
     d = wq_dot(n, c) - dist;
-    l = wq_support(b, n, r, half);
+    l = wq_support(n, r, half);
     if (d - l > eps || -d - l > eps)
         return 0;
     for (i = 0; i < f->vertexCount; i++) {
@@ -844,13 +723,13 @@ static int wq_hull_face(const MapFace *f, const WqBrush *b, const double c[3], d
         if (!wq_edge(f, i, n, m, v))
             continue;
         s = wq_dot(m, c) - wq_dot(m, v);
-        if (s - wq_support(b, m, r, half) > eps)
+        if (s - wq_support(m, r, half) > eps)
             return 0;
         if (s > 0.0)
             over = 0;                       /* the centre projects past this edge */
     }
     if (over) {
-        l = wq_reach(b, n, r, half);
+        l = wq_reach(n, r, half);
         return (d < -0.0001 ? d + l : d - l) <= eps;
     }
     wq_closest_on_outline(f, c, q);
@@ -862,7 +741,7 @@ static int wq_hull_face(const MapFace *f, const WqBrush *b, const double c[3], d
         u[1] /= l;
         u[2] /= l;
     }
-    return l - wq_reach(b, u, r, half) <= eps;
+    return l - wq_reach(u, r, half) <= eps;
 }
 
 /* FUN_0045f6c0: two upright cylinders, with retail's slack. Centres within half a
@@ -930,7 +809,6 @@ int WorldQuery_Blocked(int index, const float pos[3])
         /* Unlike the trace, 0x45fb00 does not ask whether the owner is solid. */
         for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
             WqBrush  b;
-            double   cc[3];
             uint32_t i;
 
             e = Entity_ConstAt(g_wq.pool, slot);
@@ -938,9 +816,8 @@ int WorldQuery_Blocked(int index, const float pos[3])
                     (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) ||
                 !wq_brush(e, slot, &b) || !wq_box_overlap(lo, hi, b.mins, b.maxs, 0.0f))
                 continue;
-            wq_to_loaded(&b, c, 1, cc);
             for (i = 0; i < b.count; i++) {
-                if (wq_hull_face(&b.faces[i], &b, cc, (double)r, (double)h * 0.5))
+                if (wq_hull_face(&b.faces[i], c, (double)r, (double)h * 0.5))
                     return 1;
             }
         }
@@ -965,7 +842,7 @@ int WorldQuery_Blocked(int index, const float pos[3])
                         g->faceEpoch[fi] = epoch;
                     }
                     if (wq_box_overlap(lo, hi, faces[fi].mins, faces[fi].maxs, 0.0f) &&
-                        wq_hull_face(&faces[fi], NULL, c, (double)r, (double)h * 0.5))
+                        wq_hull_face(&faces[fi], c, (double)r, (double)h * 0.5))
                         return 1;
                 }
             }
@@ -1013,8 +890,8 @@ typedef struct WqSweep {
 
 /* Swept hull against one face — 0x45ec80 / 0x45f130 around 0x4656d0: clip the path of
  * the hull centre against the face's prism grown by the hull support. `c` and `d` are
- * the centre and direction in the pose of `b`. Negative entry = overlapping now. */
-static void wq_sweep_face(WqSweep *w, const MapFace *f, const WqBrush *b,
+ * the centre and direction, `slot` the brush's owner or -1. Negative entry = overlapping now. */
+static void wq_sweep_face(WqSweep *w, const MapFace *f, int slot,
                           const double c[3], const double d[3])
 {
     double   n[3], m[3], v[3], dist, in = -1.0e30, out = w->best;
@@ -1025,7 +902,7 @@ static void wq_sweep_face(WqSweep *w, const MapFace *f, const WqBrush *b,
         f->vertices == NULL || f->vertexCount < 3u)
         return;
     dist = wq_plane(f, n);
-    if (w->ceilingsOnly ? wq_world_z(b, n) > -0.001
+    if (w->ceilingsOnly ? n[2] > -0.001
                         : (wq_dot(n, d) > 0.0 || wq_dot(n, c) - dist < -0.0001))
         return;
     for (i = 0; i < f->vertexCount + 2u; i++) {
@@ -1042,7 +919,7 @@ static void wq_sweep_face(WqSweep *w, const MapFace *f, const WqBrush *b,
                 continue;
             g = wq_dot(m, c) - wq_dot(m, v);
         }
-        g -= wq_support(b, m, w->r, w->half);
+        g -= wq_support(m, w->r, w->half);
         speed = wq_dot(m, d);
         if (speed < 0.001 && speed > -0.001) {
             if (g > -0.001)
@@ -1066,7 +943,7 @@ static void wq_sweep_face(WqSweep *w, const MapFace *f, const WqBrush *b,
         return;
     w->best = in;
     w->hit = 1;
-    w->entity = (b != NULL) ? b->slot : -1;
+    w->entity = slot;
 }
 
 /* FUN_0045fec0: nearest of polyobjs, world faces and actors along the path. */
@@ -1098,17 +975,14 @@ static void wq_sweep(WqSweep *w, PhysGrids *g, int mover, int owner, uint32_t ma
             const Entity *e = Entity_ConstAt(g_wq.pool, slot);
             uint32_t      fl = Entity_Flags(e), i;
             WqBrush       b;
-            double        bc[3], bd[3];
 
             if ((fl & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) !=
                     (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) ||
                 (fl & WQ_F_NO_HULL_TEST) != 0u || !wq_brush(e, slot, &b) ||
                 !wq_box_overlap(lo, hi, b.mins, b.maxs, 0.0f))
                 continue;
-            wq_to_loaded(&b, c, 1, bc);
-            wq_to_loaded(&b, d, 0, bd);
             for (i = 0; i < b.count; i++)
-                wq_sweep_face(w, &b.faces[i], &b, bc, bd);
+                wq_sweep_face(w, &b.faces[i], slot, c, d);
         }
     }
     if ((mask & PCQ_MASK_FACES) != 0u &&
@@ -1131,7 +1005,7 @@ static void wq_sweep(WqSweep *w, PhysGrids *g, int mover, int owner, uint32_t ma
                         g->faceEpoch[fi] = epoch;
                     }
                     if (wq_box_overlap(lo, hi, faces[fi].mins, faces[fi].maxs, 0.0f))
-                        wq_sweep_face(w, &faces[fi], NULL, c, d);
+                        wq_sweep_face(w, &faces[fi], -1, c, d);
                 }
             }
         }
@@ -1222,49 +1096,48 @@ int WorldQuery_ClearMotion(int mover, int target)
 /*
  * swingDirection (0x46c290, decomp 95467): does turning the polyobj by +10 degrees of
  * yaw carry its farthest corner away from `pos`? 1 when it does, else -1. The corner is
- * the vertex furthest from the pivot, first one wins (0x498e00 keeps it at +0xc0).
+ * the vertex furthest from the pivot, first one wins (0x498e00 keeps it at +0xc0). Yaw
+ * is the outermost factor of the pose, so the extra turn is one about the world z axis
+ * through the entity's origin. The slack keeps "first one wins" for corners that only
+ * the rounding of the posed vertices tells apart.
  */
 int WorldQuery_SwingDirection(int door, const float pos[3])
 {
+    static const double k_cos10 = 0.98480775301220806, k_sin10 = 0.17364817766693033;
     const Entity     *e = (g_wq.pool != NULL) ? Entity_ConstAt(g_wq.pool, door) : NULL;
-    const MapPolyobj *po;
     WqBrush           b;
-    double            tip[3] = { 0.0, 0.0, 0.0 }, far2 = -1.0, d2[2];
-    int               pi = -1, i, k, pass;
-    uint32_t          j;
+    float             o[3];
+    double            tip[3] = { 0.0, 0.0, 0.0 }, far2 = -1.0, x, y, now, then;
+    uint32_t          i, j;
 
     if (e == NULL || pos == NULL || g_wq.map == NULL ||
-        !Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ))
+        !Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ) || !wq_brush(e, door, &b))
         return -1;
-    po = wq_polyobj(e, &pi);
-    if (po == NULL)
-        return -1;
-    for (pass = 0; pass < 2; pass++) {
-        wq_pose(e, pi, pass == 0 ? 0.0f : 0.17453294f, &b);
-        for (i = 0; pass == 0 && i < po->faceCount; i++) {
-            const MapFace *f = &g_wq.map->faces[po->startFace + i];
+    Entity_GetOrigin(e, o);
+    for (i = 0; i < b.count; i++) {
+        const MapFace *f = &b.faces[i];
 
-            for (j = 0; f->vertices != NULL && j < f->vertexCount; j++) {
-                double v[3], l2;
+        for (j = 0; f->vertices != NULL && j < f->vertexCount; j++) {
+            double v[3], l2;
 
-                v[0] = (double)f->vertices[j]->x - b.pivot[0];
-                v[1] = (double)f->vertices[j]->y - b.pivot[1];
-                v[2] = (double)f->vertices[j]->z - b.pivot[2];
-                l2 = wq_dot(v, v);
-                if (l2 > far2) {
-                    far2 = l2;
-                    memcpy(tip, v, sizeof tip);
-                }
+            v[0] = (double)f->vertices[j]->x - (double)o[0];
+            v[1] = (double)f->vertices[j]->y - (double)o[1];
+            v[2] = (double)f->vertices[j]->z - (double)o[2];
+            l2 = wq_dot(v, v);
+            if (l2 > far2 * 1.00001) {
+                far2 = l2;
+                memcpy(tip, v, sizeof tip);
             }
         }
-        d2[pass] = 0.0;
-        for (k = 0; k < 3; k++) {
-            double x = wq_dot(b.turn[k], tip) + b.org[k] - (double)pos[k];
-
-            d2[pass] += x * x;
-        }
     }
-    return (d2[1] > d2[0]) ? 1 : -1;
+    /* The z term is the same before and after. */
+    x = tip[0] + (double)o[0] - (double)pos[0];
+    y = tip[1] + (double)o[1] - (double)pos[1];
+    now = x * x + y * y;
+    x = k_cos10 * tip[0] - k_sin10 * tip[1] + (double)o[0] - (double)pos[0];
+    y = k_sin10 * tip[0] + k_cos10 * tip[1] + (double)o[1] - (double)pos[1];
+    then = x * x + y * y;
+    return (then > now) ? 1 : -1;
 }
 
 /* ------------------------------------------------------------------ */
@@ -1418,35 +1291,8 @@ static uint32_t wq_world_faces(const Map *map)
     return end < map->faceCount ? end : map->faceCount;
 }
 
-/* atof for a map key: sign, digits, fraction. Reads at most the field. */
-static float wq_key_float(const MapKeyValuePair *kv)
-{
-    const char *v = kv->value;
-    float       x = 0.0f, scale = 1.0f, sign = 1.0f;
-    int         i = 0, frac = 0;
-
-    while (i < (int)MAP_KV_LEN && (v[i] == ' ' || v[i] == '\t'))
-        i++;
-    if (i < (int)MAP_KV_LEN && (v[i] == '-' || v[i] == '+'))
-        sign = (v[i++] == '-') ? -1.0f : 1.0f;
-    for (; i < (int)MAP_KV_LEN; i++) {
-        if (v[i] == '.' && !frac) {
-            frac = 1;
-        } else if (v[i] >= '0' && v[i] <= '9') {
-            x = x * 10.0f + (float)(v[i] - '0');
-            if (frac)
-                scale *= 10.0f;
-        } else {
-            break;
-        }
-    }
-    return sign * x / scale;
-}
-
 int WorldQuery_Install(World *world, Map *map, EntityPool *pool)
 {
-    uint32_t i;
-
     if (world == NULL || map == NULL || pool == NULL)
         return WORLD_ERR_ARG;
     memset(&g_wq, 0, sizeof g_wq);
@@ -1455,27 +1301,6 @@ int WorldQuery_Install(World *world, Map *map, EntityPool *pool)
     g_wq.pool = pool;
     g_wq.worldFaces = wq_world_faces(map);
     g_wq.edgeSign = wq_edge_sign(map);
-    /* What InitializePolyobjData (0x498200) takes from the owner's keys and the port's
-     * loader does not: "noclip" sets face flag 0x800 on every face, and "angle",
-     * "pitch" and "yaw" are turned back out of the local vertices. */
-    for (i = 0; i < map->worldActorCount; i++) {
-        static const char *const keys[3] = { "angle", "pitch", "yaw" };
-        int32_t pi = map->worldActors[i].polyIndex;
-        int     k;
-
-        if (pi < 0 || (uint32_t)pi >= WQ_MAX_POLY)
-            continue;
-        if (Map_FindKey(map, i, "noclip") != NULL)
-            g_wq.polyNoclip[pi] = 1u;
-        for (k = 0; k < 3; k++) {
-            const MapKeyValuePair *kv = Map_FindKey(map, i, keys[k]);
-
-            if (kv != NULL) {
-                g_wq.polyAngles[pi][k] = wq_key_float(kv) * 0.017453293f;
-                g_wq.polyTurned[pi] = 1u;
-            }
-        }
-    }
     PcodePrimsQuery_SetProvider(&k_provider);
     PcodePrims_SetVisibleProvider(wq_visible_cb, NULL);
     return WORLD_OK;

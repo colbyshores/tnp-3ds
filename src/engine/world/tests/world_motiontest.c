@@ -16,10 +16,12 @@
  * Synthetic checks (no game data):
  *   - a free mover advances by velocity*dt each tick (modulo the pinned 0.99
  *     free-move shrink, physics.h PHYS_SHRINK_FREE);
- *   - a mover driven at a wall advances over ticks, then stops short of the wall
- *     (hit fraction < 1) with its velocity killed along the wall normal;
- *   - a static entity (zero velocity) never moves;
- *   - gravity makes a mover fall and a floor holds it (z velocity killed on land).
+ *   - a mover driven at a wall advances over ticks, then stops short of the wall,
+ *     keeping its velocity (0x461700 never touches x/y speed at a wall: the script
+ *     reacts to message 0x0f instead);
+ *   - a static entity (zero velocity, no gravity bit) never moves;
+ *   - an actor with the gravity bit falls and a floor holds it 0.25 above itself.
+ * The mover's details are in world_collide_selftest.c.
  * Real COMPANY check (needs a pack): spawn the real actors, give one velocity,
  * tick, and assert its origin changes, stays finite and stays inside the map AABB.
  */
@@ -225,8 +227,8 @@ static void run_motion(Zone *zone)
         Entity_GetVelocity(Entity_At(&pool, slot), v);
         snprintf(detail, sizeof detail, "x=%.4f v=(%.4f,%.4f,%.4f)", o[0], v[0], v[1], v[2]);
         check(o[0] > 0.0f && o[0] < 45.0f, "wall mover advanced then stopped short of the wall", detail);
-        check(fabsf(v[0]) < 1e-3f && fabsf(v[1]) < 1e-3f && fabsf(v[2]) < 1e-3f,
-              "wall mover velocity killed along the blocked normal", detail);
+        check(nearf(v[0], 200.0f, 1e-3f) && fabsf(v[1]) < 1e-3f && fabsf(v[2]) < 1e-3f,
+              "the wall leaves the velocity alone", detail);
         check(finite3(o) && finite3(v), "wall mover stayed finite", NULL);
     }
     Entity_Destroy(&pool, slot);
@@ -252,7 +254,7 @@ static void run_motion(Zone *zone)
     World_SetMotionFriction(&world, 0);
     slot = Entity_Spawn(&pool, 0.0f, 0.0f, 100.0f, 0.0f, 0.0f, 0.0f);
     set_hull(Entity_At(&pool, slot), 5.0f, 10.0f);
-    Entity_SetVelocity(Entity_At(&pool, slot), 1.0f, 0.0f, 0.0f);  /* nonzero -> passes gate */
+    Entity_OrFlags(Entity_At(&pool, slot), 0x8u);        /* +0x11c bit 3: has gravity */
     for (i = 0; i < 70; i++) {
         (void) World_Tick(&world, DT);
     }
@@ -261,7 +263,7 @@ static void run_motion(Zone *zone)
         Entity_GetOrigin(Entity_At(&pool, slot), o);
         Entity_GetVelocity(Entity_At(&pool, slot), v);
         snprintf(detail, sizeof detail, "z=%.4f vz=%.4f", o[2], v[2]);
-        check(o[2] < 100.0f && fabsf(o[2]) <= 0.05f, "gravity fell the mover onto the floor", detail);
+        check(nearf(o[2], 0.25f, 1e-3f), "gravity fell the mover onto the floor", detail);
         check(fabsf(v[2]) < 1e-2f, "floor killed the downward velocity", detail);
         check(finite3(o) && finite3(v), "falling mover stayed finite", NULL);
     }
@@ -272,6 +274,7 @@ static void run_motion(Zone *zone)
     World_SetMotionFriction(&world, 0);
     slot = Entity_Spawn(&pool, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f);
     set_hull(Entity_At(&pool, slot), 5.0f, 10.0f);
+    Entity_OrFlags(Entity_At(&pool, slot), 0x8u);
     Entity_SetVelocity(Entity_At(&pool, slot), 60.0f, 0.0f, 0.0f);
     for (i = 0; i < 10; i++) {
         (void) World_Tick(&world, DT);
@@ -286,8 +289,8 @@ static void run_motion(Zone *zone)
         check(nearf(o[0], 10.0f * 60.0f * DT * PHYS_SHRINK_FREE, 1e-3f)
               && nearf(o[1], 0.0f, 1e-6f),
               "grounded mover keeps its horizontal walk", detail);
-        check(fabsf(o[2]) <= 1.0e-3f && fabsf(v[2]) <= 1.0e-3f,
-              "grounded mover rests at its origin height (no epsilon sink)", detail);
+        check(nearf(o[2], 0.25f, 1.0e-3f) && fabsf(v[2]) <= 1.0e-3f,
+              "grounded mover rests 0.25 above the floor", detail);
     }
     Entity_Destroy(&pool, slot);
 

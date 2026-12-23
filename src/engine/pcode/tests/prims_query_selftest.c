@@ -3,14 +3,15 @@
  * through the real provider (world/world_query.c). No game data needed.
  *
  * Expected values are worked out from the retail bodies, not read back from the port.
- * Build (from src/engine, output somewhere local):
- *   cc -std=c11 -Wall -Wextra -I. -I../pal -Iresource -Izone -Imap -I../asset \
- *      pcode/tests/prims_query_selftest.c pcode/{prims_query,prims,vm,values,opcodes,object}.c \
- *      world/world_query.c entity/entity.c physics/physics.c map/map.c zone/zone.c \
- *      resource/resource.c ../asset/libasset.a ../pal/libpal.a <SDL2 libs> -lm
+ * The door is owned and posed by world/world_effects.c, as in the engine.
+ * Build (from src/engine, output somewhere local): compile this file with
+ *   -std=c11 -Wall -Wextra -I. -I../pal -Iresource -Izone -Imap -I../asset
+ * and link it with every engine object except engine_main.o, ../asset/libasset.a,
+ * ../pal/libpal.a, the SDL2 libraries and -lm.
  */
 #include "../prims_internal.h"
 #include "../prims_query.h"
+#include "../../world/world_effects.h"
 #include "../../world/world_query.h"
 #include "../../physics/physics.h"
 #include "pal.h"
@@ -32,6 +33,7 @@ static int g_fail, g_checks;
 static Map        g_map;
 static MapFace    g_faces[N_FACES];
 static MapPlane   g_planes[N_FACES];
+static MapTexSys  g_texsys[N_FACES];
 static MapVertex  g_verts[N_FACES * 4];
 static MapVertex *g_vptr[N_FACES * 4];
 static MapPolyobj g_poly[1];
@@ -56,6 +58,7 @@ static void quad(int i, int axis, float at, float side, float a0, float a1, floa
     g_planes[i].normal[axis] = s;
     g_planes[i].dist = s * at;
     f->plane = &g_planes[i];
+    f->texSys = &g_texsys[i];
     f->flags = flags;
     f->vertexCount = 4;
     f->vertices = &g_vptr[i * 4];
@@ -147,14 +150,21 @@ static void place(int s, float x, float y, float z)
     Entity_SetOrigin(Entity_At(&g_pool, s), x, y, z);
 }
 
+static void install(void)
+{
+    CHECK(WorldEffects_Install(&g_world, &g_map, &g_pool, NULL) == 0, "effects");
+    (void)WorldQuery_Install(&g_world, &g_map, &g_pool);
+}
+
 static void reset(void)
 {
+    WorldEffects_Uninstall();
     EntityPool_Init(&g_pool);
     PcodeVm_Init(&g_vm);
     PcodeVm_SetSelf(&g_vm, Entity_VMSelf(&g_pool, 0), 0);
     memset(g_kv, 0, sizeof g_kv);
     g_wa[0].kvCount = 0;
-    (void)WorldQuery_Install(&g_world, &g_map, &g_pool);
+    install();
 }
 
 static int door(void)
@@ -164,7 +174,16 @@ static int door(void)
     Entity_SetInt(Entity_At(&g_pool, s), 2u, 0);
     Entity_SetKVIndex(Entity_At(&g_pool, s), 0);
     Entity_OrFlags(Entity_At(&g_pool, s), ENTITY_FLAG_POLYOBJ);
+    CHECK(WorldEffects_InitPolyobj(s) == 1, "door claims its brush");
     return s;
+}
+
+/* Put the door somewhere and relink its brush, as a world tick does. */
+static void pose(int d, float x, float y, float z, float yaw)
+{
+    place(d, x, y, z);
+    primi_setf(ent(d), 0xa4u, yaw);
+    WorldEffects_Tick(0.0f);
 }
 
 /* ---- calling prims -------------------------------------------------- */
@@ -343,14 +362,28 @@ static void test_sight(void)
     CALL("clearLineOfSightPosVerbose", E_(a), F(50), F(-400), F(20));
     want_verbose("nearest of actor and door", 50, -290, 20, b, 1);
     place(b, 50, -400, 0);
-    place(d, 0, -300, 200);
+    pose(d, 0, -300, 200, 0);
     CALL("clearLineOfSight", E_(a), E_(b));          want_i("raised door", PCV_INT, 1);
-    place(d, 0, -300, 0);
-    primi_setf(ent(d), 0xa4u, 0.25f * PI2);           /* swung open along +y */
+    pose(d, 0, -300, 0, 0.25f * PI2);                 /* swung open along +y */
     CALL("clearLineOfSight", E_(a), E_(b));          want_i("open door", PCV_INT, 1);
     CALL("clearLineOfSightPosPosVerbose", F(-50), F(-250), F(20), F(50), F(-250), F(20));
     want_verbose("open door edge-on", -4, -250, 20, d, 1);
-    primi_setf(ent(d), 0xa4u, 0.0f);
+    /* moved AND turned: leaf now x 396..404, y -500..-400, z 50..150 */
+    pose(d, 400, -500, 50, 0.25f * PI2);
+    CALL("clearLineOfSightPosPosVerbose", F(-50), F(-250), F(20), F(50), F(-250), F(20));
+    want_verbose("gone from the turned place", 0, 0, 0, 0, 0);
+    CALL("clearLineOfSight", E_(a), E_(b));          want_i("gone from the first place", PCV_INT, 1);
+    CALL("clearLineOfSightPosPosVerbose", F(350), F(-450), F(60), F(450), F(-450), F(60));
+    want_verbose("moved and turned door", 396, -450, 60, d, 1);
+    CALL("clearLineOfSightPosPosVerbose", F(450), F(-450), F(60), F(350), F(-450), F(60));
+    want_verbose("its other side", 404, -450, 60, d, 1);
+    CALL("clearLineOfSightPosPosVerbose", F(350), F(-450), F(40), F(450), F(-450), F(40));
+    want_verbose("under it", 0, 0, 0, 0, 0);
+    CALL("clearLineOfSightPosPosVerbose", F(350), F(-510), F(60), F(450), F(-510), F(60));
+    want_verbose("before its hinge", 0, 0, 0, 0, 0);
+    CALL("clearLineOfSightPosPosVerbose", F(410), F(-350), F(60), F(410), F(-550), F(60));
+    want_verbose("along its face", 0, 0, 0, 0, 0);
+    pose(d, 0, -300, 0, 0);
     Entity_AndFlags(Entity_At(&g_pool, d), ~4u);
     CALL("clearLineOfSight", E_(a), E_(b));          want_i("non-solid door", PCV_INT, 1);
     Entity_OrFlags(Entity_At(&g_pool, d), 4u);
@@ -359,12 +392,16 @@ static void test_sight(void)
     memcpy(g_kv[0].key, "angle", 6);
     memcpy(g_kv[0].value, "90", 3);
     g_wa[0].kvCount = 1;
-    (void)WorldQuery_Install(&g_world, &g_map, &g_pool);
     primi_setf(ent(d), 0xa4u, 0.25f * PI2);
+    install();
     CALL("clearLineOfSightVerbose", E_(a), E_(b));   want_verbose("rest angle", 50, -296, 20, d, 1);
+    pose(d, 0, -300, 0, 0.5f * PI2);                  /* a quarter past the rest pose */
+    CALL("clearLineOfSight", E_(a), E_(b));          want_i("open from a rest angle", PCV_INT, 1);
+    CALL("clearLineOfSightPosPosVerbose", F(-50), F(-250), F(20), F(50), F(-250), F(20));
+    want_verbose("rest angle plus a quarter", -4, -250, 20, d, 1);
     memcpy(g_kv[0].key, "noclip", 7);
-    (void)WorldQuery_Install(&g_world, &g_map, &g_pool);
     primi_setf(ent(d), 0xa4u, 0.0f);
+    install();
     CALL("clearLineOfSight", E_(a), E_(b));          want_i("noclip door", PCV_INT, 1);
 }
 
@@ -414,14 +451,19 @@ static void test_position(void)
     AT("in the door", 50, -285, 1, 0);
     Entity_AndFlags(Entity_At(&g_pool, d), ~4u);
     AT("a non-solid door still counts here", 50, -285, 1, 0);
-    place(d, 0, -300, 200);
+    pose(d, 0, -300, 200, 0);
     AT("raised door", 50, -285, 1, 1);
+    AT("under the raised door's box", 85, -300, 1, 1);
+    pose(d, 400, -500, 0, 0.25f * PI2);
+    AT("in the moved, turned door", 385, -450, 1, 0);
+    AT("beside it", 375, -450, 1, 1);
+    AT("where its unturned leaf would be", 450, -500, 1, 1);
 #undef AT
 }
 
 static void test_motion(void)
 {
-    int a, b, c;
+    int a, b, c, d;
 
     reset();
     a = spawn(0, 0, 0, 0, 20, 60);
@@ -450,6 +492,15 @@ static void test_motion(void)
     place(c, -300, 300, 25);
     place(b, -200, 300, 100);
     CALL("clearLineOfMotion", E_(a), E_(b));         want_i("no ceiling, lifted over c", PCV_INT, 1);
+
+    d = door();                                       /* moved to x 396..404, y -500..-400 */
+    place(a, 300, -450, 0);
+    place(b, 500, -450, 0);
+    CALL("clearLineOfMotion", E_(a), E_(b));         want_i("no door there yet", PCV_INT, 1);
+    pose(d, 400, -500, 0, 0.25f * PI2);
+    CALL("clearLineOfMotion", E_(a), E_(b));         want_i("moved, turned door", PCV_INT, 0);
+    pose(d, 400, -500, 200, 0.25f * PI2);
+    CALL("clearLineOfMotion", E_(a), E_(b));         want_i("the same raised", PCV_INT, 1);
 }
 
 static void test_swing(void)
@@ -462,9 +513,14 @@ static void test_swing(void)
     CALL("swingDirection", E_(d), E_(a));            want_f("+yaw comes toward a", -1.0f);
     place(a, 80, -350, 0);
     CALL("swingDirection", E_(d), E_(a));            want_f("+yaw goes away from a", 1.0f);
-    primi_setf(ent(d), 0xa4u, 0.5f * PI2);            /* leaf now points to -x */
+    pose(d, 0, -300, 0, 0.5f * PI2);                  /* leaf now points to -x */
     place(a, -80, -350, 0);
     CALL("swingDirection", E_(d), E_(a));            want_f("turned door", -1.0f);
+    pose(d, 400, -500, 0, 0.25f * PI2);               /* leaf along +y from (400,-500) */
+    place(a, 350, -420, 0);
+    CALL("swingDirection", E_(d), E_(a));            want_f("moved door, a on -x", -1.0f);
+    place(a, 450, -420, 0);
+    CALL("swingDirection", E_(d), E_(a));            want_f("moved door, a on +x", 1.0f);
 }
 
 static void test_counts(void)
@@ -618,6 +674,7 @@ static void test_edges(void)
 
     /* without a level nothing blocks, and one cell holds everything */
     WorldQuery_Uninstall();
+    WorldEffects_Uninstall();
     primi_setf(ent(a), 0xa4u, 0.0f);
     (void)spawn(500, 4, 0, 0, 5, 40);
     CALL("clearLineOfSightPosVerbose", E_(a), F(900), F(0), F(-50)); want_verbose("no level", 0, 0, 0, 0, 0);
@@ -642,6 +699,7 @@ int main(void)
     PcodePrimsQuery_Init();                           /* idempotent */
 
     for (g_reversed = 0; g_reversed < 2; g_reversed++) {
+        WorldEffects_Uninstall();
         build_level(zone);
         test_angles();
         test_sight();

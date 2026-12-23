@@ -42,3 +42,20 @@ Verified in detail: argument order/rounding (`FUN_0043e510` ↔ `lrintf`), resul
 - Floating-point tie behaviour of `lrintf` vs retail's x87 `fistp`/`ROUND` at exact `.5` boundaries (e.g. `armour * 0.3` in `performDamage`).
 - Not exercised: any test binary/selftest; prims outside the sampled set (`sendLiteral`, `download`, `openPDD`, `playMusic`, `playFlicSequence`, `validLevel`, `getPlayerName2`, `unSetPower`, `pcBreak`, `remove`, `linkSubactor`, `offsetSubactor`, `setVertical`, `getFaceBelow`, `actorAlreadyMoving`, etc.), and `world_players.c` join/leave/allocator bookkeeping.
 - No verification of `WorldEffects_Install` vs `WorldQuery_Install` ordering was needed for F-01: both hold the same `Map*`, and `WorldQuery_Install` is only a cache of key data; the defect occurs at first `poly_link`/`poly_transform` after install regardless of order.
+
+---
+
+## Resolution (coordinator, 2026-12-22)
+
+| Finding | Outcome |
+|---|---|
+| F-01 (HIGH, moved brushes transformed twice in world queries) | Fixed in `world_query.c`; regression checks in `prims_query_selftest.c` |
+| F-02, F-05 | Fixed in the same change |
+| F-06 | Not a defect: retail loads the integer with `fild`; the port agrees |
+| F-03, F-04, F-07 | Low; accepted and documented in the source |
+
+Found afterwards in play, not by this audit: `I_CVFI` rejected strings. Retail 0x457eb4 only
+relabels a non-float, and `StockBackpack` / `BackpackPickup` pass item names through a float
+member that way. Fixed in `vm.c` / `values.c` with a round-trip test.
+
+These fixes have not been re-audited.
