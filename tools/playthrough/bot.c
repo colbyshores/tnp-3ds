@@ -50,20 +50,21 @@ static Nav   g_nav;
 static int   g_frame, g_self, g_verbose, g_failed, g_shots;
 static float g_me[3], g_yaw;
 static char  g_level[32];
-static char  g_shotdir[200];
+static char  g_shotdir[200], g_note[80];
 static int   g_fight = 1, g_level_start, g_seed = 10;      /* the seed varies how it dodges */
 
 /* ---- keys --------------------------------------------------------------- */
 
 enum { K_W, K_S, K_A, K_D, K_LEFT, K_RIGHT, K_SHIFT, K_CTRL, K_SPACE, K_E, K_ENTER, K_TAB,
-       K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9, K_N };
+       K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, K_9, K_0, K_ITEM, K_NEXTITEM, K_CROUCH, K_STAND, K_N };
 static const struct { const char *name; pal_key key; } g_keys[K_N] = {
     { "w", PAL_KEY_W }, { "s", PAL_KEY_S }, { "a", PAL_KEY_A }, { "d", PAL_KEY_D },
     { "left", PAL_KEY_LEFT }, { "right", PAL_KEY_RIGHT }, { "shift", PAL_KEY_LSHIFT },
     { "ctrl", PAL_KEY_LCTRL }, { "space", PAL_KEY_SPACE }, { "e", PAL_KEY_E },
     { "enter", PAL_KEY_ENTER }, { "tab", PAL_KEY_TAB }, { "1", PAL_KEY_1 }, { "2", PAL_KEY_2 },
     { "3", PAL_KEY_3 }, { "4", PAL_KEY_4 }, { "5", PAL_KEY_5 }, { "6", PAL_KEY_6 },
-    { "7", PAL_KEY_7 }, { "8", PAL_KEY_8 }, { "9", PAL_KEY_9 },
+    { "7", PAL_KEY_7 }, { "8", PAL_KEY_8 }, { "9", PAL_KEY_9 }, { "0", PAL_KEY_0 },
+    { "f", PAL_KEY_F }, { "]", PAL_KEY_RBRACKET }, { "c", PAL_KEY_C }, { "x", PAL_KEY_X },
 };
 static int g_down[K_N], g_want[K_N], g_tap[K_N];
 
@@ -80,6 +81,7 @@ static void keys_send(void)
         Engine_HandleKey(g_keys[k].key, w);
         fprintf(g_rec, "%d %s %s\n", g_frame, w ? "down" : "up", g_keys[k].name);
     }
+    fflush(g_rec);                               /* whatever happens later, no line is cut */
 }
 
 /* ---- the world ---------------------------------------------------------- */
@@ -319,6 +321,13 @@ static int walk(const float to[3], float r, float zr)
     return 0;
 }
 
+/* Back at a walk to where the last step led: there may be little room to wait in. */
+static void stay(void)
+{
+    const float *v = g_at > 0 ? g_step[g_at - 1].v : g_me;
+    if (hypotf(v[0] - g_me[0], v[1] - g_me[1]) > 4.0f) go(atan2f(v[1] - g_me[1], v[0] - g_me[0]), 0);
+}
+
 /* ---- fighting ----------------------------------------------------------- */
 
 static int g_foe = -1, g_foe_hp, g_skip[ENTITY_MAX_SLOTS];
@@ -350,21 +359,22 @@ static int pick_foe(void)
 /* The number key that takes weapon `bit` in hand (script WPN_Hotkey). */
 static int weapon_key(uint32_t bit)
 {
-    static const uint32_t b[9] = { 0x1, 0x8, 0x2, 0x4, 0x10, 0x20, 0x40, 0x80, 0x100 };
+    static const uint32_t b[10] = { 0x1, 0x8, 0x2, 0x4, 0x10, 0x20, 0x40, 0x80, 0x100, 0x200 };
     int i;
-    for (i = 0; i < 9; i++) if (b[i] == bit) return K_1 + i;
+    for (i = 0; i < 10; i++) if (b[i] == bit) return K_1 + i;
     return -1;
 }
 
 /* Take the weapon that suits a foe of `hp` at distance d: the heavy ones for the strong. */
-static void arm_for(int hp, float d)
+static void arm_for(int hp, float d, int boss)
 {
-    static const uint32_t strong[] = { 0x100, 0x80, 0x40, 0x20, 0x4, 0x2, 0x10, 0x8, 0x1 };
+    static const uint32_t strong[] = { 0x200, 0x100, 0x80, 0x40, 0x20, 0x4, 0x2, 0x10, 0x8, 0x1 };
     static const uint32_t weak[]   = { 0x2, 0x4, 0x100, 0x20, 0x8, 0x1 };
     static const uint32_t close[]  = { 0x10, 0x2, 0x4, 0x100, 0x20, 0x1 };   /* a flame does not miss */
     static const uint32_t far[]    = { 0x4, 0x100, 0x20, 0x2, 0x8, 0x1 };
-    const uint32_t *t = hp > 400 ? strong : d > 380.0f ? far : hp < 100 && d < 170.0f ? close : weak;
-    int n = hp > 400 ? 9 : 6, i, w, k, guard, held = (int)mu(g_self, 0x144u);
+    const uint32_t *t = boss || hp > 400 ? strong + (d < 260.0f || hp < 700) :      /* no rockets at close quarters */
+                        d > 380.0f ? far : hp < 100 && d < 170.0f ? close : weak;
+    int n = boss || hp > 400 ? 9 : 6, i, w, k, guard, held = (int)mu(g_self, 0x144u);
     static int asked;
 
     if (g_frame - asked < 25) return;
@@ -391,8 +401,12 @@ static int fight(void)
 
     if (!g_fight) return 0;
     f = pick_foe();
-    if (g_must >= 0 && hostile(g_must) && sees(g_must)) f = g_must;
-    else if (f >= 0 && g_foe >= 0 && f != g_foe && hostile(g_foe) && g_skip[g_foe] <= g_frame && sees(g_foe)) {
+    if (g_must >= 0 && hostile(g_must) && sees(g_must)) {       /* near enough to hit? */
+        at(g_must, o);
+        if (hypotf(o[0] - g_me[0], o[1] - g_me[1]) < 700.0f) f = g_must;
+        else if (f == g_must) f = -1;
+    }
+    if (f >= 0 && f != g_must && g_foe >= 0 && f != g_foe && hostile(g_foe) && g_skip[g_foe] <= g_frame && sees(g_foe)) {
         at(g_foe, o); at(f, p);                  /* stay with one until it is out of the way */
         if (hypotf(o[0] - g_me[0], o[1] - g_me[1]) < 1.6f * hypotf(p[0] - g_me[0], p[1] - g_me[1]) + 60.0f) f = g_foe;
     }
@@ -410,7 +424,7 @@ static int fight(void)
     d = hypotf(o[0] - g_me[0], o[1] - g_me[1]);
     dir = atan2f(o[1] - g_me[1], o[0] - g_me[0]);
     e = face(dir);
-    arm_for(Entity_Health(ent(f)), d);
+    arm_for(Entity_Health(ent(f)), d, f == g_must);
     if (e < 0.12f || (d < 90.0f && e < 0.4f)) g_want[K_CTRL] = 1;
     /* keep moving across the line of fire, changing sides; keep off when close */
     for (i = 0; i < 4; i++) {
@@ -513,15 +527,21 @@ static void play(void)
         static float last[3];
         if (g_since == 1) {
             g_must = find(s->s);
-            if (g_must < 0) { fail("no such actor"); return; }
+            if (g_must < 0) {                    /* the map had him: then even his body is gone */
+                uint32_t k;
+                for (k = 0; k < g_nav.map->kvCount && strcasecmp(g_nav.map->kvpairs[k].value, s->s) != 0; k++) { }
+                if (k == g_nav.map->kvCount) { fail("no such actor"); return; }
+                say("dead and gone"); next(); return;
+            }
+            if (!hostile(g_must)) { say("dead already"); g_must = -1; next(); return; }
         }
         if (g_must >= 0 && hostile(g_must)) {
             at(g_must, last);
-            if (!fight()) (void)walk(last, 40.0f, 60.0f);
+            if (!fight()) (void)walk(last, 40.0f, 500.0f);  /* he may hover */
         } else {
             if (g_must >= 0) { say("killed it"); g_must = -1; g_since = 2; }
             if (busy()) return;
-            if (g_since > 150 || walk(last, 14.0f, 40.0f)) next();
+            if (g_since > 150 || walk(last, 14.0f, 500.0f)) next();
         }
     } else if (strcmp(s->op, "enter") == 0) {    /* a teleporter: walk into it until it takes us */
         if (busy()) return;
@@ -571,10 +591,61 @@ static void play(void)
         g_want[K_CTRL] = 1;
         g_want[strcmp(s->s, "left") == 0 ? K_LEFT : K_RIGHT] = g_since <= 2;
         if (g_since > (int)s->v[0]) { g_want[K_CTRL] = 0; next(); }
+    } else if (strcmp(s->op, "item") == 0) {     /* item NAME: select it in the inventory, then use it */
+        int sel = (int)mu(g_self, ENTITY_O_13C);
+        if (g_since > 240) { fail("does not carry this"); return; }
+        if (g_since % 8 != 1) return;
+        if (sel >= 0 && sel < ENTITY_MAX_SLOTS && strcasestr(name_of(sel), s->s) != NULL) { tap(K_ITEM); say("uses the item"); next(); }
+        else tap(K_NEXTITEM);
+    } else if (strcmp(s->op, "fetch") == 0) {    /* fetch NAME: do not go on without it */
+        int   i, n, e = -1;
+        float o[3], d2, near2 = 1e9f;
+        for (i = (int)mu(g_self, ENTITY_O_ITEM_CHAIN), n = 0; i >= 0 && i < ENTITY_MAX_SLOTS && n < 32; i = (int)mu(i, ENTITY_O_ITEM_CHAIN), n++)
+            if (strcasestr(name_of(i), s->s) != NULL) { say("carries it"); next(); return; }
+        for (i = 0; i < ENTITY_MAX_SLOTS; i++) {
+            if (!Entity_IsLive(g_nav.pool, i) || strcasestr(name_of(i), s->s) == NULL || (mu(i, ENTITY_O_TYPEMASK_A) & 0x60000000u) == 0u) continue;
+            at(i, o); d2 = hypotf(o[0] - g_me[0], o[1] - g_me[1]) + fabsf(o[2] - g_me[2]);
+            if (d2 < near2) { near2 = d2; e = i; }
+        }
+        if (g_since > 900 || (e < 0 && g_since > 60)) { fail("cannot get this"); return; }
+        if (e >= 0 && !(near2 > 90.0f && busy())) { at(e, o); (void)walk(o, 6.0f, 60.0f); }
     } else if (strcmp(s->op, "weapon") == 0) {
         int k = K_1 + (int)s->v[0] - 1;
         if (g_since == 1) tap(k);
         if (g_since > 12) next();
+    } else if (strcmp(s->op, "crouch") == 0) {   /* crouch 1, crouch 0: and stay so */
+        if (g_since == 1) tap(s->v[0] != 0.0f ? K_CROUCH : K_STAND);
+        if (g_since > 15) { snprintf(g_note, sizeof g_note, "is %.0f high", (double)mf(g_self, ENTITY_O_HEIGHT)); say(g_note); next(); }
+    } else if (strcmp(s->op, "gap") == 0) {      /* gap NAME X V: until the crusher that rests at X goes back there, slower than V */
+        static float last, out;
+        int   e = find(s->s);
+        float o[3], d;
+        if (e < 0) { fail("no such brush"); return; }
+        stay();
+        at(e, o); d = fabsf(o[0] - s->v[0]);
+        if (g_since == 1) out = 0.0f;
+        if (d > out) out = d;
+        if (g_since > 1 && out > 100.0f && d < last - 0.5f) {
+            if ((last - d) * 30.0f < s->v[1]) { say("it opens"); next(); }
+            else out = 0.0f;
+        }
+        last = d;
+    } else if (strcmp(s->op, "straight") == 0 || strcmp(s->op, "leap") == 0) {
+        /* straight X Y [R]: no path, no obstacles, just there; leap: the same, jumping */
+        float r = s->nv > 2 ? s->v[2] : 8.0f, d2 = hypotf(s->v[0] - g_me[0], s->v[1] - g_me[1]);
+        if (d2 < r) { say("arrived"); next(); return; }
+        go(atan2f(s->v[1] - g_me[1], s->v[0] - g_me[0]), d2 > 40.0f);
+        if (s->op[0] == 'l' && (mu(g_self, ENTITY_O_FLAGS) & WC_F_GROUNDED) && g_frame % 5 == 0) tap(K_SPACE);
+        if (g_since > 300) fail("cannot get straight there");
+    } else if (strcmp(s->op, "swing") == 0) {    /* swing NAME: until the hammer leaves its rest */
+        static float last;
+        int   e = find(s->s);
+        float t;
+        if (e < 0) { fail("no such brush"); return; }
+        stay();
+        t = fabsf(mf(e, ENTITY_O_YAW)) + fabsf(mf(e, ENTITY_O_PITCH)) + fabsf(mf(e, ENTITY_O_ROLL));
+        if (g_since > 1 && t > last + 0.01f && t < 0.5f) { say("it swings"); next(); }
+        last = t;
     } else if (strcmp(s->op, "fight") == 0) { g_fight = (int)s->v[0]; next(); }
     else if (strcmp(s->op, "opens") == 0) {
         if (g_openn < 16) snprintf(g_opens[g_openn++], sizeof g_opens[0], "%s", s->s);
@@ -736,7 +807,7 @@ static void driver(int frame)
         float was[3];
         memcpy(was, g_me, sizeof was);
         at(g_self, g_me);
-        if (g_since > 1 && hypotf(g_me[0] - was[0], g_me[1] - was[1]) > 150.0f) {
+        if (g_since > 1 && (hypotf(g_me[0] - was[0], g_me[1] - was[1]) > 150.0f || fabsf(g_me[2] - was[2]) > 200.0f)) {
             say("teleported");
             way_drop();
             if (strcmp(s->op, "enter") == 0) { next(); s = &g_step[g_at]; }
@@ -762,6 +833,11 @@ static void driver(int frame)
         return;
     }
     watch_health();
+    if (g_frame % 5 == 0 && strcmp(s->op, "item") != 0 && !EngineLevel_IsFrozen() && Entity_Health(ent(g_self)) > 0 && Entity_Health(ent(g_self)) < 450) {
+        int i = (int)mu(g_self, ENTITY_O_ITEM_CHAIN), n;     /* the medkit: select it, use it */
+        for (n = 0; i >= 0 && i < ENTITY_MAX_SLOTS && n < 32; i = (int)mu(i, ENTITY_O_ITEM_CHAIN), n++)
+            if (strcasecmp(name_of(i), "MedKit") == 0 && Entity_Health(ent(i)) > 0) { tap(i == (int)mu(g_self, ENTITY_O_13C) ? K_ITEM : K_NEXTITEM); break; }
+    }
     if (Entity_Health(ent(g_self)) <= 0) { fail("the player died"); keys_send(); return; }
     if (EngineLevel_IsFrozen() && strcmp(s->op, "enter") == 0) next();   /* it was an exit */
     if (!EngineLevel_IsFrozen()) play();

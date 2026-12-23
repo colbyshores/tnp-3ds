@@ -1,0 +1,69 @@
+# Provenance: original.
+# PROVING -> COLOSSUS, the whole proving ground. Its second car is the only way there on foot.
+opens GasDoor               # these open by themselves
+opens YardDoor
+opens BladeDoor
+goto 176 -2790 128 40
+hurry 176 -2650 128 40      # gas and closing walls
+hurry 176 -1790 128 40
+hurry 176 -1600 128 40
+kill BOT1                   # with the six robots of the yard dead its hatch opens
+kill BOT2
+kill BOT3
+kill BOT4
+kill BOT5
+kill BOT6
+wait 30
+drop 400
+enter 142 -1042 -160        # through the hatch into the teleporter
+drop 100
+goto 176 -500 704 40
+hurry 190 -250 704 12
+opens Blade02               # six blades spin 48 units above the walkway: go under them
+opens Blade03
+opens Blade04
+opens Blade06
+opens Blade07
+opens Blade08
+opens Door01
+opens Door02
+fight 0
+crouch 1
+hurry 190 600 704 20
+crouch 0
+hurry 190 1080 704 30      # no dodging on the catwalk
+fight 1
+wait 60
+kill GREEN                  # each guard's death opens the next pair of doors
+goto 192 2100 704 60
+kill BOX5502
+wait 60
+goto 192 2900 704 60
+kill BOX5524
+wait 60
+goto 192 3700 704 60
+kill BOX5546
+wait 60
+goto 192 4450 704 60
+kill BOX5590
+wait 60
+opens Crush1
+opens Crush2
+opens Crush3
+opens Crush4
+opens Crush5
+opens Crush6
+use 92 5272 704 60          # the health station
+hurry 192 5560 704 14
+gap Crush1 -32 999           # the crushers: go when they begin to open
+straight 187 5800 20
+straight 90 5888 5          # a safe spot between the pairs
+swing Crush4                # it hits the middle and leaves a lane on the left: x 81 to 100
+straight 90 6272 14
+straight 187 6272 8         # the next safe spot
+gap Crush5 -224 999
+straight 187 6590 20
+goto 192 6750 704 40
+enter -87 6988 888          # over the platforms above the lava, up to the last teleporter
+use -3158 2455 20 100       # the car
+exit COLOSSUS

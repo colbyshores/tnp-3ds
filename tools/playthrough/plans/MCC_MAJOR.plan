@@ -1,0 +1,18 @@
+# Provenance: original.
+# MCC -> TRANSIT with the Major's stealth device; GENERATE's defence grid does not see who
+# wears it. He lives above a lift whose shaft is closed by laser bars. A computer in the east
+# switches them off with the passcode from BAMC (script MCC_EnergyBarrier).
+use 2129 -417 -304 80       # the computer
+wait 60
+goto 8 -1968 384 20         # the lift
+press 8 -1968
+wait 260
+goto 8 -1700 784 60
+kill Major
+fetch Stealth
+goto 8 -1860 784 40         # the lift comes when somebody stands before its shaft
+wait 170
+goto 8 -1968 776 25
+wait 260
+use 266 -260 -576 100       # the car
+exit TRANSIT

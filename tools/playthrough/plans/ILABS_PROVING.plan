@@ -72,7 +72,9 @@ wait 60 1
 fight 1
 wait 20
 goto 960 -350 -192 60       # over the frozen lava
+loot 0                      # there is a drop beside the way
 use 960 -1516 -264 70       # the code
+loot 200
 wait 10
 use 3038 1120 146 60        # the car
 exit PROVING

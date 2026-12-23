@@ -1,0 +1,17 @@
+# Provenance: original.
+# COLOSSUS -> TRANSIT with the Dome Device, which the third of the three bosses carries (script
+# LastColossus). The station is closed off by the train: over the crates and its roof.
+goto -1600 -740 520 30
+fight 0
+leap -1540 -822 10
+leap -1472 -795 10
+leap -1370 -795 20
+straight -1235 -600 20
+straight -1170 -600 14
+wait 30 1
+fight 1
+kill Colossus3              # he sleeps until somebody wakes the three of them; pick up his device
+fetch Dome
+goto -1150 -420 584 40      # back to the wall beside the train
+use -1222 -370 584 100
+exit TRANSIT

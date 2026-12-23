@@ -11,13 +11,13 @@ make ENGINE=/path/to/src/engine          # needs libengine.a (make -C src/engine
 ./play.py --bot ./playbot --vpk TNP.VPK --vpk MAPS.VPK --out OUT new_game_0 COMPANY PRISON MDEPOT
 
 # the proof: same keys, plain engine, no bot
-tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --frames 31260 \
+tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --keys-only --frames 31260 \
            --script tools/playthrough/routes/company_generate.keys
 ```
 
 The engine's log names the first level as `LEVEL: started COMPANY` and every later one as
-`LEVEL: entered NAME`; its last lines give the script faults. Check that the script holds only
-`down` and `up` lines (no `warp`, no `cmd`): `grep -v '^#' KEYS | cut -d' ' -f2 | sort | uniq -c`.
+`LEVEL: entered NAME`; its last lines give the script faults. `--keys-only` makes the engine refuse a script that holds
+anything but `down` and `up` lines (no `warp`, no `cmd`).
 For a new route, `--frames` is the last frame in the file plus 60. With `--script` the engine
 takes fixed steps of 1/30 s (the first two frames are 1/10 s), plays no movies and loads no user
 settings. Runs repeat exactly, on the same build. A change to the engine's simulation shifts every fight,
@@ -47,11 +47,14 @@ One step per line, `#` comments. Coordinates are world units.
 | `goto X Y Z [R]` | walk there; opens doors, fights and picks things up on the way |
 | `hurry X Y Z [R]` | the same without stopping for anything |
 | `use X Y Z [R]` | go within R, face the point, press use |
+| `straight X Y [R]`, `leap X Y [R]` | just there, without a path; the same, jumping |
 | `press X Y` | the same from where it stands |
 | `enter X Y Z` | walk into a teleporter or an exit field |
 | `ride NAME Z` | wait until the named brush is at height Z |
-| `kill NAME` | find it, kill it, walk over what it leaves |
-| `shoot NAME N [X Y]`, `weapon N` | fire at a thing; take a weapon |
+| `kill NAME`, `fetch NAME` | find it, kill it, walk over what it leaves; do not go on without this item |
+| `gap NAME X V`, `swing NAME` | wait until a crusher that rests at X opens (slower than V), until a hammer starts |
+| `crouch 0\|1` | stand up, crouch |
+| `shoot NAME N [X Y]`, `weapon N`, `item NAME` | fire at a thing; take a weapon; select an item and use it |
 | `hold KEY N`, `sweep left\|right N` | bare keys, for machines such as the ILABS crane |
 | `wait N [1]` | N frames; with 1, without fighting |
 | `exit LEVEL` | choose LEVEL at the exit just used and accept |
@@ -74,11 +77,16 @@ That is `routes/company_generate.keys`, recorded on commit 1a48511: one `started
 `entered` lines, so 19 level starts, in 15 different levels. Commit 9fcedc9, which tests the
 brush linked last first, replays it with the same levels and without a script fault.
 
+`routes/mission_sewer.keys` (commit 1dd68d1, `--frames 20110`) goes the same way to MISSION and
+then finishes that level on foot, health 879: past the masters into their gym, a grenade through
+the mat on its floor, down the shaft, and by boat to SEWER (`MISSION_SEWER` instead of
+`MISSION_ILABS`).
+
 On Mercenary (`new_game_1`) COMPANY and PRISON have been played; the two harder skills have not
 been tried.
 
-Not all of it is play. MISSION and PROVING are only passed through: we leave by the vehicle that
-brought us. The later visits to ZOO, TRANSIT and ILABS are short crossings. Without a plan so far:
+Not all of it is play. In that route MISSION and PROVING are only passed through: we leave by
+the vehicle that brought us. The later visits to ZOO, TRANSIT and ILABS are short crossings. Without a plan so far:
 
 - PROVING's gauntlet, and COLOSSUS behind it;
 - GENERATE: its defence grid kills on touch. The device that COLOSSUS's boss carries is the

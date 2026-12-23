@@ -1,0 +1,23 @@
+# Provenance: original.
+# MISSION -> SEWER on foot. In the masters' gym in the south-west the mat covers a shaft: blow it
+# up with a grenade, drop into the sewer and take the boat.
+hurry 2400 50 8 60          # past the masters on the street
+hurry 900 50 8 60
+hurry -500 -384 16 60
+hurry -900 -430 16 40       # through the gym's door
+use -1456 -220 16 70        # the health station
+hurry -1097 -470 16 20
+press -1097 -700
+item Frag
+wait 25 1
+hurry -1330 -300 16 40      # away from it
+wait 60 1
+use -1456 -220 16 70
+hurry -1340 -790 16 16      # a run-up from the west lands on the pad at the bottom
+fight 0
+straight -1090 -790 30
+fight 1
+wait 40 1
+drop 700                    # and down the next shaft
+use -848 -1272 -960 100     # the boat
+exit SEWER
