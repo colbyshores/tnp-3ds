@@ -1,0 +1,78 @@
+# ILABS -> PROVING. The car wants a code from the laboratory behind the cryo doors, and the
+# only thing that opens those is the super laser that the crane can lift.
+# Crane (script CraneControl): w a s d move it between fixed points relative to its heading,
+# the arrows turn it a quarter, space lowers and raises it, ctrl opens, grips and fires.
+use -145 0 60 80            # the blast furnace gives the power
+wait 30
+goto 2220 760 120 60
+kill COLOSSUS                # he guards the control room and would shoot the operator
+use 1984 480 120 80         # the crane's computer
+wait 40
+fight 0
+hold space 3                # up
+wait 60 1
+hold w 4
+wait 130 1
+hold d 4
+wait 210 1
+hold w 4                    # over the laser
+wait 60 1
+hold ctrl 3                 # open, lower, grip, raise
+wait 60 1
+hold space 3
+wait 60 1
+hold ctrl 3
+wait 60 1
+hold space 3
+wait 60 1
+hold s 4                    # between the two gun turrets on the floor
+wait 70 1
+hold space 3                # down to their height
+wait 60 1
+hold ctrl 30
+wait 40 1
+hold left 2
+wait 50 1
+hold left 2
+wait 50 1
+hold ctrl 30
+wait 40 1
+hold right 2
+wait 50 1
+hold right 2
+wait 50 1
+hold space 3
+wait 60 1
+hold w 4                    # to the furnace
+wait 60 1
+hold w 4
+wait 170 1
+hold d 4
+wait 190 1
+hold left 2
+wait 50 1
+hold left 2
+wait 50 1
+hold ctrl 60                # it bursts and the lava rises
+wait 360 1
+hold d 4                    # above the pit; the tanks stand at an angle, so fire while turning
+wait 190 1
+hold s 4
+wait 120 1
+sweep left 34
+wait 50 1
+sweep right 34
+wait 50 1
+sweep left 34
+wait 50 1
+sweep right 34
+wait 250 1
+hold e 3                    # leave the crane
+wait 60 1
+fight 1
+wait 20
+goto 960 -350 -192 60       # over the frozen lava
+use 960 -1516 -264 70       # the code
+wait 10
+use 3038 1120 146 60        # the car
+exit PROVING

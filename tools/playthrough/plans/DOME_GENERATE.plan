@@ -1,0 +1,17 @@
+# DOME -> GENERATE, arriving by car. The way in is a maze of six rooms: in each, one of three
+# switches turns one of three teleporters towards the next room (scripts Dome_1SwitchRed ...).
+enter -639 2016 208
+use 2241 -928 0 80          # room 1, red
+enter 1287 -384 96
+use 4953 -1374 0 80         # room 2, green
+enter 6025 -384 -96
+use 2393 1162 0 80          # room 3, green
+enter 2400 2993 0
+use 5120 1605 0 80          # room 4, blue
+enter 4960 2993 0
+use 2241 4144 0 80          # room 5, red
+enter 1287 4688 96
+use 4953 3698 0 80          # room 6, green
+enter 6025 4688 -96
+enter 61 -878 64             # past the guards into the teleporter to the generator
+exit GENERATE

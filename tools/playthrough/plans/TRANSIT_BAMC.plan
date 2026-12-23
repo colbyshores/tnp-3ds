@@ -1,0 +1,3 @@
+# TRANSIT -> BAMC, arriving by subway from MCC: to the car on the opposite platform.
+use 895 -668 132 100
+exit BAMC

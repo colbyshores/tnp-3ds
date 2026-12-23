@@ -1,0 +1,6 @@
+# MDEPOT -> MCC, arriving by truck. Through the guard houses and the storage tunnel, over the
+# barrier and across the vehicle hall to the subway car on its east side.
+goto -256 5904 -96 60
+goto -100 6880 -192 40
+use 2366 8322 -30 100
+exit MCC

@@ -1,0 +1,4 @@
+# MCC -> TRANSIT, arriving by subway. The car to the terminal stands at the end of the lowest
+# floor; nothing is locked on the way.
+use 266 -260 -576 100
+exit TRANSIT

@@ -65,7 +65,7 @@ settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
 tools|p|make -s -C $W/tools/assets test
 boundary||make -s boundary CPPFLAGS="$CF"
-provenance||python3 -I $R/tools/provenance_check.py > /dev/null && echo "1 check passed"
+provenance||python3 -I $R/tools/provenance_check.py > /dev/null && echo "every file has a statement: OK"
 L
 mkdir -p "$W/save3"
 one() { IFS='|' read -r n need cmd <<<"$1"; l=$W/log/$n.log

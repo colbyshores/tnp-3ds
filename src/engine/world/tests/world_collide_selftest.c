@@ -636,6 +636,30 @@ static void brushes(void)
         ok(c >= 1 && is_msg(m, 0.0f, (float)as, 0.0f, 0.0f), "but is told: 0x11 nz, actor, angle, 0");
         ok(msg(as, 0x11, NULL) == NULL, "the actor is not");
     }
+
+    /* A trigger laid over a solid brush, as on DOME's exit gate: 3 units in front of it and
+     * linked after it. Retail sweeps the brush linked last first (0x4022f0 puts it at the
+     * head of its cells), so an actor already pressed against the gate keeps setting it off. */
+    {
+        const float front[3] = { 47, -100, -50 }, back[3] = { 55, 100, 50 };
+        int         gate;
+
+        reset();
+        (void)floor_at(-900, -900, 900, 900, -500, 0);
+        brush(0, lo, hi, 0);
+        brush(1, front, back, MAP_FF_NOCLIP);
+        start();
+        a = actor(&as, 39.7f, 0, 0, WC_F_SOLID);
+        b = brush_actor(&gate, 0, 0);
+        b = brush_actor(&bs, 1, 0);
+        for (i = 0; i < 10; i++) {
+            Entity_SetVelocity(a, 300, 0, 0);
+            step(1);
+        }
+        (void)msg(bs, 0x11, &c);
+        ok(pos(a, 0) <= 40.0f && msg(gate, 0x11, NULL) != NULL, "pressed against a gate");
+        ok(c >= 5, "the trigger lying on it goes off");
+    }
     (void)b;
 }
 

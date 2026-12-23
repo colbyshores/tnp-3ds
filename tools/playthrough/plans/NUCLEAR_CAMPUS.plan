@@ -1,0 +1,7 @@
+# NUCLEAR -> CAMPUS, arriving by boat: down the main lift, which starts when one walks past it,
+# and along the tunnel to the truck.
+goto 200 762 0 60
+hurry -784 -2300 0 30         # without dallying: the leaks here are radioactive
+ride MainElev -256
+use -313 -4505 -240 70
+exit CAMPUS

@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""play.py: play a route of plans one after the other, from the main menu.
+
+    play.py --bot playbot --vpk TNP.VPK --vpk MAPS.VPK --out DIR [--seeds 6] [--jobs 4]
+            [--resume KEYS] PLAN [PLAN...]
+
+Fights are close and the bot is no marksman, so every plan is tried with several seeds (they
+only change the rhythm in which it dodges) and the attempt that arrives with the most health
+goes on. Each attempt replays the keys so far and appends its own: DIR/route.keys is one
+unbroken key script from the main menu to the end. Nothing is saved, loaded or repeated in it.
+
+Provenance: original.
+"""
+import argparse, os, re, shutil, subprocess, sys
+from concurrent.futures import ThreadPoolExecutor
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--bot', required=True)
+    ap.add_argument('--vpk', action='append', required=True)
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--seeds', type=int, default=6)
+    ap.add_argument('--jobs', type=int, default=4)
+    ap.add_argument('--timeout', type=int, default=900)
+    ap.add_argument('--resume', help='keys that lead up to the first plan')
+    ap.add_argument('plans', nargs='+')
+    a = ap.parse_args()
+    out = os.path.abspath(a.out)
+    os.makedirs(out, exist_ok=True)
+    keys = os.path.abspath(a.resume) if a.resume else None
+    vpk = [x for v in a.vpk for x in ('--vpk', os.path.abspath(v))]
+
+    def attempt(job):
+        n, plan, seed, prefix = job
+        stem = f'{out}/{n:02d}_{os.path.basename(plan)}_{seed}'
+        cmd = [os.path.abspath(a.bot), '--plan', plan, '--record', stem + '.keys', '--seed', str(seed)]
+        cmd += (['--prefix', prefix] if prefix else []) + vpk + ['--menu']
+        with open(stem + '.log', 'w') as log:
+            try:
+                rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=out, timeout=a.timeout).returncode
+            except subprocess.TimeoutExpired:
+                rc = -1
+        text = open(stem + '.log', errors='replace').read()
+        end = re.findall(r'BOT f(\d+) (\S+) step \d+ \(line \d+ end\) hp=(-?\d+)', text)
+        if rc != 0 or not end:
+            why = re.findall(r'FAILED: .*', text)
+            return None, stem, why[-1] if why else f'rc {rc}'
+        frame, level, hp = end[-1]
+        return (int(hp), -int(frame), level), stem, ''
+
+    for n, plan in enumerate(a.plans):
+        if not os.path.exists(plan):
+            plan = f'{HERE}/plans/{plan}.plan'
+        best = None
+        for first in range(0, a.seeds, a.jobs):
+            jobs = [(n, plan, s, keys) for s in range(first, min(first + a.jobs, a.seeds))]
+            with ThreadPoolExecutor(a.jobs) as pool:
+                got = list(pool.map(attempt, jobs))
+            for score, stem, why in got:
+                if score is None:
+                    print(f'  {os.path.basename(stem)}: {why}', flush=True)
+                elif best is None or score > best[0]:
+                    best = (score, stem)
+            if best and best[0][0] >= 500:
+                break
+        if best is None:
+            print(f'{os.path.basename(plan)}: no attempt got through')
+            return 1
+        (hp, frame, level), stem = best
+        print(f'{os.path.basename(plan):28s} now in {level:9s} frame {-frame:6d} ({-frame / 30.0:6.0f} s)  health {hp}  [{os.path.basename(stem)}]', flush=True)
+        keys = stem + '.keys'
+        shutil.copy(keys, out + '/route.keys')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,27 @@
+# COMPANY -> PRISON. Down two lifts to the monitor room for the helipad passcode, back up,
+# up the office lift to the roof, through the helipad door and into the helicopter.
+use 840 -179 0              # call the lobby lift
+ride LOBBY_ELEV 0
+goto 888 -88 0 20
+press 840 -179
+ride LOBBY_ELEV -512
+use 797 136 -512            # call the library lift
+ride LIBRARY_ELEV -512
+goto 888 88 -512 20
+press 797 136
+ride LIBRARY_ELEV -1024
+use 776 1737 -1120          # the monitor with the passcode
+goto 888 88 -1024 20
+press 824 179
+ride LIBRARY_ELEV -512
+goto 888 -88 -512 20
+press 797 -152
+ride LOBBY_ELEV 0
+goto 1064 -88 0 20
+press 1120 -180
+ride OFFICE_ELEV 512
+use 1440 -16 512            # the helipad door
+wait 60
+goto 2700 -16 560
+use 2832 -16 560 125        # the helicopter
+exit PRISON

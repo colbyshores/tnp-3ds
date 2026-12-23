@@ -18,7 +18,7 @@
  *          intrusive cell lists: the grid-linked flag, and the actor's cell lying within
  *          one of the sweep's cells, stand in for list membership. The visiting order is
  *          slot order, which matters only where retail lets the last actor win (standing
- *          on two actors at once).
+ *          on two actors at once). Brushes are swept last slot first, see sweep().
  *   PD-WC2 Edge planes are oriented away from the face's centre rather than by winding,
  *          because the port keeps vertices in disk order and retail reverses them (line
  *          124178). Where the order itself matters, corners are visited last to first.
@@ -1095,8 +1095,13 @@ static void sweep(World *w, WorldMove *m)
     near = near_cells(g, &c);
     lists_need(w);
     lists_check(w, m, &c);
+    /* Last slot first. Retail puts a brush at the head of its cells' lists (0x4022f0, line
+     * 1071), so the sweep meets the brush linked last first (PD-WC1: slot order stands in for
+     * the order of linking). It matters because a solid hit shortens what is left of the sweep:
+     * a trigger lying on a solid brush, which level makers add after it, must be met before it.
+     * The other way round, a player pressed against DOME's exit gate does not set it off. */
     if ((m->mask & M_POLYOBJS) != 0u && !above(m, L.roof))
-        for (i = 0; i < L.brushes; i++) {
+        for (i = L.brushes - 1; i >= 0; i--) {
             const ListBrush *b = &L.brush[i];
             const Entity    *e;
 

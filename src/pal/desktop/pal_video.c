@@ -367,7 +367,7 @@ void PAL_Video_Update(void)
      */
     (void)PAL_Present_GetBlitGate();
 #ifdef PAL_HAVE_SDL2
-    if (!vid.window || !vid.surface)
+    if (!vid.window || !vid.surface || (SDL_GetWindowFlags(vid.window) & SDL_WINDOW_HIDDEN))
         return; /* offscreen: nothing to present */
     {   /* asked for each time: a resize replaces the window's surface */
         SDL_Surface *win = SDL_GetWindowSurface(vid.window);
