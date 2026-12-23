@@ -418,11 +418,13 @@ int MAP_Init(void)
 {
     const TnpConfig *c = Config_Get();
 
+    /* For every map, also those the menu starts: retail's loader itself looks each face up in
+     * LIQUID.TXT (decomp 124411-124424). */
+    Map_SetFaceFlagsHook(Tex_LiquidFaceFlags);
     if (c->map_name == NULL) {
         PAL_Log("MAP: no --map supplied, map loading skipped");
         return ENGINE_OK;
     }
-    Map_SetFaceFlagsHook(Tex_LiquidFaceFlags);
     g_map = Map_Load(c->map_name);
     if (g_map == NULL) {
         PAL_Log("MAP: failed to load map");

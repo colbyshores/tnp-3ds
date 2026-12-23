@@ -611,6 +611,23 @@ static void tour(void)
     }
 }
 
+/* A game started from the menu has no --map; its levels need their liquids all the same. */
+static void test_liquids_without_map(char **args)
+{
+    Map     *m;
+    uint32_t i;
+    int      liquid = 0;
+
+    CHECK(Config_Load(5, args) == CONFIG_OK && Engine_InitSubsystems() == ENGINE_OK);
+    m = Map_Load("MAPS\\NUCLEAR.VBM");
+    CHECK(m != NULL);
+    for (i = 0; m != NULL && i < m->faceCount; i++)
+        liquid += (Map_FaceAt(m, i)->flags & MAP_FF_LIQUID) != 0u;
+    CHECK(liquid == 45);
+    Map_Free(m);
+    Engine_ShutdownSubsystems();
+}
+
 int main(int argc, char **argv)
 {
     char *args[] = { "t", "--vpk", "", "--vpk", "", "--map", "MAPS\\COMPANY.VBM", NULL };
@@ -620,6 +637,7 @@ int main(int argc, char **argv)
         return 0;
     }
     args[2] = argv[1]; args[4] = argv[2];
+    test_liquids_without_map(args);
     if (Config_Load(7, args) != CONFIG_OK || Engine_InitSubsystems() != ENGINE_OK)
         return 2;
     EngineLevel_Init();
