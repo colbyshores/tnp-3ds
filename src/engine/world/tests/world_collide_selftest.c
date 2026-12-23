@@ -1110,6 +1110,81 @@ static void lists(void)
     ok(pos(late, 1) > 20.0f && pos(second, 0) < -14.0f, "a mover is met at its new place");
 }
 
+/* `change` happens between two movers of one pass, unannounced; 1 = the second mover ran into
+ * the obstacle that made. */
+static int met_after(void (*change)(Entity *late, int slot), float x, float z, float tall,
+                     uint32_t flags)
+{
+    Entity *first, *second, *late;
+    int     fs, ss, ls;
+
+    reset();
+    (void)floor_at(-400, -400, 400, 400, -0.25f, 0);
+    start();
+    late = actor(&ls, x, 0, z, flags);
+    Entity_SetFloat(late, ENTITY_O_HEIGHT / 4u, tall);
+    first = actor(&fs, 0, -100, 0, 0);
+    second = actor(&ss, 0, 0, 0, 0);
+    Entity_SetVelocity(first, 900, 0, 0);
+    Entity_SetVelocity(second, 900, 0, 0);
+    T.pool.cursor = (uint32_t)ls + 1u;
+    T.world.motionFn(&T.world, first, fs, DT);
+    if (change != NULL)
+        change(late, ls);
+    T.world.motionFn(&T.world, second, ss, DT);
+    return pos(second, 0) < 20.0f;
+}
+
+static void turn_solid(Entity *late, int slot) { (void)slot; Entity_OrFlags(late, WC_F_SOLID); }
+static void grow(Entity *late, int slot)
+{
+    (void)slot;
+    Entity_SetFloat(late, ENTITY_O_HEIGHT / 4u, 100.0f);
+}
+/* The new actor gets the slot, and the pool the cursor and the live count, of the old one. */
+static void replace(Entity *late, int slot)
+{
+    const uint32_t cursor = T.pool.cursor, live = T.pool.liveCount;
+    int            now;
+
+    (void)late;
+    Entity_Destroy(&T.pool, slot);
+    T.pool.cursor = (uint32_t)slot;
+    (void)actor(&now, 40, 0, 0, WC_F_SOLID);
+    ok(now == slot && T.pool.cursor == cursor && T.pool.liveCount == live, "same slot, cursor and count");
+}
+
+static void lists_unannounced(void)
+{
+    printf("changes between two movers that nobody announced\n");
+    ok(!met_after(NULL, 40, 0, 40, 0) && met_after(NULL, 40, 0, 40, WC_F_SOLID), "(the obstacle works)");
+    ok(met_after(turn_solid, 40, 0, 40, 0), "an actor turned solid");
+    ok(!met_after(NULL, -3000, 0, 40, WC_F_SOLID) && met_after(replace, -3000, 0, 40, WC_F_SOLID),
+       "a slot was reused");
+    ok(!met_after(NULL, 40, -80, 10, WC_F_SOLID) && met_after(grow, 40, -80, 10, WC_F_SOLID),
+       "an actor grew taller");
+}
+
+/* The kept face heights belong to one split of the faces into world and polyobj. */
+static void split_changes(void)
+{
+    const float lo[3] = { -100, -100, 0 }, hi[3] = { 100, 100, 60 };
+    Entity     *e;
+
+    printf("the polyobj table changes without a reset\n");
+    reset();
+    (void)floor_at(-400, -400, 400, 400, -0.25f, 0);
+    brush(0, lo, hi, 0);
+    start();
+    e = actor(NULL, 0, 0, 80, MOVER);
+    step(1);                                /* makes the heights; the box belongs to nobody */
+    Entity_SetOrigin(e, 0, 0, 80);
+    Entity_SetVelocity(e, 0, 0, 0);
+    T.map.polyobjCount = 0;                 /* now it is part of the world */
+    step(30);
+    near_(pos(e, 2), 60.25f, 0.3f, "an actor lands on what has become a world face");
+}
+
 int main(void)
 {
     Zone *zone;
@@ -1135,6 +1210,8 @@ int main(void)
     hooks();
     pushing();
     lists();
+    lists_unannounced();
+    split_changes();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     Zone_Destroy(zone);

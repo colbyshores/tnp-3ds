@@ -35,6 +35,7 @@
  * Provenance: original.
  */
 #include "tex.h"
+#include "liquid.h"
 #include "resource.h"
 #include "zone.h"
 #include "vpk.h"
@@ -282,6 +283,81 @@ static void check_texture(Tex *tex, const char *name)
     }
 }
 
+/* TEXT\LIQUID.TXT of the pack: the names, the two kinds, and the warp against its definition. */
+static void check_liquids(void)
+{
+    static uint8_t raw[128 * 128];
+    LiquidImage    a, b;
+    Map            map;
+    MapFace        face[3];
+    char           names[3 * MAP_TEXTURENAME_LEN] = { 0 };
+    Tex           *t;
+    TexMip         mip[TEX_MIP_LEVELS];
+    const int      mud = Tex_LiquidFind("Mud00"), acid = Tex_LiquidFind("ACID02");
+    const int      elec = Tex_LiquidFind("Elec01");
+    int            x, y, sx, sy, wrong = 0;
+
+    check(mud >= 0 && acid >= 0 && elec >= 0 && mud != elec, "LIQUID.TXT names are found", NULL);
+    check(Tex_LiquidFind("Elec02") < 0 && Tex_LiquidFind("Mud0") < 0 && Tex_LiquidFind("") < 0,
+          "and only those, a sequence by its first picture", NULL);
+
+    /* mud00: amplitude 4, speed 15, no scroll; acid02: amplitude 2, speed 15, v scroll -100 */
+    t = Tex_Load("textures\\mud00.TEX");
+    check(t != NULL && Tex_GetMips(t, mip) == TEX_OK && Tex_Width(t) == 128 && Tex_Height(t) == 128,
+          "mud00 loads", NULL);
+    memcpy(raw, mip[0].pixels, sizeof raw);
+    Tex_Free(t);
+    check(Tex_LiquidImage(mud, 2.5f, &a) && !a.sequence && a.width == 128, "a warped liquid", NULL);
+    for (y = 0; y < 128; y++)
+        for (x = 0; x < 128; x++) {
+            Tex_LiquidWarpTexel(4, 37, 0, 0, 128, 128, x, y, &sx, &sy);
+            wrong += a.pixels[y * 128 + x] != raw[sy * 128 + sx];
+        }
+    check(wrong == 0, "is warped as 0x4860c0 does it", NULL);
+    Tex_LiquidWarpTexel(4, 0, 0, 0, 128, 128, 16, 0, &sx, &sy);
+    check(sx == 16 && sy == 4, "a quarter turn moves a texel by the amplitude", NULL);
+    Tex_LiquidWarpTexel(4, 0, 0, 0, 128, 128, 48, 5, &sx, &sy);
+    check(sy == 1, "and back three quarters on", NULL);
+
+    t = Tex_Load("textures\\acid02.TEX");
+    check(t != NULL && Tex_GetMips(t, mip) == TEX_OK, "acid02 loads", NULL);
+    memcpy(raw, mip[0].pixels, sizeof raw);
+    Tex_Free(t);
+    check(Tex_LiquidImage(acid, 1.5f, &a), "a scrolling liquid", NULL);
+    for (wrong = 0, y = 0; y < 128; y++)
+        for (x = 0; x < 128; x++) {
+            Tex_LiquidWarpTexel(2, 22, 0, -150, 128, 128, x, y, &sx, &sy);
+            wrong += a.pixels[y * 128 + x] != raw[sy * 128 + sx];
+        }
+    check(wrong == 0, "scrolls", NULL);
+
+    /* elec0%d: 8 pictures, 10 a second */
+    t = Tex_Load("textures\\elec04.TEX");
+    check(t != NULL && Tex_GetMips(t, mip) == TEX_OK && mip[0].size <= sizeof raw, "elec04 loads", NULL);
+    memcpy(raw, mip[0].pixels, mip[0].size);
+    check(Tex_LiquidImage(elec, 0.35f, &a) && a.sequence && a.width == Tex_Width(t) &&
+              memcmp(a.pixels, raw, mip[0].size) == 0,
+          "a sequence shows its fourth picture after 0.35 s", NULL);
+    check(Tex_LiquidImage(elec, 1.15f, &b) && b.pixels == a.pixels, "and again 8 pictures later", NULL);
+    Tex_Free(t);
+
+    memset(&map, 0, sizeof map);
+    memset(face, 0, sizeof face);
+    strcpy(names, "Conc12");
+    strcpy(names + MAP_TEXTURENAME_LEN, "Acid01");
+    strcpy(names + 2 * MAP_TEXTURENAME_LEN, "Mud00");
+    map.textureNames = names;
+    map.textureCount = 3;
+    map.faces = face;
+    map.faceCount = 3;
+    for (x = 0; x < 3; x++) { face[x].textureId = (uint16_t)x; face[x].flags = MAP_FF_TRANSLUCENT; }
+    check(Tex_LiquidMarkFaces(&map) == 2 && face[0].flags == MAP_FF_TRANSLUCENT &&
+              face[1].flags == (MAP_FF_TRANSLUCENT | MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP | 0x02000000u) &&
+              face[2].flags == (MAP_FF_TRANSLUCENT | MAP_FF_LIQUID | MAP_FF_NOLIGHTMAP),
+          "faces are marked, with the damage class", NULL);
+    Tex_LiquidFlush();
+}
+
 int main(int argc, char **argv)
 {
     const char *packPath = NULL;
@@ -405,6 +481,7 @@ int main(int argc, char **argv)
         }
     }
 
+    check_liquids();
     Tex_Shutdown();
 
     printf("%u/%u .TEX entries loaded and validated\n", loaded, texCount);

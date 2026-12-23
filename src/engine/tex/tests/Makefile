@@ -30,7 +30,7 @@ SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
 MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
-CPPFLAGS := $(CSTD) $(WARN) -I$(TEXDIR) -I$(ENGINE) -I$(ENGINE)/resource -I$(ENGINE)/zone -I$(PAL) -I$(ASSET)
+CPPFLAGS := $(CSTD) $(WARN) -I$(TEXDIR) -I$(ENGINE) -I$(ENGINE)/resource -I$(ENGINE)/zone -I$(ENGINE)/map -I$(PAL) -I$(ASSET)
 
 SELF := tex_selftest
 
@@ -41,6 +41,9 @@ all: $(SELF)
 tex.o: $(TEXDIR)/tex.c $(TEXDIR)/tex.h
 	$(CC) $(CPPFLAGS) -c $(TEXDIR)/tex.c -o tex.o
 
+liquid.o: $(TEXDIR)/liquid.c $(TEXDIR)/liquid.h $(TEXDIR)/tex.h
+	$(CC) $(CPPFLAGS) -c $(TEXDIR)/liquid.c -o liquid.o
+
 # The harness owns the zone the textures are built in, so it links the zone and
 # resource subsystems directly rather than through src/engine's tnp_engine.
 zone.o: $(ENGINE)/zone/zone.c $(ENGINE)/zone/zone.h
@@ -49,8 +52,8 @@ zone.o: $(ENGINE)/zone/zone.c $(ENGINE)/zone/zone.h
 resource.o: $(ENGINE)/resource/resource.c $(ENGINE)/resource/resource.h
 	$(CC) $(CPPFLAGS) -c $(ENGINE)/resource/resource.c -o resource.o
 
-$(SELF): tex_selftest.c tex.o zone.o resource.o $(ASSET)/libasset.a $(PAL)/libpal.a
-	$(CC) $(CPPFLAGS) tex_selftest.c tex.o zone.o resource.o \
+$(SELF): tex_selftest.c tex.o liquid.o zone.o resource.o $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) tex_selftest.c tex.o liquid.o zone.o resource.o \
 		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 check: $(SELF)
@@ -58,4 +61,4 @@ check: $(SELF)
 	./$(SELF) "$(VPK)" --quiet
 
 clean:
-	rm -f $(SELF) tex.o zone.o resource.o
+	rm -f $(SELF) tex.o liquid.o zone.o resource.o

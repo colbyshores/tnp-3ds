@@ -1131,7 +1131,7 @@ static void test_actor_draw(void)
  * was not asked for, so that a pixel read without asking loses its sprite. */
 static struct { int calls, x0, y0, x1, y1, hidden; float near; } g_need;
 
-static int need_depth(Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near)
+static int need_depth(Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near, float least)
 {
     int x, y;
 
@@ -1140,6 +1140,7 @@ static int need_depth(Ren_DrawState *ds, int x0, int y0, int x1, int y1, float n
     if (g_need.calls == 1 || x1 > g_need.x1) g_need.x1 = x1;
     if (g_need.calls == 1 || y1 > g_need.y1) g_need.y1 = y1;
     if (near > g_need.near) g_need.near = near;
+    if (!(least > 0.0f && least <= near)) g_need.x0 = -1;            /* reported as a bad call */
     if (x0 < 0 || y0 < 0 || x1 >= FB_W || y1 >= FB_H || g_need.hidden)
         return 0;                           /* reported below, not written */
     for (y = y0; y <= y1; y++)

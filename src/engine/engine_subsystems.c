@@ -102,6 +102,7 @@
 #include "map/map.h"
 #include "render/render.h"
 #include "render/particle.h"
+#include "tex/liquid.h"
 #include "tex/tex.h"
 #include "entity/entity.h"
 #include "pcode/object.h"
@@ -1183,6 +1184,8 @@ static void engine_hook_level(void)
 
     World_InstallScriptSpawn(&g_world, g_map, &g_entity_pool);
     Phys_DefaultParams(&pp);
+    /* retail does this while it loads the map; before the brushes copy their faces' flags */
+    (void)Tex_LiquidMarkFaces(g_map);
     if (World_SetMotion(&g_world, g_map, &pp) != WORLD_OK)
         PAL_Log("WORLD: collision grids unavailable; movers will not collide");
     /* Brush ownership, animation, actor grid, effects; then sight/trace queries over

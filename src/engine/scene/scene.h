@@ -169,6 +169,10 @@ void Scene_FlushMungeCache(void);
  */
 void Scene_SetBakeBudget(uint32_t texelsPerFrame);
 
+/* The "scene:" and "entities:" lines of every rendered frame: 1 unless SCENE_FRAME_LOG says
+ * 0 at build time. */
+void Scene_SetFrameLog(int on);
+
 /*
  * Scene_RenderMapToIndex8 — render one view of `map` into an INDEX8 buffer.
  *

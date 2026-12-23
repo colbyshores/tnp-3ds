@@ -208,11 +208,8 @@ typedef struct World_Stats {
  * World_CollectFaces — traverse the BSP from the root and collect the faces the
  * world pass would draw, in traversal order.
  *
- *   v        the built view. Reserved: the original's per-face frustum reject
- *            (R_FrustumRejectFace 0x48f460) belongs to the projection lane, and
- *            the node-level PVS / Z-range culls are not pinned (PD-W4), so this
- *            module deliberately does not read `v` yet. It is part of the
- *            signature so the caller can pass what it already has.
+ *   v        the built view: faces and nodes beyond its edges, behind the eye or beyond
+ *            World_SetFarLimit are left out. NULL or unbuilt = nothing is.
  *   camPos   eye position in world space; drives the plane-side test and `dist`.
  *   map      a loaded map. Read-only.
  *   out      destination array, `max` entries.

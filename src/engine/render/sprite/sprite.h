@@ -164,6 +164,10 @@ int Sprite_Cached(int key, const Sprite **out);
  * pixels past the next Sprite_Acquire, which may evict it. */
 const Sprite *Sprite_Acquire(int key, const char *path);
 
+/* Sprite_Preload — load a sheet that will be wanted later, if there is room for it: unlike
+ * Sprite_Acquire it never pushes another sheet out. Returns 0 when there is none left. */
+int Sprite_Preload(int key, const char *path);
+
 void   Sprite_FlushCache(void);
 size_t Sprite_CacheBytes(void);           /* decoded bytes held now */
 

@@ -80,7 +80,6 @@ typedef struct FaceSave {       /* what the loader had put in one polyobj face *
 
 typedef struct FaceLocal {      /* actor-local, un-rotated source data */
     float normal[3], s[3], t[3], surf[3];
-    float uBase, vBase;         /* texture origin with the actor origin folded in */
 } FaceLocal;
 
 typedef struct Poly {
@@ -350,8 +349,10 @@ static void poly_refile(uint32_t pi)
 
 /* 0x484c00 (decomp 115296): world = R * local + origin for vertices; planes keep their
  * rotated normal and take dist from the first vertex; face and brush boxes follow. The
- * texture vectors are rotated and their origin re-based too, so the texture stays glued
- * to the brush (retail gets that by transforming the eye into brush space instead). */
+ * texture vectors turn and the surface origin (uv[2], uv[3], f50) moves with the brush, so
+ * the texture stays glued to it (retail gets that by transforming the eye into brush space).
+ * uv[0] and uv[1] are the texture's offset AT the surface origin, a fraction of its size:
+ * a move does not change them, here or in retail, and a surface baked before it stays good. */
 static void poly_transform(uint32_t pi, const float org[3], const float ang[3])
 {
     Poly       *p  = &S.polys[pi];
@@ -387,8 +388,6 @@ static void poly_transform(uint32_t pi, const float org[3], const float ang[3])
             pl->dist = dot3(pl->normal, w);
         rotate(r, l->s, &ts->uv[0]);
         rotate(r, l->t, &ts->uv[3]);
-        f->uv[0] = l->uBase - dot3(org, &ts->uv[0]);
-        f->uv[1] = l->vBase - dot3(org, &ts->uv[3]);
         rotate(r, l->surf, w);
         f->uv[2] = w[0] + org[0];
         f->uv[3] = w[1] + org[1];
@@ -527,8 +526,6 @@ static int poly_prepare(uint32_t pi, uint32_t wa)
         rotate(r, f->plane->normal, l->normal);
         rotate(r, &f->texSys->uv[0], l->s);
         rotate(r, &f->texSys->uv[3], l->t);
-        l->uBase = f->uv[0] + dot3(o, &f->texSys->uv[0]);
-        l->vBase = f->uv[1] + dot3(o, &f->texSys->uv[3]);
         d[0] = f->uv[2] - o[0]; d[1] = f->uv[3] - o[1]; d[2] = f->f50 - o[2];
         rotate(r, d, l->surf);
         f->plane  = &p->planes[i];

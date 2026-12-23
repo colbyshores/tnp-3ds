@@ -273,6 +273,59 @@ static void test_z_textured(void)
     CHECK(memcmp(zbuf, want_z, sizeof(zbuf)) == 0, "textured z-write exact");
 }
 
+/* A zbuf that is filled when asked for: the span drawers must ask before they look. */
+static int need_calls, need_answer;
+static int fill_on_demand(Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near,
+                          float least)
+{
+    int x;
+
+    need_calls++;
+    (void)near;
+    (void)least;
+    if (!need_answer)
+        return 0;
+    for (; y0 <= y1; y0++)
+        for (x = x0; x <= x1; x++)
+            ds->zbuf[y0 * ds->zstride + x] = (uint16_t)(x & 1 ? 5 : 20);
+    return 1;
+}
+
+static void test_z_on_demand(void)
+{
+    static const uint8_t one[1] = { 0x77 };
+    const uint8_t        want[6] = { 0, 0, 0x77, 0, 0x77, 0 };
+    Ren_Texture          t;
+    Ren_Framebuffer      f;
+    Ren_DrawState        ds;
+    int                  i;
+
+    Ren_TextureInit(&t, one, 1, 1, 1);
+    for (i = 0; i < 2; i++) {
+        uint8_t  fb[6] = { 0 };
+        uint16_t zbuf[6] = { 0 };               /* unasked for: hides everything */
+
+        Ren_FramebufferBind(&f, fb, 6, 6, 1);
+        Ren_DrawStateInit(&ds, &f);
+        ds.zbuf = zbuf;
+        ds.zstride = 6;
+        ds.z = 10;
+        ds.zTest = 1;
+        ds.zNeed = fill_on_demand;
+        need_calls = 0;
+        need_answer = 1;
+        if (i) Ren_DrawTexturedSpan(&ds, 1, 4, 0, &t, 0, 0, 0, 0);
+        else   Ren_DrawSolidSpan(&ds, 1, 4, 0, 0x77);
+        CHECK(need_calls == 1 && eq(fb, want, 6) && zbuf[0] == 0 && zbuf[5] == 0,
+              i ? "textured span asks for its depth first" : "solid span asks for its depth first");
+        need_answer = 0;
+        memset(fb, 0, sizeof fb);
+        memset(zbuf, 0xff, sizeof zbuf);
+        Ren_DrawSolidSpan(&ds, 1, 4, 0, 0x77);
+        CHECK(fb[1] == 0 && fb[4] == 0, "and draws nothing when all of it is hidden");
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* fixed point helpers                                                 */
 /* ------------------------------------------------------------------ */
@@ -721,6 +774,7 @@ int main(void)
     test_tex_clipped_edges(); printf("\n");
     test_z_solid();           printf("\n");
     test_z_textured();        printf("\n");
+    test_z_on_demand();
     test_fixed();             printf("\n");
     test_clampmax();          printf("\n");
     test_headless_pal();      printf("\n");

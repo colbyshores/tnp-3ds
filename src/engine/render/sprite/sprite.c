@@ -269,6 +269,19 @@ const Sprite *Sprite_Acquire(int key, const char *path)
     return slot->sheet;
 }
 
+int Sprite_Preload(int key, const char *path)
+{
+    const Sprite *hit;
+
+    if (Sprite_Cached(key, &hit))
+        return 1;
+    /* The size is known only after the load; an eighth of the budget covers any sheet. */
+    if (g_sheetBytes > SPRITE_CACHE_BYTES / 8u * 7u)
+        return 0;
+    (void)Sprite_Acquire(key, path);
+    return 1;
+}
+
 void Sprite_FlushCache(void)
 {
     int i;
@@ -352,8 +365,8 @@ const uint8_t *Sprite_Colormap(void) { return g_colormap; }
  */
 #define SPRITE_NEAR_W 0.001f
 
-#define SPR_Z_SCALE  85943240704.0f
-#define SPR_Z_OFFSET 2686504.25f
+#define SPR_Z_SCALE  REN_Z_SCALE
+#define SPR_Z_OFFSET REN_Z_OFFSET
 
 /* 0x499c3b: z = invDepth * 85943240704 - 2686504.25 as 16.16, i.e. retail's Z16 is
  * about 1311390/depth - 41, larger when nearer and full at 20 units. Stored here as
@@ -501,6 +514,112 @@ static int spr_sample(const SprSVert *L, const SprSVert *R, float span, int x,
 }
 
 /*
+ * Most sprites face the camera or lie across the view, so that a row of them is at one depth,
+ * and a blood splash near the camera covers the whole frame. Then the texel moves by a fixed
+ * step, and spr_draw_span's test for a value near a whole number is made on 22-bit fractions.
+ */
+#define SPR_FRAC 22
+typedef struct {
+    uint32_t u, v, du, dv;                 /* texel at the pixel, and the step to the next */
+    uint32_t slackU, slackV, clearU, clearV;
+    uint16_t z;
+} SprFlat;
+
+/* Set up a row at one depth; 0 = it is not one. */
+static int spr_flat(SprFlat *f, const SprSVert *L, const SprSVert *R, float span,
+                    int x0, int x1, const Ren_Texture *tex)
+{
+    const float one = (float)(1 << SPR_FRAC);
+    const float low = L->r < R->r ? L->r : R->r, high = L->r < R->r ? R->r : L->r;
+    const float bend = (high - low) / low;
+    float       wl, wr, ul, vl, su, sv, u0, v0, eu, ev;
+
+    if (x1 - x0 < 8 || tex->width > 256 || tex->height > 256 || !(bend <= 1.0e-3f))
+        return 0;
+    f->z = Sprite_Z16(low * (1.0f - 1.0e-6f));       /* one step of depth all along the row */
+    if (f->z != Sprite_Z16(high * (1.0f + 1.0e-6f)))
+        return 0;
+    wl = 1.0f / L->r;
+    wr = 1.0f / R->r;
+    ul = L->au * wl;
+    vl = L->av * wl;
+    su = (R->au * wr - ul) / span;
+    sv = (R->av * wr - vl) / span;
+    u0 = ul + su * ((float)x0 - L->x);
+    v0 = vl + sv * ((float)x0 - L->x);
+    if (!(u0 > -1.0f && u0 < 257.0f && v0 > -1.0f && v0 < 257.0f && fabsf(su) < 256.0f &&
+          fabsf(sv) < 256.0f))
+        return 0;
+    f->u = (uint32_t)(int32_t)(u0 * one);
+    f->v = (uint32_t)(int32_t)(v0 * one);
+    f->du = (uint32_t)(int32_t)(su * one);
+    f->dv = (uint32_t)(int32_t)(sv * one);
+    /* the slack of the other loop, the steps' rounding over 640 pixels (1.5e-4), and twice what
+     * a straight line misses of the curve: a quarter of the way times the ratio of depths */
+    eu = fabsf(su) * span * bend * 0.5f;
+    ev = fabsf(sv) * span * bend * 0.5f;
+    if (eu > 0.05f || ev > 0.05f)
+        return 0;
+    f->slackU = (uint32_t)((2.0e-4f + 5.0e-6f * (float)tex->width + eu) * one);
+    f->slackV = (uint32_t)((2.0e-4f + 5.0e-6f * (float)tex->height + ev) * one);
+    f->clearU = (1u << SPR_FRAC) - 2u * f->slackU;
+    f->clearV = (1u << SPR_FRAC) - 2u * f->slackV;
+    return 1;
+}
+
+/* spr_draw_span's loop for such a row. */
+static int spr_draw_flat(const SprFlat *f, const SprSVert *L, const SprSVert *R, float span,
+                         int x0, int x1, const Ren_Texture *tex, const SprPaint *paint,
+                         const uint8_t *cm, uint8_t *row, const uint16_t *zrow, uint16_t *zout)
+{
+    const uint32_t frac = (1u << SPR_FRAC) - 1u, du = f->du, dv = f->dv;
+    const uint32_t slackU = f->slackU, slackV = f->slackV, clearU = f->clearU, clearV = f->clearV;
+    const uint32_t width = (uint32_t)tex->width, height = (uint32_t)tex->height;
+    const uint32_t stride = (uint32_t)tex->stride;
+    const uint8_t *pixels = tex->pixels, *tint = paint->tint, *trans = paint->trans;
+    const int      z = f->z, blend = paint->blend;
+    uint32_t       u = f->u, v = f->v;
+    int            x, wrote = 0;
+
+    for (x = x0; x <= x1; x++, u += du, v += dv) {
+        uint32_t tu = u >> SPR_FRAC, tv = v >> SPR_FRAC;   /* a negative one: far too large */
+        unsigned texel;
+
+        if (zrow != NULL && z > zrow[x])
+            continue;
+        if ((u & frac) - slackU >= clearU || (v & frac) - slackV >= clearV || tu >= width ||
+            tv >= height) {
+            int      a = 0, b = 0;
+            uint16_t same;
+            if (!spr_sample(L, R, span, x, tex, &a, &b, &same))
+                continue;
+            tu = (uint32_t)a;
+            tv = (uint32_t)b;
+        }
+        texel = pixels[tv * stride + tu];
+        if (texel == SPRITE_TRANS_INDEX)
+            continue;
+        wrote++;
+        if (blend == SPRITE_BLEND_SHADOW) {
+            row[x] = trans[256u + row[x]];
+            continue;
+        }
+        if (tint != NULL)
+            texel = tint[texel];
+        if (cm != NULL)
+            texel = cm[texel];
+        if (blend == SPRITE_BLEND_OVER)
+            texel = trans[(texel << 8) | row[x]];
+        else if (blend == SPRITE_BLEND_UNDER)
+            texel = trans[((unsigned)row[x] << 8) | texel];
+        row[x] = (uint8_t)texel;
+        if (zout != NULL)
+            zout[x] = (uint16_t)z;
+    }
+    return wrote;
+}
+
+/*
  * The local sprite scanline filler: one screen row of the quad. Interpolates
  * the perspective attributes across the span, samples the frame, applies
  * `colormap[row*256 + texel]` per pixel (renderer.md §8 correction — the
@@ -531,8 +650,12 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
     uint16_t       *zout = ds->zbuf != NULL && ds->zWrite && paint->blend == SPRITE_BLEND_NONE
                                ? ds->zbuf + (size_t)y * (size_t)ds->zstride : NULL;
     uint8_t        *row = ds->fb->pixels + (size_t)y * (size_t)ds->fb->stride;
+    SprFlat f;
     int wrote = 0;
     int x;
+
+    if (quick && spr_flat(&f, L, R, span, x0, x1, tex))
+        return spr_draw_flat(&f, L, R, span, x0, x1, tex, paint, cm, row, zrow, zout);
 
     for (x = x0; x <= x1; x++) {
         int      tu = 0, tv = 0, sure = 0;
@@ -612,17 +735,18 @@ static int spr_fill_convex(Ren_DrawState *ds, const SprSVert *v, int n,
     if (yEnd > ds->clipY1) yEnd = ds->clipY1;
     if (ds->zbuf != NULL && ds->zNeed != NULL && yStart <= yEnd) {
         /* every pixel spr_draw_span can touch, a column to spare for the rounding */
-        float minX = v[0].x, maxX = v[0].x, near = v[0].r;
+        float minX = v[0].x, maxX = v[0].x, near = v[0].r, least = v[0].r;
         int   x0, x1;
 
         for (i = 1; i < n; i++) {
             if (v[i].x < minX) minX = v[i].x;
             if (v[i].x > maxX) maxX = v[i].x;
             if (v[i].r > near) near = v[i].r;
+            if (v[i].r < least) least = v[i].r;
         }
         x0 = minX > (float)ds->clipX0 + 1.0f ? (int)minX - 1 : ds->clipX0;
         x1 = maxX < (float)ds->clipX1 - 1.0f ? (int)maxX + 1 : ds->clipX1;
-        if (x0 > x1 || (!ds->zNeed(ds, x0, yStart, x1, yEnd, near) && ds->zTest))
+        if (x0 > x1 || (!ds->zNeed(ds, x0, yStart, x1, yEnd, near, least) && ds->zTest))
             return 0;
     }
 

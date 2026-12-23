@@ -49,16 +49,23 @@ static double proj_floor(double x)
 
     if (x > -2147483648.0 && x < 2147483647.0)
         i = (double)(int32_t)x;           /* truncation toward zero */
-    else
+    else if (x > -4503599627370496.0 && x < 4503599627370496.0)
         i = (double)(long long)x;
+    else
+        return x;                         /* beyond 2^52 every double is whole; NaN, inf */
     return (x < i) ? i - 1.0 : i;
 }
 
-/* ceil(x) as an int, for |x| already known to be small (screen coordinates). */
+/* ceil(x) as an int, for screen coordinates: held within +-1e9, NaN gives -1e9. */
 static int proj_ceil_i(double x)
 {
-    int i = (int)x;
+    int i;
 
+    if (!(x > -1.0e9))
+        return -1000000000;
+    if (x > 1.0e9)
+        return 1000000000;
+    i = (int)x;
     return ((double)i < x) ? i + 1 : i;
 }
 
@@ -77,12 +84,12 @@ static int proj_finite(double x)
     return (x == x) && (x > -1.0e18) && (x < 1.0e18);
 }
 
-/* Chop to int32, truncating toward zero, saturating (see Ren_FixedFromWorld). */
+/* Chop to int32, truncating toward zero, saturating (see Ren_FixedFromWorld); NaN: the least. */
 static int32_t proj_chop(double q)
 {
     if (q >= 2147483648.0)
         return 0x7fffffff;
-    if (q <= -2147483648.0)
+    if (!(q > -2147483648.0))
         return (int32_t)-2147483647LL - 1;
     return (int32_t)q;
 }
@@ -223,6 +230,11 @@ static void screen_setup(const Ren_View *v)
  * World -> view -> screen. Nearly every face the BSP hands over is hidden behind others,
  * and needs its outline only to find that out, so the texture coordinates are optional.
  */
+static float g_nearest;
+
+/* `_DAT_00691590`, which 0x48d890 (decomp 119887, 120803) compares with the mip distances. */
+float Proj_NearestDepth(void) { return g_nearest; }
+
 static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut,
                      int wantUv)
 {
@@ -359,11 +371,14 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
         const float fx = g_scr.fx, fy = g_scr.fy, cx = g_scr.cx, cy = g_scr.cy;
         const float xMax = (float)v->width - 0.5f, yMax = (float)v->height - 0.5f;
 
+        g_nearest = poly[0].w;
         for (i = 0; i < m; i++) {
             const float inv_w = 1.0f / poly[i].w;   /* true perspective divide */
             float       x = cx + fx * (poly[i].rx * inv_w);
             float       y = cy - fy * (poly[i].ry * inv_w);
 
+            if (poly[i].w < g_nearest)
+                g_nearest = poly[i].w;
             /* Engine clamps each projected vertex to [-0.5, dim-0.5]
              * (R_TransformPoly :125243-125258); span clipping also ran, but keep
              * the per-vertex clamp to match the transform exactly. */
@@ -399,13 +414,16 @@ int Proj_FaceShape(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int
  * Per row, the still-open pixel intervals in ascending order. Drawing near-to-far and
  * taking intervals as they are filled leaves the same picture as painting far-to-near,
  * without touching hidden pixels (retail keeps equivalent span lists, 0x499700). */
-void Proj_CoverInit(ProjCover *c, int width, int height)
+int Proj_CoverInit(ProjCover *c, int width, int height)
 {
     int y;
 
-    c->rows = height < PROJ_COVER_ROWS ? height : PROJ_COVER_ROWS;
-    c->openRows = c->rows;
+    c->rows = c->openRows = 0;
     c->far = NULL;
+    if (width <= 0 || height <= 0 || width > PROJ_COVER_WIDTH || height > PROJ_COVER_ROWS)
+        return 0;
+    c->rows = height;
+    c->openRows = c->rows;
     for (y = 0; y < c->rows; y++) {
         c->n[y] = 1;
         c->iv[y][0].a = 0;
@@ -413,6 +431,7 @@ void Proj_CoverInit(ProjCover *c, int width, int height)
         c->first[y] = 0;
         c->last[y]  = (int16_t)(width - 1);
     }
+    return 1;
 }
 
 static void cover_extent(ProjCover *c, int y)
@@ -432,7 +451,9 @@ int Proj_CoverOpen(const ProjCover *c, int y, int x0, int x1)
     return 0;
 }
 
-/* Claim the first open run inside [x0, x1]; 0 when nothing is open there. */
+/* Claim the first open run inside [x0, x1]; 0 when nothing is open there. A row never runs
+ * out of intervals: two of them have a closed pixel between them, so there are at most
+ * (width + 1) / 2, which is what `iv` holds. */
 int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
 {
     ProjInterval *v;
@@ -448,14 +469,11 @@ int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
             return 0;
         s = v[i].a > x0 ? v[i].a : x0;
         e = v[i].b < x1 ? v[i].b : x1;
-        if (s > v[i].a && e < v[i].b && c->n[y] < PROJ_COVER_SPANS) {
+        if (s > v[i].a && e < v[i].b) {
             for (k = c->n[y]; k > i + 1; k--) v[k] = v[k - 1];
             v[i + 1].a = (int16_t)(e + 1); v[i + 1].b = v[i].b;
             v[i].b = (int16_t)(s - 1);
             c->n[y]++;
-        } else if (s > v[i].a && e < v[i].b) {
-            e = v[i].b;                 /* list full: give up the tail (never seen) */
-            v[i].b = (int16_t)(s - 1);
         } else if (s > v[i].a) {
             v[i].b = (int16_t)(s - 1);
         } else if (e < v[i].b) {
@@ -490,11 +508,13 @@ static void grad_at(const SpanGrad *g, int x, double *u, double *v)
 }
 
 /* What the pixel loop needs of a texture, settled once per polygon. `plain` is 0 when only
- * Ren_DrawTexturedSpan can do it (wrapping, a Z stage, an odd texture). */
+ * Ren_DrawTexturedSpan can do it (a Z stage, an odd texture); `wrap`: the texture repeats,
+ * and the masks do that. */
 typedef struct {
     const uint8_t *pixels;
-    uint32_t       stride, uMax, vMax;
-    int            plain;
+    uint32_t       stride, uMax, vMax, uMask, vMask;
+    int            plain, wrap;
+    int            tame;        /* every corner has 1/w > 1e-9 and |u|, |v| < 2^29 */
 } PieceTex;
 
 static void piece_setup(PieceTex *p, const Ren_DrawState *ds, const Ren_Texture *tex)
@@ -502,9 +522,11 @@ static void piece_setup(PieceTex *p, const Ren_DrawState *ds, const Ren_Texture 
     uint32_t uLast, vLast;
 
     p->plain = 0;
-    if (tex == NULL || tex->pixels == NULL || tex->wrap || tex->stride < tex->width ||
+    /* (the last test: every index below fits 32 bits) */
+    if (tex == NULL || tex->pixels == NULL || tex->stride < tex->width ||
         tex->width <= 0 || tex->height <= 0 || tex->width > 0x4000 || tex->height > 0x4000 ||
-        (ds->zbuf != NULL && (ds->zTest || ds->zWrite)))
+        (ds->zbuf != NULL && (ds->zTest || ds->zWrite)) ||
+        (uint64_t)(uint32_t)tex->stride * (uint32_t)tex->height > UINT32_MAX)
         return;
     /* the clamp range of Ren_DrawTexturedSpan */
     uLast = ((uint32_t)tex->width << 16) - 1u;
@@ -513,7 +535,11 @@ static void piece_setup(PieceTex *p, const Ren_DrawState *ds, const Ren_Texture 
     p->vMax = tex->vClampMax > 0 && (uint32_t)tex->vClampMax < vLast ? (uint32_t)tex->vClampMax : vLast;
     p->pixels = tex->pixels;
     p->stride = (uint32_t)tex->stride;
-    p->plain = 1;
+    p->uMask = (uint32_t)tex->width - 1u;
+    p->vMask = (uint32_t)tex->height - 1u;
+    p->wrap = tex->wrap;
+    p->plain = !tex->wrap || ((p->uMask & (uint32_t)tex->width) == 0u &&
+                              (p->vMask & (uint32_t)tex->height) == 0u);
 }
 
 /* Up to PROJ_SUBDIV pixels from (u, v). 0 = the coordinates may leave the clamp range. */
@@ -543,18 +569,122 @@ static inline int piece_plain(const PieceTex *p, uint8_t *dst, int n, uint32_t u
     return 1;
 }
 
+/* The same for a repeating texture; nothing can leave it. */
+static void piece_wrap(const PieceTex *p, uint8_t *dst, int n, uint32_t u, uint32_t v,
+                       uint32_t du, uint32_t dv)
+{
+    const uint8_t *const src = p->pixels;
+    const uint32_t       stride = p->stride, uMask = p->uMask, vMask = p->vMask;
+
+    for (; n > 0; n--, u += du, v += dv)
+        *dst++ = src[((v >> 16) & vMask) * stride + ((u >> 16) & uMask)];
+}
+
+/* proj_round_i for |x| < 2^30. */
+static inline int32_t round_small(double x)
+{
+    int32_t i;
+
+    x += 0.5;
+    i = (int32_t)x;
+    return (double)i > x ? i - 1 : i;
+}
+
+/*
+ * draw_piece for a tame polygon and a plain texture: the same numbers, minus the tests such a
+ * polygon does not need. Between its corners nothing can be out of range. Only the end of the
+ * span's last cell, hi + 1, can lie past the edge, by less than a pixel, and is looked at.
+ * Returns the first pixel not drawn: a cell may leave the texture, or end in a wild place.
+ */
+static int draw_tame(const PieceTex *pt, const SpanGrad *g, uint8_t *row, int x0, int x1)
+{
+    /* 1.0 / n */
+    static const double part[PROJ_SUBDIV + 1] = {
+        0.0, 1.0, 1.0 / 2, 1.0 / 3, 1.0 / 4, 1.0 / 5, 1.0 / 6, 1.0 / 7, 1.0 / 8, 1.0 / 9,
+        1.0 / 10, 1.0 / 11, 1.0 / 12, 1.0 / 13, 1.0 / 14, 1.0 / 15, 1.0 / 16 };
+    const uint8_t *const src = pt->pixels;
+    const uint32_t       stride = pt->stride, uMax = pt->uMax, vMax = pt->vMax;
+    const double         xl = g->xl, ul = g->ul, vl = g->vl, zl = g->zl;
+    const double         gu = g->du, gv = g->dv, gz = g->dz;
+    const int            hi = g->hi;
+    int                  from = x0 & ~(PROJ_SUBDIV - 1), to, a = x0;
+    double               t, z, u0, v0, u1, v1;
+
+    if (from < g->lo)
+        from = g->lo;
+    t = (double)from - xl;
+    z = 1.0 / (zl + t * gz);
+    u0 = (ul + t * gu) * z;
+    v0 = (vl + t * gv) * z;
+    for (; a <= x1; from = to, u0 = u1, v0 = v1) {
+        uint32_t iu, iv, u, v;
+        uint8_t *dst = row + a;
+        int      n;
+
+        to = (from & ~(PROJ_SUBDIV - 1)) + PROJ_SUBDIV;
+        if (to > hi) {
+            if (to > hi + 1)
+                to = hi + 1;
+            t = (double)to - xl;
+            z = zl + t * gz;
+            if (!(z > 1.0e-9))
+                return a;
+            z = 1.0 / z;
+            u1 = (ul + t * gu) * z;
+            v1 = (vl + t * gv) * z;
+            if (!(u1 < 536870912.0 && u1 > -536870912.0 && v1 < 536870912.0 && v1 > -536870912.0))
+                return a;
+        } else {
+            t = (double)to - xl;
+            z = 1.0 / (zl + t * gz);
+            u1 = (ul + t * gu) * z;
+            v1 = (vl + t * gv) * z;
+        }
+        iu = (uint32_t)round_small((u1 - u0) * part[to - from]);
+        iv = (uint32_t)round_small((v1 - v0) * part[to - from]);
+        u = (uint32_t)(int32_t)u0 + iu * (uint32_t)(a - from);
+        v = (uint32_t)(int32_t)v0 + iv * (uint32_t)(a - from);
+        n = (x1 < to ? x1 + 1 : to) - a;
+        if (u > uMax || v > vMax || u + iu * (uint32_t)(n - 1) > uMax ||
+            v + iv * (uint32_t)(n - 1) > vMax)
+            return a;
+        a += n;
+#define TEXEL(i) dst[i] = src[(v >> 16) * stride + (u >> 16)]; u += iu; v += iv
+        if (n == PROJ_SUBDIV) {
+            TEXEL(0);  TEXEL(1);  TEXEL(2);  TEXEL(3);  TEXEL(4);  TEXEL(5);  TEXEL(6);
+            TEXEL(7);  TEXEL(8);  TEXEL(9);  TEXEL(10); TEXEL(11); TEXEL(12); TEXEL(13);
+            TEXEL(14); TEXEL(15);
+            continue;
+        }
+        for (; n >= 4; n -= 4, dst += 4) {
+            TEXEL(0); TEXEL(1); TEXEL(2); TEXEL(3);
+        }
+        for (; n > 0; n--, dst++) {
+            TEXEL(0);
+        }
+#undef TEXEL
+    }
+    return a;
+}
+
 static void draw_piece(Ren_DrawState *ds, const Ren_Texture *tex, const PieceTex *pt,
                        const SpanGrad *g, int y, int x0, int x1)
 {
     uint8_t *row = ds->fb->pixels + (size_t)y * (size_t)ds->fb->stride;
-    int      cell = x0 & ~(PROJ_SUBDIV - 1);
+    int      cell;
     double   u0, v0, u1, v1;
 
+    if (pt->tame && (x0 = draw_tame(pt, g, row, x0, x1)) > x1)
+        return;
+    cell = x0 & ~(PROJ_SUBDIV - 1);
     grad_at(g, cell, &u0, &v0);
     while (cell <= x1) {
-        int    from = cell < g->lo ? g->lo : cell;
-        int    to   = cell + PROJ_SUBDIV > g->hi + 1 ? g->hi + 1 : cell + PROJ_SUBDIV;
-        int    a = x0 > from ? x0 : from, b = x1 < to - 1 ? x1 : to - 1;
+        int from, to, a, b;
+
+        from = cell < g->lo ? g->lo : cell;
+        to = cell + PROJ_SUBDIV > g->hi + 1 ? g->hi + 1 : cell + PROJ_SUBDIV;
+        a = x0 > from ? x0 : from;
+        b = x1 < to - 1 ? x1 : to - 1;
 
         grad_at(g, to, &u1, &v1);
         if (a <= b) {
@@ -565,7 +695,9 @@ static void draw_piece(Ren_DrawState *ds, const Ren_Texture *tex, const PieceTex
             const uint32_t u = (uint32_t)proj_chop(u0) + (uint32_t)iu * (uint32_t)(a - from);
             const uint32_t v = (uint32_t)proj_chop(v0) + (uint32_t)iv * (uint32_t)(a - from);
 
-            if (!pt->plain || !piece_plain(pt, row + a, b - a + 1, u, v, iu, iv))
+            if (pt->plain && pt->wrap)
+                piece_wrap(pt, row + a, b - a + 1, u, v, (uint32_t)iu, (uint32_t)iv);
+            else if (!pt->plain || !piece_plain(pt, row + a, b - a + 1, u, v, iu, iv))
                 Ren_DrawTexturedSpan(ds, a, b, y, tex, (int32_t)u, (int32_t)v, iu, iv);
         }
         cell += PROJ_SUBDIV;
@@ -608,25 +740,36 @@ static void edges_build(ProjEdge *e, const Ren_ScreenVert *verts, int n, int lo,
 
 /* ------------------------------------------------------------------ */
 
-/* Pixels a..b of row y were just drawn with the span `g`; sure0..sure1 lie well inside it. */
-static void far_note(ProjFar *f, const SpanGrad *g, int y, int a, int b, int sure0, int sure1)
+/* Pixels a..b of row y were just drawn with the span `g`, which ends at xr. One that is too
+ * close to the end of the span is not to be relied on (PROJ_FAR_EDGE); that can only be the
+ * first or the last of the whole span. */
+static void far_note(ProjFar *f, const SpanGrad *g, int y, int a, int b, double xr)
 {
-    float z0, z1, least;
-    int   t;
+    float z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
+    float z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
+    float least = z0 < z1 ? z0 : z1;
+    int   row = y * f->tiles, t;
 
-    z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
-    z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
-    if (z0 < f->all) f->all = z0;
-    if (z1 < f->all) f->all = z1;
-    if (a < sure0) a = sure0;
-    if (b > sure1) b = sure1;
-    if (a > b)
-        return;
-    z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
-    z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
-    least = z0 < z1 ? z0 : z1;
+    if (least < f->all) f->all = least;
+    if (f->most != NULL) {
+        const float most = z0 > z1 ? z0 : z1;
+
+        for (t = a / PROJ_FAR_TILE; t <= b / PROJ_FAR_TILE; t++)
+            if (most > f->most[row + t])
+                f->most[row + t] = most;
+    }
+    if ((a == g->lo && (double)a < g->xl + PROJ_FAR_EDGE) ||
+        (b == g->hi && (double)b >= xr - PROJ_FAR_EDGE)) {
+        if (a == g->lo && (double)a < g->xl + PROJ_FAR_EDGE) a++;
+        if (b == g->hi && (double)b >= xr - PROJ_FAR_EDGE) b--;
+        if (a > b)
+            return;
+        z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
+        z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
+        least = z0 < z1 ? z0 : z1;
+    }
     for (t = a / PROJ_FAR_TILE; t <= b / PROJ_FAR_TILE; t++) {
-        const int at = y * f->tiles + t;
+        const int at = row + t;
         const int from = a > t * PROJ_FAR_TILE ? a : t * PROJ_FAR_TILE;
         const int to = b < (t + 1) * PROJ_FAR_TILE - 1 ? b : (t + 1) * PROJ_FAR_TILE - 1;
 
@@ -650,8 +793,9 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
     ProjEdge    edge[PROJ_MAX_SCREEN_VERTS];
     ProjEdgeTex et[PROJ_MAX_SCREEN_VERTS];
     PieceTex    pt;
+    int      live[PROJ_MAX_SCREEN_VERTS];   /* the edges crossed by rows up to `until` */
     double yMin, yMax;
-    int y, yFirst, yLast, i;
+    int y, yFirst, yLast, i, lives = 0, until = -1;
 
     if (!ds || !ds->fb || !ds->fb->pixels || !verts || n < 3)
         return;
@@ -660,7 +804,8 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
 
     yMin = yMax = verts[0].y;
     for (i = 0; i < n; i++) {
-        if (!proj_finite((double)verts[i].x) || !proj_finite((double)verts[i].y))
+        if (!proj_finite((double)verts[i].x) || !proj_finite((double)verts[i].y) ||
+            !proj_finite((double)verts[i].w))
             return;                       /* NaN/inf: reject the whole polygon */
         if ((double)verts[i].y < yMin) yMin = verts[i].y;
         if ((double)verts[i].y > yMax) yMax = verts[i].y;
@@ -686,9 +831,12 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
     edges_build(edge, verts, n, yFirst, yLast);
     if (tex != NULL) {
         piece_setup(&pt, ds, tex);
+        pt.tame = pt.plain && !pt.wrap;
         for (i = 0; i < n; i++) {
             const Ren_ScreenVert *a = &verts[i], *b = &verts[i + 1 < n ? i + 1 : 0];
 
+            pt.tame = pt.tame && a->w > 1.0e-9f && a->u < 1 << 29 && a->u > -(1 << 29) &&
+                      a->v < 1 << 29 && a->v > -(1 << 29);
             et[i].z  = a->w;
             et[i].dz = (double)b->w - (double)a->w;
             et[i].u  = (double)a->u * a->w;
@@ -702,19 +850,27 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
         const double sample = (double)y;
         double xl = 0.0, xr = 0.0, tl = 0.0, tr = 0.0;
         double ul, vl, zl, ur, vr, zr;
-        double sx0, sx1, inv;
+        double inv;
         SpanGrad g;
         int crossings = 0, el = 0, er = 0;
-        int x0, x1, x;
+        int x0, x1, x, k;
 
         if (cov != NULL && y < cov->rows && cov->n[y] == 0)
             continue;                                       /* row already complete */
-        for (i = 0; i < n; i++) {
-            const ProjEdge *e = &edge[i];
+        if (y > until) {                    /* an edge begins or ends: which ones cross now? */
+            for (i = 0, lives = 0, until = yLast; i < n; i++) {
+                if (y >= edge[i].first && y <= edge[i].last) {
+                    live[lives++] = i;
+                    if (edge[i].last < until) until = edge[i].last;
+                } else if (edge[i].first > y && edge[i].first <= until) {
+                    until = edge[i].first - 1;
+                }
+            }
+        }
+        for (k = 0; k < lives; k++) {
+            const ProjEdge *e = &edge[i = live[k]];
             double          t, xx;
 
-            if (y < e->first || y > e->last)
-                continue;                                   /* row not crossed */
             t  = (sample - e->y0) / e->dy;
             xx = e->x + t * e->dx;
             if (crossings == 0) {
@@ -729,15 +885,13 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
         if (crossings < 2)
             continue;
 
-        /* Span bounds, clamped to the clip rect in double before any cast. */
-        sx0 = proj_ceil(xl);
-        sx1 = proj_ceil(xr) - 1.0;
-        if (sx0 < (double)ds->clipX0) sx0 = (double)ds->clipX0;
-        if (sx1 > (double)ds->clipX1) sx1 = (double)ds->clipX1;
-        if (!(sx0 <= sx1))
+        /* Span bounds; proj_ceil_i holds them within the range of an int. */
+        x0 = proj_ceil_i(xl);
+        x1 = proj_ceil_i(xr) - 1;
+        if (x0 < ds->clipX0) x0 = ds->clipX0;
+        if (x1 > ds->clipX1) x1 = ds->clipX1;
+        if (x0 > x1)
             continue;
-        x0 = (int)sx0;
-        x1 = (int)sx1;
         if (!tex) {
             Ren_DrawSolidSpan(ds, x0, x1, y, (uint8_t)PROJ_SOLID_COLOR);
             continue;
@@ -758,18 +912,210 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
         if (cov == NULL) {
             draw_piece(ds, tex, &pt, &g, y, x0, x1);
         } else {
-            int a, b, sure0 = 0, sure1 = 0;
-            if (cov->far != NULL) {
-                sure0 = proj_ceil_i(xl + PROJ_FAR_EDGE);
-                sure1 = proj_ceil_i(xr - PROJ_FAR_EDGE) - 1;
-            }
+            int a, b;
+
             x = x0;
             while (x <= x1 && Proj_CoverTake(cov, y, x, x1, &a, &b)) {
                 draw_piece(ds, tex, &pt, &g, y, a, b);
                 if (cov->far != NULL)
-                    far_note(cov->far, &g, y, a, b, sure0, sure1);
+                    far_note(cov->far, &g, y, a, b, xr);
                 x = b + 1;
             }
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Proj_DrawFaceBlended                                                */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    const uint8_t *pixels, *trans;
+    size_t         stride;
+    int            mode, holes, wrap;
+    uint32_t       uMask, vMask;            /* wrap */
+    int32_t        uMax, vMax;              /* clamp */
+} Blend;
+
+/* Retail's depth of a pixel, one step nearer: the depth buffer comes from another rasteriser,
+ * and a crack or a poster lies exactly in the plane of its wall, where retail always passes. */
+static double blend_depth(const SpanGrad *g, int x)
+{
+    const double r = g->zl + ((double)x - g->xl) * g->dz;
+    const double d = (r * (double)REN_Z_SCALE - (double)REN_Z_OFFSET) * (1.0 / 65536.0) + 1.0;
+
+    return d > 0.0 ? d < 65535.0 ? d : 65535.0 : 0.0;
+}
+
+/* n pixels from (u, v) and depth d, all in 16.16. BLEND_RUN is the loop for one kind of face;
+ * the coordinates are masked, which clamped ones do not need while they stay inside. */
+#define BLEND_RUN(HOLE, DRAW)                                                                  \
+    for (; n > 0; n--, dst++, zb++, u += du, v += dv, d += dd) {                               \
+        unsigned t;                                                                            \
+        if ((d >> 16) + *zb < 65535u)                                                          \
+            continue;                       /* behind */                                       \
+        t = pixels[((v >> 16) & vMask) * stride + ((u >> 16) & uMask)];                        \
+        if (HOLE)                                                                              \
+            continue;                                                                          \
+        DRAW;                                                                                  \
+    }
+
+static void blend_run(const Blend *b, uint8_t *dst, uint16_t *zb, int n, uint32_t u, uint32_t v,
+                      uint32_t du, uint32_t dv, uint32_t d, uint32_t dd)
+{
+    const uint8_t *pixels = b->pixels, *trans = b->trans;
+    const size_t   stride = b->stride;
+    const uint32_t uMask = b->uMask, vMask = b->vMask;
+
+    if (!b->wrap) {
+        const int64_t ue = (int64_t)(int32_t)u + (int64_t)(int32_t)du * (n - 1);
+        const int64_t ve = (int64_t)(int32_t)v + (int64_t)(int32_t)dv * (n - 1);
+
+        if ((int32_t)u < 0 || (int32_t)v < 0 || (int32_t)u > b->uMax || (int32_t)v > b->vMax ||
+            ue < 0 || ve < 0 || ue > b->uMax || ve > b->vMax) {
+            for (; n > 0; n--, dst++, zb++, u += du, v += dv, d += dd) {   /* one at a time */
+                Blend          one = *b;
+                const int32_t  cu = (int32_t)u, cv = (int32_t)v;
+                const uint32_t iu = (uint32_t)(cu < 0 ? 0 : cu > b->uMax ? b->uMax : cu);
+                const uint32_t iv = (uint32_t)(cv < 0 ? 0 : cv > b->vMax ? b->vMax : cv);
+
+                blend_run(&one, dst, zb, 1, iu, iv, 0u, 0u, d, 0u);
+            }
+            return;
+        }
+    }
+    if (b->mode == PROJ_CUT) {
+        BLEND_RUN(t == 0u, (*dst = (uint8_t)t, *zb = (uint16_t)(65535u - (d >> 16))))
+    } else if (b->mode == PROJ_OVER) {
+        if (b->holes) { BLEND_RUN(t == 0u, *dst = trans[t << 8 | *dst]) }
+        else          { BLEND_RUN(0, *dst = trans[t << 8 | *dst]) }
+    } else {
+        if (b->holes) { BLEND_RUN(t == 0u, *dst = trans[(unsigned)*dst << 8 | t]) }
+        else          { BLEND_RUN(0, *dst = trans[(unsigned)*dst << 8 | t]) }
+    }
+}
+
+void Proj_DrawFaceBlended(Ren_DrawState *ds, const Ren_Texture *tex,
+                          const Ren_ScreenVert *verts, int n, int mode, int holes,
+                          const uint8_t *trans)
+{
+    ProjEdge    edge[PROJ_MAX_SCREEN_VERTS];
+    ProjEdgeTex et[PROJ_MAX_SCREEN_VERTS];
+    uint16_t    open[2 * PROJ_SUBDIV];
+    Blend       bl;
+    float       yMin, yMax;
+    int         y, yFirst, yLast, i;
+
+    if (ds == NULL || ds->fb == NULL || ds->fb->pixels == NULL || verts == NULL || n < 3 ||
+        n > PROJ_MAX_SCREEN_VERTS || tex == NULL || tex->pixels == NULL || tex->width <= 0 ||
+        tex->height <= 0 || tex->width > 0x4000 || tex->height > 0x4000 ||
+        tex->stride < tex->width || (mode != PROJ_CUT && trans == NULL))
+        return;
+    bl.pixels = tex->pixels;
+    bl.trans  = trans;
+    bl.stride = (size_t)tex->stride;
+    bl.mode   = mode;
+    bl.holes  = holes || mode == PROJ_CUT;
+    bl.wrap   = tex->wrap && (tex->width & (tex->width - 1)) == 0 &&
+                (tex->height & (tex->height - 1)) == 0;
+    bl.uMask  = bl.wrap ? (uint32_t)tex->width - 1u : 0xffffu;
+    bl.vMask  = bl.wrap ? (uint32_t)tex->height - 1u : 0xffffu;
+    bl.uMax   = tex->width * REN_FIXED_ONE - 1;
+    bl.vMax   = tex->height * REN_FIXED_ONE - 1;
+
+    yMin = yMax = verts[0].y;
+    for (i = 0; i < n; i++) {
+        const Ren_ScreenVert *a = &verts[i], *b = &verts[i + 1 < n ? i + 1 : 0];
+
+        if (!proj_finite((double)a->x) || !proj_finite((double)a->y) || !proj_finite((double)a->w))
+            return;
+        if (a->y < yMin) yMin = a->y;
+        if (a->y > yMax) yMax = a->y;
+        et[i].z = a->w;               et[i].dz = (double)b->w - (double)a->w;
+        et[i].u = (double)a->u * a->w; et[i].du = (double)b->u * b->w - et[i].u;
+        et[i].v = (double)a->v * a->w; et[i].dv = (double)b->v * b->w - et[i].v;
+    }
+    yFirst = row_from(yMin, ds->clipY0, ds->clipY1);
+    yLast  = row_from(yMax, ds->clipY0, ds->clipY1) - 1;
+    if (yFirst > yLast)
+        return;
+    edges_build(edge, verts, n, yFirst, yLast);
+
+    for (y = yFirst; y <= yLast; y++) {
+        const double sample = (double)y;
+        uint8_t     *row = ds->fb->pixels + (size_t)y * (size_t)ds->fb->stride;
+        uint16_t    *zrow = ds->zbuf != NULL ? ds->zbuf + (size_t)y * (size_t)ds->zstride : NULL;
+        double       xl = 0.0, xr = 0.0, tl = 0.0, tr = 0.0, inv, sx0, sx1, u0, v0, u1, v1;
+        double       dl, dh, ds1;               /* depth at the ends, and its step */
+        SpanGrad     g;
+        uint32_t     slope;
+        int          crossings = 0, el = 0, er = 0, cell, even;
+
+        for (i = 0; i < n; i++) {
+            const ProjEdge *e = &edge[i];
+            double          t, xx;
+
+            if (y < e->first || y > e->last)
+                continue;
+            t  = (sample - e->y0) / e->dy;
+            xx = e->x + t * e->dx;
+            if (crossings == 0) {
+                xl = xr = xx; tl = tr = t; el = er = i;
+            } else if (xx < xl) {
+                xl = xx; tl = t; el = i;
+            } else if (xx > xr) {
+                xr = xx; tr = t; er = i;
+            }
+            crossings++;
+        }
+        if (crossings < 2)
+            continue;
+        sx0 = proj_ceil(xl);
+        sx1 = proj_ceil(xr) - 1.0;
+        if (sx0 < (double)ds->clipX0) sx0 = (double)ds->clipX0;
+        if (sx1 > (double)ds->clipX1) sx1 = (double)ds->clipX1;
+        if (!(sx0 <= sx1))
+            continue;
+        inv  = xr > xl ? 1.0 / (xr - xl) : 0.0;
+        g.xl = xl;
+        g.ul = et[el].u + tl * et[el].du;
+        g.vl = et[el].v + tl * et[el].dv;
+        g.zl = et[el].z + tl * et[el].dz;
+        g.du = (et[er].u + tr * et[er].du - g.ul) * inv;
+        g.dv = (et[er].v + tr * et[er].dv - g.vl) * inv;
+        g.dz = (et[er].z + tr * et[er].dz - g.zl) * inv;
+        g.lo = (int)sx0;
+        g.hi = (int)sx1;
+        /* Depth is linear along the row, unless an end of it is off the scale. */
+        dl = blend_depth(&g, g.lo) * 65536.0;
+        dh = blend_depth(&g, g.hi) * 65536.0;
+        even = dl > 65536.0 && dh > 65536.0 && dl < 65534.0 * 65536.0 && dh < 65534.0 * 65536.0;
+        ds1 = g.hi > g.lo ? (dh - dl) / (double)(g.hi - g.lo) : 0.0;
+        slope = even ? (uint32_t)(int32_t)ds1 : 0u;
+        /* the 16-pixel cadence of draw_piece */
+        cell = g.lo & ~(PROJ_SUBDIV - 1);
+        grad_at(&g, cell, &u0, &v0);
+        for (; cell <= g.hi; cell += PROJ_SUBDIV, u0 = u1, v0 = v1) {
+            const int from = cell < g.lo ? g.lo : cell;
+            const int to = cell + PROJ_SUBDIV > g.hi + 1 ? g.hi + 1 : cell + PROJ_SUBDIV;
+            const int count = to - from;
+            const double k = count == PROJ_SUBDIV ? 1.0 / PROJ_SUBDIV : 1.0 / (double)count;
+            uint32_t  d0, dd = slope;
+
+            grad_at(&g, to, &u1, &v1);
+            if (even) {
+                d0 = (uint32_t)(dl + ds1 * (double)(from - g.lo));
+            } else {
+                d0 = (uint32_t)(blend_depth(&g, from) * 65536.0);
+                dd = count > 1 ? (uint32_t)(int32_t)((blend_depth(&g, to - 1) * 65536.0 - (double)d0) /
+                                                     (double)(count - 1)) : 0u;
+            }
+            if (zrow == NULL)
+                memset(open, 0xff, sizeof open);
+            blend_run(&bl, row + from, zrow != NULL ? zrow + from : open, count,
+                      (uint32_t)proj_chop(u0), (uint32_t)proj_chop(v0),
+                      (uint32_t)proj_round_i((u1 - u0) * k), (uint32_t)proj_round_i((v1 - v0) * k),
+                      d0, dd);
         }
     }
 }

@@ -63,6 +63,7 @@ HDRS := $(ENGINE)/scene/scene.h $(ENGINE)/entity/entity.h $(ENGINE)/map/map.h \
 BIN := scene_entity_realtest
 ANIMBIN := scene_anim_realtest
 SINKBIN := scene_sink_selftest
+CLEARBIN := scene_clear_realtest
 
 MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
@@ -83,8 +84,12 @@ ANIM_SRCS := scene_anim_realtest.c $(filter-out scene_entity_realtest.c,$(SRCS))
 $(ANIMBIN): $(ANIM_SRCS) $(HDRS)
 	$(CC) $(CPPFLAGS) $(ANIM_SRCS) $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
-realtest: $(BIN)
+realtest: $(BIN) $(CLEARBIN)
 	./$(BIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
+	./$(CLEARBIN) "$(MAPS)" "$(TNP)"
+
+$(CLEARBIN): scene_clear_realtest.c $(HDRS) $(LIBENGINE)
+	$(CC) $(CPPFLAGS) scene_clear_realtest.c $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 animtest: $(ANIMBIN)
 	./$(ANIMBIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
@@ -122,4 +127,4 @@ demotest:
 	         exit !(n > 1000 && bad == 0) }'
 
 clean:
-	rm -f $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)
+	rm -f $(CLEARBIN) $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)

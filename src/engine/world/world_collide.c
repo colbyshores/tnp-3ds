@@ -484,8 +484,10 @@ static uint32_t next_epoch(PhysGrids *g, const Map *map)
 }
 
 /* The port's face grid also lists polyobj faces; they lie behind the world's own and are
- * reached through their owner instead. The answer is kept for the map; everything it is
- * made from is compared, and WorldCollide_Reset drops it when a level comes or goes. */
+ * reached through their owner instead. The answer is kept for the map. The key holds
+ * the arrays and counts, not what the descriptors say: whoever edits a polyobj's face range in
+ * place, or loads a level, must call WorldCollide_Reset. (The engine does on every level
+ * change, and nothing edits one in between.) */
 static struct {
     const Map        *map;
     const MapPolyobj *polyobjs;
@@ -550,11 +552,13 @@ static int actor_in_way(const WorldMove *m, int slot, const Entity *e)
  * Who can be in the way at all: the solid actors and the brushes, in ascending slot order
  * (it decides ties), found by one scan of the pool instead of one per trace. Flags and
  * owners are read again at every use, so a list only has to contain too many, never too
- * few. It stays good as long as nobody else gets to change the pool:
+ * few: as soon as an actor comes, goes, turns solid, becomes a brush or gets another height
+ * it is made anew (Entity_roleChanges). Where the actors stand is kept too, and stays good as long as nobody
+ * else gets to move them:
  *   - within one WorldCollide_Move or _Push* call, or
  *   - from one mover to the next of the same motion pass (world_motion.c opens and closes
- *     the pass with WorldCollide_Lists*), where no script runs. A spawn, or the port's
- *     preMotion hook, ends that.
+ *     the pass with WorldCollide_Lists*), where no script runs. The port's preMotion hook
+ *     ends that.
  * Positions are kept as grid coordinates. Whoever moves an actor while the lists are up
  * calls lists_moved. -DWC_CHECK_LISTS compares every use with a full scan.
  */
@@ -565,7 +569,7 @@ static struct {
     int          valid;
     int          actors, brushes;
     float        roof, crest;                   /* no brush reaches higher; no actor does */
-    uint32_t     cursor, live;                  /* the pool's, when built */
+    uint32_t     changes;                       /* Entity_roleChanges when built */
     float        x[ENTITY_MAX_SLOTS], y[ENTITY_MAX_SLOTS];
     int16_t      actor[ENTITY_MAX_SLOTS];
     int16_t      at[ENTITY_MAX_SLOTS];          /* slot -> index in actor[], -1 */
@@ -592,8 +596,7 @@ static void lists_build(const World *w)
     L.world = w;
     L.actors = L.brushes = 0;
     L.roof = L.crest = -3.4028235e+38f;
-    L.cursor = w->pool->cursor;
-    L.live = w->pool->liveCount;
+    L.changes = Entity_roleChanges;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         const Entity  *e = &w->pool->slots[slot];
         const uint32_t fl = Entity_Flags(e);
@@ -622,8 +625,7 @@ static void lists_build(const World *w)
 
 static inline void lists_need(const World *w)
 {
-    if (!L.valid || L.world != w || L.cursor != w->pool->cursor ||
-        L.live != w->pool->liveCount)
+    if (!L.valid || L.world != w || L.changes != Entity_roleChanges)
         lists_build(w);
 }
 
@@ -936,13 +938,15 @@ static void sweep_brush(World *w, WorldMove *m, int slot, const Entity *e)
  * The height of every face in every cell list, rounded outward to whole units: {low, high}
  * per list entry. A cell is a column through all storeys, so nearly every face in it fails on
  * height alone, and this tells without fetching the face. Entries that are not world faces
- * get an empty range. World faces never move. Made at the first trace after a reset; when
+ * get an empty range. World faces never move. Made at the first trace after a reset or a change of map; when
  * there is no memory for it, traces do without.
  */
 typedef struct ZSpan { int16_t lo, hi; } ZSpan;
 static struct {
     const PhysGrid *grid;
     uint32_t      **cells;
+    const Map      *map;
+    uint32_t        worldFaces;
     int             tried;
     uint32_t       *first;          /* per cell: index into span[] */
     ZSpan          *span;
@@ -970,11 +974,14 @@ static int heights_need(const World *w, uint32_t worldFaces)
     const uint32_t  cells = g->cols * g->rows;
     uint32_t        c, i, total = 0u;
 
-    if (g_heights.grid == g && g_heights.cells == g->cells && g_heights.tried)
+    if (g_heights.grid == g && g_heights.cells == g->cells && g_heights.map == w->map &&
+        g_heights.worldFaces == worldFaces && g_heights.tried)
         return g_heights.span != NULL;
     heights_free();
     g_heights.grid = g;
     g_heights.cells = g->cells;
+    g_heights.map = w->map;
+    g_heights.worldFaces = worldFaces;
     g_heights.tried = 1;
     for (c = 0; c < cells; c++)
         total += g->counts[c];
@@ -985,6 +992,8 @@ static int heights_need(const World *w, uint32_t worldFaces)
         heights_free();
         g_heights.grid = g;
         g_heights.cells = g->cells;
+        g_heights.map = w->map;
+        g_heights.worldFaces = worldFaces;
         g_heights.tried = 1;
         return 0;
     }

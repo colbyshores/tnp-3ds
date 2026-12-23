@@ -499,3 +499,36 @@ test analogous to the sprite `test_depth_on_demand`.
 - Did not prove that every malformed map/NaN vertex path is safe; V-09 is based
   on the documented finite-but-absurd input policy and direct code inspection,
   not a fuzz run.
+
+## Resolution
+
+By the author of the code under review (Claude), against the shipped maps. "Synthetic" = the
+defect is real, but no shipped map, demo or script run reached it. Every new test named below was
+run against the old code (or, where the interface changed, the old expressions in the new code) and
+fails there, except those of V-11 (the old function had no result to check) and V-12 (refuted).
+
+| ID | Verdict | Evidence | What was done | Regression test |
+|---|---|---|---|---|
+| V-01 | Real, but the other way round | All brushes of all 23 maps were swung 12 units and half of them turned, comparing cached with fresh surfaces at every use: about 7,300 mismatches. The CACHED one was right. `uv[0]`, `uv[1]` are the texture's offset at the surface origin, which moves with the brush; retail 0x484c00 does not touch them; `poly_transform` did. So whatever was baked after a move (first sight, another mip, eviction), and every unlit face, had its texture shifted | `poly_transform` leaves `uv[0]`, `uv[1]` alone. Mismatches now 0 over all maps; the cache key stays. Adding the offsets to the key, as proposed, would have made the shift permanent | `prims_motion_selftest`: "texture stays glued after a turn" (the old checks asserted the shift) |
+| V-02 | Partly | No bake was refused on any map in 300 scripted frames each. Mip-3 bakes past the budget: at most 33,376 texels (97 faces, first frame). The real overrun was single large surfaces, up to 200,000 texels, started when the budget was nearly spent | Charged only after a successful bake; a surface that does not fit waits, unless it is the first of the frame. The coarsest mip may still go over: a face must show something. Comment says so | measured, no unit test |
+| V-03 | Real | 250, 500, 1000 as stated. No difference in 736 compared pictures | `Proj_NearestDepth()` gives the view depth itself | `project_selftest` test_nearest_depth |
+| V-04 | Real, synthetic | Most intervals in one row over 23 maps (900 frames each) and DEMO1 to 3: 10 of 48 | A row holds (width + 1) / 2 intervals, the most there can be, so nothing is ever dropped | test_slats: 150 slats, picture and `far.open` checked |
+| V-05 | Real, synthetic | Test fails on the old code | Lists are keyed on `Entity_roleChanges` (entity.h), which every setter raises when an actor comes, goes, turns solid or becomes a brush. A list of all actors, the other proposal, cost 3 ms per frame on COMPANY; this costs nothing measurable | `world_collide_selftest` "turned solid" |
+| V-06 | Real, synthetic | same | same | "a slot was reused" (same cursor and live count) |
+| V-07 | Real, synthetic | same | A new height raises the same counter. Positions remain the caller's duty (`WorldCollide_ListsMoved`), as documented; `-DWC_CHECK_LISTS` runs on 5 maps found none missing | "an actor grew taller" |
+| V-08 | Comment | No D3D path is ported | munge.c says which two rules are left out | - |
+| V-09 | Real, synthetic | Not only undefined: a face at 1e9 was drawn wrong on x86 | `proj_floor`, `proj_ceil_i`, `proj_chop` saturate, NaN included; a vertex with a non-finite 1/w is refused. `scene_ceil` only sees corners clamped to the frame: comment | test_absurd (also under ASan/UBSan) |
+| V-10 | Real, synthetic | Wrong pixel with a 5 GB texture reserved but not filled | `size_t` products in span.c; project.c takes its short loop only when stride * height fits 32 bits | test_large_stride |
+| V-11 | Real, synthetic | The frame is always 320x200 | `Proj_CoverInit` refuses a frame it has no room for and the scene then reports an error | test_slats |
+| V-12 | Refuted, comment | The box test uses the planes of the last collection, and the scene collects right before it asks. A turn on the spot is followed | world.h no longer says the view is ignored | `world_selftest` test_box_visible |
+| V-13 | Half | The heights were kept although the split of world and polyobj faces had changed (reachable without a reset only from a test) | Heights are keyed on map and split; the comment on the face count names the reset it needs | "an actor lands on what has become a world face" |
+| V-14 | Comment | - | span.h states one convention: the port keeps the complement, smaller is nearer | - |
+| V-15 | Real, synthetic | No span drawer runs with a demand-filled buffer today | Both ask for their row first | `render_selftest` test_z_on_demand |
+
+Whole-engine checks afterwards: 736 pictures on 23 maps equal except 21 on CATHEDRA, COMPANY,
+GENERATE and PROVING, all of them due to V-01 (they vanish with that one change reverted); the state
+of every actor over the fight, door and use scripts byte for byte equal; 5 maps under ASan/UBSan
+without a report. Not run: real hardware.
+
+COMPANY re-measured with these fixes and nothing else changed (Azahar, Old 3DS, ms per frame):
+idle 41.7 before, 42.1 after; the scripted fight 44.2 before, 44.5 after.

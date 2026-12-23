@@ -186,6 +186,9 @@ int         Seq_SoundParams(int index, uint8_t out[3]);
 int         Seq_SoundIndexFromName(const char *name);
 seq_result  Seq_SoundPath(int index, char *out, size_t cap);
 
+/* The name of animation `state` ("security_walk"), "" when out of range. */
+const char *Seq_AnimName(int state);
+
 /* Table counts (0 when unloaded) — for validating against the asset tool's
  * census (retail: 999 animations / 464 .SFD names / 3922 frames). */
 int Seq_AnimCount(void);

@@ -14,6 +14,10 @@
  *
  * Provenance: original.
  */
+#if defined(__linux__)
+#define _DEFAULT_SOURCE                 /* mmap */
+#include <sys/mman.h>
+#endif
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -905,6 +909,287 @@ static void test_full_frame(void)
     }
 }
 
+/* A row can fall into as many pieces as every second pixel: a row of slats, then larger things
+ * behind them. Painted near-to-far it must be the painter's picture, and ProjFar must count
+ * exactly the pixels that are there. */
+static void test_slats(void)
+{
+    enum { W = 320, H = 3, SLATS = 150, N = SLATS + 60, TILES = W / PROJ_FAR_TILE };
+    static uint8_t        pa[W * H], pb[W * H], ink[N], open[H * TILES];
+    static float          least[H * TILES], tile[H * TILES];
+    static ProjCover      cov;
+    static Ren_ScreenVert v[N][4];
+    ProjFar               far = { TILES, open, least, tile };
+    Ren_Framebuffer       fa, fb;
+    Ren_DrawState         da, db;
+    Ren_Texture           t[N];
+    int                   i, k, x, y, most = 0, miscount = 0;
+
+    memset(pa, 0, sizeof pa);
+    memset(pb, 0, sizeof pb);
+    Ren_FramebufferBind(&fa, pa, W, W, H); Ren_DrawStateInit(&da, &fa);
+    Ren_FramebufferBind(&fb, pb, W, W, H); Ren_DrawStateInit(&db, &fb);
+    CHECK(Proj_CoverInit(&cov, W, H) == 1, "a 320 wide frame is supported");
+    cov.far = &far;
+    for (i = 0; i < H * TILES; i++) {
+        open[i] = PROJ_FAR_TILE;
+        least[i] = 1e30f;
+        tile[i] = 0.0f;
+    }
+    for (i = 0; i < N; i++) {
+        const float x0 = i < SLATS ? 2.0f * (float)((i * 37) % SLATS) + 0.5f
+                                   : (float)(cv_rand() % 280) + 0.5f;
+        const float x1 = i < SLATS ? x0 + 1.0f : x0 + 2.0f + (float)(cv_rand() % 30);
+
+        set_rect(v[i], x0, -0.5f, x1, H - 0.5f);
+        for (k = 0; k < 4; k++)
+            v[i][k].w = 1.0f / (10.0f + (float)i);
+        ink[i] = (uint8_t)(i + 1);
+        Ren_TextureInit(&t[i], &ink[i], 1, 1, 1);
+        Proj_DrawFaceCovered(&db, &t[i], v[i], 4, &cov);
+        most = cov.n[1] > most ? cov.n[1] : most;
+    }
+    for (i = N - 1; i >= 0; i--)
+        Proj_DrawFace(&da, &t[i], v[i], 4);
+    CHECK(most > 140, "the row is in that many pieces");
+    CHECK(memcmp(pa, pb, sizeof pa) == 0, "slats: same picture as the painter's");
+    for (y = 0; y < H; y++)
+        for (k = 0; k < TILES; k++) {
+            int gap = 0;
+
+            for (x = 0; x < PROJ_FAR_TILE; x++)
+                gap += pb[y * W + k * PROJ_FAR_TILE + x] == 0;
+            miscount += gap != open[y * TILES + k];
+        }
+    CHECK(miscount == 0, "slats: the missing pixels are counted right");
+
+    CHECK(Proj_CoverInit(&cov, PROJ_COVER_WIDTH + 1, H) == 0 &&
+          Proj_CoverInit(&cov, W, PROJ_COVER_ROWS + 1) == 0 && Proj_CoverInit(&cov, 0, H) == 0,
+          "a frame it has no room for is refused");
+    memset(pb, 0, sizeof pb);
+    Proj_DrawFaceCovered(&db, &t[SLATS], v[SLATS], 4, &cov);
+    CHECK(!Proj_FaceVisible(v[SLATS], 4, &cov) && pb[W + (int)v[SLATS][0].x + 1] == 0,
+          "and then nothing is drawn through it");
+}
+
+/* Finite but absurd outlines, and depths that are none: for the sanitizer build. */
+static void test_absurd(void)
+{
+    enum { W = 64, H = 32 };
+    static const float    far_out[] = { 1e9f, 5e9f, 1e17f, 9e17f };
+    static const uint8_t  one = 9;
+    static uint8_t        pix[W * H], open[H * W / PROJ_FAR_TILE];
+    static float          least[H * W / PROJ_FAR_TILE], tile[H * W / PROJ_FAR_TILE];
+    static ProjCover      cov;
+    ProjFar               far = { W / PROJ_FAR_TILE, open, least, tile };
+    Ren_Framebuffer       f;
+    Ren_DrawState         ds;
+    Ren_ScreenVert        v[4];
+    Ren_Texture           t;
+    unsigned              i;
+    int                   k, ok = 1;
+
+    Ren_TextureInit(&t, &one, 1, 1, 1);
+    for (i = 0; i < sizeof far_out / sizeof far_out[0]; i++) {
+        const float a = far_out[i];
+
+        memset(pix, 0, sizeof pix);
+        memset(open, PROJ_FAR_TILE, sizeof open);
+        Ren_FramebufferBind(&f, pix, W, W, H);
+        Ren_DrawStateInit(&ds, &f);
+        Proj_CoverInit(&cov, W, H);
+        cov.far = &far;
+        set_rect(v, -a, -a, a, a);
+        for (k = 0; k < 4; k++) {
+            v[k].w = 0.01f;
+            v[k].u = k & 1 ? INT32_MAX : INT32_MIN;
+            v[k].v = k & 2 ? INT32_MAX : INT32_MIN;
+        }
+        ok = ok && Proj_FaceVisible(v, 4, &cov);
+        Proj_DrawFaceCovered(&ds, &t, v, 4, &cov);
+        for (k = 0; k < W * H; k++)
+            ok = ok && pix[k] == one;
+        set_rect(v, a, 0.0f, a * 1.1f, 10.0f);              /* wholly to one side */
+        for (k = 0; k < 4; k++)
+            v[k].w = 1.0e17f;
+        ok = ok && !Proj_FaceVisible(v, 4, &cov);
+        Proj_DrawFaceCovered(&ds, &t, v, 4, &cov);
+    }
+    CHECK(ok, "an outline of 1e9 and more fills the frame");
+    memset(pix, 0, sizeof pix);
+    set_rect(v, 0.0f, 0.0f, 20.0f, 20.0f);
+    v[2].w = NAN;
+    Proj_DrawFace(&ds, &t, v, 4);
+    v[2].w = INFINITY;
+    Proj_DrawFace(&ds, &t, v, 4);
+    for (k = 0, ok = 1; k < W * H; k++)
+        ok = ok && pix[k] == 0;
+    CHECK(ok, "a vertex without a depth: refused");
+}
+
+/* The mip distances are compared with the depth itself; 1 / w is not that number. */
+static void test_nearest_depth(void)
+{
+    static const float at[] = { 160.0f, 250.0f, 320.0f, 500.0f, 640.0f, 1000.0f };
+    Ren_View       view = make_view(320, 200, (200.0f / 320.0f) * 1.3333334f);
+    Ren_ScreenVert v[PROJ_MAX_SCREEN_VERTS];
+    FaceBuilder    b;
+    unsigned       i;
+    int            n, ok = 1, differs = 0;
+
+    for (i = 0; i < sizeof at / sizeof at[0]; i++) {
+        fb_init(&b, 4);
+        fb_vert(&b, 0, -9.0f, -9.0f, at[i]);         fb_vert(&b, 1, 9.0f, -9.0f, at[i]);
+        fb_vert(&b, 2, 9.0f, 9.0f, at[i] + 40.0f);   fb_vert(&b, 3, -9.0f, 9.0f, at[i] + 40.0f);
+        n = Proj_FaceShape(&view, &b.face, v, PROJ_MAX_SCREEN_VERTS);
+        ok = ok && n >= 3 && Proj_NearestDepth() == at[i];
+        differs += 1.0f / (1.0f / at[i]) != at[i];
+    }
+    CHECK(ok, "Proj_NearestDepth is the depth of the nearest corner, exactly");
+    CHECK(differs == 3, "(at 250, 500 and 1000 the reciprocal of 1/w is not)");
+}
+
+/* The see-through drawers against their definition, pixel by pixel: a face in front, one behind,
+ * one in the plane of the surface below it, lit (holes, clamped) and raw (repeating). */
+static void test_blended(void)
+{
+    enum { W = 96, H = 40, TW = 16, TH = 8 };
+    static uint8_t        before[W * H], pix[W * H], trans[65536], texels[TW * TH];
+    static uint16_t       zb[W * H], zbefore[W * H];
+    static const char *const names[3] = { "cut", "over", "under" };
+    Ren_Framebuffer f;
+    Ren_DrawState   ds;
+    Ren_Texture     t;
+    Ren_ScreenVert  v[4];
+    int             mode, raw, place, i, x, y;
+
+    for (i = 0; i < 65536; i++) trans[i] = (uint8_t)(cv_rand());
+    for (i = 0; i < TW * TH; i++) texels[i] = (uint8_t)(i % 3 == 0 ? 0 : 1 + cv_rand() % 255);
+    Ren_FramebufferBind(&f, pix, W, W, H);
+    Ren_DrawStateInit(&ds, &f);
+    ds.zbuf = zb;
+    ds.zstride = W;
+    for (mode = 0; mode < 3; mode++) for (raw = 0; raw < 2; raw++) for (place = 0; place < 3; place++) {
+        /* the surface below runs from 1/w 0.01 on the left to 0.02 on the right */
+        const float lift = place == 0 ? 1.1f : place == 1 ? 0.9f : 1.0f;
+        int         wrong = 0, drawn = 0;
+
+        for (i = 0; i < W * H; i++) {
+            const double r = 0.01 + 0.01 * (double)(i % W) / 100.0;
+
+            before[i] = pix[i] = (uint8_t)cv_rand();
+            zbefore[i] = zb[i] = (uint16_t)(65535 - (int)((r * REN_Z_SCALE - REN_Z_OFFSET) / 65536.0));
+        }
+        Ren_TextureInit(&t, texels, TW, TH, TW);
+        t.wrap = raw;
+        set_rect(v, 5.5f, 2.5f, 80.5f, 35.5f);
+        for (i = 0; i < 4; i++) {
+            v[i].w = (float)(0.01 + 0.01 * (double)v[i].x / 100.0) * lift;
+            /* so that a texel is 4 pixels wide and u is linear on the screen: u ~ x * w0 / w */
+            v[i].u = 0;
+            v[i].v = 0;
+        }
+        /* one texel throughout: the coordinates are checked by the drawers' shared cadence */
+        for (i = 0; i < 4; i++) {
+            v[i].u = (raw ? 16 + 5 : 5) * 65536 + 300;
+            v[i].v = (raw ? 24 + 2 : 2) * 65536 + 300;
+        }
+        for (i = 0; i < 2; i++) {               /* a texel with colour, then a hole */
+            const uint8_t tx = texels[2 * TW + 5] = (uint8_t)(i ? 0 : 77);
+
+            memcpy(pix, before, sizeof pix);
+            memcpy(zb, zbefore, sizeof zb);
+            Proj_DrawFaceBlended(&ds, &t, v, 4, mode, !raw, trans);
+            for (y = 0; y < H; y++) for (x = 0; x < W; x++) {
+                const int     at = y * W + x;
+                const int     in = x >= 6 && x <= 80 && y >= 3 && y <= 35 && place != 1;
+                const int     hole = tx == 0 && (mode == PROJ_CUT || !raw);
+                const uint8_t want = !in || hole ? before[at]
+                                     : mode == PROJ_CUT ? tx
+                                     : mode == PROJ_OVER ? trans[tx << 8 | before[at]]
+                                                         : trans[before[at] << 8 | tx];
+
+                wrong += pix[at] != want;
+                wrong += (zb[at] != zbefore[at]) != (in && !hole && mode == PROJ_CUT);
+                drawn += pix[at] != before[at];
+            }
+        }
+        checks++;
+        if (wrong != 0 || (place != 1 && drawn == 0)) {
+            failures++;
+            printf("FAIL: see-through %s, %s, place %d: %d pixels wrong, %d drawn\n", names[mode],
+                   raw ? "raw" : "lit", place, wrong, drawn);
+        }
+    }
+    /* And the same texels as the opaque drawer, for a face with a texture across it. */
+    for (i = 0; i < TW * TH; i++) texels[i] = (uint8_t)(1 + i);
+    for (raw = 0; raw < 2; raw++) {
+        static uint8_t other[W * H];
+
+        Ren_TextureInit(&t, texels, TW, TH, TW);
+        t.wrap = raw;
+        memset(pix, 0, sizeof pix);
+        memset(zb, 0xff, sizeof zb);
+        for (i = 0; i < 4; i++) {
+            static const float at[4][2] = { { 3.2f, 1.7f }, { 90.1f, 4.4f }, { 70.3f, 38.0f }, { 9.0f, 30.0f } };
+
+            v[i].x = at[i][0];
+            v[i].y = at[i][1];
+            v[i].w = 0.01f + 0.004f * (float)i;
+            v[i].u = (i == 1 || i == 2 ? (raw ? 60 : 16) : 0) * 65536;
+            v[i].v = (i >= 2 ? (raw ? 40 : 8) : 0) * 65536;
+        }
+        Proj_DrawFaceBlended(&ds, &t, v, 4, PROJ_CUT, 1, NULL);
+        memcpy(other, pix, sizeof pix);
+        memset(pix, 0, sizeof pix);
+        ds.zbuf = NULL;
+        Proj_DrawFace(&ds, &t, v, 4);
+        ds.zbuf = zb;
+        CHECK(memcmp(other, pix, sizeof pix) == 0,
+              raw ? "same repeating texels as the opaque drawer" : "same texels as the opaque drawer");
+    }
+}
+
+/* A texture so large that row * stride passes 32 bits. Reserved, never filled. */
+static void test_large_stride(void)
+{
+#if defined(__linux__) && defined(__LP64__)
+    const size_t    stride = (size_t)1 << 30, size = stride * 5u;
+    uint8_t        *texels = mmap(NULL, size, PROT_READ | PROT_WRITE,
+                                  MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    uint8_t         pix[40];
+    Ren_Framebuffer f;
+    Ren_DrawState   ds;
+    Ren_Texture     t;
+    Ren_ScreenVert  v[4];
+    int             k, wrap;
+
+    if (texels == MAP_FAILED) {
+        printf("no address space for a 5 GB texture: skipped\n");
+        return;
+    }
+    texels[4 * stride] = 7;
+    Ren_FramebufferBind(&f, pix, 40, 40, 1);
+    Ren_DrawStateInit(&ds, &f);
+    for (wrap = 0; wrap < 2; wrap++) {
+        Ren_TextureInit(&t, texels, 1, 5, (int)stride);
+        t.wrap = wrap;
+        memset(pix, 0, sizeof pix);
+        Ren_DrawTexturedSpan(&ds, 0, 9, 0, &t, 0, 4 << 16, 0, 0);
+        set_rect(v, 9.5f, -0.5f, 39.5f, 0.5f);
+        for (k = 0; k < 4; k++) {
+            v[k].w = 0.01f;
+            v[k].u = 0;
+            v[k].v = (4 << 16) + 100;
+        }
+        Proj_DrawFace(&ds, &t, v, 4);
+        CHECK(pix[0] == 7 && pix[9] == 7 && pix[10] == 7 && pix[39] == 7,
+              wrap ? "row * stride beyond 32 bits, wrapped" : "row * stride beyond 32 bits");
+    }
+    munmap(texels, size);
+#endif
+}
+
 int main(void)
 {
     printf("== src/engine/render/project selftest ==\n");
@@ -915,6 +1200,11 @@ int main(void)
     test_coverage();
     test_full_frame();
     test_far_bound();
+    test_slats();
+    test_absurd();
+    test_nearest_depth();
+    test_large_stride();
+    test_blended();
     test_project_gates();
     test_draw_textured();
     test_draw_solid();

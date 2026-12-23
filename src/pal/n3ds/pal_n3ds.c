@@ -20,6 +20,8 @@
 #include <3ds.h>
 #include <dirent.h>
 #include <malloc.h>
+#include <signal.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,9 +35,186 @@
 #define TOP_W 400
 #define TOP_H 240
 
+/* ---- log ---------------------------------------------------------------- *
+ * PAL_Log only copies the line into memory; a thread of its own puts it on the card, so the
+ * game never waits for an SD write. That happens
+ *   - about once a second while there is anything to write, also when the game hangs,
+ *   - at once for a line that reports a failure, and when a buffer is half full,
+ *   - before the call returns, in PAL_FatalError, PAL_Shutdown, exit() and abort().
+ * A crash: log_crash is installed as the process's exception handler. It runs on its own
+ * stack, writes what the buffers hold plus a line with the fault and its addresses, and
+ * passes on to the system's error screen. It uses the FS service directly, no libc, since the
+ * fault may have come from inside it. Should the console's firmware not deliver exceptions
+ * to the process (thread.h: it depends on how the kernel was started), the last second is
+ * lost, except for reported failures. Every line also goes to the debugger as it is made.
+ */
+#define LOG_BYTES 16384
+static struct {
+    Handle    file;
+    u64       at;                       /* file offset */
+    int       up;
+    LightLock text, card;               /* text[]; the file and `out` */
+    LightEvent wake;
+    Thread    thread;
+    volatile int quit;
+    int       now;                      /* which text[] is being filled */
+    u32       used[2];
+    char      buf[2][LOG_BYTES];
+} g_log;
+
+/* Write out what there is. `last`: the process is dying, so a lock that is taken stays so. */
+static void log_flush(int last)
+{
+    const int mine = last ? LightLock_TryLock(&g_log.card) == 0 : (LightLock_Lock(&g_log.card), 1);
+    int       pass, full;
+    u32       n, wrote;
+
+    if (!g_log.up)
+        goto done;
+    for (pass = 0; pass < (last ? 2 : 1); pass++) {
+        const int held = last ? LightLock_TryLock(&g_log.text) == 0
+                              : (LightLock_Lock(&g_log.text), 1);
+
+        full = last ? g_log.now ^ 1 ^ pass : g_log.now;     /* dying: the older half first */
+        n = g_log.used[full];
+        if (!last)
+            g_log.now = full ^ 1;       /* empty: only this function fills the gap */
+        if (held)
+            LightLock_Unlock(&g_log.text);
+        if (n != 0 && R_SUCCEEDED(FSFILE_Write(g_log.file, &wrote, g_log.at, g_log.buf[full], n,
+                                               FS_WRITE_FLUSH)))
+            g_log.at += n;
+        g_log.used[full] = 0;
+    }
+done:
+    if (mine)
+        LightLock_Unlock(&g_log.card);
+}
+
+static void log_writer(void *arg)
+{
+    (void)arg;
+    while (!g_log.quit) {
+        LightEvent_WaitTimeout(&g_log.wake, 1000000000LL);
+        log_flush(0);
+    }
+}
+
+static int log_urgent(const char *msg)
+{
+    static const char *const word[] = { "fail", "error", "fault", "fatal", "out of memory",
+                                        "cannot", "refused" };
+    size_t i, n;
+
+    for (; *msg != '\0'; msg++)
+        for (i = 0; i < sizeof word / sizeof word[0]; i++) {
+            n = strlen(word[i]);
+            if ((*msg | 32) == word[i][0] && strncasecmp(msg, word[i], n) == 0)
+                return 1;
+        }
+    return 0;
+}
+
+static void log_append(const char *msg, u32 n)
+{
+    if (!g_log.up)
+        return;
+    if (n > LOG_BYTES / 2)
+        n = LOG_BYTES / 2;
+    for (;;) {
+        u32 *used;
+
+        LightLock_Lock(&g_log.text);
+        used = &g_log.used[g_log.now];
+        if (*used + n + 1 <= LOG_BYTES) {
+            memcpy(g_log.buf[g_log.now] + *used, msg, n);
+            g_log.buf[g_log.now][*used + n] = '\n';
+            *used += n + 1;
+            n = *used;
+            LightLock_Unlock(&g_log.text);
+            break;
+        }
+        LightLock_Unlock(&g_log.text);
+        log_flush(0);                   /* the writer is behind: nothing gets dropped */
+    }
+    if (n > LOG_BYTES / 2)
+        LightEvent_Signal(&g_log.wake);
+}
+
+static char *put_hex(char *p, const char *name, u32 v)
+{
+    int i;
+
+    while (*name != '\0')
+        *p++ = *name++;
+    for (i = 28; i >= 0; i -= 4)
+        *p++ = "0123456789abcdef"[(v >> i) & 15];
+    return p;
+}
+
+/* svc-level code only: see above. Does not return. */
+static void log_crash(ERRF_ExceptionInfo *e, CpuRegisters *r)
+{
+    static char line[160];
+    char       *p = line;
+    u32         wrote;
+
+    log_flush(1);
+    p = put_hex(p, "CRASH: type ", (u32)e->type);
+    p = put_hex(p, " pc ", r->pc);
+    p = put_hex(p, " lr ", r->lr);
+    p = put_hex(p, " sp ", r->sp);
+    p = put_hex(p, " far ", e->far);
+    p = put_hex(p, " fsr ", e->fsr);
+    *p++ = '\n';
+    if (g_log.up)
+        FSFILE_Write(g_log.file, &wrote, g_log.at, line, (u32)(p - line), FS_WRITE_FLUSH);
+    ERRF_ExceptionHandler(e, r);
+}
+
+static void log_close(void)
+{
+    if (!g_log.up)
+        return;
+    g_log.quit = 1;
+    LightEvent_Signal(&g_log.wake);
+    if (g_log.thread != NULL) {
+        threadJoin(g_log.thread, U64_MAX);
+        threadFree(g_log.thread);
+        g_log.thread = NULL;
+    }
+    log_flush(0);
+    g_log.up = 0;
+    FSFILE_Close(g_log.file);
+}
+
+static void log_abort(int sig) { (void)sig; log_flush(1); }
+
+static void log_open(void)
+{
+    static u8                 stack[8192] __attribute__((aligned(8)));
+    static ERRF_ExceptionData data;
+    s32                       prio = 0x30;
+
+    LightLock_Init(&g_log.text);
+    LightLock_Init(&g_log.card);
+    LightEvent_Init(&g_log.wake, RESET_ONESHOT);
+    if (R_FAILED(FSUSER_OpenFileDirectly(&g_log.file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""),
+                                         fsMakePath(PATH_ASCII, "/3ds/tnp/tnp.log"),
+                                         FS_OPEN_WRITE | FS_OPEN_CREATE, 0)))
+        return;
+    FSFILE_SetSize(g_log.file, 0);
+    g_log.up = 1;
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    /* Ahead of the game: it hands the write to the FS service and sleeps until it is done. */
+    g_log.thread = threadCreate(log_writer, NULL, 4096, prio - 1, -2, false);
+    threadOnException(log_crash, stack + sizeof stack, &data);
+    signal(SIGABRT, log_abort);
+    atexit(log_close);
+}
+
 /* ---- core --------------------------------------------------------------- */
 
-static FILE        *g_log;
 static int          g_up, g_quit;
 static u64          g_tick0;
 static PrintConsole g_bottom;
@@ -50,7 +229,7 @@ pal_result PAL_Init(void)
     g_tick0 = svcGetSystemTick();
     mkdir("sdmc:/3ds", 0777);
     mkdir("sdmc:/3ds/tnp", 0777);
-    g_log = fopen(N3DS_ROOT "tnp.log", "w");
+    log_open();
     gfxInit(GSP_RGB565_OES, GSP_RGB565_OES, false);
     consoleInit(GFX_BOTTOM, &g_bottom);
     APT_CheckNew3DS(&isNew);
@@ -62,9 +241,7 @@ pal_result PAL_Init(void)
 
 void PAL_Shutdown(void)
 {
-    if (g_log != NULL)
-        fclose(g_log);
-    g_log = NULL;
+    log_close();
     if (g_up)
         gfxExit();
     g_up = 0;
@@ -74,19 +251,21 @@ int PAL_QuitRequested(void) { return g_quit; }
 
 void PAL_Log(const char *msg)
 {
+    u32 n;
+
     if (msg == NULL)
         return;
-    if (g_log != NULL) {
-        fputs(msg, g_log);
-        fputc('\n', g_log);
-        fflush(g_log);                   /* a crash must not lose the last line */
-    }
-    svcOutputDebugString(msg, (s32)strlen(msg));
+    n = (u32)strlen(msg);
+    svcOutputDebugString(msg, (s32)n);
+    log_append(msg, n);
+    if (log_urgent(msg))
+        LightEvent_Signal(&g_log.wake);
 }
 
 void PAL_FatalError(const char *msg)
 {
     PAL_Log(msg);
+    log_flush(0);
     printf("\nFATAL: %s\nPress START to exit.\n", msg != NULL ? msg : "?");
     while (aptMainLoop()) {
         hidScanInput();
@@ -388,7 +567,12 @@ int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
 /* ---- files -------------------------------------------------------------- */
 
 #define MAX_FILES 16
-static FILE *g_files[MAX_FILES];
+static FILE *g_files[MAX_FILES];              /* written ones */
+/* Read ones. The card takes milliseconds to answer, whatever the size: small reads (the pack
+ * index is 64-byte records) come out of a buffer, large ones go straight to their place in
+ * one request. (stdio refills its buffer piece by piece, after every seek.) */
+#define READ_BUFFER (32 * 1024)
+static struct { int open, fd; size_t at, from, have; uint8_t *buf; } g_reads[MAX_FILES];
 
 /* Relative paths live under N3DS_ROOT; DOS separators are accepted. */
 static void fix_path(const char *in, char *out, size_t cap)
@@ -412,28 +596,35 @@ pal_result PAL_FS_OpenMode(const char *path, pal_file *out, size_t *outSize, int
         return PAL_ERROR;
     *out = PAL_FILE_NONE;
     fix_path(path, full, sizeof full);
-    for (i = 0; i < MAX_FILES && g_files[i] != NULL; i++) ;
+    for (i = 0; i < MAX_FILES && (g_files[i] != NULL || g_reads[i].open); i++) ;
     if (i == MAX_FILES)
         return PAL_ERROR;
-    g_files[i] = fopen(full, mode == PAL_FS_WRITE ? "wb" : "rb");
-    if (g_files[i] == NULL && mode != PAL_FS_WRITE && strlen(full) + 1 < sizeof full) {
-        strcat(full, "~");               /* an interrupted PAL_FS_Rename */
-        g_files[i] = fopen(full, "rb");
-    }
-    if (g_files[i] == NULL)
-        return PAL_NOTFOUND;
-    /* SD latency dominates small reads (the VPK index is 64-byte records). */
-    setvbuf(g_files[i], NULL, _IOFBF, 32 * 1024);
-    if (outSize != NULL) {
-        long n = 0;
-        if (mode != PAL_FS_WRITE &&
-            (fseek(g_files[i], 0, SEEK_END) != 0 || (n = ftell(g_files[i])) < 0)) {
-            fclose(g_files[i]);
-            g_files[i] = NULL;
+    if (outSize != NULL)
+        *outSize = 0;
+    if (mode == PAL_FS_WRITE) {
+        g_files[i] = fopen(full, "wb");
+        if (g_files[i] == NULL)
+            return PAL_NOTFOUND;
+        setvbuf(g_files[i], NULL, _IOFBF, READ_BUFFER);
+    } else {
+        int   fd = open(full, O_RDONLY);
+        off_t n;
+
+        if (fd < 0 && strlen(full) + 1 < sizeof full) {
+            strcat(full, "~");           /* an interrupted PAL_FS_Rename */
+            fd = open(full, O_RDONLY);
+        }
+        if (fd < 0)
+            return PAL_NOTFOUND;
+        if ((n = lseek(fd, 0, SEEK_END)) < 0 || lseek(fd, 0, SEEK_SET) != 0) {
+            close(fd);
             return PAL_ERROR;
         }
-        *outSize = (size_t)n;
-        rewind(g_files[i]);
+        memset(&g_reads[i], 0, sizeof g_reads[i]);
+        g_reads[i].open = 1;
+        g_reads[i].fd = fd;
+        if (outSize != NULL)
+            *outSize = (size_t)n;
     }
     *out = i;
     return PAL_OK;
@@ -442,12 +633,75 @@ pal_result PAL_FS_Open(const char *path, pal_file *out, size_t *outSize)
 { return PAL_FS_OpenMode(path, out, outSize, PAL_FS_READ); }
 
 static FILE *file_of(pal_file f) { return (f >= 0 && f < MAX_FILES) ? g_files[f] : NULL; }
+static int reads(pal_file f) { return f >= 0 && f < MAX_FILES && g_reads[f].open; }
 void PAL_FS_Close(pal_file f)
-{ if (file_of(f) != NULL) { fclose(g_files[f]); g_files[f] = NULL; } }
+{
+    if (file_of(f) != NULL) {
+        fclose(g_files[f]);
+        g_files[f] = NULL;
+    } else if (reads(f)) {
+        close(g_reads[f].fd);
+        free(g_reads[f].buf);
+        memset(&g_reads[f], 0, sizeof g_reads[f]);
+    }
+}
 pal_result PAL_FS_Seek(pal_file f, long off)
-{ return file_of(f) != NULL && fseek(g_files[f], off, SEEK_SET) == 0 ? PAL_OK : PAL_ERROR; }
+{
+    if (reads(f) && off >= 0) {
+        g_reads[f].at = (size_t)off;
+        return PAL_OK;
+    }
+    return file_of(f) != NULL && fseek(g_files[f], off, SEEK_SET) == 0 ? PAL_OK : PAL_ERROR;
+}
+/* From the file itself, at g_reads[f].at. */
+static size_t read_direct(pal_file f, uint8_t *dst, size_t n)
+{
+    size_t got = 0;
+
+    if (lseek(g_reads[f].fd, (off_t)g_reads[f].at, SEEK_SET) < 0)
+        return 0;
+    while (got < n) {
+        ssize_t r = read(g_reads[f].fd, dst + got, n - got);
+
+        if (r <= 0)
+            break;
+        got += (size_t)r;
+    }
+    return got;
+}
 size_t PAL_FS_Read(pal_file f, void *dst, size_t n)
-{ return file_of(f) != NULL ? fread(dst, 1, n, g_files[f]) : 0; }
+{
+    uint8_t *to = dst;
+    size_t   done = 0;
+
+    if (!reads(f) || dst == NULL)
+        return 0;
+    while (done < n) {
+        const size_t left = n - done;
+        size_t       got;
+
+        if (g_reads[f].at >= g_reads[f].from && g_reads[f].at < g_reads[f].from + g_reads[f].have) {
+            const size_t off = g_reads[f].at - g_reads[f].from;
+
+            got = g_reads[f].have - off < left ? g_reads[f].have - off : left;
+            memcpy(to + done, g_reads[f].buf + off, got);
+        } else if (left >= READ_BUFFER / 4 ||
+                   (g_reads[f].buf == NULL && (g_reads[f].buf = malloc(READ_BUFFER)) == NULL)) {
+            got = read_direct(f, to + done, left);
+        } else {
+            g_reads[f].from = g_reads[f].at;
+            g_reads[f].have = read_direct(f, g_reads[f].buf, READ_BUFFER);
+            if (g_reads[f].have == 0)
+                break;
+            continue;
+        }
+        if (got == 0)
+            break;
+        done += got;
+        g_reads[f].at += got;
+    }
+    return done;
+}
 size_t PAL_FS_Write(pal_file f, const void *src, size_t n)
 { return file_of(f) != NULL ? fwrite(src, 1, n, g_files[f]) : 0; }
 

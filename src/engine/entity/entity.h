@@ -277,6 +277,7 @@ extern "C" {
 #define ENTITY_FLAG_BLOCK_GRID      0x00010000u /* bit 16: Actor_GridLink tests 0x14000 */
 #define ENTITY_FLAG_GRID_LINKED     0x00004000u /* bit 14 — linked into the actor grid */
 #define ENTITY_FLAG_POLYOBJ         0x00008000u /* bit 15 — selects the +0x08 polyobj arm */
+#define ENTITY_FLAG_SOLID           0x00000004u /* bit 2 — other movers collide with it */
 
 /* ------------------------------------------------------------------ */
 /* Result codes                                                        */
@@ -364,6 +365,13 @@ static inline uint32_t Entity_GetRaw(const Entity *e, unsigned memberIndex)
     return v;
 }
 
+/* Port: goes up whenever an entity comes into being or ceases to be, a brush or solid, or
+ * gets another height, by any of the setters here. Whoever keeps a list of the actors in the way (world_collide.c) knows
+ * by it that the list is out of date. The script VM writes members directly and is not
+ * counted; no script runs while such a list is kept. */
+extern uint32_t Entity_roleChanges;
+#define ENTITY_ROLE_BITS (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ | ENTITY_FLAG_SOLID)
+
 static inline int Entity_SetRaw(Entity *e, unsigned memberIndex, uint32_t bits)
 {
     uint8_t *p;
@@ -372,6 +380,11 @@ static inline int Entity_SetRaw(Entity *e, unsigned memberIndex, uint32_t bits)
         return ENTITY_ERR_ARG;
     if (memberIndex >= (unsigned)ENTITY_MEMBER_COUNT)
         return ENTITY_ERR_RANGE;
+    if (memberIndex == ENTITY_O_FLAGS / 4u &&
+        ((Entity_GetRaw(e, memberIndex) ^ bits) & ENTITY_ROLE_BITS) != 0u)
+        Entity_roleChanges++;
+    if (memberIndex == ENTITY_O_HEIGHT / 4u && Entity_GetRaw(e, memberIndex) != bits)
+        Entity_roleChanges++;
     p = e->bytes + (size_t)memberIndex * 4u;
     if (ENTITY_LE_HOST) {
         memcpy(p, &bits, sizeof bits);

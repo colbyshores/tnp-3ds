@@ -152,9 +152,16 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
  * visibility and depth passes. */
 int Proj_FaceShape(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut);
 
+/* The view depth of the nearest corner of the polygon the last Proj_Face or Proj_FaceShape
+ * returned, clipped as it was. Not the same as 1 / w: 1 / (1 / 250.0f) is below 250. */
+float Proj_NearestDepth(void);
+
 /* Open pixel intervals per row; see Proj_CoverInit in project.c. */
+#ifndef PROJ_COVER_ROWS                     /* the largest frame; a platform may set its own */
+#define PROJ_COVER_WIDTH 640
 #define PROJ_COVER_ROWS  480
-#define PROJ_COVER_SPANS 48
+#endif
+#define PROJ_COVER_SPANS (PROJ_COVER_WIDTH / 2 + 1)
 typedef struct { int16_t a, b; } ProjInterval;
 /* How far away the filled part of the frame can be at most, kept while a ProjCover is drawn
  * through: per run of PROJ_FAR_TILE pixels in a row, the smallest 1/w drawn there, or 0 as
@@ -169,16 +176,20 @@ typedef struct ProjFar {
     float   *least;                          /* caller sets these to the run's length, a    */
     float   *tile;                           /* huge number and 0                           */
     float    all;                            /* smallest 1/w of any pixel drawn, edges too  */
+    float   *most;                           /* per run, the largest 1/w drawn in it, edges
+                                              * too; starts at 0. NULL = not wanted         */
 } ProjFar;
 typedef struct ProjCover {
     ProjFar     *far;                        /* NULL (Proj_CoverInit) = not wanted */
     int          rows, openRows;             /* openRows == 0: the frame is complete */
-    uint8_t      n[PROJ_COVER_ROWS];
+    uint16_t     n[PROJ_COVER_ROWS];
     int16_t      first[PROJ_COVER_ROWS];     /* leftmost and rightmost open pixel;     */
     int16_t      last[PROJ_COVER_ROWS];      /* first > last on a complete row         */
-    ProjInterval iv[PROJ_COVER_ROWS][PROJ_COVER_SPANS + 1];
+    ProjInterval iv[PROJ_COVER_ROWS][PROJ_COVER_SPANS];
 } ProjCover;
-void Proj_CoverInit(ProjCover *c, int width, int height);
+/* 0 = the frame is larger than PROJ_COVER_WIDTH x PROJ_COVER_ROWS: the buffer is empty then,
+ * nothing can be drawn through it. */
+int  Proj_CoverInit(ProjCover *c, int width, int height);
 int  Proj_CoverOpen(const ProjCover *c, int y, int x0, int x1);
 int  Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b);
 
@@ -188,6 +199,21 @@ int  Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b);
 void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
                           const Ren_ScreenVert *verts, int n, ProjCover *cov);
 int  Proj_FaceVisible(const Ren_ScreenVert *verts, int n, const ProjCover *cov);
+
+/*
+ * The see-through faces (retail 0x493970 and the drawers 0x4934c0 chooses): every pixel is
+ * tested against ds->zbuf, equal passes.
+ *   PROJ_CUT    0x49eb10, 0x49fa50: texel 0 is a hole; the rest is drawn and writes depth.
+ *   PROJ_OVER   0x49de00, 0x49f450: trans[texel << 8 | what is there].
+ *   PROJ_UNDER  0x49e420, 0x49f750: trans[what is there << 8 | texel].
+ * `holes`: for the last two, texel 0 leaves the pixel alone (lit surfaces) or is blended like
+ * any other (raw textures). Texels repeat when tex->wrap is set, which needs sizes that are
+ * powers of two, and are clamped otherwise.
+ */
+enum { PROJ_CUT, PROJ_OVER, PROJ_UNDER };
+void Proj_DrawFaceBlended(Ren_DrawState *ds, const Ren_Texture *tex,
+                          const Ren_ScreenVert *verts, int n, int mode, int holes,
+                          const uint8_t *trans);
 
 /*
  * Scan-convert a projected convex polygon row by row and emit one span call per

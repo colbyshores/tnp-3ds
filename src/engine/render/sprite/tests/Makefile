@@ -47,6 +47,7 @@ CPPFLAGS := $(CSTD) $(WARN) -I$(SPRITEDIR) -I$(RENDDIR) -I$(ENGD)/resource \
 FRAME ?= 0
 
 SELF  := sprite_selftest
+SPAN  := sprite_span_test
 PROBE := sfd_probe
 PIXELS := sfd_pixels
 
@@ -86,7 +87,14 @@ $(PIXELS): sfd_pixels.c sprite.o span.o fb.o resource.o \
 	$(CC) $(CPPFLAGS) sfd_pixels.c sprite.o span.o fb.o resource.o \
 		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
-check: $(SELF)
+# Includes sprite.c, for the static scanline filler.
+$(SPAN): sprite_span_test.c $(SPRITEDIR)/sprite.c $(SPRITEDIR)/sprite.h span.o fb.o view.o project.o \
+         resource.o $(ASSET)/libasset.a $(PAL)/libpal.a
+	$(CC) $(CPPFLAGS) -O1 -I$(ENGD)/zone sprite_span_test.c span.o fb.o view.o project.o \
+		resource.o $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+
+check: $(SELF) $(SPAN)
+	./$(SPAN)
 	./$(SELF)
 
 probe: $(PROBE)
@@ -111,4 +119,4 @@ coherence: $(PIXELS)
 	./$(PIXELS) $(VPK) --coherence
 
 clean:
-	rm -f $(SELF) $(PROBE) $(PIXELS) sprite.o span.o fb.o view.o project.o resource.o
+	rm -f $(SELF) $(SPAN) $(PROBE) $(PIXELS) sprite.o span.o fb.o view.o project.o resource.o

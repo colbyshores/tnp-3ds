@@ -32,7 +32,7 @@
 
 /* +0x11c. The bit names say what the mover does with them. */
 #define WC_F_FRICTION    0x00000002u
-#define WC_F_SOLID       0x00000004u  /* other movers collide with it                */
+#define WC_F_SOLID       ENTITY_FLAG_SOLID  /* other movers collide with it                */
 #define WC_F_GRAVITY     0x00000008u
 #define WC_F_GHOST       0x00000040u  /* moves without collision                     */
 #define WC_F_NO_SLIDE    0x00000100u  /* stops dead where it hits (projectiles)      */
@@ -133,7 +133,8 @@ void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const fl
  * The mover keeps lists of the solid actors and the brushes (see `lists_build`). On its own
  * it makes them anew for every call. The driver may carry them from one mover to the next:
  * Keep(1) before a move, Moved for the slot that moved, Keep(0) after it, and Drop as soon as
- * anything else may have touched the pool. A call that comes in between, outside
+ * anything else may have moved an actor. Who is there, and who is solid, they find out by
+ * themselves (Entity_roleChanges). A call that comes in between, outside
  * Keep(1)..Keep(0), makes its own and leaves none behind.
  */
 void WorldCollide_ListsKeep(int keep);

@@ -400,6 +400,9 @@ seq_result Seq_SoundPath(int index, char *out, size_t cap)
 
 int Seq_NextFrame(const SeqFrame *frame) { return (frame == NULL) ? -1 : frame->next; }
 
+const char *Seq_AnimName(int state)
+{ return (g_loaded && state >= 0 && state < g_animCount) ? g_animNames[state] : ""; }
+
 int Seq_AnimCount(void)  { return g_loaded ? g_animCount  : 0; }
 int Seq_SfdCount(void)   { return g_loaded ? g_sfdCount   : 0; }
 int Seq_FrameCount(void) { return g_loaded ? g_frameCount : 0; }

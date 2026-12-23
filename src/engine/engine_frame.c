@@ -124,6 +124,12 @@ typedef struct {
 
 static engine_frame_state_t fr;
 static int g_player_trace;
+/* The "frame" line of every frame. A console build turns it off; --profile and
+ * --trace-player turn it on again. */
+#ifndef ENGINE_FRAME_LOG
+#define ENGINE_FRAME_LOG 1
+#endif
+static int g_frame_log = ENGINE_FRAME_LOG;
 static int g_quit_requested;
 static int g_menu_skill = -1;
 static int g_console_was_open;
@@ -1155,6 +1161,9 @@ static void report_frame_stats(void)
 {
     char line[384];
     size_t p = 0;
+
+    if (!g_frame_log && !g_player_trace)
+        return;
     p = fmt_append(line, sizeof(line), p, "frame ");
     p = fmt_ulong(line, sizeof(line), p, (unsigned long)fr.frame_count);
     p = fmt_append(line, sizeof(line), p, " t_ms=");
@@ -1270,6 +1279,8 @@ void Engine_ProfileStart(void)
     memset(&g_prof, 0, sizeof g_prof);
     g_prof.mark  = PAL_Time_Seconds();
     g_prof.clock = PAL_Time_Seconds;
+    g_frame_log = 1;
+    Scene_SetFrameLog(1);
 }
 
 /* Fold the finished frame into the running totals; one line per 60 frames. The first

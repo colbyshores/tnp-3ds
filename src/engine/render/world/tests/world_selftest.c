@@ -326,6 +326,37 @@ static void test_cap(void)
     check(n == -1, "NULL map rejected", NULL);
 }
 
+/* World_BoxVisible answers for the view of the last collection, not for an older one from the
+ * same place, and leaves nothing out when it is asked about another place. */
+static void test_box_visible(void)
+{
+    static const float mins[3] = { 90.0f, -5.0f, -5.0f }, maxs[3] = { 110.0f, 5.0f, 5.0f };
+    WorldFace out[64];
+    Ren_Vec3  eye = Ren_V3(0.0f, 0.0f, 0.0f), other = Ren_V3(1.0f, 0.0f, 0.0f);
+    Ren_View  v;
+    int       stop, ahead, beside;
+
+    synth_build();
+    memset(&v, 0, sizeof v);
+    v.width = 320; v.height = 200;
+    v.centreX = 160.0f; v.centreY = 100.0f;
+    v.vpFov = 1.5f; v.aspect = 0.8333f;
+    v.origin = eye;
+    v.up = Ren_V3(0.0f, 0.0f, 1.0f);
+    v.forward = Ren_V3(1.0f, 0.0f, 0.0f);
+    v.right = Ren_V3(0.0f, -1.0f, 0.0f);
+    (void)World_CollectFaces(&v, &eye, &g_synth, out, 64, -1, &stop);
+    ahead = World_BoxVisible(&eye, mins, maxs);
+    v.forward = Ren_V3(0.0f, 1.0f, 0.0f);
+    v.right = Ren_V3(1.0f, 0.0f, 0.0f);
+    (void)World_CollectFaces(&v, &eye, &g_synth, out, 64, -1, &stop);
+    beside = World_BoxVisible(&eye, mins, maxs);
+    check(ahead == 1 && beside == 0, "World_BoxVisible follows a turn on the spot", NULL);
+    check(World_BoxVisible(&other, mins, maxs) == 1, "and culls nothing for another eye", NULL);
+    (void)World_CollectFaces(NULL, &eye, &g_synth, out, 64, -1, &stop);
+    check(World_BoxVisible(&eye, mins, maxs) == 1, "nor after a collection without a view", NULL);
+}
+
 static void test_termination(void)
 {
     WorldFace out[64];
@@ -663,6 +694,7 @@ int main(int argc, char **argv)
     test_filter();
     test_partition();
     test_cap();
+    test_box_visible();
     test_termination();
     test_distance();
 

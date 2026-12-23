@@ -21,11 +21,14 @@
  *     0x10000 with scale = 0x10 >> mip (§6 mip-select, §8 step 2). The clamp
  *     maxima are PRECOMPUTED per face (DAT_006afc3c / DAT_006afc44), so this
  *     API takes them as texture state, exactly like the original.
- *   - The Z buffer is 16-bit (§0.2, §10) and the Z-tested fills write where
- *     `zbuf < z` (retail reverse-Z; the port zTest stage is disabled/inert and its internal orientation differs) — constant z per span (§7, FUN_0048d670 /
- *     FUN_0048d6c0). Opaque world spans do NOT depth-test (BSP order does that;
- *     §10 "the Z buffer is not used for opaque BSP ordering"), so the Z stage
- *     is opt-in: zbuf == NULL means no test and no update.
+ *   - The Z buffer is 16-bit (§0.2, §10). Retail's Z-tested fills keep 1/depth, larger is
+ *     nearer, and write where `zbuf < z` (FUN_0048d670, FUN_0048d6c0). THE PORT KEEPS THE
+ *     COMPLEMENT, 65535 minus that: smaller is nearer, 0xffff is empty, and a span writes
+ *     where `z < zbuf`. (Sprites, which carry a z per pixel, pass on equality too,
+ *     sprite.c.) Everything that fills or reads `zbuf` here uses that one convention.
+ *     Opaque world spans do NOT depth-test (BSP order does that; §10 "the Z buffer is not
+ *     used for opaque BSP ordering"), so the Z stage is opt-in: zbuf == NULL means no test
+ *     and no update.
  *   - The float->fixed conversion at span start is an (int) cast under the
  *     x87 24-bit/chop context (§3), i.e. truncation toward zero. Ren_FixedFromWorld
  *     reproduces the chop (portable: C's (int) cast truncates toward zero);
@@ -71,6 +74,11 @@ extern "C" {
 /* 16.16 fixed-point unit (renderer.md §13.7). */
 #define REN_FIXED_ONE 0x10000
 
+/* Depth of a pixel as retail stores it: (REN_Z_SCALE / w - REN_Z_OFFSET) / 65536 in 16 bits;
+ * the port's zbuf holds 65535 minus that. */
+#define REN_Z_SCALE  85943240704.0f
+#define REN_Z_OFFSET 2686504.25f
+
 /*
  * A baked surface-cache record: the byte buffer MungeTexture would have
  * produced (row-major palette indices, `stride` bytes per row). The clamp
@@ -104,9 +112,8 @@ int32_t Ren_MipClampMax(int dim, int scale);
  * Per-draw target state: framebuffer + clip rectangle (inclusive bounds,
  * mirroring the original's clipped span bounds) + optional 16-bit Z stage.
  * zbuf == NULL disables the Z stage entirely (the opaque world path).
- * When enabled, a pixel is written iff `zbuf < z` in retail (strict reverse-Z; the port zTest stage is disabled and currently uses the opposite orientation for its z convention, pinned by
- * FUN_0048d670/FUN_0048d6c0), and z is stored wherever a pixel is written
- * when zWrite is set.
+ * When enabled, a span's pixel is written iff `z < zbuf` (smaller is nearer, see above), and
+ * z is stored wherever a pixel is written when zWrite is set.
  */
 typedef struct Ren_DrawState {
     Ren_Framebuffer *fb;
@@ -119,9 +126,11 @@ typedef struct Ren_DrawState {
     int       zWrite;     /* 1 = store z where a pixel is written */
     /* When set, zbuf holds nothing until it is asked for: call this with the inclusive
      * rectangle that is about to be read or written, clipped to the frame, and the largest
-     * 1/depth of what is to be drawn there. Returns 0, and leaves the rectangle as it was,
-     * when all of zbuf there is nearer than that, i.e. the test would fail at every pixel. */
-    int     (*zNeed)(struct Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near);
+     * and the smallest 1/depth of what is to be drawn there (0 = not known). Returns 0, and
+     * leaves the rectangle as it was, when all of zbuf there is nearer than the largest, i.e.
+     * the test would fail at every pixel. */
+    int     (*zNeed)(struct Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near,
+                     float least);
 } Ren_DrawState;
 
 /* Full-framebuffer clip, no Z stage. */

@@ -44,6 +44,9 @@ int Munge_StoredToLight(int stored)
     return stored < 0 ? 0 : stored > 255 ? 255 : stored;
 }
 
+/* The software renderer's choice at 0x48d890 (decomp 119905-119924). Not ported, because no
+ * D3D path is: the distances are doubled when the D3D renderer is on (DAT_00692720), and mip 0
+ * is forced while _DAT_006b828c is set. */
 int Munge_MipForDepth(float depth, int wall)
 {
     const float d = wall ? MUNGE_MIPDIST_WALL : MUNGE_MIPDIST;

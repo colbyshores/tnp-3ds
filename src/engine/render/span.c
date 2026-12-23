@@ -74,9 +74,7 @@ static int clip_span(const Ren_DrawState *ds, int *x0, int *x1, int y)
     return *x0 <= *x1;
 }
 
-/* Retail Z semantics: write iff zbuf < z (strict reverse-Z, FUN_0048d670/6c0).
- * The port zTest stage is disabled/inert and uses the opposite orientation for
- * its own z convention; do not enable without reconciling the convention. */
+/* A span writes where it is strictly nearer: z < zbuf, small values being near (span.h). */
 static int z_pass(const Ren_DrawState *ds, int y, int x)
 {
     if (!ds->zbuf || !ds->zTest)
@@ -90,11 +88,20 @@ static void z_store(const Ren_DrawState *ds, int y, int x)
         ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x] = ds->z;
 }
 
+/* Have a zbuf that is filled on demand filled under the span. A span carries no 1/depth, so
+ * it claims to be nearer than anything; the answer is then always "go on". */
+static int z_ready(Ren_DrawState *ds, int y, int x0, int x1)
+{
+    if (ds->zbuf == NULL || ds->zNeed == NULL || (!ds->zTest && !ds->zWrite))
+        return 1;
+    return ds->zNeed(ds, x0, y, x1, y, 1.0e30f, 0.0f) || !ds->zTest;
+}
+
 void Ren_DrawSolidSpan(Ren_DrawState *ds, int x0, int x1, int y, uint8_t color)
 {
     int x;
 
-    if (!clip_span(ds, &x0, &x1, y))
+    if (!clip_span(ds, &x0, &x1, y) || !z_ready(ds, y, x0, x1))
         return;
     for (x = x0; x <= x1; x++) {
         if (!z_pass(ds, y, x))
@@ -105,7 +112,7 @@ void Ren_DrawSolidSpan(Ren_DrawState *ds, int x0, int x1, int y, uint8_t color)
 }
 
 /* n texels along (u, v) += (du, dv) in 16.16, all known to lie inside the texture. */
-static void span_copy(uint8_t *dst, int n, const uint8_t *src, uint32_t stride,
+static void span_copy(uint8_t *dst, int n, const uint8_t *src, size_t stride,
                       uint32_t u, uint32_t v, uint32_t du, uint32_t dv)
 {
     for (; n >= 4; n -= 4, dst += 4) {
@@ -133,7 +140,7 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
     if (!clip_span(ds, &x0, &x1, y))
         return;
     if (!tex || !tex->pixels || tex->width <= 0 || tex->height <= 0
-        || tex->stride < tex->width)
+        || tex->stride < tex->width || !z_ready(ds, y, x0, x1))
         return;
 
     /*
@@ -164,7 +171,7 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
         if (u >= 0 && u <= uMax && ue >= 0 && ue <= uMax &&
             v >= 0 && v <= vMax && ve >= 0 && ve <= vMax) {
             span_copy(&ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x0], n,
-                      tex->pixels, (uint32_t)tex->stride, (uint32_t)u, (uint32_t)v,
+                      tex->pixels, (size_t)tex->stride, (uint32_t)u, (uint32_t)v,
                       (uint32_t)du, (uint32_t)dv);
             return;
         }
@@ -181,11 +188,12 @@ void Ren_DrawTexturedSpan(Ren_DrawState *ds, int x0, int x1, int y,
             /* same steps in 32 bits: one wrap per step is enough */
             const uint8_t *src = tex->pixels;
             uint8_t       *dst = &ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride];
-            const int32_t  us = (int32_t)uSize, vs = (int32_t)vSize, stride = tex->stride;
+            const size_t   stride = (size_t)tex->stride;
+            const int32_t  us = (int32_t)uSize, vs = (int32_t)vSize;
             int32_t        a = (int32_t)u, b = (int32_t)v;
 
             for (x = x0; x <= x1; x++) {
-                dst[x] = src[(b >> 16) * stride + (a >> 16)];
+                dst[x] = src[(size_t)(b >> 16) * stride + (size_t)(a >> 16)];
                 a += du; if (a >= us) a -= us; else if (a < 0) a += us;
                 b += dv; if (b >= vs) b -= vs; else if (b < 0) b += vs;
             }
