@@ -386,6 +386,7 @@ void Proj_CoverInit(ProjCover *c, int width, int height)
 
     c->rows = height < PROJ_COVER_ROWS ? height : PROJ_COVER_ROWS;
     c->openRows = c->rows;
+    c->far = NULL;
     for (y = 0; y < c->rows; y++) {
         c->n[y] = 1;
         c->iv[y][0].a = 0;
@@ -588,6 +589,32 @@ static void edges_build(ProjEdge *e, const Ren_ScreenVert *verts, int n, int lo,
 
 /* ------------------------------------------------------------------ */
 
+/* Pixels a..b of row y were just drawn with the span `g`; sure0..sure1 lie well inside it. */
+static void far_note(ProjFar *f, const SpanGrad *g, int y, int a, int b, int sure0, int sure1)
+{
+    float z0, z1, least;
+    int   t;
+
+    if (a < sure0) a = sure0;
+    if (b > sure1) b = sure1;
+    if (a > b)
+        return;
+    z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
+    z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
+    least = z0 < z1 ? z0 : z1;
+    for (t = a / PROJ_FAR_TILE; t <= b / PROJ_FAR_TILE; t++) {
+        const int at = y * f->tiles + t;
+        const int from = a > t * PROJ_FAR_TILE ? a : t * PROJ_FAR_TILE;
+        const int to = b < (t + 1) * PROJ_FAR_TILE - 1 ? b : (t + 1) * PROJ_FAR_TILE - 1;
+
+        if (least < f->least[at])
+            f->least[at] = least;
+        f->open[at] = (uint8_t)(f->open[at] - (to - from + 1));
+        if (f->open[at] == 0u)
+            f->tile[at] = f->least[at];
+    }
+}
+
 void Proj_DrawFace(Ren_DrawState *ds, const Ren_Texture *tex,
                    const Ren_ScreenVert *verts, int n)
 {
@@ -708,10 +735,16 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
         if (cov == NULL) {
             draw_piece(ds, tex, &pt, &g, y, x0, x1);
         } else {
-            int a, b;
+            int a, b, sure0 = 0, sure1 = 0;
+            if (cov->far != NULL) {
+                sure0 = proj_ceil_i(xl + PROJ_FAR_EDGE);
+                sure1 = proj_ceil_i(xr - PROJ_FAR_EDGE) - 1;
+            }
             x = x0;
             while (x <= x1 && Proj_CoverTake(cov, y, x, x1, &a, &b)) {
                 draw_piece(ds, tex, &pt, &g, y, a, b);
+                if (cov->far != NULL)
+                    far_note(cov->far, &g, y, a, b, sure0, sure1);
                 x = b + 1;
             }
         }

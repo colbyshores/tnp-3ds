@@ -55,6 +55,7 @@ void Ren_DrawStateInit(Ren_DrawState *ds, Ren_Framebuffer *fb)
     ds->z       = 0xffffu;     /* far: the port's Z clear value (README) */
     ds->zTest   = 0;
     ds->zWrite  = 0;
+    ds->zNeed   = 0;
 }
 
 /* Clip a span to the draw state. Returns 0 when the span is fully outside. */

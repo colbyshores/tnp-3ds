@@ -61,15 +61,18 @@ span.o: $(RENDDIR)/span.c $(RENDDIR)/span.h $(RENDDIR)/fb.h
 fb.o: $(RENDDIR)/fb.c $(RENDDIR)/fb.h
 	$(CC) $(CPPFLAGS) -c $(RENDDIR)/fb.c -o fb.o
 
+project.o: $(RENDDIR)/project/project.c $(RENDDIR)/project/project.h
+	$(CC) $(CPPFLAGS) -I$(ENGD)/zone -c $(RENDDIR)/project/project.c -o project.o
+
 view.o: $(RENDDIR)/view/view.c $(RENDDIR)/view/view.h
 	$(CC) $(CPPFLAGS) -c $(RENDDIR)/view/view.c -o view.o
 
 resource.o: $(ENGD)/resource/resource.c $(ENGD)/resource/resource.h
 	$(CC) $(CPPFLAGS) -c $(ENGD)/resource/resource.c -o resource.o
 
-$(SELF): sprite_selftest.c sprite.o span.o fb.o view.o resource.o \
+$(SELF): sprite_selftest.c sprite.o span.o fb.o view.o project.o resource.o \
          $(ASSET)/libasset.a $(PAL)/libpal.a
-	$(CC) $(CPPFLAGS) sprite_selftest.c sprite.o span.o fb.o view.o \
+	$(CC) $(CPPFLAGS) -I$(ENGD)/zone sprite_selftest.c sprite.o span.o fb.o view.o project.o \
 		resource.o $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 $(PROBE): sfd_probe.c sprite.o span.o fb.o resource.o $(ASSET)/libasset.a $(PAL)/libpal.a
@@ -106,4 +109,4 @@ coherence: $(PIXELS)
 	./$(PIXELS) $(VPK) --coherence
 
 clean:
-	rm -f $(SELF) $(PROBE) $(PIXELS) sprite.o span.o fb.o view.o resource.o
+	rm -f $(SELF) $(PROBE) $(PIXELS) sprite.o span.o fb.o view.o project.o resource.o

@@ -115,6 +115,11 @@ typedef struct Ren_DrawState {
     uint16_t  z;          /* constant span depth     */
     int       zTest;      /* 1 = gate writes on z < zbuf */
     int       zWrite;     /* 1 = store z where a pixel is written */
+    /* When set, zbuf holds nothing until it is asked for: call this with the inclusive
+     * rectangle that is about to be read or written, clipped to the frame, and the largest
+     * 1/depth of what is to be drawn there. Returns 0, and leaves the rectangle as it was,
+     * when all of zbuf there is nearer than that, i.e. the test would fail at every pixel. */
+    int     (*zNeed)(struct Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near);
 } Ren_DrawState;
 
 /* Full-framebuffer clip, no Z stage. */

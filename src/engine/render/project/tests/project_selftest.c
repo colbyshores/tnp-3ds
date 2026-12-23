@@ -716,6 +716,99 @@ static void test_coverage(void)
     CHECK(hiddenOk, "Proj_FaceVisible agrees with what drawing closes");
 }
 
+/* 1/w of a quad at a pixel, straight from the edges its row crosses. */
+static double quad_depth(const Ren_ScreenVert *v, int x, int y)
+{
+    double xl = 0, xr = 0, zl = 0, zr = 0;
+    int    i, n = 0;
+
+    for (i = 0; i < 4; i++) {
+        const Ren_ScreenVert *a = &v[i], *b = &v[(i + 1) % 4];
+        double                t, xx, z;
+
+        if (((double)a->y <= y) == ((double)b->y <= y))
+            continue;
+        t = (y - (double)a->y) / ((double)b->y - a->y);
+        xx = a->x + t * ((double)b->x - a->x);
+        z = a->w + t * ((double)b->w - a->w);
+        if (n == 0 || xx < xl) { xl = xx; zl = z; }
+        if (n++ == 0 || xx > xr) { xr = xx; zr = z; }
+    }
+    return zl + (x - xl) / (xr - xl) * (zr - zl);
+}
+
+/* ProjFar: a run's bound appears when its last pixel is drawn, not before, and nothing drawn
+ * there is farther away than it says. */
+static void test_far_bound(void)
+{
+    enum { W = 160, H = 100, N = 60, TILES = W / PROJ_FAR_TILE };
+    static uint8_t        who[W * H], open[H * TILES], ink[N];
+    static float          least[H * TILES], tile[H * TILES];
+    static ProjCover      cov;
+    static Ren_ScreenVert v[N][4];
+    ProjFar               far = { TILES, open, least, tile };
+    Ren_Framebuffer       f;
+    Ren_DrawState         ds;
+    Ren_Texture           t;
+    int                   round, i, k, x, y, early = 0, wrong = 0, closed = 0;
+
+    for (round = 0; round < 40; round++) {
+        memset(who, 0, sizeof who);
+        Ren_FramebufferBind(&f, who, W, W, H);
+        Ren_DrawStateInit(&ds, &f);
+        Proj_CoverInit(&cov, W, H);
+        CHECK(cov.far == NULL, "no far bound unless asked for");
+        cov.far = &far;
+        for (i = 0; i < H * TILES; i++) {
+            open[i] = PROJ_FAR_TILE;
+            least[i] = 1e30f;
+            tile[i] = 0.0f;
+        }
+        for (i = 0; i < N; i++) {
+            const float x0 = (float)(cv_rand() % 1500) / 10.0f - 0.5f;
+            const float y0 = (float)(cv_rand() % 900) / 10.0f - 0.5f;
+            const float x1 = i == N - 1 ? W - 0.5f : x0 + 20.0f + (float)(cv_rand() % 900) / 10.0f;
+            const float y1 = i == N - 1 ? H - 0.5f : y0 + 5.0f + (float)(cv_rand() % 500) / 10.0f;
+
+            set_rect(v[i], i == N - 1 ? -0.5f : x0, i == N - 1 ? -0.5f : y0,
+                     x1 > W - 0.5f ? W - 0.5f : x1, y1 > H - 0.5f ? H - 0.5f : y1);
+            for (k = 0; k < 4; k++)
+                v[i][k].w = 0.01f + (float)(cv_rand() % 1000) / 10000.0f;
+            ink[i] = (uint8_t)(i + 1);
+            Ren_TextureInit(&t, &ink[i], 1, 1, 1);
+            Proj_DrawFaceCovered(&ds, &t, v[i], 4, &cov);
+            for (k = 0; k < H * TILES; k++) {
+                int gap = 0;
+
+                for (x = 0; x < PROJ_FAR_TILE; x++)
+                    gap |= who[k / TILES * W + k % TILES * PROJ_FAR_TILE + x] == 0;
+                early += gap && tile[k] != 0.0f;
+            }
+        }
+        for (y = 0; y < H; y++)
+            for (k = 0; k < TILES; k++) {
+                double nearest = 1e30;
+
+                if (tile[y * TILES + k] == 0.0f)
+                    continue;
+                closed++;
+                for (x = k * PROJ_FAR_TILE; x < (k + 1) * PROJ_FAR_TILE; x++) {
+                    const double z = quad_depth(v[who[y * W + x] - 1], x, y);
+
+                    if (z < nearest) nearest = z;
+                }
+                wrong += nearest < (double)tile[y * TILES + k] * 0.99999;
+            }
+    }
+    CHECK(early == 0, "no bound while a pixel is missing");
+    CHECK(wrong == 0, "no pixel is farther away than the bound");
+    cov.far = NULL;
+    printf("far bounds: %d of %d runs\n", closed, 40 * H * TILES);
+    /* the corners are multiples of 0.1, so spans often end ON a pixel, which then counts as
+     * missing: far more than in a real frame */
+    CHECK(closed > 40 * H * TILES / 2, "most runs get one");
+}
+
 /* Pixels sit at integer coordinates over a visible range of [-0.5, dim - 0.5]: a wall that
  * fills the view must light every pixel of the frame, the last column and row included,
  * and a frame split into abutting quads must give each pixel to exactly one of them. */
@@ -819,6 +912,7 @@ int main(void)
     test_project_straddle();
     test_coverage();
     test_full_frame();
+    test_far_bound();
     test_project_gates();
     test_draw_textured();
     test_draw_solid();

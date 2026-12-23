@@ -88,13 +88,14 @@ The camera-facing quad at a power-of-two depth makes every step dyadic:
 `w = depth` exactly, `r = 1/w` exact, screen positions and the
 perspective attributes are exact float products. The test recomputes the
 expected rectangle and every pixel with the same expressions
-(`sx = centreX + xScale*aspect*(rx/w)`, pixel-centre coverage
-`x0 = ceil(xL-0.5)`, texel `= floor(size * (centre - edge)/extent)`) and
+(`sx = centreX + xScale*aspect*(rx/w)`, pixels at integer
+coordinates, `x0 = ceil(xL)`, texel `= floor(size * (x - edge)/extent)`) and
 compares byte-for-byte — including the colormap row and the transparent
-holes. Screen clipping is against pixel BOUNDS `[clipX0, clipX1+1]` with
-coverage decided by the centre rule; clipping at the centres themselves
-drops the boundary row when an edge lands exactly on a centre (caught by
-the full-screen-clip test).
+holes. Screen clipping is half a pixel beyond the outer pixels,
+`[clipX0 - 0.5, clipX1 + 0.5]`, as for world faces; clipping at the outer pixels
+themselves would drop the last row and column, whose coverage is half-open (caught by
+the full-screen-clip test). A sprite and a world face with the same corners cover the
+same pixels, which the selftest checks against `project.c`.
 
 ## API sketch (see `sprite.h` for contracts)
 

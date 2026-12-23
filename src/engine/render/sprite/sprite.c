@@ -489,7 +489,7 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
     int x;
 
     for (x = x0; x <= x1; x++) {
-        float t = (span > 0.0f) ? ((float)x + 0.5f - L->x) / span : 0.0f;
+        float t = (span > 0.0f) ? ((float)x - L->x) / span : 0.0f;
         float r = spr_lerp(L->r, R->r, t);
         float u, vv;
         int tu, tv;
@@ -542,8 +542,9 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
 
 /*
  * Scan-convert a convex, screen-clipped polygon: one span per covered row.
- * Pixel (x, y) is covered when its centre (x+0.5, y+0.5) lies inside the
- * polygon extent (the project.h coverage convention).
+ * The project.h coverage convention: pixels sit at integer coordinates, and (x, y) is
+ * covered when it lies in [left, right) x [top, bottom) of the polygon, so a sprite and a
+ * world face with the same edge end at the same pixel.
  */
 static int spr_fill_convex(Ren_DrawState *ds, const SprSVert *v, int n,
                            const Ren_Texture *tex, const SprPaint *paint)
@@ -557,13 +558,28 @@ static int spr_fill_convex(Ren_DrawState *ds, const SprSVert *v, int n,
         if (v[i].y < minY) minY = v[i].y;
         if (v[i].y > maxY) maxY = v[i].y;
     }
-    yStart = (int)ceilf(minY - 0.5f);
-    yEnd = (int)floorf(maxY - 0.5f);
+    yStart = (int)ceilf(minY);
+    yEnd = (int)ceilf(maxY) - 1;
     if (yStart < ds->clipY0) yStart = ds->clipY0;
     if (yEnd > ds->clipY1) yEnd = ds->clipY1;
+    if (ds->zbuf != NULL && ds->zNeed != NULL && yStart <= yEnd) {
+        /* every pixel spr_draw_span can touch, a column to spare for the rounding */
+        float minX = v[0].x, maxX = v[0].x, near = v[0].r;
+        int   x0, x1;
+
+        for (i = 1; i < n; i++) {
+            if (v[i].x < minX) minX = v[i].x;
+            if (v[i].x > maxX) maxX = v[i].x;
+            if (v[i].r > near) near = v[i].r;
+        }
+        x0 = minX > (float)ds->clipX0 + 1.0f ? (int)minX - 1 : ds->clipX0;
+        x1 = maxX < (float)ds->clipX1 - 1.0f ? (int)maxX + 1 : ds->clipX1;
+        if (x0 > x1 || (!ds->zNeed(ds, x0, yStart, x1, yEnd, near) && ds->zTest))
+            return 0;
+    }
 
     for (y = yStart; y <= yEnd; y++) {
-        float cy = (float)y + 0.5f;
+        float cy = (float)y;
         SprSVert L, R;
         int have = 0;
         float xL = 0.0f, xR = 0.0f;
@@ -599,8 +615,8 @@ static int spr_fill_convex(Ren_DrawState *ds, const SprSVert *v, int n,
             continue;
 
         {
-            int x0 = (int)ceilf(xL - 0.5f);
-            int x1 = (int)floorf(xR - 0.5f);
+            int x0 = (int)ceilf(xL);
+            int x1 = (int)ceilf(xR) - 1;
             if (x0 < ds->clipX0) x0 = ds->clipX0;
             if (x1 > ds->clipX1) x1 = ds->clipX1;
             if (x0 <= x1)
@@ -750,16 +766,16 @@ static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
         }
     }
 
-    /* Clip to the draw-state rectangle in pixel-BOUND space. Coverage is then
-     * decided per pixel by the centre rule in spr_fill_convex (centre inside
-     * the extent), and the integer clamps there guarantee containment. */
-    n = spr_clip_screen_half(sv, n, 0, 1, (float)ds->clipX0);
+    /* Clip to the draw-state rectangle, half a pixel beyond its outer pixels, as the world
+     * is ([-0.5, dim - 0.5]). Coverage is then decided per pixel in spr_fill_convex, and
+     * the integer clamps there guarantee containment. */
+    n = spr_clip_screen_half(sv, n, 0, 1, (float)ds->clipX0 - 0.5f);
     if (n < 3) return 0;
-    n = spr_clip_screen_half(sv, n, 0, 0, (float)ds->clipX1 + 1.0f);
+    n = spr_clip_screen_half(sv, n, 0, 0, (float)ds->clipX1 + 0.5f);
     if (n < 3) return 0;
-    n = spr_clip_screen_half(sv, n, 1, 1, (float)ds->clipY0);
+    n = spr_clip_screen_half(sv, n, 1, 1, (float)ds->clipY0 - 0.5f);
     if (n < 3) return 0;
-    n = spr_clip_screen_half(sv, n, 1, 0, (float)ds->clipY1 + 1.0f);
+    n = spr_clip_screen_half(sv, n, 1, 0, (float)ds->clipY1 + 0.5f);
     if (n < 3) return 0;
 
     return spr_fill_convex(ds, sv, n, frame, paint);

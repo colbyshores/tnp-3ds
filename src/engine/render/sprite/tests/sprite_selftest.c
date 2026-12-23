@@ -15,6 +15,7 @@
 #include "sprite.h"
 #include "../fb.h"
 #include "../span.h"
+#include "../project/project.h"
 #include "../view/view.h"
 #include "../../../../asset/vpk.h"
 
@@ -254,22 +255,19 @@ static void expected_rect(const Ren_View *v, float depth, float half,
     r->syT = cy - fy * (half * rw);
     r->syB = cy - fy * (-half * rw);
     /* Match spr_fill_convex's coverage exactly: columns span
-     * [ceil(sxL-0.5), floor(sxR-0.5)] (the span fill writes x0..x1 directly),
-     * rows span [ceil(syT-0.5), ceil(syB-0.5)-1] (the per-row crossing test is
-     * half-open, so a bottom bound landing exactly on a pixel centre excludes
-     * that row). The corrected focal makes bounds land on centres, so this
-     * asymmetry is observable and must be reproduced here. */
-    r->x0 = (int)ceilf(r->sxL - 0.5f);
-    r->x1 = (int)floorf(r->sxR - 0.5f);
-    r->y0 = (int)ceilf(r->syT - 0.5f);
-    r->y1 = (int)ceilf(r->syB - 0.5f) - 1;
+     * [ceil(sxL), ceil(sxR)-1], rows [ceil(syT), ceil(syB)-1]: pixels sit at
+     * integer coordinates and the extent is half-open, as for world faces. */
+    r->x0 = (int)ceilf(r->sxL);
+    r->x1 = (int)ceilf(r->sxR) - 1;
+    r->y0 = (int)ceilf(r->syT);
+    r->y1 = (int)ceilf(r->syB) - 1;
 }
 
-/* Texel index a pixel centre samples, clamped to [0, n-1] exactly as
+/* Texel index a pixel samples, clamped to [0, n-1] exactly as
  * spr_draw_span clamps the last column/row to the last texel. */
 static int texel_at(float lo, float hi, int c, int n)
 {
-    int t = (int)(((float)c + 0.5f - lo) / (hi - lo) * (float)n);
+    int t = (int)(((float)c - lo) / (hi - lo) * (float)n);
     if (t < 0) t = 0;
     if (t > n - 1) t = n - 1;
     return t;
@@ -413,7 +411,7 @@ static void test_transparency(void)
 
     /* size 4 square frame at depth 16: the rect is derived from the corrected
      * projection (expected_rect). Pixel-centre sampling of the quad with 4x4
-     * texels: tu = floor(4*(x+0.5-sxL)/(sxR-sxL)) clamped to [0,3] (sprite.c
+     * texels: tu = floor(4*(x-sxL)/(sxR-sxL)) clamped to [0,3] (sprite.c
      * clamps the last column to the last texel), tv likewise on y. A
      * checkerboard frame -> half the covered pixels are transparent. */
     expected_rect(&v, 16.0f, 2.0f, &rc);
@@ -421,8 +419,8 @@ static void test_transparency(void)
                             SPRITE_TYPE_CAMERA, 0, &v);
     for (r = rc.y0; r <= rc.y1; r++)
         for (c = rc.x0; c <= rc.x1; c++) {
-            int tu = (int)(4.0f * ((float)c + 0.5f - rc.sxL) / (rc.sxR - rc.sxL));
-            int tv = (int)(4.0f * ((float)r + 0.5f - rc.syT) / (rc.syB - rc.syT));
+            int tu = (int)(4.0f * ((float)c - rc.sxL) / (rc.sxR - rc.sxL));
+            int tv = (int)(4.0f * ((float)r - rc.syT) / (rc.syB - rc.syT));
             uint8_t got = fb.pixels[(size_t)r * fb.stride + c];
             uint8_t want;
             if (tu > 3) tu = 3;
@@ -546,8 +544,8 @@ static void test_clipping(void)
         float sxR = cx + fx * (-20.0f * rw);
         float syT = cy - fy * (4.0f * rw);
         float syB = cy - fy * (-4.0f * rw);
-        int x0 = (int)ceilf(sxL - 0.5f), x1 = (int)floorf(sxR - 0.5f);
-        int y0 = (int)ceilf(syT - 0.5f), y1 = (int)ceilf(syB - 0.5f) - 1;
+        int x0 = (int)ceilf(sxL), x1 = (int)ceilf(sxR) - 1;
+        int y0 = (int)ceilf(syT), y1 = (int)ceilf(syB) - 1;
         int visarea;
         if (x0 < 0) x0 = 0;                    /* clipped to the left edge */
         visarea = (x1 >= x0 && y1 >= y0) ? (x1 - x0 + 1) * (y1 - y0 + 1) : 0;
@@ -1127,6 +1125,172 @@ static void test_actor_draw(void)
 #undef AT
 }
 
+/* A depth buffer that is made on demand (Ren_DrawState.zNeed): 0, the nearest depth, where it
+ * was not asked for, so that a pixel read without asking loses its sprite. */
+static struct { int calls, x0, y0, x1, y1, hidden; float near; } g_need;
+
+static int need_depth(Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near)
+{
+    int x, y;
+
+    if (g_need.calls++ == 0 || x0 < g_need.x0) g_need.x0 = x0;
+    if (g_need.calls == 1 || y0 < g_need.y0) g_need.y0 = y0;
+    if (g_need.calls == 1 || x1 > g_need.x1) g_need.x1 = x1;
+    if (g_need.calls == 1 || y1 > g_need.y1) g_need.y1 = y1;
+    if (near > g_need.near) g_need.near = near;
+    if (x0 < 0 || y0 < 0 || x1 >= FB_W || y1 >= FB_H || g_need.hidden)
+        return 0;                           /* reported below, not written */
+    for (y = y0; y <= y1; y++)
+        for (x = x0; x <= x1; x++)
+            if (ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x] == 0u)
+                ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x] = 0xFFFFu;
+    return 1;
+}
+
+static void test_depth_on_demand(void)
+{
+    static uint8_t  px[16 * 16], want[(size_t)FB_W * FB_H];
+    Ren_Framebuffer fb;
+    Ren_DrawState   ds;
+    Ren_View        v;
+    Ren_Camera      cam;
+    Ren_Texture     tex;
+    int             i, x, y, wrote, again, ok = 1, inside = 1, near = 1, gone = 1;
+
+    memset(px, 0x33, sizeof px);
+    cm_setup();
+    View_Setup(&v, FB_W, FB_H);
+    memset(&cam, 0, sizeof cam);
+    View_SetCamera(&v, &cam, 1.5707963f);
+    Ren_TextureInit(&tex, px, 16, 16, 16);
+    for (i = 0; i < 40; i++) {              /* all over the frame and over its edges, tilted */
+        const Ren_Vec3 at = Ren_V3(60.0f + (float)(i * 7 % 50), (float)(i * 29 % 160) - 80.0f,
+                                   (float)(i * 37 % 120) - 60.0f);
+
+        cam.roll = 0.17f * (float)i;
+        View_SetCamera(&v, &cam, 1.5707963f);
+        fb_setup(&fb);
+        zb_setup(0xFFFFu);
+        Ren_DrawStateInit(&ds, &fb);
+        ok = ok && ds.zNeed == NULL;
+        ds.zbuf = g_zPix; ds.zstride = ZB_STRIDE; ds.zTest = 1; ds.zWrite = 1;
+        wrote = Sprite_DrawQuad(&ds, &tex, at, 40.0f, SPRITE_TYPE_VERTICAL, 0, &v);
+        for (y = 0; y < FB_H; y++)
+            memcpy(want + (size_t)y * FB_W, fb.pixels + (size_t)y * (size_t)fb.stride, FB_W);
+
+        fb_setup(&fb);
+        zb_setup(0u);
+        ds.zNeed = need_depth;
+        memset(&g_need, 0, sizeof g_need);
+        again = Sprite_DrawQuad(&ds, &tex, at, 40.0f, SPRITE_TYPE_VERTICAL, 0, &v);
+        ok = ok && again == wrote;
+        for (y = 0; y < FB_H; y++)
+            ok = ok && memcmp(want + (size_t)y * FB_W, fb.pixels + (size_t)y * (size_t)fb.stride,
+                              FB_W) == 0;
+        if (g_need.calls == 0) {
+            ok = ok && wrote == 0;
+            continue;
+        }
+        /* the 1/depth it names bounds every depth it writes */
+        for (y = 0; y < FB_H; y++)
+            for (x = 0; x < FB_W; x++)
+                if (fb.pixels[(size_t)y * (size_t)fb.stride + (size_t)x] != CLEAR_IDX)
+                    near = near && g_zPix[(size_t)y * ZB_STRIDE + (size_t)x] >=
+                                       Sprite_Z16(g_need.near * 1.00001f);
+        fb_setup(&fb);
+        g_need.hidden = 1;
+        gone = gone && Sprite_DrawQuad(&ds, &tex, at, 40.0f, SPRITE_TYPE_VERTICAL, 0, &v) == 0;
+        inside = inside && g_need.x0 >= 0 && g_need.y0 >= 0 && g_need.x1 < FB_W && g_need.y1 < FB_H;
+    }
+    CHECK(ok, "N depth on demand draws the same sprite");
+    CHECK(inside, "N only asks for pixels of the frame");
+    CHECK(near, "N and says how near it gets");
+    CHECK(gone, "N a sprite the world hides altogether is not drawn");
+    CHECK(guards_ok() && zguards_ok(), "N guards intact");
+}
+
+/* The same rectangle as a sprite and as a world face, seen from many sides and cut by the
+ * frame: both must cover the same pixels, or a sprite would not end where the wall or floor
+ * it touches does. And against a depth buffer holding a nearer half-plane, the sprite must
+ * stop at the last pixel the world left open. */
+static void test_world_agreement(void)
+{
+    static uint8_t  px[4] = { 1, 1, 1, 1 }, face[(size_t)FB_W * FB_H];
+    Ren_Framebuffer fb, ff;
+    Ren_DrawState   ds, df;
+    Ren_View        v;
+    Ren_Camera      cam;
+    Ren_Texture     tex;
+    MapFace         f;
+    MapVertex       vert[4], *ptr[4];
+    Ren_ScreenVert  sv[PROJ_MAX_SCREEN_VERTS];
+    int             i, k, x, y, n, off = 0, covered = 0, last = 0, bad = 0;
+
+    cm_setup();
+    View_Setup(&v, FB_W, FB_H);
+    Ren_TextureInit(&tex, px, 2, 2, 2);
+    memset(&f, 0, sizeof f);
+    f.vertexCount = 4;
+    f.vertices = ptr;
+    for (i = 0; i < 400; i++) {
+        const float    size = 21.7f + (float)(i % 23) * 3.13f, h = 0.5f * size;
+        const Ren_Vec3 at = Ren_V3(50.0f + (float)(i * 7 % 51) * 1.07f,
+                                   (float)(i * 29 % 117) * 0.93f - 54.0f,
+                                   (float)(i * 37 % 91) * 0.97f - 44.0f);
+        const int      cut = 5 + i % (FB_W - 10);
+
+        memset(&cam, 0, sizeof cam);
+        cam.roll = 0.13f * (float)i;
+        cam.pitch = 0.011f * (float)(i % 31) - 0.17f;
+        View_SetCamera(&v, &cam, 1.0f);
+        /* a camera-facing quad: its corners are at +-h along right and up */
+        for (k = 0; k < 4; k++) {
+            const float r = (k == 0 || k == 3) ? -h : h, u = k < 2 ? h : -h;
+
+            vert[k].x = at.x + v.right.x * r + v.up.x * u;
+            vert[k].y = at.y + v.right.y * r + v.up.y * u;
+            vert[k].z = at.z + v.right.z * r + v.up.z * u;
+            ptr[k] = &vert[k];
+        }
+        memset(face, CLEAR_IDX, sizeof face);
+        Ren_FramebufferBind(&ff, face, FB_W, FB_W, FB_H);
+        Ren_DrawStateInit(&df, &ff);
+        n = Proj_Face(&v, &f, sv, PROJ_MAX_SCREEN_VERTS);
+        if (n >= 3)
+            Proj_DrawFace(&df, NULL, sv, n);
+
+        fb_setup(&fb);
+        zb_setup(0xFFFFu);
+        Ren_DrawStateInit(&ds, &fb);
+        (void)Sprite_DrawQuad(&ds, &tex, at, size, SPRITE_TYPE_CAMERA, 0, &v);
+        for (y = 0; y < FB_H; y++)
+            for (x = 0; x < FB_W; x++) {
+                const int s = fb.pixels[(size_t)y * (size_t)fb.stride + (size_t)x] != CLEAR_IDX;
+                const int w = face[(size_t)y * FB_W + (size_t)x] != CLEAR_IDX;
+
+                covered += w;
+                off += s != w;
+                last += s && (x == FB_W - 1 || y == FB_H - 1);
+            }
+
+        /* something nearer left of column `cut` */
+        fb_setup(&fb);
+        for (y = 0; y < FB_H; y++)
+            for (x = 0; x < cut; x++)
+                g_zPix[(size_t)y * ZB_STRIDE + (size_t)x] = 0u;
+        ds.zbuf = g_zPix; ds.zstride = ZB_STRIDE; ds.zTest = 1; ds.zWrite = 1;
+        (void)Sprite_DrawQuad(&ds, &tex, at, size, SPRITE_TYPE_CAMERA, 0, &v);
+        for (y = 0; y < FB_H; y++)
+            for (x = 0; x < FB_W; x++)
+                bad += (fb.pixels[(size_t)y * (size_t)fb.stride + (size_t)x] != CLEAR_IDX) !=
+                       (x >= cut && face[(size_t)y * FB_W + (size_t)x] != CLEAR_IDX);
+    }
+    printf("sprite against world face: %d pixels, %d differ\n", covered, off);
+    CHECK(covered > 100000 && off == 0, "W a sprite covers what a world face covers");
+    CHECK(last > 1000, "W the last row and column included");
+    CHECK(bad == 0, "W and stops at the last pixel of something nearer");
+}
+
 int main(void)
 {
     test_sfd_parse();
@@ -1139,6 +1303,8 @@ int main(void)
     test_orientations();
     test_actor_rules();
     test_actor_draw();
+    test_depth_on_demand();
+    test_world_agreement();
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

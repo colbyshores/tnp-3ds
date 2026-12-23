@@ -1042,65 +1042,185 @@ static void scene_log_diag(uint32_t idx, const char *type, int status,
 /* ------------------------------------------------------------------ */
 
 /*
- * Give the sprite passes a Z buffer. Retail's world spans write one as they draw
- * (0x490160 / 0x499780). Here scene_render hands every opaque outline to
- * scene_depth_face as well, hidden ones included: the buffer holds the NEAREST depth of
- * all faces at a pixel, whatever order they come in. Faces arrive near to far, so almost
- * all of them fail against the largest depth still present under them and cost no pixel
- * work. That maximum is kept per tile of 32 pixels in one row, and per block of 16 rows of
- * tiles. A maximum may lag behind the pixels (too far, never too near): a tile that lags is
- * marked and looked at again when it matters, which it cannot before its last empty pixel is
- * filled; a block is recomputed when it fails to reject.
+ * Depth for the sprite passes. Retail's world spans write a Z buffer as they draw (0x490160 /
+ * 0x499780). What the sprites test against is the NEAREST depth of all opaque faces at a
+ * pixel, whatever order the faces come in, evaluated by the expression in scene_depth_span.
+ * Only the pixels under sprites are ever wanted, so scene_render just keeps the outlines, and
+ * scene_depth_need fills blocks of 32 x 16 pixels when a sprite asks for them.
+ *
+ * Outlines that cannot matter are not kept: the world pass records how far away its finished
+ * pixels are at most (ProjFar), and what lies behind that everywhere under its own rectangle
+ * is neither visible nor the nearest thing at any pixel. The bound per 32-pixel run is
+ * gathered per block for that test; a block's value may lag (0 = says nothing) and is brought
+ * up to date when it fails to reject.
  */
-#define SCENE_ZTILE 32
+#define SCENE_ZTILE PROJ_FAR_TILE
 #define SCENE_ZROWS 16
+typedef struct { float x, y, w; } SceneOutVert;
+typedef struct {
+    int   first, n;                      /* vertices in g_depth.vert              */
+    float near;                          /* largest 1/w                           */
+    int   x0, x1, y0, y1;                /* pixels it can cover, x one to spare   */
+} SceneOutline;
 static struct {
-    uint16_t *z;                 /* w * h pixels; the arrays below follow in the block */
-    uint16_t *tile;              /* h * tiles     */
-    uint16_t *block;             /* blocks * tiles */
-    uint8_t  *lag;               /* h * tiles: the maximum above may be too far  */
-    uint8_t  *open;              /* h * tiles: pixels no face has reached yet     */
-    size_t    cap;               /* bytes         */
-    int       w, h, tiles;
-    int       ready;             /* filled for the frame being drawn */
+    uint16_t     *z;                     /* w * h; valid where `filled` says so   */
+    uint8_t      *filled;                /* per block                             */
+    float        *block;                 /* per block: ProjFar bound, 0 = unknown */
+    ProjFar       far;                   /* its arrays follow in the same memory  */
+    void         *mem;
+    size_t        cap;                   /* bytes of mem */
+    int           w, h, tiles, blocks;   /* blocks = rows of blocks */
+    int           ready;                 /* outlines complete for this frame      */
+    SceneOutline *line;
+    SceneOutVert *vert;
+    int           lines, verts, lineCap, vertCap;
 } g_depth;
 
 static void scene_depth_free(void)
 {
-    PAL_Mem_Free(g_depth.z);
+    PAL_Mem_Free(g_depth.mem);
+    PAL_Mem_Free(g_depth.line);
+    PAL_Mem_Free(g_depth.vert);
     memset(&g_depth, 0, sizeof g_depth);
 }
 
-/* An empty (all far) buffer for a w x h frame. Without memory sprites draw untested. */
+/* Start a w x h frame. Without memory sprites draw untested. */
 static int scene_depth_clear(int w, int h)
 {
     const size_t tiles = (size_t) (w + SCENE_ZTILE - 1) / SCENE_ZTILE;
     const size_t blocks = (size_t) (h + SCENE_ZROWS - 1) / SCENE_ZROWS;
     const size_t px = (size_t) w * (size_t) h, nt = tiles * (size_t) h, nb = tiles * blocks;
-    const size_t need = (px + nt + nb) * sizeof (uint16_t) + 2u * nt;
-    int          y;
+    const size_t need = (2u * nt + nb) * sizeof (float) + px * sizeof (uint16_t) + nt + nb;
+    size_t       i;
+    float       *f;
 
     g_depth.ready = 0;
+    g_depth.lines = g_depth.verts = 0;
     if (need > g_depth.cap) {
-        scene_depth_free();
-        g_depth.z = (uint16_t *) PAL_Mem_Alloc(need);
-        if (g_depth.z == NULL)
+        PAL_Mem_Free(g_depth.mem);
+        g_depth.cap = 0;
+        g_depth.mem = PAL_Mem_Alloc(need);
+        if (g_depth.mem == NULL)
             return 0;
         g_depth.cap = need;
     }
-    g_depth.tile  = g_depth.z + px;
-    g_depth.block = g_depth.tile + nt;
-    g_depth.lag   = (uint8_t *) (g_depth.block + nb);
+    f = (float *) g_depth.mem;
+    g_depth.far.least = f;
+    g_depth.far.tile  = f + nt;
+    g_depth.block     = f + 2u * nt;
+    g_depth.z         = (uint16_t *) (f + 2u * nt + nb);
+    g_depth.far.open  = (uint8_t *) (g_depth.z + px);
+    g_depth.filled    = g_depth.far.open + nt;
+    g_depth.far.tiles = g_depth.tiles = (int) tiles;
+    g_depth.blocks = (int) blocks;
     g_depth.w = w;
     g_depth.h = h;
-    g_depth.tiles = (int) tiles;
-    g_depth.open  = g_depth.lag + nt;
-    memset(g_depth.z, 0xff, need - 2u * nt);
-    memset(g_depth.lag, 0, nt);
-    memset(g_depth.open, SCENE_ZTILE, nt);
-    for (y = 0; y < h && w % SCENE_ZTILE != 0; y++)
-        g_depth.open[(size_t) (y + 1) * tiles - 1u] = (uint8_t) (w % SCENE_ZTILE);
+    for (i = 0; i < nt; i++)
+        g_depth.far.least[i] = 1.0e30f;
+    memset(g_depth.far.tile, 0, (nt + nb) * sizeof (float));
+    memset(g_depth.far.open, SCENE_ZTILE, nt);
+    for (i = 1; i <= (size_t) h && w % SCENE_ZTILE != 0; i++)
+        g_depth.far.open[i * tiles - 1u] = (uint8_t) (w % SCENE_ZTILE);
+    memset(g_depth.filled, 0, nb);
+#ifdef SCENE_CHECK_DEPTH
+    memset(g_depth.z, 0, px * sizeof (uint16_t));       /* unasked for = hides every sprite */
+#endif
     g_depth.ready = 1;
+    return 1;
+}
+
+/* ceil() of a screen coordinate. */
+static inline int scene_ceil(float x)
+{
+    int i = (int) x;
+
+    return (float) i < x ? i + 1 : i;
+}
+
+/* Is everything the world pass finished in pixels x0..x1, y0..y1 nearer than 1/w = near, and
+ * are all those pixels finished? The margin covers both rasterisers' rounding of 1/w. */
+static int scene_rect_nearer(int x0, int x1, int y0, int y1, float near)
+{
+    const float r = near * 1.00003f;
+    const int   tiles = g_depth.tiles;
+    int         b, t, y;
+
+    for (b = y0 / SCENE_ZROWS; b <= y1 / SCENE_ZROWS; b++) {
+        const int top = b * SCENE_ZROWS;
+        const int from = top > y0 ? top : y0;
+        const int end = top + SCENE_ZROWS - 1 < y1 ? top + SCENE_ZROWS - 1 : y1;
+        const int bottom = top + SCENE_ZROWS < g_depth.h ? top + SCENE_ZROWS : g_depth.h;
+
+        for (t = x0 / SCENE_ZTILE; t <= x1 / SCENE_ZTILE; t++) {
+            const float *tile = g_depth.far.tile + t;
+            float       *block = &g_depth.block[b * tiles + t], least;
+
+            if (r < *block)
+                continue;
+            for (y = from; y <= end; y++)
+                if (!(r < tile[y * tiles]))
+                    return 0;
+            for (least = 1.0e30f, y = top; y < bottom; y++)
+                if (tile[y * tiles] < least)
+                    least = tile[y * tiles];
+            *block = least;
+        }
+    }
+    return 1;
+}
+
+/* Keep a projected outline, unless nothing of it can be seen or be the nearest: 0 then. */
+static int scene_depth_face(const Ren_ScreenVert *v, int n)
+{
+    float         xmin = v[0].x, xmax = v[0].x, ymin = v[0].y, ymax = v[0].y, near = v[0].w;
+    SceneOutline *o;
+    int           i, x0, x1, y0, y1;
+
+    for (i = 1; i < n; i++) {
+        if (v[i].x < xmin) xmin = v[i].x;
+        if (v[i].x > xmax) xmax = v[i].x;
+        if (v[i].y < ymin) ymin = v[i].y;
+        if (v[i].y > ymax) ymax = v[i].y;
+        if (v[i].w > near) near = v[i].w;
+    }
+    x0 = xmin > 1.0f ? (int) (xmin - 1.0f) : 0;
+    x1 = xmax < (float) (g_depth.w - 2) ? (int) xmax + 1 : g_depth.w - 1;
+    y0 = ymin > 0.0f ? scene_ceil(ymin) : 0;
+    y1 = ymax < (float) g_depth.h ? scene_ceil(ymax) - 1 : g_depth.h - 1;
+    if (y0 > y1 || scene_rect_nearer(x0, x1, y0, y1, near))
+        return 0;
+    if (g_depth.lines == g_depth.lineCap) {
+        const int     cap = g_depth.lineCap * 2 + 256;
+        SceneOutline *more = (SceneOutline *) PAL_Mem_Realloc(g_depth.line,
+                                                              (size_t) cap * sizeof *more);
+        if (more == NULL) {
+            g_depth.ready = 0;
+            return 1;
+        }
+        g_depth.line = more;
+        g_depth.lineCap = cap;
+    }
+    if (g_depth.verts + n > g_depth.vertCap) {
+        const int     cap = g_depth.vertCap * 2 + 1024;
+        SceneOutVert *more = (SceneOutVert *) PAL_Mem_Realloc(g_depth.vert,
+                                                              (size_t) cap * sizeof *more);
+        if (more == NULL) {
+            g_depth.ready = 0;
+            return 1;
+        }
+        g_depth.vert = more;
+        g_depth.vertCap = cap;
+    }
+    o = &g_depth.line[g_depth.lines++];
+    o->first = g_depth.verts;
+    o->n = n;
+    o->near = near;
+    o->x0 = x0; o->x1 = x1; o->y0 = y0; o->y1 = y1;
+    for (i = 0; i < n; i++) {
+        SceneOutVert *d = &g_depth.vert[g_depth.verts++];
+
+        d->x = v[i].x; d->y = v[i].y; d->w = v[i].w;
+    }
     return 1;
 }
 
@@ -1119,69 +1239,7 @@ static inline uint16_t scene_z16(float invDepth)
     return z < 65535.0f ? (uint16_t) (65535 - (int) z) : 0;
 }
 
-/* Lower bound of the depth of anything interpolated from 1/w values up to `r`. */
-static uint16_t scene_z16_bound(float r) { return scene_z16(r * 1.00001f); }
-
-/* ceil() of a screen coordinate. */
-static inline int scene_ceil(float x)
-{
-    int i = (int) x;
-
-    return (float) i < x ? i + 1 : i;
-}
-
-/* 1 when everything in tile t of row y is at least as near as `lo`. */
-static inline int scene_tile_nearer(int y, int t, uint16_t lo)
-{
-    const int at = y * g_depth.tiles + t;
-
-    if (lo >= g_depth.tile[at])
-        return 1;
-    if (g_depth.lag[at] && g_depth.open[at] == 0) {
-        const uint16_t *z = g_depth.z + (size_t) y * (size_t) g_depth.w + t * SCENE_ZTILE;
-        const uint16_t *end = g_depth.z + (size_t) y * (size_t) g_depth.w +
-                              (t + 1 < g_depth.tiles ? (t + 1) * SCENE_ZTILE : g_depth.w);
-        uint16_t        far = 0;
-
-        for (; z < end; z++)
-            if (*z > far)
-                far = *z;
-        g_depth.lag[at] = 0;
-        g_depth.tile[at] = far;
-        return lo >= far;
-    }
-    return 0;
-}
-
-/* The same for rows y0..y1 of tiles t0..t1. */
-static int scene_rect_nearer(int t0, int t1, int y0, int y1, uint16_t lo)
-{
-    int b, t, y;
-
-    for (b = y0 / SCENE_ZROWS; b <= y1 / SCENE_ZROWS; b++) {
-        const int top = b * SCENE_ZROWS;
-        const int from = top > y0 ? top : y0;
-        const int end = top + SCENE_ZROWS - 1 < y1 ? top + SCENE_ZROWS - 1 : y1;
-
-        for (t = t0; t <= t1; t++) {
-            uint16_t *block = &g_depth.block[b * g_depth.tiles + t], far = 0;
-
-            if (lo >= *block)
-                continue;
-            for (y = from; y <= end; y++)
-                if (!scene_tile_nearer(y, t, lo))
-                    return 0;
-            /* It should have been turned away above: bring the block up to date. */
-            for (y = top; y < top + SCENE_ZROWS && y < g_depth.h; y++)
-                if (g_depth.tile[y * g_depth.tiles + t] > far)
-                    far = g_depth.tile[y * g_depth.tiles + t];
-            *block = far;
-        }
-    }
-    return 1;
-}
-
-/* Pixels x..x1 of row y, 1/w = zl at xl and `step` per pixel. `lo`: no pixel is nearer.
+/* Pixels start..stop (at most 32) of row z, 1/w = zl at xl and `step` per pixel.
  * The depth of a pixel is defined by the float expression DEPTH_AT. Along a row it only
  * rises or only falls, so equal depths at both ends of a stretch hold for all of it; and
  * elsewhere it is stepped in 16.16, falling back to the expression whenever the stepped
@@ -1190,120 +1248,59 @@ static int scene_rect_nearer(int t0, int t1, int y0, int y1, uint16_t lo)
  * subpixel rounding of x - xl, and half a unit of 2^-16 per step over at most 32 steps. */
 #define DEPTH_AT(x)   scene_z16(zl + ((float) (x) - xl) * step)
 #define STEP_SURE(q)  (((q) & 0xffffu) - eps < 0x10000u - 2u * eps)
-#define STEP_DEPTH(q) ((uint16_t) (65535u - ((q) >> 16)))
-static void scene_depth_span(int y, int x, int x1, float xl, float zl, float step,
-                             uint16_t lo)
+#define STEP_DEPTH(q) (65535u - ((q) >> 16))
+static void scene_depth_span(uint16_t *z, int start, int stop, float xl, float zl, float step)
 {
-    uint16_t   *z = g_depth.z + (size_t) y * (size_t) g_depth.w;
-    const float slope = step * (SCENE_ZSCALE / 65536.0f);              /* depths per pixel */
-    const float top = (float) (65535 - (int) lo) + 1.0f;
-    const float slack = 0.001f + 2.0e-6f * top + 1.0e-4f * fabsf(slope);
-    const int   steps = slack < 0.2f && top < 65000.0f && fabsf(slope) < 1000.0f;
-    const uint32_t dq = steps ? (uint32_t) (int32_t) (slope * 65536.0f) : 0u;
-    const uint32_t eps = steps ? (uint32_t) (slack * 65536.0f) : 0u;
+    const uint16_t d0 = DEPTH_AT(start), d1 = DEPTH_AT(stop);
+    uint16_t      *p = z + start;
+    int            x;
 
-    while (x <= x1) {
-        const int t = x / SCENE_ZTILE, end = (t + 1) * SCENE_ZTILE - 1;
-        const int stop = x1 < end ? x1 : end, start = x;
-        const int at = y * g_depth.tiles + t;
-        const int whole = x == t * SCENE_ZTILE && (stop == end || stop == g_depth.w - 1);
-        int       open = g_depth.open[at], wrote = 0;
-        uint16_t  far = 0, d0, d1;
-        uint32_t  q = 0;
-        int       stepped = 0;
-        float     z0;
+    if (d0 == d1) {
+        for (x = start; x <= stop; x++, p++)
+            if (d0 < *p)
+                *p = d0;
+        return;
+    }
+    {
+        const float slope = step * (SCENE_ZSCALE / 65536.0f);          /* depths per pixel */
+        const float z0 = scene_zf(zl + ((float) start - xl) * step);
+        const float z1 = scene_zf(zl + ((float) stop - xl) * step);
+        const float top = (z0 > z1 ? z0 : z1) + 1.0f;
+        const float slack = 0.001f + 2.0e-6f * top + 1.0e-4f * fabsf(slope);
 
-        x = end + 1;
-        if (scene_tile_nearer(y, t, lo))
-            continue;
-        d0 = DEPTH_AT(start);
-        d1 = DEPTH_AT(stop);
-        z0 = scene_zf(zl + ((float) start - xl) * step);
-        if (steps && z0 > 1.0f && scene_zf(zl + ((float) stop - xl) * step) > 1.0f) {
-            q = (uint32_t) (z0 * 65536.0f);                   /* top < 65000: fits */
-            stepped = 1;
-        }
-        if (open == (end < g_depth.w ? SCENE_ZTILE : g_depth.w - t * SCENE_ZTILE)) {
-            uint16_t *p = z + start;                          /* nothing here yet */
-            int       n = stop - start + 1;
+        if (slack < 0.2f && top < 65000.0f && fabsf(slope) < 1000.0f && z0 > 1.0f && z1 > 1.0f) {
+            const uint32_t dq = (uint32_t) (int32_t) (slope * 65536.0f);
+            const uint32_t eps = (uint32_t) (slack * 65536.0f);
+            uint32_t       q = (uint32_t) (z0 * 65536.0f);              /* top < 65000: fits */
 
-            open -= n;
-            if (d0 == d1) {
-                for (; n > 1; n -= 2, p += 2)
-                    p[0] = p[1] = d0;
-                if (n > 0)
-                    p[0] = d0;
-            } else {
-                for (x = start; x <= stop; x++, q += dq)
-                    *p++ = stepped && STEP_SURE(q) ? STEP_DEPTH(q) : DEPTH_AT(x);
+            for (x = start; x <= stop; x++, p++, q += dq) {
+                const unsigned d = STEP_SURE(q) ? STEP_DEPTH(q) : DEPTH_AT(x);
+
+                if (d < *p)
+                    *p = (uint16_t) d;
             }
-            far = d0 > d1 ? d0 : d1;
-            wrote = 1;
-        } else {
-            uint16_t *p = z + start;                          /* something is */
-
-            if (d0 == d1) {
-                for (x = start; x <= stop; x++, p++) {
-                    const unsigned was = *p;
-
-                    if (d0 < was) {
-                        *p = d0;
-                        wrote = 1;
-                        open -= was == 0xFFFFu;
-                    }
-                }
-            } else {
-                for (x = start; x <= stop; x++, p++, q += dq) {
-                    const unsigned was = *p;
-                    const unsigned d = stepped && STEP_SURE(q) ? STEP_DEPTH(q) : DEPTH_AT(x);
-
-                    if (d < was) {
-                        *p = (uint16_t) d;
-                        wrote = 1;
-                        open -= was == 0xFFFFu;
-                    }
-                }
-            }
-            for (p = z + start, x = start; whole && x <= stop; x++, p++)
-                if (*p > far)
-                    far = *p;
+            return;
         }
-        x = end + 1;
-        g_depth.open[at] = (uint8_t) open;
-        if (whole) {
-            g_depth.tile[at] = far;                           /* every pixel seen */
-            g_depth.lag[at] = 0;
-        } else if (wrote) {
-            g_depth.lag[at] = 1;
-        }
+    }
+    for (x = start; x <= stop; x++, p++) {
+        const uint16_t d = DEPTH_AT(x);
+
+        if (d < *p)
+            *p = d;
     }
 }
 
-/* Nearest-depth fill of one projected face; 1/w is linear across the screen. Pixels sit at
- * integer coordinates, as in project.c. */
-static void scene_depth_face(const Ren_ScreenVert *v, int n)
+/* Nearest-depth fill of one outline inside x0..x1, y0..y1; 1/w is linear across the screen.
+ * Pixels sit at integer coordinates, as in project.c. */
+static void scene_depth_fill(const SceneOutline *o, int x0, int x1, int y0, int y1)
 {
-    const int w = g_depth.w;
-    float     xmin = v[0].x, xmax = v[0].x, ymin = v[0].y, ymax = v[0].y, near = v[0].w;
-    int       first[PROJ_MAX_SCREEN_VERTS], past[PROJ_MAX_SCREEN_VERTS];
-    uint16_t  lo;
-    int       i, y, y1, t0, t1;
+    const SceneOutVert *v = &g_depth.vert[o->first];
+    const int           n = o->n;
+    int                 first[PROJ_MAX_SCREEN_VERTS], past[PROJ_MAX_SCREEN_VERTS];
+    int                 i, y;
 
-    for (i = 1; i < n; i++) {
-        if (v[i].x < xmin) xmin = v[i].x;
-        if (v[i].x > xmax) xmax = v[i].x;
-        if (v[i].y < ymin) ymin = v[i].y;
-        if (v[i].y > ymax) ymax = v[i].y;
-        if (v[i].w > near) near = v[i].w;
-    }
-    lo = scene_z16_bound(near);
-    /* The tiles the outline can reach, a pixel wider than its corners: crossings round. */
-    t0 = xmin > 1.0f ? (int) (xmin - 1.0f) / SCENE_ZTILE : 0;
-    t1 = xmax < (float) (w - 2) ? ((int) xmax + 1) / SCENE_ZTILE : g_depth.tiles - 1;
-    y  = ymin > 0.0f ? scene_ceil(ymin) : 0;
-    y1 = ymax < (float) g_depth.h ? scene_ceil(ymax) - 1 : g_depth.h - 1;
-    if (y > y1 || scene_rect_nearer(t0, t1, y, y1, lo))
-        return;
+    if (y0 < o->y0) y0 = o->y0;
+    if (y1 > o->y1) y1 = o->y1;
     /* Rows each edge crosses: those whose y lies in [upper end, lower end). */
     for (i = 0; i < n; i++) {
         const float a = v[i].y, b = v[i + 1 < n ? i + 1 : 0].y;
@@ -1311,17 +1308,14 @@ static void scene_depth_face(const Ren_ScreenVert *v, int n)
         first[i] = scene_ceil(a < b ? a : b);
         past[i]  = scene_ceil(a < b ? b : a);
     }
-    for (; y <= y1; y++) {
+    for (y = y0; y <= y1; y++) {
         const float at = (float) y;
-        float       xl = 0.0f, xr = 0.0f, zl = 0.0f, zr = 0.0f;
-        int         crossings = 0, x, x1;
+        float       xl = 0.0f, xr = 0.0f, zl = 0.0f, zr = 0.0f, step;
+        int         crossings = 0, x, end;
+        uint16_t   *z = g_depth.z + (size_t) y * (size_t) g_depth.w;
 
-        for (i = t0; i <= t1 && scene_tile_nearer(y, i, lo); i++)
-            ;
-        if (i > t1)
-            continue;                       /* everything under this row is nearer */
         for (i = 0; i < n; i++) {
-            const Ren_ScreenVert *a, *b;
+            const SceneOutVert *a, *b;
             float t, cx, cz;
             if (y < first[i] || y >= past[i])
                 continue;
@@ -1336,31 +1330,72 @@ static void scene_depth_face(const Ren_ScreenVert *v, int n)
         }
         if (crossings < 2 || !(xr > xl))
             continue;
-        x  = scene_ceil(xl);
-        x1 = scene_ceil(xr) - 1;
-        if (x < 0) x = 0;
-        if (x1 > w - 1) x1 = w - 1;
-        if (x <= x1)
-            scene_depth_span(y, x, x1, xl, zl, (zr - zl) / (xr - xl),
-                             scene_z16_bound(zl > zr ? zl : zr));
+        step = (zr - zl) / (xr - xl);
+        x   = scene_ceil(xl);
+        end = scene_ceil(xr) - 1;
+        if (x < x0) x = x0;
+        if (end > x1) end = x1;
+        for (; x <= end; x += SCENE_ZTILE)
+            scene_depth_span(z, x, x + SCENE_ZTILE - 1 < end ? x + SCENE_ZTILE - 1 : end,
+                             xl, zl, step);
     }
 }
 
+/* Ren_DrawState.zNeed: make the depth of a rectangle valid, unless the world alone hides
+ * everything as far away as `near`: most sprites in view stand behind a floor or a wall. A
+ * block is filled once; what sprites have written into it since stays. */
+static int scene_depth_need(Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near)
+{
+    int b, t, i, y;
+
+    (void) ds;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 >= g_depth.w) x1 = g_depth.w - 1;
+    if (y1 >= g_depth.h) y1 = g_depth.h - 1;
+    if (x0 > x1 || y0 > y1 || scene_rect_nearer(x0, x1, y0, y1, near))
+        return 0;
+    for (b = y0 / SCENE_ZROWS; b <= y1 / SCENE_ZROWS; b++) {
+        uint8_t  *filled = &g_depth.filled[b * g_depth.tiles];
+        const int top = b * SCENE_ZROWS;
+        const int bottom = top + SCENE_ZROWS <= g_depth.h ? top + SCENE_ZROWS - 1 : g_depth.h - 1;
+
+        for (t = x0 / SCENE_ZTILE; t <= x1 / SCENE_ZTILE; t++) {
+            int left, right;
+
+            if (filled[t])
+                continue;
+            /* this block and the unfilled ones to its right, in one go */
+            for (left = t * SCENE_ZTILE; t <= x1 / SCENE_ZTILE && !filled[t]; t++)
+                filled[t] = 1;
+            right = t * SCENE_ZTILE < g_depth.w ? t * SCENE_ZTILE - 1 : g_depth.w - 1;
+            for (y = top; y <= bottom; y++)
+                memset(g_depth.z + (size_t) y * (size_t) g_depth.w + left, 0xff,
+                       (size_t) (right - left + 1) * sizeof *g_depth.z);
+            for (i = 0; i < g_depth.lines; i++) {
+                const SceneOutline *o = &g_depth.line[i];
+
+                if (o->y0 <= bottom && o->y1 >= top && o->x0 <= right && o->x1 >= left)
+                    scene_depth_fill(o, left, right, top, bottom);
+            }
+        }
+    }
+    return 1;
+}
+
 /*
- * Can nothing inside the box (a World_Subtree's) change the frame any more? Every pixel its
- * outline can reach must hold a nearer depth and be closed in the coverage buffer. The
- * outline is that of the box's extent along the view axes, a pixel wider all round.
+ * Can nothing inside the box (a World_Subtree's) change the frame any more? See
+ * scene_rect_nearer. The box's outline is that of its extent along the view axes, a pixel
+ * wider all round.
  */
-static int scene_box_hidden(const Ren_View *v, const float *box, const ProjCover *cover)
+static int scene_box_hidden(const Ren_View *v, const float *box)
 {
     const float fx = (float) v->width / (v->vpFov > 0.0f ? v->vpFov : 1.5f), fy = fx * v->aspect;
     const float cx = v->centreX - 0.5f, cy = v->centreY - 0.5f;
     float       h[3], w, ew, x, ex, y, ey, near, far, l, r, t, b;
     Ren_Vec3    c;
-    int         x0, x1, y0, y1, k;
+    int         k;
 
-    if (!g_depth.ready)
-        return 0;
     c = Ren_V3Sub(Ren_V3(0.5f * (box[0] + box[3]), 0.5f * (box[1] + box[4]),
                          0.5f * (box[2] + box[5])), v->origin);
     for (k = 0; k < 3; k++)
@@ -1379,22 +1414,15 @@ static int scene_box_hidden(const Ren_View *v, const float *box, const ProjCover
     r = cx + fx * (x + ex) * (x + ex > 0.0f ? near : far) + 1.0f;
     t = cy - fy * (y + ey) * (y + ey > 0.0f ? near : far) - 1.0f;
     b = cy - fy * (y - ey) * (y - ey < 0.0f ? near : far) + 1.0f;
-    x0 = l > 0.0f ? (int) l : 0;
-    y0 = t > 0.0f ? (int) t : 0;
-    x1 = r < (float) (g_depth.w - 1) ? (int) r + 1 : g_depth.w - 1;
-    y1 = b < (float) (g_depth.h - 1) ? (int) b + 1 : g_depth.h - 1;
     if (l >= (float) g_depth.w || t >= (float) g_depth.h || r < 0.0f || b < 0.0f)
         return 1;                           /* beside the frame altogether */
-    if (!scene_rect_nearer(x0 / SCENE_ZTILE, x1 / SCENE_ZTILE, y0, y1,
-                           scene_z16_bound(near)))
-        return 0;
-    for (k = y0; cover->openRows > 0 && k <= y1; k++)
-        if (cover->first[k] <= x1 && cover->last[k] >= x0 && Proj_CoverOpen(cover, k, x0, x1))
-            return 0;
-    return 1;
+    return scene_rect_nearer(l > 0.0f ? (int) l : 0,
+                             r < (float) (g_depth.w - 1) ? (int) r + 1 : g_depth.w - 1,
+                             t > 0.0f ? (int) t : 0,
+                             b < (float) (g_depth.h - 1) ? (int) b + 1 : g_depth.h - 1, near);
 }
 
-/* Hand the finished buffer to the sprite passes. */
+/* Give the sprite passes their Z buffer. */
 static void scene_depth_begin(const Map *map, Ren_DrawState *ds, const Ren_View *view)
 {
     (void) map;
@@ -1404,6 +1432,7 @@ static void scene_depth_begin(const Map *map, Ren_DrawState *ds, const Ren_View 
     ds->zstride = view->width;
     ds->zTest   = 1;
     ds->zWrite  = 1;
+    ds->zNeed   = scene_depth_need;
 }
 
 /* Is (x, y) inside the face seen from above? Convex, either winding, 0.1 slack. */
@@ -2437,12 +2466,14 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     }
 
     /* --- draw opaque faces near-to-far through the coverage buffer: the same picture as
-     * the painter's order, but hidden faces cost neither pixels nor a texture bake; every
-     * outline also goes into the sprites' depth buffer -------------------------------- */
+     * the painter's order, but hidden faces cost neither pixels nor a texture bake; the
+     * other outlines are kept for the sprites' depth ----------------------------------- */
     Prof_Leave(was);
     was = Prof_Enter(PROF_FACES);
     Proj_CoverInit(&cover, w, h);
     depth = scene_depth_clear(w, h);
+    if (depth)
+        cover.far = &g_depth.far;
     for (i = 0; i < collectedCount && (depth || cover.openRows > 0); i++) {
         const MapFace *face;
         Ren_Texture    tex;
@@ -2456,8 +2487,8 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
          * stretch is not part of the subtree and is looked at as usual. */
         if (!collected[i].brush) {
             for (; subs > 0 && sub->first <= world; sub++, subs--)
-                if (skip == 0 && sub->first == world &&
-                    scene_box_hidden(&view, sub->box, &cover))
+                if (skip == 0 && sub->first == world && depth &&
+                    scene_box_hidden(&view, sub->box))
                     skip = sub->count;
             world++;
             if (skip > 0) {
@@ -2471,8 +2502,8 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         n = Proj_FaceShape(&view, face, sv, PROJ_MAX_SCREEN_VERTS);
         if (n < 3 || scene_offscreen(sv, n))
             continue;                   /* behind near plane / degenerate / off the frame */
-        if (depth)
-            scene_depth_face(sv, n);
+        if (depth && !scene_depth_face(sv, n))
+            continue;                   /* behind everything drawn so far */
         if (cover.openRows == 0 || !Proj_FaceVisible(sv, n, &cover))
             continue;                   /* covers no open pixel: skip texture + bake */
         n = Proj_Face(&view, face, sv, PROJ_MAX_SCREEN_VERTS);

@@ -156,7 +156,21 @@ int Proj_FaceShape(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int
 #define PROJ_COVER_ROWS  480
 #define PROJ_COVER_SPANS 48
 typedef struct { int16_t a, b; } ProjInterval;
+/* How far away the filled part of the frame can be at most, kept while a ProjCover is drawn
+ * through: per run of PROJ_FAR_TILE pixels in a row, the smallest 1/w drawn there, or 0 as
+ * long as a pixel is missing. An outline whose largest 1/w is below that is behind
+ * everything there. A pixel within PROJ_FAR_EDGE of the end of its span does not count as
+ * filled, so that the bound also holds for a rasteriser that rounds its edges otherwise. */
+#define PROJ_FAR_TILE 32
+#define PROJ_FAR_EDGE 0.0005
+typedef struct ProjFar {
+    int      tiles;                          /* per row */
+    uint8_t *open;                           /* [rows * tiles] pixels still missing; the    */
+    float   *least;                          /* caller sets these to the run's length, a    */
+    float   *tile;                           /* huge number and 0                           */
+} ProjFar;
 typedef struct ProjCover {
+    ProjFar     *far;                        /* NULL (Proj_CoverInit) = not wanted */
     int          rows, openRows;             /* openRows == 0: the frame is complete */
     uint8_t      n[PROJ_COVER_ROWS];
     int16_t      first[PROJ_COVER_ROWS];     /* leftmost and rightmost open pixel;     */
