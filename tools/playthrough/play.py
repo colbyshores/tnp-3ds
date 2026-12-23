@@ -45,6 +45,9 @@ def main():
                 rc = -1
         text = open(stem + '.log', errors='replace').read()
         end = re.findall(r'BOT f(\d+) (\S+) step \d+ \(line \d+ end\) hp=(-?\d+)', text)
+        if rc < 0 and end and 'PLAN DONE' in text and 'SCRIPTS: live=' in text:
+            print(f'  {os.path.basename(stem)}: played to the end, then died in the shutdown (signal {-rc})', flush=True)
+            rc = 0                                   # the record is flushed every frame: it is whole
         if rc != 0 or not end:
             why = re.findall(r'FAILED: .*', text)
             return None, stem, why[-1] if why else f'rc {rc}'

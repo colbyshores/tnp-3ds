@@ -84,7 +84,7 @@ void Nav_Frame(Nav *n, int self)
     n->self = self;
     n->radius = Entity_GetFloat(Entity_ConstAt(n->pool, self), ENTITY_O_RADIUS / 4u);
     n->height = Entity_GetFloat(Entity_ConstAt(n->pool, self), ENTITY_O_HEIGHT / 4u);
-    if (n->height < 64.0f) n->height = 64.0f;     /* wading or crouching: plan for standing */
+    if (n->height < 64.0f && !n->low) n->height = 64.0f;      /* wading: plan for standing */
     n->step   = Entity_GetFloat(Entity_ConstAt(n->pool, self), WC_O_STEP / 4u);
     for (i = 0; i < 2048; i++) n->polySlot[i] = -1;
     g_brushes = g_solids = 0;
@@ -202,6 +202,7 @@ int Nav_Blocked(const Nav *n, const float p[3], float r)
     for (i = 0; i < g_solids; i++) {
         const Entity *e = Entity_ConstAt(n->pool, g_solid[i]);
         float o[3], rr = Entity_GetFloat(e, ENTITY_O_RADIUS / 4u) + r, h = Entity_GetFloat(e, ENTITY_O_HEIGHT / 4u);
+        if (g_solid[i] == n->self) continue;               /* the vehicle one sits in */
         Entity_GetOrigin(e, o);
         if (o[2] < z1 && o[2] + h > z0 && (o[0] - p[0]) * (o[0] - p[0]) + (o[1] - p[1]) * (o[1] - p[1]) < rr * rr)
             return g_solid[i];

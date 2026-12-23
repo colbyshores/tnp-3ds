@@ -1,0 +1,76 @@
+# Provenance: original.
+# COMPANY, the end of the game: arriving by subway with the crystal, down to the dome generator,
+# then up to the control panel.
+use 1112 179 -1024          # call the barracks lift
+ride BARRACKS_ELEV -1024
+goto 1064 88 -1024 20
+press 1112 179
+ride BARRACKS_ELEV -1536
+use 1155 -136 -1536         # call the dome lift
+ride DOME_ELEV -1536
+goto 1064 -88 -1536 20
+press 1155 -136
+ride DOME_ELEV -2048
+drop 100
+hurry 2852 -261 -2064 30    # the same nitrogen lake as in GENERATE
+fight 0
+item Hover
+wait 30 1
+straight 3072 -261 40
+straight 3572 284 60
+straight 4122 464 60
+straight 4672 284 60
+straight 4802 -66 40
+straight 4712 -264 25
+straight 4568 -264 20
+item Hover
+wait 30 1
+near Player
+press 4568 -264
+ride DomePlat -1184
+loot 0
+goto 4240 -256 -1184 25
+straight 4188 -256 8        # the bed kills within 40 and takes the crystal within 64
+face 4128 -256
+near Player
+item Crystal
+wait 30 1
+near Crystal
+loot 200
+goto 4522 -264 -1184 25
+press 4568 -264
+ride DomePlat -2144
+item Hover
+wait 30 1
+straight 4712 -264 25
+straight 4802 -66 40
+straight 4672 284 60
+straight 4122 464 60
+straight 3572 284 60
+straight 3072 -261 40
+straight 2852 -261 25
+item Hover
+wait 30 1
+fight 1
+goto 1024 -345 -2048 20
+press 1018 -407             # normal power mode (Company_Dome2 0x395ef)
+wait 60 1
+goto 1064 -88 -2048 20      # and up again, with the lifts left there
+press 1128 -179
+ride DOME_ELEV -1536
+goto 1064 88 -1536 20
+press 1155 152
+ride BARRACKS_ELEV -1024
+use 824 179 -1024
+ride LIBRARY_ELEV -1024
+goto 888 88 -1024 20
+press 824 179
+ride LIBRARY_ELEV -512
+use 797 -152 -512
+ride LOBBY_ELEV -512
+goto 888 -88 -512 20
+press 797 -152
+ride LOBBY_ELEV 0
+goto 984 -910 48 30
+press 984 -972              # the control panel (co_DomeControl 0x3914f)
+end

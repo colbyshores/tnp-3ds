@@ -1,0 +1,7 @@
+# Provenance: original.
+# SEWER -> NUCLEAR, arriving by boat from MISSION: a switch blows up the barricade in the west
+# (Sewer_Block2 0x3ebbf), and behind it lies the western landing.
+use -2466 -1885 0 80
+wait 60
+use -5783 -4224 -28 80
+exit NUCLEAR

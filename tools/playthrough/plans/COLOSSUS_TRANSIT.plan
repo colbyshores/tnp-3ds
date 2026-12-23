@@ -3,9 +3,16 @@
 # LastColossus). The station is closed off by the train: over the crates and its roof.
 goto -1600 -740 520 30
 fight 0
-leap -1540 -822 10
-leap -1472 -795 10
-leap -1370 -795 20
+face -1540 -822
+leap -1540 -822 10 1
+face -1472 -795
+leap -1472 -795 10 1
+face -1370 -795
+leap -1370 -795 20 2
+wait 20 1
+face -1300 -770
+straight -1300 -770 12
+straight -1240 -640 15
 straight -1235 -600 20
 straight -1170 -600 14
 wait 30 1

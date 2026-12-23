@@ -1,0 +1,11 @@
+# Provenance: original.
+# DOME -> COMPANY with the crystal, arriving from the generator: down the lift to the subway.
+loot 0
+goto -1168 -928 64 25
+press -1160 -858
+ride DomeEl -448
+drop 200
+hurry -1300 -940 -416 30    # out before the lift goes up again
+goto -1835 -1120 -448 12
+press -1870 -1120
+exit COMPANY

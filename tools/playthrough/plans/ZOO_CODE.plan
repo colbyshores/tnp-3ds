@@ -1,0 +1,15 @@
+# Provenance: original.
+# ZOO -> NUCLEAR, arriving by truck, with the code that starts NUCLEAR's utility carts
+# (Zoo_KeyCode 0x3f13a). It lies behind a barrier that only the park's train breaks: back to the
+# far end of the line, then full speed ahead (above 650, 0x3f72f).
+use 3051 2129 88 90         # the train's controls; the lever stays where it is, only the train goes
+wait 10 1
+fight 0
+hold s 500
+hold w 340
+fight 1
+wait 30
+use 3592 2811 40 90
+wait 20
+use -3092 2208 -80 80
+exit NUCLEAR

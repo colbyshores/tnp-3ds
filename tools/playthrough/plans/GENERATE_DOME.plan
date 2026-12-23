@@ -1,0 +1,74 @@
+# Provenance: original.
+# GENERATE -> DOME with the crystal of the dome generator.
+goto 640 -40 -312 40        # the guards at the entrance
+fight 0
+item Stealth                # the defence grid only starts for those it can see
+wait 5 1
+hurry 1560 -160 -352 30    # contact with the moving electrodes kills all the same
+hurry 1692 -225 -352 20
+press 1754 -225             # switches the grid and the bars off for good
+wait 40 1
+item Stealth                # off again
+fight 1
+use 2961 125 -104 80        # the health station
+goto 3400 -40 -104 40
+drop 600
+fight 0
+goto 4300 -64 -584 100
+item Muscle                 # only the energy saber hurts the guardian for good
+saber MASTERGUARDIAN
+fight 1
+goto 5330 -40 -584 30
+ride MGPlat2 -576
+hurry 5560 -36 -568 50
+wait 90 1
+hurry 5850 -40 -103 40
+hurry 7180 -45 -103 30
+# The pipe ends over a lake of nitrogen that kills at once: with the Hover Belt round the
+# generator to the lift behind it.
+fight 0
+item Hover
+wait 30 1
+straight 7400 -45 40
+straight 7900 500 60
+straight 8450 680 60
+straight 9000 500 60
+straight 9130 150 40
+straight 9040 -48 25
+straight 8896 -48 20
+item Hover                  # off: down onto the lift
+wait 30 1
+near Player
+press 8896 -48
+ride DomePlat 777
+loot 0                      # the crystal bed kills whoever comes within 40
+goto 8560 -50 777 25
+face 8453 -50
+item Dome                   # laid down within reach, it puts the crystal's bed to sleep for 20 s
+wait 5 1
+fetch Crystal
+loot 200
+goto 8850 -48 777 25
+press 8896 -48
+ride DomePlat -183
+item Hover
+wait 30 1
+straight 9040 -48 25
+straight 9130 150 40
+straight 9000 500 60
+straight 8450 680 60
+straight 7900 500 60
+straight 7400 -45 40
+straight 7180 -45 25
+item Hover
+wait 30 1
+fight 1
+drop 600
+goto 5330 -40 -584 60       # both platforms go up and down by themselves now
+goto 3800 -40 -584 60
+ride MGPlat1 -576           # it crushes whoever stands under it
+hurry 3560 -30 -568 40
+wait 100 1
+goto 3000 100 -104 60
+enter -406 -153 -120
+exit DOME

@@ -1,0 +1,16 @@
+# Provenance: original.
+# CATHEDRA -> TRANSIT, arriving by subway: down to Rhoid, who carries the Hover Belt (RhoidAI
+# 0x2ddb5), the only way over the nitrogen lakes of GENERATE and COMPANY.
+hurry 0 1600 96 15          # sends the lift behind the altar down
+hurry 50 2645 -88 16
+fight 0
+straight 0 2624 6           # it waits below for 15 s and is soft to land on
+wait 40 1
+fight 1
+enter tport 24              # one of eight teleporters, drawn at the start (0x3c3f7, global 0x18)
+kill Rhoid
+fetch Hover
+enter 1916 3008 40          # back to the teleporter room ...
+enter tport 24 8            # ... and through a wrong one, which leads back to the entrance
+use 168 -574 40 90
+exit TRANSIT

@@ -1,4 +1,10 @@
 # Provenance: original.
-# TRANSIT -> MCC: the car on the lowest level.
+# TRANSIT -> MCC, arriving from COLOSSUS: over the stairs of the far platform to the car on the
+# lowest level.
+goto -1180 620 128 20
+fight 0
+straight -1183 760 12       # up the middle; the banister beside the steps is not a way
+straight -1183 900 12
+fight 1
 use -253 36 68 100
 exit MCC
