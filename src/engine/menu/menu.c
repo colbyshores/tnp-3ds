@@ -23,7 +23,8 @@ typedef enum {
     MENU_VIDEO,
     MENU_SAVE,
     MENU_LOAD,
-    MENU_CREDITS
+    MENU_CREDITS,
+    MENU_REMAP
 } menu_screen;
 
 /*
@@ -97,7 +98,7 @@ static const menu_item k_opts[] = {
  * equivalent.
  */
 static const menu_item k_controls[] = {
-    PARK("Remap Controls"),
+    ACT("Remap Controls", ""),
     TOG("Joystick", "JOYSTICK"),
     SLD("X Sensitivity", "JoySensitivityX",  0.0f, 1.0f, 0.5f),
     SLD("Y Sensitivity", "JoySensitivityY",  0.0f, 1.0f, 0.5f),
@@ -150,6 +151,33 @@ enum { MAIN_SINGLE, MAIN_MULTI, MAIN_SAVE, MAIN_LOAD, MAIN_OPTIONS, MAIN_CREDITS
  * reaches it with F8 only, and the 3DS has no F8).
  */
 #define SAVE_ROWS  8
+/* Remap Controls: the texts of MENU.TXT 68.. with retail's commands (0x4f1680), then what
+ * TNP.CFG and the fixed keys do there and the port lets one change. */
+#define BND(nm, c) { nm, c, 5, 0.0f, 0.0f, 0.0f, NULL, 0.0f }
+static const menu_item k_remap[] = {
+    ACT("Reset to Defaults", ""),
+    BND("Forward", "+forward"),             BND("Backward", "+backward"),
+    BND("Left", "+turnleft"),               BND("Right", "+turnright"),
+    BND("Strafe Left", "+strafeleft"),      BND("Strafe Right", "+straferight"),
+    BND("Strafe Mode", "+strafe"),          BND("Crouch", "+down"),
+    BND("Stand", "+up"),                    BND("Jump", "+jump"),
+    BND("Run", "+speed"),                   BND("Run Lock", "speedtoggle"),
+    BND("Use/Action", "+use"),              BND("Fire", "+attack"),
+    BND("Prev Weapon", "prevweapon"),       BND("Next Weapon", "nextweapon"),
+    BND("Drop Weapon", "dropweapon"),       BND("Use Item", "useitem"),
+    BND("Prev Item", "previtem"),           BND("Next Item", "nextitem"),
+    BND("Drop Item", "dropitem"),           BND("Camera Up", "+raisecamera"),
+    BND("Camera Mid", "+midcamera"),        BND("Camera Down", "+lowercamera"),
+    BND("Camera Mode", "looktoggle"),       BND("Aim Up", "+aimup"),
+    BND("Aim Center", "aimcenter"),         BND("Aim Down", "+aimdown"),
+    BND("Scores", ""),                      BND("PDD", "sb_togglepdd"),
+    BND("Use Medkit", "impulse 76"),        BND("Detonator", "impulse 85"),
+    BND("Quick Save", "quicksave"),         BND("Quick Load", "quickload")
+};
+#define REMAP_VISIBLE 9
+static int  g_remapTop;
+static int  g_capture;              /* 1 waiting for a key, 2 asking about one */
+static int  g_captureSlot;
 #define LOAD_ROWS  9
 #define ENTRY_MAX  31               /* item value 0x20 with the NUL */
 static menu_item g_slot[LOAD_ROWS];
@@ -200,6 +228,7 @@ static const menu_item *items(int *count)
     case MENU_VIDEO:    *count = NELEMS(k_video);   return k_video;
     case MENU_SAVE:     *count = SAVE_ROWS;         return g_slot;
     case MENU_LOAD:     *count = LOAD_ROWS;         return g_slot;
+    case MENU_REMAP:    *count = NELEMS(k_remap);   return k_remap;
     default:            *count = 0; return NULL;
     }
 }
@@ -342,6 +371,18 @@ static int big_text(uint8_t *fb, int w, int h, int x, int y, const char *s,
     return n;
 }
 
+static int big_width(const char *s, const TextFont *f, float scale)
+{
+    float pen = 0.0f;
+    int   i;
+
+    for (i = 0; s[i] != '\0'; i++) {
+        int c = (unsigned char)s[i] - f->firstChar;
+        pen += (float)(c > 0 && c < f->count ? f->glyphs[c].width - 2 + (f->glyphs[c].width < 2) : 6) * scale;
+    }
+    return (int)pen;
+}
+
 /* ---- slots, credits ---------------------------------------------------------- */
 
 void Menu_SetHost(const MenuHost *host)
@@ -406,7 +447,7 @@ static void open_screen(menu_screen s)
 {
     g_screen = s;
     g_sel = 0;
-    g_typing = 0;
+    g_typing = g_capture = 0;
     if (s == MENU_SAVE || s == MENU_LOAD)
         slots_fill();
     if (s == MENU_CREDITS) {
@@ -457,7 +498,7 @@ void Menu_Open(void)
     set_pending(NULL, 0);
 }
 
-void Menu_Close(void) { g_screen = MENU_CLOSED; g_typing = 0; }
+void Menu_Close(void) { g_screen = MENU_CLOSED; g_typing = g_capture = 0; }
 int  Menu_IsOpen(void) { return g_screen != MENU_CLOSED; }
 int  Menu_Skill(void) { return g_skill; }
 
@@ -479,6 +520,7 @@ const char *Menu_Title(void)
     case MENU_SAVE:     return "SAVE GAME";
     case MENU_LOAD:     return "LOAD GAME";
     case MENU_CREDITS:  return "CREDITS";
+    case MENU_REMAP:    return "REMAP CONTROLS";
     default:            return "";
     }
 }
@@ -497,7 +539,8 @@ const char *Menu_ItemName(int index)
     return (v != NULL && index >= 0 && index < n) ? v[index].name : "";
 }
 
-/* The retail flag bit 0: drawn grey, does nothing (0x443420, 0x443440, 0x443740). */
+/* The retail flag bit 0: drawn grey, does nothing (0x443420, 0x443440, 0x443740). The
+ * port adds what this machine cannot have. */
 int Menu_ItemGreyed(int index)
 {
     if (g_screen == MENU_MAIN)
@@ -506,7 +549,49 @@ int Menu_ItemGreyed(int index)
         return !in_game();
     if (g_screen == MENU_LOAD)
         return index >= 0 && index < LOAD_ROWS && !g_slotUsed[index];
-    return 0;
+    return Menu_ItemNote(index)[0] != '\0';
+}
+
+const char *Menu_ItemNote(int index)
+{
+    int              n = 0;
+    const menu_item *v = items(&n);
+
+    if (v == NULL || index < 0 || index >= n)
+        return "";
+    if (g_screen == MENU_AUDIO && strncmp(v[index].cmd, "CD_", 3) == 0)
+        return "No music CD: the MIDI score plays";
+    if (g_screen == MENU_VIDEO && index == 0)
+        return "The picture is always 320x200";
+    if (g_screen == MENU_MULTI && index < 2)
+        return "Network games are not in this port";
+    if (g_screen == MENU_REMAP && v[index].type == 5 && v[index].cmd[0] == '\0')
+        return "Scores are for network games";
+    return "";
+}
+
+int Menu_Capturing(void) { return g_capture != 0; }
+int Menu_Asking(void)    { return g_capture == 2; }
+void Menu_CaptureCancel(void) { g_capture = 0; }
+
+void Menu_CaptureAnswer(int yes)
+{
+    if (g_capture == 2 && yes && g_host.rebind != NULL)
+        g_host.rebind(k_remap[g_sel].cmd, g_captureSlot);
+    g_capture = 0;
+}
+
+void Menu_CaptureKey(int slot)
+{
+    const char *on;
+
+    if (g_capture != 1)
+        return;
+    on = g_host.commandOn != NULL ? g_host.commandOn(slot) : "";
+    g_captureSlot = slot;
+    g_capture = 2;                  /* 0x444390: "Key already in use. ..." */
+    if (on[0] == '\0' || strcmp(on, k_remap[g_sel].cmd) == 0)
+        Menu_CaptureAnswer(1);
 }
 
 int Menu_Typing(void) { return g_typing; }
@@ -626,7 +711,7 @@ void Menu_Move(int delta)
         if (g_creditTop > g_creditCount - CREDIT_ROWS) g_creditTop = g_creditCount - CREDIT_ROWS;
         if (g_creditTop < 0) g_creditTop = 0;
     }
-    if (n <= 0 || g_typing)
+    if (n <= 0 || g_typing || g_capture)
         return;
     g_sel = (g_sel + delta) % n;
     if (g_sel < 0)
@@ -673,6 +758,10 @@ static void activate(void)
     int n = Menu_ItemCount();
     const menu_item *v = items(&n);
 
+    if (g_capture || (n > 0 && Menu_ItemGreyed(g_sel) && g_screen != MENU_MAIN)) {
+        set_pending(NULL, 0);
+        return;
+    }
     /* An activation records a command only for a command or toggle item;
      * navigation, parked and value items leave the pending command empty. */
     set_pending(NULL, 0);
@@ -708,6 +797,12 @@ static void activate(void)
             Menu_Close();
         }
         break;
+    case MENU_REMAP:
+        if (g_sel > 0)
+            g_capture = 1;
+        else if (g_host.rebindDefaults != NULL)
+            g_host.rebindDefaults();
+        break;
     case MENU_LOAD:
         if (Menu_ItemGreyed(g_sel))
             break;
@@ -740,6 +835,7 @@ static void activate(void)
         break;
     case MENU_CONTROLS:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 0; }   /* Back */
+        else if (g_sel == 0) { g_screen = MENU_REMAP; g_remapTop = 0; g_capture = 0; }
         else if (v != NULL) activate_value_item(&v[g_sel]);
         break;
     case MENU_AUDIO:
@@ -765,7 +861,7 @@ void Menu_Adjust(int delta)
     set_pending(NULL, 0);
     if (delta == 0 || v == NULL || vals == NULL || vn != n)
         return;
-    if (g_sel < 0 || g_sel >= n)
+    if (g_sel < 0 || g_sel >= n || Menu_ItemGreyed(g_sel))
         return;
     dir = delta > 0 ? 1 : -1;
     i = g_sel;
@@ -854,8 +950,8 @@ const char *Menu_TakePendingCommand(void)
 void Menu_Back(void)
 {
     set_pending(NULL, 0);
-    if (g_typing) {
-        g_typing = 0;
+    if (g_typing || g_capture) {
+        g_typing = g_capture = 0;
         return;
     }
     switch (g_screen) {
@@ -866,6 +962,7 @@ void Menu_Back(void)
     case MENU_CREDITS:  g_screen = MENU_MAIN;    g_sel = MAIN_CREDITS; break;
     case MENU_OPTIONS:  g_screen = MENU_MAIN;    g_sel = MAIN_OPTIONS; break;
     case MENU_CONTROLS: g_screen = MENU_OPTIONS; g_sel = 0; break;
+    case MENU_REMAP:    g_screen = MENU_CONTROLS; g_sel = 0; break;
     case MENU_AUDIO:    g_screen = MENU_OPTIONS; g_sel = 1; break;
     case MENU_VIDEO:    g_screen = MENU_OPTIONS; g_sel = 2; break;
     default:            g_screen = MENU_CLOSED;  break;
@@ -889,12 +986,65 @@ static void row_text(int i, char *line, size_t cap)
         return;
     }
     snprintf(line, cap, "%s", Menu_ItemName(i));
+    if (Menu_ItemType(i) == 1 && g_host.value != NULL) {
+        int n = 0;                      /* MENU.TXT 1 and 2 */
+        strncat(line, g_host.value(items(&n)[i].cmd, 0.0f) != 0.0f ? ": ON" : ": OFF",
+                cap - strlen(line) - 1u);
+        return;
+    }
+    if (Menu_ItemType(i) == 5 && g_host.keysOf != NULL) {
+        int  n = 0;
+        char keys[40] = "";
+
+        g_host.keysOf(items(&n)[i].cmd, keys, sizeof keys);
+        strncat(line, ": ", cap - strlen(line) - 1u);
+        strncat(line, keys, cap - strlen(line) - 1u);
+        return;
+    }
+    if (Menu_ItemType(i) == 2) {        /* the menu font has no decimal point */
+        snprintf(val, sizeof val, " %d", (int)(Menu_ItemValue(i) * 100.0f + 0.5f));
+        strncat(line, val, cap - strlen(line) - 1u);
+        return;
+    }
     /* Retail shows a type-4 choice as text inside the label and a type-2 slider as a
      * bar; the port prints both as text (menu.h). */
     if (Menu_ItemValueText(i, val, sizeof val) && val[0] != '\0') {
         strncat(line, " ", cap - strlen(line) - 1u);
         strncat(line, val, cap - strlen(line) - 1u);
     }
+}
+
+static int small_centred(uint8_t *fb, int w, int h, int x, int y, const char *s)
+{
+    return Text_Draw(fb, w, h, x - Text_Measure(s, &g_font) / 2, y, s, &g_font, -1);
+}
+
+/* 0x442cb0: names from the left edge, 15 apart, the keys at 185 in the small font. */
+static int draw_remap(uint8_t *fb, int w, int h, int sy)
+{
+    int i, drawn = 0;
+
+    if (g_sel < g_remapTop)                  g_remapTop = g_sel;
+    if (g_sel >= g_remapTop + REMAP_VISIBLE) g_remapTop = g_sel - REMAP_VISIBLE + 1;
+    for (i = g_remapTop; i < NELEMS(k_remap) && i < g_remapTop + REMAP_VISIBLE; i++) {
+        const char     *s = k_remap[i].name;
+        const TextFont *f = &g_art[Menu_ItemGreyed(i) ? ART_GREY : ART_FONT];
+        float           scale = i == g_sel ? 1.0f : 0.75f;
+        int             y = (54 + 15 * (i - g_remapTop)) * sy;
+        char            keys[40] = "";
+
+        drawn += big_text(fb, w, h, 5 + big_width(s, f, scale) / 2, y, s, f, scale);
+        if (g_host.keysOf != NULL && k_remap[i].cmd[0] != '\0')
+            g_host.keysOf(k_remap[i].cmd, keys, sizeof keys);
+        if (i == g_sel && g_capture)
+            snprintf(keys, sizeof keys, "press a key");
+        drawn += Text_Draw(fb, w, h, 185 * w / 320, y + 5 * sy, keys, &g_font, -1);
+    }
+    if (g_capture == 2)                     /* 0x51442c */
+        drawn += small_centred(fb, w, h, w / 2, 190 * sy, "Key already in use. Proceed? (y/n)");
+    else if (g_capture == 1)
+        drawn += small_centred(fb, w, h, w / 2, 190 * sy, "Escape leaves it as it is");
+    return drawn;
 }
 
 /* The retail look, 0x4423a0 (320x200 space, centred): the logo or the title with its
@@ -921,6 +1071,10 @@ static int draw_art(uint8_t *fb, int w, int h)
         }
         return drawn;
     }
+    if (Menu_ItemGreyed(g_sel))
+        drawn += small_centred(fb, w, h, cx, 190 * sy, Menu_ItemNote(g_sel));
+    if (g_screen == MENU_REMAP)
+        return drawn + draw_remap(fb, w, h, sy);
     step = n > 0 ? (h - 59 * sy) / n : 0;
     if (step > 20 * sy) step = 20 * sy;
     for (i = 0, y = 54 * sy; i < n; i++, y += step) {

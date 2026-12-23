@@ -12,8 +12,9 @@
  *
  * PORT DECISIONS
  *   PD-PD1 Pictures are the first frame of their animation; retail plays it.
- *   PD-PD2 Tab opens and closes, [ and ] change the section. Retail's letters (W A I E M L
- *          N T) are movement keys here. The section keys while closed do nothing.
+ *   PD-PD2 `sb_togglepdd` opens and closes it (retail's command; on P, input/bind.h says
+ *          why), [ and ] change the section. Retail's letters (W A I E M L N T) are
+ *          movement keys here. The section keys while closed do nothing.
  *   PD-PD3 The Talk section is multiplayer chat: "Chat Not Available", as in retail.
  *
  * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.

@@ -48,7 +48,10 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 
 *Update, same day:* item 1 is fixed (the live start view on COMPANY now shows what the retail capture
 shows) and item 5 is fixed (`tools/run_tests.sh` names every suite and fails on one that tests
-nothing). Items 2 to 4 are open. The text below describes the state before that.
+nothing). Item 3 is fixed too: volume, mouse, joystick and the sensitivities work, the CD, video mode
+and multiplayer entries are greyed out with the reason, keys can be remapped, `bind` exists, and
+settings are kept in `userdef.cfg`. Items 2 and 4 are open. The text below, including the menu, input and
+console sections, describes the state before that.
 
 All open. Items 1 to 3 are visible to a player; 4 and 5 concern the project itself.
 

@@ -49,7 +49,7 @@ typedef struct {
  * Config_Load().
  */
 static config_state_t cfg = {
-    { { NULL }, 0, NULL, 0, 0, CONFIG_ZONE_DEFAULT_BYTES },
+    { { NULL }, 0, NULL, 0, 0, 0, CONFIG_ZONE_DEFAULT_BYTES },
     { { 0 } },
     { 0 }
 };
@@ -180,6 +180,7 @@ static void cfg_log_zone(const char *what, unsigned long value, const char *unit
 
 config_result Config_Load(int argc, char **argv)
 {
+    int scripted = 0;
     int i;
 
     cfg.pub.vpk_count = 0;
@@ -240,6 +241,8 @@ config_result Config_Load(int argc, char **argv)
             cfg.pub.show_window = 1;
         } else if (cfg_streq(arg, "--menu")) {
             cfg.pub.start_menu = 1;
+        } else if (cfg_streq(arg, "--script")) {
+            scripted = 1;
         } else if (cfg_streq(arg, "--zone-mb")) {
             const char *value = (i + 1 < argc) ? argv[i + 1] : NULL;
             unsigned long mb = 0;
@@ -261,6 +264,8 @@ config_result Config_Load(int argc, char **argv)
         /* Every other argument belongs to someone else — --frames N and --help
          * are Engine_Main's — and is deliberately left alone here. */
     }
+
+    cfg.pub.user_settings = !scripted && (cfg.pub.show_window || cfg.pub.start_menu);
 
     /* Positive heartbeat, not silence: an unmounted pack and a pack mounted
      * empty must never look the same on the log (see config.h, pattern note).

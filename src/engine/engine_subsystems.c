@@ -116,7 +116,10 @@
 #include "world/world_script.h"
 #include "physics/physics.h"
 #include "clactors/clactors_entity.h"
+#include "config/userdef.h"
+#include "input/bind.h"
 #include "input/input.h"
+#include "input/inventory.h"
 #include "scene/scene.h"
 #include "console/console.h"
 #include "console/ui.h"
@@ -1155,8 +1158,15 @@ void Engine_ShareNaturals(void) { engine_sync_naturals(); }
  * next World_Tick runs (World_BeginFrame, retail SV_RunServerThink 0x44d930). */
 void Engine_RunPlayerThink(float dt)
 {
-    int slot = Engine_FindPlayerSlot();
+    int          slot = Engine_FindPlayerSlot(), aim = Input_TakeAim();
+    ConsoleCvar *up = Console_FindVariable("p_CmdVertical");
 
+    /* 0x43d520: crouch and stand, and the pitch of the player's actor. */
+    if (up != NULL)
+        (void)Console_SetFloat(up, Input_Vertical() * Console_GetFloat("in_VerticalSpeed", 80.0f));
+    if (aim != INPUT_AIM_NONE && Entity_IsLive(&g_entity_pool, slot))
+        Entity_SetFloat(Entity_At(&g_entity_pool, slot), 0xa8u / 4u,
+                        aim == INPUT_AIM_UP ? 0.78539819f : aim == INPUT_AIM_DOWN ? -0.78539819f : 0.0f);
     engine_sync_naturals();
     (void)dt;
     (void)World_SetNatural(&g_world, "actorsInUse",
@@ -1744,20 +1754,31 @@ static const char *menu_level_title(void)
 
 static void engine_char(int c) { Menu_TypeChar(c); }
 
-/* What TNP.CFG binds to console commands, Escape for the menu, and the PDD. The rest, and
- * every release, is Input's. */
+/* The remap screen has the keyboard: Escape gives up, y or Enter confirms. */
+static void capture_key(pal_key key)
+{
+    if (key == PAL_KEY_ESCAPE)
+        Menu_CaptureCancel();
+    else if (Menu_Asking())
+        Menu_CaptureAnswer(key == PAL_KEY_Y || key == PAL_KEY_ENTER);
+    else if (key != PAL_KEY_BACKQUOTE)
+        Menu_CaptureKey(Bind_Canon((int)key));
+}
+
+/* Keys fixed by the port: Escape for the menu, the PDD's own while it is open, and what
+ * the menu and the console need. Everything else does what it is bound to (input/bind.h).
+ * Every release is Input's. */
 void Engine_HandleKey(pal_key key, int down)
 {
     static const struct { pal_key key; Hud_PddKey pdd; } k[] = {
-        { PAL_KEY_TAB, PDD_KEY_TOGGLE }, { PAL_KEY_LBRACKET, PDD_KEY_PREV },
-        { PAL_KEY_RBRACKET, PDD_KEY_NEXT }, { PAL_KEY_UP, PDD_KEY_UP },
-        { PAL_KEY_DOWN, PDD_KEY_DOWN }, { PAL_KEY_LEFT, PDD_KEY_LEFT },
-        { PAL_KEY_RIGHT, PDD_KEY_RIGHT }, { PAL_KEY_ENTER, PDD_KEY_ENTER },
-        { PAL_KEY_ESCAPE, PDD_KEY_BACK }
+        { PAL_KEY_LBRACKET, PDD_KEY_PREV }, { PAL_KEY_RBRACKET, PDD_KEY_NEXT },
+        { PAL_KEY_UP, PDD_KEY_UP }, { PAL_KEY_DOWN, PDD_KEY_DOWN },
+        { PAL_KEY_LEFT, PDD_KEY_LEFT }, { PAL_KEY_RIGHT, PDD_KEY_RIGHT },
+        { PAL_KEY_ENTER, PDD_KEY_ENTER }, { PAL_KEY_ESCAPE, PDD_KEY_BACK }
     };
     static uint8_t held[PAL_KEY_MAX];
     size_t i;
-    int    repeat;
+    int    repeat, game, running;
 
     if (key <= PAL_KEY_NONE || key >= PAL_KEY_MAX)
         return;
@@ -1768,20 +1789,25 @@ void Engine_HandleKey(pal_key key, int down)
     if (repeat && key != PAL_KEY_UP && key != PAL_KEY_DOWN && key != PAL_KEY_LEFT &&
         key != PAL_KEY_RIGHT && key != PAL_KEY_BACKSPACE)
         return;
+    if (!down) {
+        Input_HandleKey(key, 0);
+        return;
+    }
+    game = !Menu_IsOpen() && !ConsoleUI_IsOpen();
+    running = EngineLevel_State() == ENGINE_LEVEL_RUNNING;
 
-    if (down && Menu_Typing()) {        /* the characters themselves come to engine_char */
+    if (Menu_Capturing()) {
+        if (!repeat)
+            capture_key(key);
+        return;
+    }
+    if (Menu_Typing()) {                /* the characters themselves come to engine_char */
         if (key == PAL_KEY_BACKSPACE)
             Menu_TypeChar(8);
         if (key != PAL_KEY_ENTER && key != PAL_KEY_ESCAPE)
             return;
-    } else if (down && key == PAL_KEY_F6) {
-        Console_StuffCmd("quicksave", 0);
-        return;
-    } else if (down && key == PAL_KEY_F8) {
-        Console_StuffCmd("quickload", 0);
-        return;
-    } else if (down && !Menu_IsOpen() && !ConsoleUI_IsOpen() &&
-               EngineLevel_State() == ENGINE_LEVEL_RUNNING) {
+    }
+    if (game && running) {
         for (i = 0; i < sizeof k / sizeof k[0]; i++)
             if (k[i].key == key && Hud_PddInputKey(EnginePlayers_Pdd(), Engine_StatState(), k[i].pdd))
                 return;
@@ -1790,15 +1816,238 @@ void Engine_HandleKey(pal_key key, int down)
             return;
         }
     }
-    Input_HandleKey(key, down);
+    Input_HandleKey(key, 1);
+    if (game && running) {
+        if (!repeat)
+            Input_RunBinding((int)key);
+        return;
+    }
+    /* At an exit the keys choose, but saving and loading stay possible (F1 to F12). */
+    if (game && key >= PAL_KEY_F1 && key <= PAL_KEY_F12)
+        Input_RunBinding((int)key);
     /* A key pressed for the menu or at an exit is not also held in the game behind it. */
-    if (down && !ConsoleUI_IsOpen() && (Menu_IsOpen() || EngineLevel_State() != ENGINE_LEVEL_RUNNING))
+    if (!ConsoleUI_IsOpen())
         Input_HandleKey(key, 0);
 }
 
+/* ---- commands behind the bindings (retail 0x43b880, 0x43da50) -------------------- */
+
+static void run_binding(const char *command) { Console_StuffCmd(command, 0); }
+
+/* "+forward", "-forward": the first character says which. */
+static void con_cmd_action(int argc, char **argv)
+{
+    int i;
+
+    (void)argc;
+    for (i = 0; Input_ActionName(i) != NULL; i++)
+        if (EngineLevel_SameName(Input_ActionName(i), argv[0] + 1))
+            Input_Latch(i, argv[0][0] == '+');
+}
+
+static void con_cmd_looktoggle(int argc, char **argv)
+{ (void)argc; (void)argv; (void)Input_ToggleLook(); }
+
+static void con_cmd_aimcenter(int argc, char **argv)
+{ (void)argc; (void)argv; Input_AimCenter(); }
+
+static void con_cmd_speedtoggle(int argc, char **argv)          /* 0x43c750 */
+{
+    (void)argc; (void)argv;
+    Hud_Effects_PushCenterprint(Input_ToggleRunLock() ? "AutoRun Activated"
+                                                      : "AutoRun Deactivated", 3.0f, 0xfe);
+}
+
+static void con_cmd_impulse(int argc, char **argv)              /* 0x43c830, 0x43b090 */
+{
+    int n = 0, i;
+
+    if (argc < 2) {
+        PAL_Log("Usage: IMPULSE <n>");
+        return;
+    }
+    for (i = 0; argv[1][i] >= '0' && argv[1][i] <= '9' && n < 100000; i++)
+        n = n * 10 + (argv[1][i] - '0');
+    if (n >= INVENTORY_PREV_ITEM)
+        (void)Inventory_Key(&g_world, Engine_FindPlayerSlot(), (InventoryKey)n);
+    else
+        Input_Impulse(n);
+}
+
+static const struct { const char *name; InventoryKey key; } k_inventory[] = {
+    { "nextweapon", INVENTORY_NEXT_WEAPON }, { "prevweapon", INVENTORY_PREV_WEAPON },
+    { "dropweapon", INVENTORY_DROP_WEAPON }, { "nextitem", INVENTORY_NEXT_ITEM },
+    { "previtem", INVENTORY_PREV_ITEM },     { "dropitem", INVENTORY_DROP_ITEM },
+    { "useitem", INVENTORY_USE_ITEM }
+};
+
+static void con_cmd_inventory(int argc, char **argv)
+{
+    size_t i;
+
+    (void)argc;
+    if (EngineLevel_IsFrozen())
+        return;
+    for (i = 0; i < sizeof k_inventory / sizeof k_inventory[0]; i++)
+        if (EngineLevel_SameName(k_inventory[i].name, argv[0]))
+            (void)Inventory_Key(&g_world, Engine_FindPlayerSlot(), k_inventory[i].key);
+}
+
+static void con_cmd_togglepdd(int argc, char **argv)
+{
+    (void)argc; (void)argv;
+    if (EngineLevel_State() == ENGINE_LEVEL_RUNNING)
+        (void)Hud_PddInputKey(EnginePlayers_Pdd(), Engine_StatState(), PDD_KEY_TOGGLE);
+}
+
+static void con_cmd_size(int argc, char **argv)     /* sizeup, sizedown: index 0 is full */
+{
+    int i = Scene_ScreenSizeIndex() + (EngineLevel_SameName(argv[0], "sizeup") ? -1 : 1);
+
+    (void)argc;
+    if (i >= 0 && i <= 6)
+        Scene_SetScreenSize(i);
+}
+
+static void con_print2(const char *a, const char *b, const char *c)
+{
+    char line[160];
+
+    snprintf(line, sizeof line, "%s%s%s", a, b, c);
+    PAL_Log(line);
+}
+
+static void con_cmd_bind(int argc, char **argv)                 /* 0x43b4d0 */
+{
+    int slot;
+
+    if (argc < 2) {
+        PAL_Log("usage:  BIND <key> <action>  |  BIND LoadAllDefaults  |  BIND LoadRetail");
+        return;
+    }
+    if (EngineLevel_SameName(argv[1], "LoadAllDefaults")) {
+        Bind_Defaults(0);
+        PAL_Log("Key configuration reset to default");
+        return;
+    }
+    if (EngineLevel_SameName(argv[1], "LoadRetail")) {
+        Bind_Retail();
+        PAL_Log("Key configuration as in the retail game");
+        return;
+    }
+    slot = Bind_Slot(argv[1]);
+    if (slot < 0)
+        con_print2("Unknown key \"", argv[1], "\"");
+    else if (argc < 3)
+        con_print2(argv[1], Bind_Get(slot)[0] != '\0' ? " is bound to " : " is UNBOUND", Bind_Get(slot));
+    else if (!Bind_Set(slot, argv[2]))
+        con_print2("Key \"", argv[1], "\" cannot be bound");
+}
+
+static void con_cmd_unbind(int argc, char **argv)
+{
+    if (argc < 2)
+        PAL_Log("usage:  UNBIND <key>");
+    else
+        (void)Bind_Set(Bind_Slot(argv[1]), "");
+}
+
+static void con_cmd_button(int argc, char **argv)       /* mouse1 <command>, joy1 <command> */
+{
+    if (argc < 2)
+        con_print2(argv[0], Bind_Get(Bind_Slot(argv[0]))[0] != '\0' ? " bound to " : " is unbound",
+                   Bind_Get(Bind_Slot(argv[0])));
+    else
+        (void)Bind_Set(Bind_Slot(argv[0]), argv[1]);
+}
+
+static void con_cmd_writeconfig(int argc, char **argv)
+{ (void)argc; (void)argv; (void)Userdef_Save(); }
+
+static void con_register_input(void)
+{
+    static const struct { const char *name; ConsoleCmdFn fn; } c[] = {
+        { "bind", con_cmd_bind },               { "unbind", con_cmd_unbind },
+        { "impulse", con_cmd_impulse },         { "looktoggle", con_cmd_looktoggle },
+        { "speedtoggle", con_cmd_speedtoggle }, { "aimcenter", con_cmd_aimcenter },
+        { "sb_togglepdd", con_cmd_togglepdd },  { "sizeup", con_cmd_size },
+        { "sizedown", con_cmd_size },           { "writeconfig", con_cmd_writeconfig }
+    };
+    char   name[24];
+    size_t i;
+    int    a;
+
+    for (i = 0; i < sizeof c / sizeof c[0]; i++)
+        (void)Console_AddCommand(c[i].name, c[i].fn, 0);
+    for (i = 0; i < sizeof k_inventory / sizeof k_inventory[0]; i++)
+        (void)Console_AddCommand(k_inventory[i].name, con_cmd_inventory, 0);
+    for (a = 0; Input_ActionName(a) != NULL; a++) {
+        snprintf(name, sizeof name, "+%s", Input_ActionName(a));
+        (void)Console_AddCommand(name, con_cmd_action, 0);
+        name[0] = '-';
+        (void)Console_AddCommand(name, con_cmd_action, 0);
+    }
+    for (a = 0; a < BIND_SLOTS; a++)
+        if (a >= BIND_PAD(0) || a == PAL_KEY_MOUSE1 || a == PAL_KEY_MOUSE2 || a == PAL_KEY_MOUSE3)
+            (void)Console_AddCommand(Bind_Name(a), con_cmd_button, 0);
+    Input_SetCommandHandler(run_binding);
+}
+
+/* ---- options ----------------------------------------------------------------------- */
+
+static void con_cb_input(ConsoleCvar *v, void *user)
+{
+    InputTuning t;
+
+    (void)v; (void)user;
+    t.turnSpeed  = Console_GetFloat("in_TurnSpeed", 160.0f);
+    t.mouse      = Console_GetFloat("MOUSE", 1.0f) != 0.0f;
+    t.mouseX     = Console_GetFloat("MouseSensitivityX", 0.5f);
+    t.mouseY     = Console_GetFloat("MouseSensitivityY", 0.5f);
+    t.mouseFlipY = Console_GetFloat("in_FlipMouseY", 1.0f) != 0.0f;
+    t.pad        = Console_GetFloat("JOYSTICK", 0.0f) != 0.0f;
+    t.padX       = Console_GetFloat("JoySensitivityX", 0.5f);
+    t.padY       = Console_GetFloat("JoySensitivityY", 0.5f);
+    t.padStrafe  = Console_GetFloat("joyStrafe", 0.0f) != 0.0f;
+    t.padFlipX   = Console_GetFloat("in_FlipJoyX", 0.0f) != 0.0f;
+    t.padFlipY   = Console_GetFloat("in_FlipJoyY", 1.0f) != 0.0f;
+    Input_SetTuning(&t);
+}
+
+/* 0x4a7040: hundredths of a decibel on the primary buffer, a natural logarithm that is 0
+ * at full and -10000 (silence) at nothing. */
+static void con_cb_snd_volume(ConsoleCvar *v, void *user)
+{
+    float mb = (logf(65535.0f * Console_CvarValue(v) + 1.0f) - 11.0904f) * 901.713f;
+
+    (void)user;
+    Audio_SetMaster(Console_CvarValue(v) <= 0.0f ? 0.0f : powf(10.0f, mb / 2000.0f));
+}
+
+static void keys_of(const char *command, char *out, size_t cap)
+{
+    int slot[3], n = Bind_Find(command, slot, 3), i;
+
+    out[0] = '\0';
+    for (i = 0; i < n && i < 3; i++) {
+        if (i > 0)
+            strncat(out, " ", cap - strlen(out) - 1u);
+        strncat(out, Bind_Name(slot[i]), cap - strlen(out) - 1u);
+    }
+}
+
+static void menu_rebind(const char *command, int slot) { (void)Bind_Remap(command, slot); }
+static void menu_rebind_defaults(void)                 { Bind_Defaults(0); }
+
 int CON_Init(void)
 {
+    static const struct { const char *name; float def; } in[] = {
+        { "in_ForwardSpeed", 100 }, { "in_SideSpeed", 100 },   { "in_TurnSpeed", 160 },
+        { "in_VerticalSpeed", 80 }, { "in_SpeedModifier", 3 }, { "in_FlipMouseY", 1 },
+        { "in_FlipJoyX", 0 },       { "in_FlipJoyY", 1 },      { "joyStrafe", 0 }
+    };
     const TnpConfig *c = Config_Get();
+    size_t           i;
 
     Console_Init();
     ConsoleUI_Init();
@@ -1819,9 +2068,11 @@ int CON_Init(void)
     (void)Console_AddCommand("sb_toggle1", con_cmd_sb_toggle1, 0);
     (void)Console_AddCommand("sb_toggle2", con_cmd_sb_toggle2, 0);
     Console_SetExecReader(engine_exec_reader, NULL);
+    con_register_input();
 
     cv_snd_active = Console_AddVariable("snd_active", 1.0f, 0.0f, 1.0f,
-                                        CON_FLAG_CLAMP, con_cb_snd_active, NULL);
+                                        CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_snd_active,
+                                        NULL);
     /* Retail does not invoke a cvar's callback at registration (audio-audit
      * H21-style); AUD_Init already set the same default, so the initial value
      * matches until the cvar changes. */
@@ -1838,9 +2089,9 @@ int CON_Init(void)
     /* Retail menu skill: the skill item's command string is "RULE_SKILL n"
      * (menu-ui.md:250); the START transition stuffs exactly that. */
     (void)Console_AddVariable("RULE_SKILL", 2.0f, 0.0f, 3.0f,
-                              CON_FLAG_CLAMP, NULL, NULL);
+                              CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("RULE_HANDICAP", 0.0f, 0.0f, 100.0f,
-                              CON_FLAG_CLAMP, NULL, NULL);
+                              CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* SV_RegisterPlayerCmdVars 0x44d5d0: the player_ai script's command block. */
     (void)Console_AddVariable("p_CmdForward",     0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
     (void)Console_AddVariable("p_CmdSideways",    0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
@@ -1864,30 +2115,40 @@ int CON_Init(void)
      * default 1.0 (0x3f800000, :140692) clamped [0,1] (:140693); cd_volume
      * default 0.2 (0x3e4ccccd, :132935) clamped [0,1] (:132936); snd_volume
      * default 0.5 (0x3f000000, :135671) clamped [0,1] (:135672). */
-    (void)Console_AddVariable("JOYSTICK",   0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MOUSE",      0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("JOYSTICK",   0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_input, NULL);
+    /* Retail registers both with "is there one" (109351). The port takes the mouse as
+     * present; the pad stays off until asked for, because on the 3DS its stick and
+     * buttons already arrive as keys. */
+    (void)Console_AddVariable("MOUSE",      1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
+                              con_cb_input, NULL);
+    for (i = 0; i < sizeof in / sizeof in[0]; i++)      /* 0x43b880 */
+        (void)Console_AddVariable(in[i].name, in[i].def, -1e4f, 1e4f, CON_FLAG_ARCHIVE,
+                                  con_cb_input, NULL);
     /* PORT DECISION: retail defaults midi_active 0 / cd_active 1 (music came off the
      * disc). No supported platform has the disc, so the MIDI score is on by default. */
-    (void)Console_AddVariable("MIDI_ACTIVE",1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("CD_ACTIVE",  1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL); /* retail cd_active default 0x3f800000 (decomp 132941) */
+    (void)Console_AddVariable("MIDI_ACTIVE",1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("CD_ACTIVE",  1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL); /* retail cd_active default 0x3f800000 (decomp 132941) */
     /* The menu's SFX item command string is "SND_ACTIVE"; the console name
      * lookup is case-insensitive and resolves to the existing snd_active audio
      * gate (registration of a second SND_ACTIVE would be rejected). */
-    (void)Console_AddVariable("JoySensitivityX",   0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("JoySensitivityY",   0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MouseSensitivityX", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MouseSensitivityY", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("MIDI_VOLUME", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("CD_VOLUME",   0.2f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("SND_VOLUME",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("GAMMA",       0.8f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("BRIGHTNESS",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
-    (void)Console_AddVariable("CONTRAST",    0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP, NULL, NULL);
+    (void)Console_AddVariable("JoySensitivityX",   0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_input, NULL);
+    (void)Console_AddVariable("JoySensitivityY",   0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_input, NULL);
+    (void)Console_AddVariable("MouseSensitivityX", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_input, NULL);
+    (void)Console_AddVariable("MouseSensitivityY", 0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_input, NULL);
+    (void)Console_AddVariable("MIDI_VOLUME", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("CD_VOLUME",   0.2f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("SND_VOLUME",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
+                              con_cb_snd_volume, NULL);
+    con_cb_snd_volume(Console_FindVariable("SND_VOLUME"), NULL);
+    (void)Console_AddVariable("GAMMA",       0.8f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("BRIGHTNESS",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("CONTRAST",    0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddStringVariable("teamname", "Muties", 0, NULL, NULL);
     (void)Console_AddVariable("team", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
     (void)Console_AddVariable("teamcolor", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
     PcodePrims_SetHandicapProvider(engine_handicap, NULL);
     con_apply_speeds();
+    con_cb_input(NULL, NULL);
     if (cv_snd_active != NULL)
         con_cb_snd_active(cv_snd_active, NULL);
     return ENGINE_OK;
@@ -1902,17 +2163,25 @@ void CON_Shutdown(void)
     Console_Shutdown();
 }
 
+static int g_userdef;               /* the settings were read, so they may be written */
+
 static void CON_Update(void)
 {
+    static int menu;
+
     /* Run `wait`-deferred commands in the safe phase after the world tick. */
     Console_RunFrameCommands();
+    if (menu && !Menu_IsOpen() && g_userdef)
+        (void)Userdef_Save();
+    menu = Menu_IsOpen();
 }
 
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
 int MNU_Init(void)
 {
     static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
-                                   Console_GetFloat };
+                                   Console_GetFloat, keys_of, Bind_Get, menu_rebind,
+                                   menu_rebind_defaults };
 
     Menu_SetHost(&host);
     Menu_Init();
@@ -1969,12 +2238,20 @@ engine_result Engine_InitSubsystems(void)
             return ENGINE_ERROR;
         }
     }
+    if (Config_Get()->user_settings) {  /* every variable exists by now, 0x4812e0 */
+        Userdef_Load();
+        g_userdef = 1;
+    }
     return ENGINE_OK;
 }
 
 void Engine_ShutdownSubsystems(void)
 {
     int i;
+
+    if (g_userdef)
+        (void)Userdef_Save();           /* 0x481be0: first of all */
+    g_userdef = 0;
     for (i = ENGINE_SUBSYSTEM_COUNT - 1; i >= 0; i--)
         g_subsystems[i].shutdown();
 }

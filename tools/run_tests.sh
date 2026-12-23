@@ -56,6 +56,7 @@ asset||make -s -C ../asset test
 music|p|cc -std=c11 -O1 ../pal/tests/mds_selftest.c ../pal/common/mds_synth.c -o $W/mds && $W/mds
 levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && $W/level $T $M
 saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
+settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && $W/settings $T $M
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
 tools|p|make -s -C $W/tools/assets test
 boundary||make -s boundary CPPFLAGS="$CF"

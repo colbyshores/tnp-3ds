@@ -18,10 +18,10 @@ BIN := input_selftest
 .PHONY: all test clean
 all: $(BIN)
 
-$(BIN): input_selftest.c ../input.c $(ENGINE)/entity/entity.c \
+$(BIN): input_selftest.c ../input.c ../bind.c $(ENGINE)/entity/entity.c \
         $(ENGINE)/menu/menu.c $(ENGINE)/text/text.c $(RES)/resource.c \
         $(PAL)/libpal.a $(ASSET)/libasset.a
-	$(CC) $(CPPFLAGS) input_selftest.c ../input.c $(ENGINE)/entity/entity.c \
+	$(CC) $(CPPFLAGS) input_selftest.c ../input.c ../bind.c $(ENGINE)/entity/entity.c \
 		$(ENGINE)/menu/menu.c $(ENGINE)/text/text.c $(RES)/resource.c \
 		$(PAL)/libpal.a $(ASSET)/libasset.a $(LDLIBS) -o $@
 

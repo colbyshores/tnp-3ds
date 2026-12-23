@@ -6,19 +6,29 @@
  */
 #include "input.h"
 
+#include "bind.h"
+
 #include "entity/entity.h"
 #include "pal.h"
 
 #include <math.h>
+#include <string.h>
 
-/* PORT DECISIONS (not pinned in the RE record): retail moves the player from
- * pcode + CL_SendMove with cl_*speed cvars; these values are a playable default
- * until that path is recovered. Walk/run are per-second world units, key turn is
- * degrees/second, and mouse sensitivity is degrees/pixel. */
+/* PORT DECISIONS
+ *   PD-I1 The walk and run speeds serve only the mode without scripts (tests). With them
+ *         the engine scales the intent by the retail variables (0x43d520).
+ *   PD-I2 Retail turns by clamp(mickeys of this frame / 100) * 4 * sensitivity *
+ *         in_TurnSpeed * frame time (0x43ce20, 0x43d520), so the same hand movement turns
+ *         further the slower the game runs. Here a frame's mickeys are first scaled to a
+ *         30 Hz frame: at 30 Hz it is retail's result, and it is the same at any rate.
+ *   PD-I3 Two keys on one action are independent; in retail letting go of one ends it. */
 #define INPUT_WALK_SPEED      200.0f
 #define INPUT_RUN_SPEED       400.0f
 #define INPUT_KEY_TURN_DPS    160.0f      /* PINNED: in_TurnSpeed default, 0x42f910 */
-#define INPUT_MOUSE_DEG_PER_PX 0.25f
+#define MOUSE_FULL            100.0f      /* mickeys per frame that saturate, 0x4e4820 */
+#define MOUSE_FRAME           (1.0f / 30.0f)            /* PD-I2 */
+#define SENSITIVITY_GAIN      4.0f        /* 0x4e4848: 0.5 is twice the key's rate */
+#define PAD_DEADZONE          (1000.0f / 32768.0f)      /* 0x4a4f80 */
 #define INPUT_MAX_DT          0.1f
 #define INPUT_DEG2RAD         0.017453292519943295f
 /* Left-stick deadzone for menu navigation (disclosed port default, not pinned —
@@ -43,13 +53,6 @@ static int             g_console_mode;
 static float           g_intent_forward;
 static float           g_intent_side;
 static float           g_intent_yaw;
-
-static int key_down(pal_key k)
-{
-    if (k <= PAL_KEY_NONE || k >= PAL_KEY_MAX)
-        return 0;
-    return g_key[k] != 0;
-}
 
 void Input_SetTrace(int on)
 {
@@ -281,28 +284,188 @@ static int      g_attack_was_down;
 static unsigned g_cmd_flags;
 static int      g_impulse;
 
-void Input_SetScriptDriven(int on) { g_script_driven = on ? 1 : 0; }
-/* Retail switches `looktoggle` on when input starts (IN_Init, decomp 49929-49934: bit 0 of
- * 0x528134), so command bit 28 is set and the camera tilts 25 degrees and turns with
- * the player. PORT DECISION: Alt holds the straight-down view; retail toggles with Tab. */
-int Input_LookHeld(void) { return !key_down(PAL_KEY_LALT); }
-unsigned Input_CommandFlags(void) { return g_cmd_flags; }
-int Input_TakeImpulse(void) { int i = g_impulse; g_impulse = 0; return i; }
+/* ---- actions ----------------------------------------------------------------- */
 
-static void gather_command_flags(void)
+static const char *const k_action[INPUT_ACTIONS] = {
+    "forward", "backward", "turnleft", "turnright", "strafeleft", "straferight", "strafe",
+    "up", "down", "jump", "speed", "use", "attack", "look", "raisecamera", "midcamera",
+    "lowercamera", "aimup", "aimdown"
+};
+
+static unsigned char g_latch[INPUT_ACTIONS];    /* "+forward" typed at the console */
+static unsigned char g_was[INPUT_ACTIONS];      /* down in the previous frame */
+static unsigned char g_pad[BIND_PAD_BUTTONS];
+static float         g_pad_x, g_pad_y;          /* smoothed */
+static float         g_pad_now[2];
+static int           g_look_on = 1;             /* PINNED: on from the start, 0x43da00 */
+static int           g_run_lock;
+static int           g_aim;
+static unsigned      g_camera;
+static float         g_vertical;
+static void        (*g_run_command)(const char *command);
+
+static InputTuning g_tune = {
+    INPUT_KEY_TURN_DPS, 1, 0.5f, 0.5f, 1, 0, 0.5f, 0.5f, 0, 0, 1
+};
+
+void Input_SetTuning(const InputTuning *t) { g_tune = *t; }
+void Input_SetCommandHandler(void (*run)(const char *command)) { g_run_command = run; }
+
+const char *Input_ActionName(int action)
 {
-    int k, attack = key_down(PAL_KEY_MOUSE1) || key_down(PAL_KEY_LCTRL) ||
-                    key_down(PAL_KEY_RCTRL);
+    return action >= 0 && action < INPUT_ACTIONS ? k_action[action] : NULL;
+}
+
+void Input_Latch(int action, int on)
+{
+    if (action >= 0 && action < INPUT_ACTIONS)
+        g_latch[action] = on != 0;
+}
+
+static int action_of(int slot)
+{
+    const char *c = Bind_Get(slot);
+    int         i;
+
+    if (c[0] == '+')
+        for (i = 0; i < INPUT_ACTIONS; i++)
+            if (strcmp(k_action[i], c + 1) == 0)
+                return i;
+    return -1;
+}
+
+static void actions_gather(unsigned char down[INPUT_ACTIONS])
+{
+    int slot, a;
+
+    memcpy(down, g_latch, INPUT_ACTIONS);
+    for (slot = PAL_KEY_NONE + 1; slot < BIND_SLOTS; slot++) {
+        int held = slot < (int)PAL_KEY_MAX ? g_key[slot]
+                                           : g_tune.pad && g_pad[slot - BIND_PAD(0)];
+        if (held && (a = action_of(slot)) >= 0)
+            down[a] = 1u;
+    }
+}
+
+void Input_RunBinding(int slot)
+{
+    const char *c = Bind_Get(slot);
+
+    if (c[0] != '\0' && c[0] != '+' && g_run_command != NULL)
+        g_run_command(c);
+}
+
+void Input_SetScriptDriven(int on) { g_script_driven = on ? 1 : 0; }
+
+int Input_ToggleLook(void)    { return g_look_on = !g_look_on; }
+int Input_ToggleRunLock(void) { return g_run_lock = !g_run_lock; }
+void Input_AimCenter(void)    { g_aim = INPUT_AIM_CENTER; }
+
+int Input_LookHeld(void) { return g_look_on || g_was[INPUT_LOOK]; }
+
+unsigned Input_CameraBits(void)
+{
+    unsigned b = g_camera | (Input_LookHeld() ? INPUT_CAMERA_LOOK : 0u);
+
+    g_camera = 0u;
+    return b;
+}
+
+int      Input_TakeAim(void)      { int a = g_aim; g_aim = INPUT_AIM_NONE; return a; }
+float    Input_Vertical(void)     { return g_vertical; }
+unsigned Input_CommandFlags(void) { return g_cmd_flags; }
+void     Input_Impulse(int n)     { g_impulse = n; }
+int      Input_TakeImpulse(void)  { int i = g_impulse; g_impulse = 0; return i; }
+
+static void gather_command_flags(const unsigned char down[INPUT_ACTIONS])
+{
+    int attack = down[INPUT_ATTACK];
 
     g_cmd_flags = 0;
-    if (key_down(PAL_KEY_LSHIFT) || key_down(PAL_KEY_RSHIFT)) g_cmd_flags |= INPUT_CMD_RUN;
+    if ((down[INPUT_SPEED] != 0) != (g_run_lock != 0)) g_cmd_flags |= INPUT_CMD_RUN;
     if (attack) g_cmd_flags |= INPUT_CMD_ATTACK;
     else if (g_attack_was_down) g_cmd_flags |= INPUT_CMD_ATTACKUP;
     g_attack_was_down = attack;
-    if (key_down(PAL_KEY_SPACE)) g_cmd_flags |= INPUT_CMD_JUMP;
-    if (key_down(PAL_KEY_E) || key_down(PAL_KEY_ENTER)) g_cmd_flags |= INPUT_CMD_USE;
-    for (k = 0; k <= 9; k++)
-        if (key_down((pal_key)(PAL_KEY_0 + k))) g_impulse = (k == 0) ? 10 : k;
+    if (down[INPUT_JUMP]) g_cmd_flags |= INPUT_CMD_JUMP;
+    if (down[INPUT_USE]) g_cmd_flags |= INPUT_CMD_USE;
+}
+
+/* What retail does once per press: aim (0x43d520: the actor's pitch) and camera height. */
+static void gather_presses(const unsigned char down[INPUT_ACTIONS])
+{
+#define PRESSED(a) (down[a] && !g_was[a])
+    if (PRESSED(INPUT_AIMUP))    g_aim = INPUT_AIM_UP;
+    if (PRESSED(INPUT_AIMDOWN))  g_aim = INPUT_AIM_DOWN;
+    if (PRESSED(INPUT_RAISECAM)) g_camera |= INPUT_CAMERA_RAISE;
+    if (PRESSED(INPUT_MIDCAM))   g_camera |= INPUT_CAMERA_MID;
+    if (PRESSED(INPUT_LOWERCAM)) g_camera |= INPUT_CAMERA_LOWER;
+#undef PRESSED
+    memcpy(g_was, down, sizeof g_was);
+    g_vertical = (float)(down[INPUT_UP] - down[INPUT_DOWN]);
+}
+
+static float clamp1(float v) { return v < -1.0f ? -1.0f : v > 1.0f ? 1.0f : v; }
+
+/* 0x4a4f80: a small deflection is none, a larger one is averaged with the last. */
+static float pad_axis(float raw, float *last)
+{
+    if (fabsf(raw) <= PAD_DEADZONE)
+        return 0.0f;                    /* and keeps the old average, as retail does */
+    *last = (*last + clamp1(raw)) * 0.5f;
+    return *last;
+}
+
+static void pad_poll(void)
+{
+    float        axes[6] = { 0 };
+    unsigned int buttons = 0u;
+
+    if (!g_tune.pad || !PAL_Input_Gamepad(0, axes, &buttons)) {
+        axes[0] = axes[1] = 0.0f;
+        buttons = 0u;
+    }
+    Input_PadSample(axes[0], axes[1], buttons);
+}
+
+void Input_PadSample(float x, float y, unsigned buttons)
+{
+    int i;
+
+    g_pad_now[0] = pad_axis(x, &g_pad_x);
+    g_pad_now[1] = pad_axis(y, &g_pad_y);
+    for (i = 0; i < BIND_PAD_BUTTONS; i++) {
+        int now = (buttons >> i & 1u) != 0u;
+
+        if (now && !g_pad[i]) {
+            g_pad[i] = 1u;
+            Input_RunBinding(BIND_PAD(i));
+        }
+        g_pad[i] = (unsigned char)now;
+    }
+}
+
+/* Mouse and stick, 0x43ce20..0x43d1a0 and the end of 0x43d520. `turn` is radians to the
+ * right, `forward` and `side` are in units of the walking speed. */
+static void gather_analog(int mdx, int mdy, float dt, int strafe, float *turn, float *forward,
+                          float *side)
+{
+    const float rate = SENSITIVITY_GAIN * g_tune.turnSpeed * INPUT_DEG2RAD * dt;
+    float       x, y;
+
+    if (g_tune.mouse && dt > 0.0f) {
+        x = clamp1((float)mdx * MOUSE_FRAME / (dt * MOUSE_FULL)) * g_tune.mouseX;
+        y = clamp1((float)mdy * MOUSE_FRAME / (dt * MOUSE_FULL)) * g_tune.mouseY;
+        if (strafe) *side += x * SENSITIVITY_GAIN;
+        else        *turn += x * rate;
+        *forward += (g_tune.mouseFlipY ? -y : y) * SENSITIVITY_GAIN;
+    }
+    if (g_tune.pad) {
+        x = (g_tune.padFlipX ? -1.0f : 1.0f) * g_pad_now[0] * g_tune.padX;
+        y = g_pad_now[1] * g_tune.padY;
+        if (strafe || g_tune.padStrafe) *side += x * SENSITIVITY_GAIN;
+        else                            *turn += x * rate;
+        *forward += (g_tune.padFlipY ? -y : y) * SENSITIVITY_GAIN;
+    }
 }
 
 void Input_GetMoveIntent(float *forward, float *side, float *yawDeltaRad)
@@ -326,6 +489,15 @@ void Input_Init(void)
     g_mouse_dx = 0;
     g_mouse_dy = 0;
     g_pad_dir = 0;
+    memset(g_latch, 0, sizeof g_latch);
+    memset(g_was, 0, sizeof g_was);
+    memset(g_pad, 0, sizeof g_pad);
+    g_pad_x = g_pad_y = g_pad_now[0] = g_pad_now[1] = 0.0f;
+    g_look_on = 1;
+    g_run_lock = 0;
+    g_aim = g_impulse = 0;
+    g_camera = 0u;
+    Bind_Defaults(0);
     Input_ClearMenuActions();
     Input_SetConsoleMode(0);
     if (PAL_Input_Init() != PAL_OK) {
@@ -355,19 +527,23 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     float   vel[3];
     float   yawRad;
     float   fwd = 0.0f, strafe = 0.0f, speed;
-    float   turn = 0.0f;
-    int     mdx = g_mouse_dx;
-
-    /* Consume mouse motion even when there is no live player, so it does not
-     * burst into the first frame after a respawn. */
-    g_mouse_dx = 0;
-    g_mouse_dy = 0;
+    float   turn = 0.0f, analogForward = 0.0f, analogSide = 0.0f;
+    int     mdx = g_mouse_dx, mdy = g_mouse_dy, turnKeys;
+    unsigned char down[INPUT_ACTIONS];
 
     g_intent_forward = 0.0f;
     g_intent_side = 0.0f;
     g_intent_yaw = 0.0f;
     g_cmd_flags = 0;
+    g_vertical = 0.0f;
 
+    pad_poll();
+    /* Motion with no player to receive it is dropped, so that it does not burst into the
+     * first frame after a respawn; motion in a frame without length waits for the next. */
+    if (dt > 0.0f || playerSlot < 0) {
+        g_mouse_dx = 0;
+        g_mouse_dy = 0;
+    }
     if (!g_inited || pool == NULL)
         return;
     if (!Entity_IsLive(pool, playerSlot))
@@ -382,29 +558,31 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     Entity_GetAngles(e, angles);
     Entity_GetVelocity(e, vel);
 
-    /* Entity angle fields are RADIANS (entity lane); the mouse/key rates are
-     * authored in degrees, converted here. Mouse look is frame-independent. */
-    turn += (float)mdx * (INPUT_MOUSE_DEG_PER_PX * INPUT_DEG2RAD);
-    if (key_down(PAL_KEY_LEFT))  turn -= INPUT_KEY_TURN_DPS * INPUT_DEG2RAD * dt;
-    if (key_down(PAL_KEY_RIGHT)) turn += INPUT_KEY_TURN_DPS * INPUT_DEG2RAD * dt;
+    /* Entity angles are radians; the variables are in degrees. */
+    actions_gather(down);
+    turnKeys = down[INPUT_TURNRIGHT] - down[INPUT_TURNLEFT];
+    fwd    = (float)(down[INPUT_FORWARD] - down[INPUT_BACKWARD]);
+    strafe = (float)(down[INPUT_STRAFERIGHT] - down[INPUT_STRAFELEFT]);
+    if (down[INPUT_STRAFE]) {           /* 0x43c930: the turn keys step sideways */
+        strafe = clamp1(strafe + (float)turnKeys);
+        turnKeys = 0;
+    }
+    turn = (float)turnKeys * g_tune.turnSpeed * INPUT_DEG2RAD * dt;
+    gather_analog(mdx, mdy, dt, down[INPUT_STRAFE], &turn, &analogForward, &analogSide);
     angles[0] += turn;
-
-    if (key_down(PAL_KEY_W) || key_down(PAL_KEY_UP))    fwd += 1.0f;
-    if (key_down(PAL_KEY_S) || key_down(PAL_KEY_DOWN))  fwd -= 1.0f;
-    if (key_down(PAL_KEY_D)) strafe += 1.0f;
-    if (key_down(PAL_KEY_A)) strafe -= 1.0f;
-
-    /* Right/left arrows are turn-only; A/D are the strafe keys. */
-    speed = (key_down(PAL_KEY_LSHIFT) || key_down(PAL_KEY_RSHIFT)) ? 2.0f : 1.0f;
+    speed = down[INPUT_SPEED] ? 2.0f : 1.0f;
 
     if (fwd * fwd + strafe * strafe > 1.0f) {
         float inv = 1.0f / sqrtf(fwd * fwd + strafe * strafe);
         fwd *= inv;
         strafe *= inv;
     }
+    fwd += analogForward;
+    strafe += analogSide;
 
     yawRad = angles[0];
-    gather_command_flags();
+    gather_command_flags(down);
+    gather_presses(down);
     if (g_script_driven) {
         g_intent_forward = fwd;
         g_intent_side    = strafe;

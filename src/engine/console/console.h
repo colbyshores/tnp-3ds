@@ -46,7 +46,7 @@ typedef void (*ConsolePrintFn)(const char *line, void *user);
 
 /* Cvar flags (retail 0x18 flag word; bits used by the dispatcher). */
 #define CON_FLAG_CLAMP    0x1u   /* numeric writes clamp to [min,max] */
-#define CON_FLAG_ARCHIVE  0x2u   /* archive-worthy (bookkeeping only here) */
+#define CON_FLAG_ARCHIVE  0x2u   /* kept in userdef.cfg (config/userdef.h) */
 #define CON_FLAG_USER_RO  0x4u   /* rejected for human/console+command-line writes */
 
 /* Command flags. */
@@ -91,6 +91,7 @@ const char  *Console_CvarName(int index);
 float       Console_CvarValue(const ConsoleCvar *var);
 const char *Console_CvarString(const ConsoleCvar *var);
 int         Console_CvarIsString(const ConsoleCvar *var);
+unsigned    Console_CvarFlags(const ConsoleCvar *var);
 
 float       Console_GetFloat(const char *name, float fallback);
 const char *Console_GetString(const char *name, const char *fallback);
@@ -142,6 +143,8 @@ void Console_SetExecReader(ConsoleExecReadFn fn, void *user);
  * Console_AddCommand("exec", Console_Exec, 0). With no reader installed it
  * prints "Unable to EXEC <file>" and does nothing. */
 void Console_Exec(int argc, char **argv);
+/* Run a script held in memory, line by line. `text` is written to. */
+void Console_RunScript(char *text);
 
 #ifdef __cplusplus
 }

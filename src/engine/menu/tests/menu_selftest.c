@@ -40,6 +40,11 @@ static int host_in_game(void) { return g_ingame; }
 static const char *g_title = "Crown Plaza";
 static const char *host_title(void) { return g_title; }
 static float host_value(const char *cvar, float d) { return strcmp(cvar, "MIDI_VOLUME") == 0 ? 0.1f : d; }
+static int  g_reset;
+static char g_bound[40];
+static const char *host_on(int slot) { return slot == 9 ? "+jump" : ""; }
+static void host_bind(const char *c, int slot) { snprintf(g_bound, sizeof g_bound, "%s %d", c, slot); }
+static void host_reset(void) { g_reset++; }
 static const char *g_slot2 = "Bradley";
 static int host_slot(int slot, char *out, size_t cap)
 {
@@ -53,7 +58,8 @@ static void type(const char *s) { while (*s) Menu_TypeChar(*s++); }
 
 static void test_save_load(void)
 {
-    static const MenuHost host = { host_in_game, host_slot, host_title, host_value };
+    static const MenuHost host = { host_in_game, host_slot, host_title, host_value, NULL,
+                                   host_on, host_bind, host_reset };
 
     Menu_SetHost(&host);
     g_ingame = 0;
@@ -104,6 +110,42 @@ static void test_save_load(void)
           nearly(Menu_ItemValue(3), 0.2f), "sliders show the live variables");
     Menu_Move(1); Menu_Adjust(1);
     check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME 0.15") == 0, "and step from them");
+
+    /* Remap Controls. */
+    Menu_Open(); Menu_Move(4); Menu_Activate(); Menu_Activate(); Menu_Activate();
+    check(strcmp(Menu_Title(), "REMAP CONTROLS") == 0 && strcmp(Menu_ItemName(1), "Forward") == 0 &&
+          strcmp(Menu_ItemName(28), "Aim Down") == 0, "remap rows in retail order");
+    Menu_Activate();
+    check(g_reset == 1 && !Menu_Capturing(), "first row resets");
+    Menu_Move(1); Menu_Activate();
+    check(Menu_Capturing() && !Menu_Asking(), "a row waits for a key");
+    Menu_Move(1);
+    check(Menu_Selected() == 1, "and stays selected");
+    Menu_CaptureKey(7);
+    check(!Menu_Capturing() && strcmp(g_bound, "+forward 7") == 0, "a free key is taken at once");
+    g_bound[0] = '\0';
+    Menu_Activate(); Menu_CaptureKey(9);
+    check(Menu_Asking() && g_bound[0] == '\0', "a used one is asked about");
+    Menu_CaptureAnswer(0);
+    check(!Menu_Capturing() && g_bound[0] == '\0', "no: nothing changes");
+    Menu_Activate(); Menu_CaptureKey(9); Menu_CaptureAnswer(1);
+    check(strcmp(g_bound, "+forward 9") == 0, "yes: it is taken over");
+    Menu_Activate(); Menu_CaptureCancel();
+    check(!Menu_Capturing() && strcmp(Menu_Title(), "REMAP CONTROLS") == 0, "Escape gives up");
+    Menu_Move(28); Menu_Activate();
+    check(Menu_ItemGreyed(29) && !Menu_Capturing(), "Scores has nothing to do here");
+    Menu_Back();
+    check(strcmp(Menu_Title(), "CONTROLS") == 0, "back to Controls");
+    /* What this machine cannot have is grey, says why, and cannot be changed. */
+    Menu_Back(); Menu_Move(1); Menu_Activate(); Menu_Move(2);
+    check(Menu_ItemGreyed(2) && Menu_ItemGreyed(3) && Menu_ItemNote(2)[0] != '\0', "no CD");
+    Menu_Activate();
+    check(Menu_PendingCommand()[0] == '\0', "the CD switch is dead");
+    Menu_Move(1); Menu_Adjust(1);
+    check(Menu_PendingCommand()[0] == '\0', "and its volume");
+    Menu_Back(); Menu_Move(1); Menu_Activate();
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_ItemGreyed(0) && Menu_ItemNote(0)[0] != '\0',
+          "no video modes");
     Menu_Open(); Menu_Move(2);
 
     Menu_Move(1); Menu_Activate();
@@ -204,9 +246,10 @@ int main(void)
           "controls item names/order (menu-values.md 3.1 record order)");
     memset(fb, 0x7f, sizeof(fb));
     check(Menu_Draw(fb, 64, 64, &f, 9) > 0, "controls submenu draws (data-driven)");
-    Menu_Activate();                       /* Remap Controls (parked) */
-    check(Menu_IsOpen() && Menu_PendingCommand()[0] == '\0',
-          "Remap Controls is a parked no-op (invents no command)");
+    Menu_Activate();                       /* Remap Controls */
+    check(strcmp(Menu_Title(), "REMAP CONTROLS") == 0 && Menu_PendingCommand()[0] == '\0',
+          "Remap Controls opens, with no command");
+    Menu_Back();
     Menu_Move(1); Menu_Activate();         /* Joystick -> JOYSTICK */
     check(strcmp(Menu_PendingCommand(), "JOYSTICK") == 0 && Menu_IsOpen() &&
           Menu_Selected() == 1, "Joystick records its pinned cvar, stays open");
@@ -384,10 +427,10 @@ int main(void)
     check(strcmp(Menu_PendingCommand(), "MIDI_VOLUME 0.95") == 0,
           "MIDI_VOLUME decrement writes 0.95");
     (void)Menu_TakePendingCommand();
-    Menu_Move(2);
+    Menu_Move(4);
     Menu_Adjust(-1);
-    check(strcmp(Menu_PendingCommand(), "CD_VOLUME 0.15") == 0,
-          "CD_VOLUME decrement writes 0.15");
+    check(strcmp(Menu_PendingCommand(), "SND_VOLUME 0.45") == 0,
+          "SND_VOLUME decrement writes 0.45");
     (void)Menu_TakePendingCommand();
     Menu_Back();
 

@@ -290,7 +290,8 @@ pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
 }
 
 /* ---- input -------------------------------------------------------------- *
- *   Circle Pad / D-Pad  move + strafe     L / R      turn
+ *   Circle Pad  move + strafe     L / R      turn
+ *   D-Pad       up next weapon, left/right choose item, down use it; menus: arrows
  *   A attack   B jump   Y use   X run     START menu (Esc)   SELECT accept (Enter)
  *   Touch       drag on the bottom screen = mouse look
  * There is no text entry (g_charfn never fires): the console is not reachable.
@@ -310,9 +311,11 @@ void PAL_Input_SetGrab(int on)      { (void)on; }
 void PAL_Input_Pump(void)
 {
     static const struct { u32 pad; pal_key key; } map[] = {
-        { KEY_DUP | KEY_CPAD_UP, PAL_KEY_UP }, { KEY_DDOWN | KEY_CPAD_DOWN, PAL_KEY_DOWN },
+        { KEY_CPAD_UP, PAL_KEY_UP }, { KEY_CPAD_DOWN, PAL_KEY_DOWN },
         { KEY_L, PAL_KEY_LEFT }, { KEY_R, PAL_KEY_RIGHT },
-        { KEY_DLEFT | KEY_CPAD_LEFT, PAL_KEY_A }, { KEY_DRIGHT | KEY_CPAD_RIGHT, PAL_KEY_D },
+        { KEY_CPAD_LEFT, PAL_KEY_A }, { KEY_CPAD_RIGHT, PAL_KEY_D },
+        { KEY_DUP, PAL_KEY_R }, { KEY_DDOWN, PAL_KEY_F },            /* weapon, use item */
+        { KEY_DLEFT, PAL_KEY_LBRACKET }, { KEY_DRIGHT, PAL_KEY_RBRACKET },   /* item */
         { KEY_A | KEY_ZR, PAL_KEY_LCTRL }, { KEY_B, PAL_KEY_SPACE }, { KEY_Y, PAL_KEY_E },
         { KEY_X | KEY_ZL, PAL_KEY_LSHIFT }, { KEY_START, PAL_KEY_ESCAPE },
         { KEY_SELECT, PAL_KEY_ENTER },

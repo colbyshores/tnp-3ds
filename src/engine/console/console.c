@@ -300,6 +300,8 @@ const char *Console_CvarString(const ConsoleCvar *var)
     return var != NULL ? var->str : "";
 }
 
+unsigned Console_CvarFlags(const ConsoleCvar *var) { return var != NULL ? var->flags : 0u; }
+
 int Console_CvarIsString(const ConsoleCvar *var)
 {
     return var != NULL && var->is_string;
@@ -674,6 +676,12 @@ static void exec_run_buffer(char *buf)
             break;
         line = nl + 1;
     }
+}
+
+void Console_RunScript(char *text)
+{
+    if (text != NULL)
+        exec_run_buffer(text);
 }
 
 void Console_Exec(int argc, char **argv)

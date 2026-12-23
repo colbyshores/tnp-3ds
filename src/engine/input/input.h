@@ -130,8 +130,59 @@ void               Input_ResetMouse(void);   /* consume accumulated motion */
 #define INPUT_CMD_USE      0x080u
 void     Input_SetScriptDriven(int on);
 unsigned Input_CommandFlags(void);
-int      Input_LookHeld(void);       /* +look (left Alt): the camera looks ahead */
-int      Input_TakeImpulse(void);    /* 1..10 weapon keys, 0 = none */
+int      Input_LookHeld(void);       /* looktoggle or +look: the camera looks ahead */
+int      Input_TakeImpulse(void);    /* the `impulse` typed or bound, 0 = none */
+void     Input_Impulse(int n);
+
+/* ---- actions and bindings (bind.h says which key does what) ---------------------- */
+
+/* Lasting actions, "+name" in a binding or at the console (retail 0x43b880). */
+typedef enum InputAction {
+    INPUT_FORWARD, INPUT_BACKWARD, INPUT_TURNLEFT, INPUT_TURNRIGHT, INPUT_STRAFELEFT,
+    INPUT_STRAFERIGHT, INPUT_STRAFE, INPUT_UP, INPUT_DOWN, INPUT_JUMP, INPUT_SPEED,
+    INPUT_USE, INPUT_ATTACK, INPUT_LOOK, INPUT_RAISECAM, INPUT_MIDCAM, INPUT_LOWERCAM,
+    INPUT_AIMUP, INPUT_AIMDOWN, INPUT_ACTIONS
+} InputAction;
+
+const char *Input_ActionName(int action);       /* without the '+'; NULL past the end */
+void        Input_Latch(int action, int on);    /* "+name" / "-name" at the console */
+
+/* Run the command on a slot, if it holds one that is not an action. The engine calls this
+ * for a key pressed in the game; pad buttons come here by themselves. */
+void        Input_RunBinding(int slot);
+void        Input_SetCommandHandler(void (*run)(const char *command));
+
+int  Input_ToggleLook(void);         /* `looktoggle`, returns the new state */
+int  Input_ToggleRunLock(void);      /* `speedtoggle`: +speed now means walk */
+
+enum { INPUT_AIM_NONE, INPUT_AIM_UP, INPUT_AIM_CENTER, INPUT_AIM_DOWN };
+void  Input_AimCenter(void);         /* `aimcenter` */
+int   Input_TakeAim(void);           /* pitch to give the actor: 45, 0 or -45 degrees */
+float Input_Vertical(void);          /* -1 crouch, 1 stand up (p_CmdVertical) */
+
+/* The client command bits CameraUpdatePosition tests. The three heights last one call. */
+#define INPUT_CAMERA_LOOK  0x10000000u
+#define INPUT_CAMERA_RAISE 0x01000000u
+#define INPUT_CAMERA_MID   0x00004000u
+#define INPUT_CAMERA_LOWER 0x02000000u
+unsigned Input_CameraBits(void);
+
+/* The console variables that shape input; the engine passes them on when one changes. */
+typedef struct InputTuning {
+    float turnSpeed;                 /* in_TurnSpeed, degrees per second */
+    int   mouse;                     /* MOUSE */
+    float mouseX, mouseY;            /* MouseSensitivityX: turning, Y: walking */
+    int   mouseFlipY;                /* in_FlipMouseY: pushing the mouse walks forward */
+    int   pad;                       /* JOYSTICK */
+    float padX, padY;                /* JoySensitivityX, JoySensitivityY */
+    int   padStrafe;                 /* joyStrafe: the stick steps sideways */
+    int   padFlipX, padFlipY;        /* in_FlipJoyX, in_FlipJoyY */
+} InputTuning;
+void Input_SetTuning(const InputTuning *t);
+
+/* One sample of the stick (y down, -1..1) and buttons; Input_Frame takes it from the
+ * PAL, tests call it. */
+void Input_PadSample(float x, float y, unsigned buttons);
 
 void Input_GetMoveIntent(float *forward, float *side, float *yawDeltaRad);
 InputConsoleEvent  Input_TakeConsoleEvent(int *ch);

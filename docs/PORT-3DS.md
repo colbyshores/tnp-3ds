@@ -54,7 +54,8 @@ the fine one is ready. The values are in `src/pal/n3ds/Makefile` and `main_n3ds.
 
 | Input | Action |
 |---|---|
-| Circle Pad / D-Pad | move, strafe; menu navigation |
+| Circle Pad | move, strafe; menu navigation |
+| D-Pad | up: next weapon; left/right: choose item; down: use item; in menus: navigation |
 | L / R | turn |
 | A (or ZR) | fire; menu accept |
 | B | jump |

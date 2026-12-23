@@ -29,7 +29,7 @@
  * item records its pinned item+0x80 text (see the pending-command contract
  * below) and its pinned value set (menu-values.md §3); the lane never calls the
  * console. Out of scope and parked as explicit no-op items where the entry item
- * is pinned: Remap Controls (0x509A50, 30 bind rows) and Video Modes / Choose
+ * is pinned: Video Modes / Choose
  * Mode (0x50F9D8, runtime-populated). Multiplayer's Dedicated Server/Choose
  * Protocol are likewise not implemented (not needed for the single-player path).
  *
@@ -74,10 +74,26 @@ typedef struct MenuHost {
     int         (*slotText)(int slot, char *out, size_t cap); /* 1 = used; slot 1..9 */
     const char *(*levelTitle)(void);                         /* default description */
     float       (*value)(const char *cvar, float fallback);  /* read when a screen opens */
+    /* Bindings, for Remap Controls. A `slot` is whatever number the keyboard side uses. */
+    void        (*keysOf)(const char *command, char *out, size_t cap);
+    const char *(*commandOn)(int slot);                      /* "" = free */
+    void        (*rebind)(const char *command, int slot);
+    void        (*rebindDefaults)(void);
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 
 int  Menu_ItemGreyed(int index);
+/* Why a grey item is grey, "" when there is nothing to say. Shown under the list. */
+const char *Menu_ItemNote(int index);
+
+/* Remap Controls (0x509A50) waits for a key: hand it the next one pressed. A key that
+ * already does something is asked about first; Menu_Asking() is 1 until
+ * Menu_CaptureAnswer. Escape is Menu_CaptureCancel. */
+int  Menu_Capturing(void);
+int  Menu_Asking(void);
+void Menu_CaptureKey(int slot);
+void Menu_CaptureAnswer(int yes);
+void Menu_CaptureCancel(void);
 
 /* A Save row being written: Enter starts it, printable characters and backspace (8) go to
  * Menu_TypeChar, Enter commits (no text = the level's title), Escape gives up. */

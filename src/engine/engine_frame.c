@@ -1365,7 +1365,7 @@ void Engine_Frame(void)
      * tick so it reads the player's post-tick origin, then publish the listener
      * and render against the same cached eye origin. */
     if (!EngineLevel_IsFrozen() && !Menu_IsOpen())
-        EngineCamera_Frame(Input_LookHeld() ? 0x10000000u : 0u);
+        EngineCamera_Frame(Input_CameraBits());
     if (EngineCamera_Slot() < 0)      /* no script object: the old formula stands in */
         camera_follow_step();
 

@@ -13,6 +13,7 @@
  *
  * Provenance: original.
  */
+#include "input/bind.h"
 #include "input/input.h"
 #include "entity/entity.h"
 #include "menu/menu.h"
@@ -81,6 +82,130 @@ static void vel(EntityPool *pool, int slot, float out[3])
 static void ang(EntityPool *pool, int slot, float out[3])
 {
     Entity_GetAngles(Entity_At(pool, slot), out);
+}
+
+static char g_ran[8][BIND_CMD_MAX];
+static int  g_runs;
+static void ran(const char *c) { snprintf(g_ran[g_runs++ & 7], BIND_CMD_MAX, "%s", c); }
+
+static void test_bindings(void)
+{
+    static const char *const names[] = { "SPACE", "pgup", "a", "7", "/", "+", "SEMICOLON", "mouse2", "joy12" };
+    int i, k[2], ok = 1;
+
+    Bind_Defaults(0);
+    for (i = 0; i < (int)(sizeof names / sizeof names[0]); i++)
+        ok &= Bind_Slot(names[i]) > 0 && Bind_Slot(Bind_Name(Bind_Slot(names[i]))) == Bind_Slot(names[i]);
+    for (i = PAL_KEY_NONE + 1; i < BIND_SLOTS; i++)
+        ok &= Bind_Canon(i) != i || Bind_Slot(Bind_Name(i)) == i;
+    check(ok, "every key has a name that finds it again");
+    check(Bind_Slot("PRINTSCREEN") < 0 && Bind_Slot("") < 0, "an unknown name is no key");
+    check(strcmp(Bind_Get(PAL_KEY_W), "+forward") == 0 && strcmp(Bind_Get(PAL_KEY_UP), "+forward") == 0 &&
+          strcmp(Bind_Get(PAL_KEY_SPACE), "+jump") == 0 && strcmp(Bind_Get(PAL_KEY_ENTER), "+use") == 0 &&
+          strcmp(Bind_Get(PAL_KEY_3), "impulse 3") == 0 && strcmp(Bind_Get(PAL_KEY_RCTRL), "+attack") == 0,
+          "the port's keys are the default");
+    check(strcmp(Bind_Get(PAL_KEY_TAB), "looktoggle") == 0 && strcmp(Bind_Get(PAL_KEY_PAGEDOWN), "+aimup") == 0,
+          "with retail's where there was none (0x4f1660)");
+    check(!Bind_Set(PAL_KEY_ESCAPE, "x") && !Bind_Set(PAL_KEY_BACKQUOTE, "x") && !Bind_Set(-1, "x") &&
+          !Bind_Set(BIND_SLOTS, "x"), "the menu and console keys stay");
+    /* 0x444390: a second key is added, a third replaces both. */
+    check(Bind_Remap("+use", PAL_KEY_U) && Bind_Find("+use", k, 2) == 1 && k[0] == PAL_KEY_U &&
+          Bind_Get(PAL_KEY_E)[0] == '\0', "third key: the old ones are gone");
+    Bind_Clear();
+    Bind_Set(PAL_KEY_K, "+use");
+    check(Bind_Remap("+use", PAL_KEY_L) && Bind_Find("+use", k, 2) == 2, "second key is added");
+    Bind_Retail();
+    check(strcmp(Bind_Get(PAL_KEY_SPACE), "+use") == 0 && strcmp(Bind_Get(PAL_KEY_W), "previtem") == 0 &&
+          strcmp(Bind_Get(PAL_KEY_ENTER), "useitem") == 0, "retail's own set");
+    Bind_Defaults(0);
+}
+
+static void test_script_mode(EntityPool *pool, int slot)
+{
+    InputTuning t = { 160.0f, 1, 0.5f, 0.25f, 1, 1, 0.5f, 1.0f, 0, 0, 1 };
+    float f, s, y;
+
+    Input_SetScriptDriven(1);
+    Input_SetTuning(&t);
+    Input_SetCommandHandler(ran);
+    Input_ResetMouse();
+#define FRAME() (Input_Frame(pool, slot, 1.0f / 30.0f), Input_GetMoveIntent(&f, &s, &y))
+    Input_HandleMouse(0, -50, 0);
+    FRAME();
+    check(fabsf(f - 0.5f) < 1e-5f && s == 0.0f && y == 0.0f, "mouse forward walks: 0.5 * 4 * 0.25");
+    Input_HandleMouse(1000, 0, 0);
+    FRAME();
+    check(fabsf(y + 2.0f * 160.0f / 30.0f * 0.0174532925f) < 1e-4f, "a fast mouse saturates at 100 per frame");
+    Input_HandleMouse(25, 0, 0);
+    Input_Frame(pool, slot, 1.0f / 120.0f); Input_GetMoveIntent(&f, &s, &y);
+    check(fabsf(y + 0.25f * 2.0f * 160.0f / 30.0f * 0.0174532925f) < 1e-4f, "and turns the same at 120 Hz");
+    Input_HandleKey(PAL_KEY_LALT, 1);
+    Input_HandleKey(PAL_KEY_LEFT, 1);
+    Input_HandleMouse(10, 0, 0);
+    FRAME();
+    check(y == 0.0f && fabsf(s - (-1.0f + 0.2f)) < 1e-4f, "+strafe: turn keys and mouse step sideways");
+    Input_HandleKey(PAL_KEY_LEFT, 0);
+    Input_HandleKey(PAL_KEY_LALT, 0);
+    t.mouse = 0; Input_SetTuning(&t);
+    Input_HandleMouse(50, 50, 0);
+    FRAME();
+    check(f == 0.0f && y == 0.0f, "MOUSE off: no effect");
+
+    Input_PadSample(0.02f, 0.0f, 0u);
+    FRAME();
+    check(y == 0.0f, "stick inside the dead zone (Input_Frame polls the real pad after this)");
+
+    /* Two keys on one action; the second still holds it. */
+    Input_HandleKey(PAL_KEY_W, 1); Input_HandleKey(PAL_KEY_UP, 1);
+    Input_HandleKey(PAL_KEY_W, 0);
+    FRAME();
+    check(f == 1.0f, "letting go of one of two keys");
+    Input_HandleKey(PAL_KEY_UP, 0);
+    Input_Latch(INPUT_FORWARD, 1);
+    FRAME();
+    check(f == 1.0f, "+forward typed at the console");
+    Input_Latch(INPUT_FORWARD, 0);
+
+    Bind_Set(PAL_KEY_J, "+attack");
+    Input_HandleKey(PAL_KEY_J, 1);
+    FRAME();
+    check(Input_CommandFlags() == INPUT_CMD_ATTACK, "a new key fires");
+    Input_HandleKey(PAL_KEY_J, 0);
+    FRAME();
+    check(Input_CommandFlags() == INPUT_CMD_ATTACKUP, "and lets go");
+    (void)Input_ToggleRunLock();
+    FRAME();
+    check(Input_CommandFlags() == INPUT_CMD_RUN, "run lock runs");
+    Input_HandleKey(PAL_KEY_RSHIFT, 1);
+    FRAME();
+    check(Input_CommandFlags() == 0u, "and Shift then walks (0x43c900)");
+    Input_HandleKey(PAL_KEY_RSHIFT, 0);
+    (void)Input_ToggleRunLock();
+
+    check(Input_CameraBits() == INPUT_CAMERA_LOOK, "looktoggle is on from the start");
+    (void)Input_ToggleLook();
+    Input_HandleKey(PAL_KEY_PAGEUP, 1);
+    Input_HandleKey(PAL_KEY_PAGEDOWN, 1);
+    Input_HandleKey(PAL_KEY_C, 1);
+    FRAME();
+    check(Input_CameraBits() == INPUT_CAMERA_RAISE && Input_TakeAim() == INPUT_AIM_UP &&
+          Input_Vertical() == -1.0f, "camera up, aim up, crouch");
+    FRAME();
+    check(Input_CameraBits() == 0u && Input_TakeAim() == INPUT_AIM_NONE && Input_Vertical() == -1.0f,
+          "once per press, crouch while held");
+    Input_HandleKey(PAL_KEY_PAGEUP, 0); Input_HandleKey(PAL_KEY_PAGEDOWN, 0); Input_HandleKey(PAL_KEY_C, 0);
+    (void)Input_ToggleLook();
+
+    g_runs = 0;
+    Input_RunBinding(PAL_KEY_Q); Input_RunBinding(PAL_KEY_W); Input_RunBinding(PAL_KEY_2);
+    check(g_runs == 2 && strcmp(g_ran[0], "prevweapon") == 0 && strcmp(g_ran[1], "impulse 2") == 0,
+          "commands run, actions do not");
+    g_runs = 0;
+    Input_PadSample(0.0f, 0.0f, 1u << 5); Input_PadSample(0.0f, 0.0f, 1u << 5);
+    check(g_runs == 1 && strcmp(g_ran[0], "nextweapon") == 0, "a pad button runs its command once");
+    Input_PadSample(0.0f, 0.0f, 0u);
+#undef FRAME
+    Input_SetScriptDriven(0);
 }
 
 int main(void)
@@ -152,18 +277,20 @@ int main(void)
     Input_HandleKey(PAL_KEY_W, 0);
     Input_HandleKey(PAL_KEY_D, 0);
 
-    /* Mouse look: 40 px * 0.25 = +10 degrees = +0.1745329 rad. */
-    Input_HandleMouse(40, 0, 0);
+    /* 10 of 100 mickeys * 0.5 * 4 * 160 deg/s at 30 Hz = 1.0667 degrees. */
+    Input_HandleMouse(10, 0, 0);
     Input_Frame(&pool, slot, 0.0f);
     ang(&pool, slot, a);
-    check(fabsf(a[0] - (-1.3962634f)) < 1e-4f,
-          "mouse dx 40 turns yaw by +10 degrees (radians stored)");
+    check(fabsf(a[0] - (-1.5707964f)) < 1e-4f, "a frame without length keeps the motion");
+    Input_Frame(&pool, slot, 1.0f / 30.0f);
+    ang(&pool, slot, a);
+    check(fabsf(a[0] - (-1.5521793f)) < 1e-4f, "mouse turns by the retail curve");
 
     /* Left arrow turns at 160 deg/s (in_TurnSpeed) for dt=0.1 -> -16 deg = -0.2792527 rad. */
     Input_HandleKey(PAL_KEY_LEFT, 1);
     Input_Frame(&pool, slot, 0.1f);
     ang(&pool, slot, a);
-    check(fabsf(a[0] - (-1.6755161f)) < 1e-4f,
+    check(fabsf(a[0] - (-1.8314321f)) < 1e-4f,
           "left arrow turns -16 degrees in 100 ms");
     Input_HandleKey(PAL_KEY_LEFT, 0);
 
@@ -239,7 +366,7 @@ int main(void)
     Input_ClearMenuActions();
     Input_Frame(&pool, slot, 0.1f);
     ang(&pool, slot, a);
-    check(fabsf(a[0] - (-1.9547688f)) < 1e-4f,
+    check(fabsf(a[0] - (-2.1106848f)) < 1e-4f,
           "held left still turns the player after the menu queue is cleared");
     Input_HandleKey(PAL_KEY_LEFT, 0);
 
@@ -413,6 +540,9 @@ int main(void)
         Input_HandleKey(PAL_KEY_DOWN, 0);
         Input_ClearMenuActions();
     }
+
+    test_bindings();
+    test_script_mode(&pool, slot);
 
     Input_Shutdown();
     printf("\n%d checks, %d failures\n", checks, failures);
