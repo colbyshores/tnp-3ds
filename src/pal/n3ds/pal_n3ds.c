@@ -182,11 +182,15 @@ pal_result PAL_Video_SetPalette(const uint8_t *rgb)
     return PAL_OK;
 }
 
-/* The LCD is mounted sideways: framebuffer columns are screen rows, bottom first. */
+/* The LCD is mounted sideways: framebuffer columns are screen rows, bottom first. The
+ * picture is stretched to the panel by repeating pixels, so a screen column that shows the
+ * same source column as its neighbour is copied from it. */
 static void present(const uint8_t *src, int sw, int sh)
 {
+    static u32 row[TOP_H];               /* source offset of output pixel i of a column */
+    static int rowh, roww;
     u16 *dst = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
-    int  x, y;
+    int  x, i;
 
     if (dst == NULL || src == NULL)
         return;
@@ -195,15 +199,53 @@ static void present(const uint8_t *src, int sw, int sh)
             vid.srcx[x] = (uint16_t)(x * sw / TOP_W);
         vid.mapw = sw;
     }
+    if (rowh != sh || roww != sw) {
+        const unsigned step = ((unsigned)sh << 16) / TOP_H;
+
+        for (i = 0; i < TOP_H; i++)
+            row[i] = (((unsigned)(TOP_H - 1 - i) * step) >> 16) * (unsigned)sw;
+        rowh = sh;
+        roww = sw;
+    }
     for (x = 0; x < TOP_W; x++) {
         const uint8_t *col = src + vid.srcx[x];
         u16           *out = dst + x * TOP_H;
-        unsigned       fy = 0, step = ((unsigned)sh << 16) / TOP_H;
-        for (y = TOP_H - 1; y >= 0; y--, fy += step)
-            out[y] = vid.pal[col[(fy >> 16) * (unsigned)sw]];
+        const u32     *r = row, *end = row + (TOP_H & ~1);
+
+        if (x > 0 && vid.srcx[x] == vid.srcx[x - 1]) {
+            memcpy(out, out - TOP_H, TOP_H * sizeof *out);
+            continue;
+        }
+        for (; r < end; r += 2, out += 2) {     /* two pixels per store */
+            const u32 pair = vid.pal[col[r[0]]] | (u32)vid.pal[col[r[1]]] << 16;
+
+            memcpy(out, &pair, sizeof pair);
+        }
     }
     gfxFlushBuffers();
     gfxSwapBuffers();
+}
+
+#define BOTTOM_W 320
+int PAL_Video_SecondScreen(int *width, int *height)
+{
+    if (width != NULL)  *width = BOTTOM_W;
+    if (height != NULL) *height = TOP_H;
+    return 1;
+}
+
+/* The bottom screen stays single-buffered (consoleInit), so it is written in place. */
+pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
+{
+    u16 *dst = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
+    int  x, y;
+
+    if (src == NULL || dst == NULL || w != BOTTOM_W || h != TOP_H)
+        return PAL_ERROR;
+    for (x = 0; x < w; x++, dst += TOP_H)
+        for (y = 0; y < h; y++)
+            dst[TOP_H - 1 - y] = vid.pal[src[y * w + x]];
+    return PAL_OK;                       /* flushed with the next top-screen present */
 }
 
 void PAL_Video_Update(void)
@@ -300,6 +342,18 @@ void PAL_Input_Pump(void)
     } else {
         touching = 0;
     }
+}
+
+int PAL_Input_Touch(int *x, int *y)
+{
+    touchPosition t;
+
+    if ((hidKeysHeld() & KEY_TOUCH) == 0)
+        return 0;
+    hidTouchRead(&t);
+    if (x != NULL) *x = t.px;
+    if (y != NULL) *y = t.py;
+    return 1;
 }
 
 /* Menus read the "gamepad": feed them the pad directly, whatever the key map is. */

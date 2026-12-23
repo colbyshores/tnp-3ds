@@ -62,7 +62,17 @@ int main(void){
     if (PAL_FS_LoadFile(p,&rd,&rsz)!=PAL_OK){printf("fs load FAIL\n");return 1;}
     int ok=(w==sizeof buf)&&(rsz==sizeof buf)&&memcmp(rd,buf,sizeof buf)==0;
     printf("fs write wrote=%zu readback=%zu %s\n", w, rsz, ok?"OK":"FAIL");
-    PAL_FS_FreeFile(rd); remove(p);
+    PAL_FS_FreeFile(rd);
+    /* rename replaces an existing file, and a missing source changes nothing */
+    { const char *q="pal_write_test.new"; unsigned char two[2]={7,9}; void *r2=0; size_t n2=0;
+      if (PAL_FS_OpenMode(q,&f,&sz,PAL_FS_WRITE)!=PAL_OK) return 1;
+      PAL_FS_Write(f,two,sizeof two); PAL_FS_Close(f);
+      ok = ok && PAL_FS_Rename(q,p)==PAL_OK && !PAL_FS_Exists(q);
+      ok = ok && PAL_FS_Rename(q,p)!=PAL_OK;
+      ok = ok && PAL_FS_LoadFile(p,&r2,&n2)==PAL_OK && n2==2 && memcmp(r2,two,2)==0;
+      printf("fs rename replaces %s\n", ok?"OK":"FAIL");
+      PAL_FS_FreeFile(r2); }
+    remove(p);
     if (!ok) return 1; }
   { /* UDP seam smoke (pal.h §8b): proves PAL_UDP_* links from libpal.a and a
        caller-owned socket can be opened/bound/closed with no global state.

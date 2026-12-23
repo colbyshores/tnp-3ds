@@ -332,6 +332,10 @@ void PAL_Video_Update(void)
 #endif
 }
 
+int PAL_Video_SecondScreen(int *width, int *height) { (void)width; (void)height; return 0; }
+pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
+{ (void)src; (void)w; (void)h; return PAL_NOTAVAILABLE; }
+
 pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride)
 {
     if (!vid.inited || !vid.pixels || !dst)

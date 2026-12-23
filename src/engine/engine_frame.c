@@ -1203,6 +1203,7 @@ static void phase_before_blit(void) { }
 static void phase_present(void)
 {
     Ren_Present_SyncBlitGate();   /* no-op until a Blit decision; then hand it to PAL */
+    Engine_SecondScreen();
     PAL_Video_Update();
 }
 

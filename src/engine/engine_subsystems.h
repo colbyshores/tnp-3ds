@@ -147,6 +147,8 @@ void Engine_ApplyPalette(int force);
 /* Draw the PDD, when it is open, into any index-8 buffer; panelRows is the height it is
  * stretched to (hud/hud_pdd.h). Returns pixels written. */
 int  Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows);
+/* The PDD on the machine's second screen, if it has one: touch and redraw. Per frame. */
+void Engine_SecondScreen(void);
 
 /* Keyboard events go through here: function keys, Escape and the PDD keys act, the rest
  * is Input_HandleKey. */

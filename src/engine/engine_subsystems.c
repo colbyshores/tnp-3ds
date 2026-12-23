@@ -1610,12 +1610,93 @@ int Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows)
     return Hud_PddDraw(fb, w, h, panelRows, &in);
 }
 
+/*
+ * PORT DECISION (PROJECT-SPEC 4.4): with a second screen the PDD is always up there and
+ * never over the game. Its eight tabs are touch buttons, a script that opens a section
+ * turns to that page. A redraw costs an Old 3DS a third of a frame, so it happens at once
+ * for a new page, four times a second at an exit (the marker blinks and the game waits
+ * anyway), and otherwise only when the page's data changed, looked at every two seconds.
+ */
+#define SECOND_REDRAW_EXIT 0.25
+#define SECOND_REDRAW_PLAY 2.0
+static uint8_t *g_second;                   /* its picture, NULL without a second screen */
+static int      g_second_section = PDD_MAP;
+
+/* What the page shows, as a hash. The area map uses none of the player's state. */
+static uint32_t second_signature(const EnginePdd *pdd)
+{
+    const NetStatState *stat = g_second_section == PDD_MAP ? NULL : Engine_StatState();
+    const uint8_t      *part[2] = { (const uint8_t *)pdd, (const uint8_t *)stat };
+    const size_t        size[2] = { sizeof *pdd, stat != NULL ? sizeof *stat : 0 };
+    uint32_t            hash = 2166136261u;
+    const char         *c;
+    size_t              i, k;
+
+    for (k = 0; k < 2; k++)
+        for (i = 0; i < size[k]; i++)
+            hash = (hash ^ part[k][i]) * 16777619u;
+    for (c = g_level_name; *c != '\0'; c++)
+        hash = (hash ^ (uint8_t)*c) * 16777619u;
+    return hash;
+}
+
+void Engine_SecondScreen(void)
+{
+    static int    state, w, h, touched, was_choosing;     /* state: 0 not asked, 1 present, -1 none */
+    static double next;
+    static uint32_t drawn;
+    uint32_t      signature;
+    EnginePdd    *pdd = EnginePlayers_Pdd();
+    const int    *levels;
+    double        now = PAL_Time_Seconds();
+    int           x, y, selected, choosing, open = pdd->openSection, shown = g_second_section;
+
+    if (state == 0) {
+        state = PAL_Video_SecondScreen(&w, &h) ? 1 : -1;
+        if (state > 0 && (g_second = (uint8_t *)PAL_Mem_Alloc((size_t)w * (size_t)h)) == NULL)
+            state = -1;
+    }
+    if (state < 0)
+        return;
+    choosing = EngineLevel_Choices(&levels, &selected);
+    if (open >= 0 && open < PDD_SECTIONS) {
+        g_second_section = open;
+        if (choosing == 0)
+            pdd->openSection = -1;          /* the keys stay with the game */
+    }
+    if (PAL_Input_Touch(&x, &y)) {
+        int row = (y * HUD_PDD_H / h - 44) / 20, column = x * HUD_PDD_W / w;
+        if (!touched && y * HUD_PDD_H / h >= 44 && row < PDD_SECTIONS / 2 &&
+            (column < 64 || column >= HUD_PDD_W - 58))
+            g_second_section = row + (column < 64 ? 0 : PDD_SECTIONS / 2);
+        touched = 1;
+    } else {
+        touched = 0;
+    }
+    if (shown == g_second_section && choosing == was_choosing && now < next)
+        return;
+    next = now + SECOND_REDRAW_PLAY;
+    signature = second_signature(pdd);
+    if (shown == g_second_section && choosing == 0 && was_choosing == 0 && drawn == signature)
+        return;
+    drawn = signature;
+    was_choosing = choosing;
+    next = now + (choosing > 0 ? SECOND_REDRAW_EXIT : SECOND_REDRAW_PLAY);
+    open = pdd->openSection;
+    pdd->openSection = g_second_section;
+    memset(g_second, 0, (size_t)w * (size_t)h);
+    (void)Engine_DrawPdd(g_second, w, h, h);
+    pdd->openSection = open;
+    (void)PAL_Video_PresentSecond(g_second, w, h);
+}
+
 /* The status bar, over the PDD while that is open (0x41c1e0: overlays 100..104). */
 static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
 {
     static const char *const help[3] = { "ARROWS to select", "ENTER to travel", "ESCAPE to cancel" };
     const int *levels;
-    int        n = Engine_DrawPdd(fb, w, h, h * HUD_PDD_H / HUD_VIRT_H), selected, i;
+    int        n = g_second != NULL ? 0 : Engine_DrawPdd(fb, w, h, h * HUD_PDD_H / HUD_VIRT_H);
+    int        selected, i;
 
     (void)st;
     /* 0x420480; retail's third line says TILDA, which is the console here. */

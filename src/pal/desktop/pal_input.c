@@ -173,6 +173,8 @@ void PAL_Input_Pump(void)
 #endif
 }
 
+int PAL_Input_Touch(int *x, int *y) { (void)x; (void)y; return 0; }
+
 int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
 {
 #ifdef PAL_HAVE_SDL2

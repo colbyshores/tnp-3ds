@@ -225,6 +225,17 @@ pal_result PAL_Video_SetPalette(const uint8_t *rgb /* 256*3 */);
 void PAL_Video_Update(void);
 
 /*
+ * PAL_Video_SecondScreen — 1 and the size when the machine has a second display the game
+ * can use (Nintendo 3DS: 320x240), else 0. The original had one screen; with two, the
+ * PDD lives on the second and never covers the game.
+ */
+int PAL_Video_SecondScreen(int *width, int *height);
+
+/* PAL_Video_PresentSecond — show a w*h INDEX8 picture there, in the current palette. The
+ * size must be the one reported above. PAL_NOTAVAILABLE without a second display. */
+pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h);
+
+/*
  * PAL_Video_ReadPixels — read back the current indexed framebuffer for the
  * screenshot path (M_ScreenShot @ 0x43e280, renderer.md §4: the only place the
  * framebuffer is read back in full). `dst` receives `height` rows of `stride`
@@ -670,6 +681,10 @@ void PAL_Input_Pump(void);
  * VID_HandlePause; menu-ui.md console/chat key grab releases the grab).
  */
 void PAL_Input_SetGrab(int on);
+
+/* PAL_Input_Touch — 1 while the second screen is touched, with the position in its
+ * pixels; 0 otherwise and on machines without one. */
+int PAL_Input_Touch(int *x, int *y);
 
 /*
  * PAL_Input_Gamepad — poll a gamepad. `axes` receives up to 6 floats (lx, ly,
