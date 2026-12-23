@@ -112,3 +112,24 @@
 ## Summary
 - Confirmed right: mode-switch structure and 500000-byte fallback, -bigmodes ignored, 16-bit D3D/8-bit SW gating, mip 0-2 upload and mip-3 clamping, mip distances doubled (500/1000 and 320/640 with min corner w), texture index-0 alpha/black and 5-bit truncation for the direct-colour path, TEXTUREPERSPECTIVE linear filter, CLAMP.TXT clamp dropped at 0x403c00, state 0/2/3 blends, ZFUNC/ZWRITE/cull, draw order and sorted see-through pass, alpha 150/100 and 0x80000 cutout, particle size/alpha lists and gamma/no-light colours, line alpha 255 and flags ignored, 2D blit/textured-quad switch and 256px split, menu blit auto logic, night-vision mask and panel hiding, projection formula form and >61-corner guard, ear-clipping structure, and section 9 points 5-10 agreement.
 - Wrong/unproven: F1 (liquid frame phase ×8 not ×16, MEDIUM), F2 (particle triangle apex up, LOW), F3 (line quad 4 px not 2, MEDIUM), F4 (4.1 dither/Gouraud/linear conditional, specular/fog not set there, LOW), F5 (0x80 bit omitted in section 1, LOW), F6 (night mask also covers sprites/lines, LOW), F7 ("gamma on light only" imprecise, LOW), plus unverified z constants, "every texture index 0", "faces repeat" (WRAPU/V=0 found, no wrap enable seen), corner order/rounding precision, and detailed capability-bit semantics.
+
+## Resolution (coordinator, after the audit)
+
+By the drafter of the note (Claude Opus 5.6), 2026-12-23, with the disassembly and the running original. Not yet verified by a second model.
+
+| Finding | Result | Evidence |
+|---|---|---|
+| F1, warp phase | Upheld: 8 x frame | 0x493d74 to 0x493da1. Measured on three liquids: off 0.4 to 1.2 with 8, 3.6 to 12.7 with 16. The choice of the frame doubles the phase (0x48629d), so the speed is that of SW. Two more errors of the note found here: warped faces have no surface origin, and are drawn at twice the size |
+| F2, particle triangle | Upheld: point up | Measured rows of pixels from the top: 1,2 and 2,2,4. The larger shape is a hexagon standing on its point |
+| F3, line 4 pixels wide | **Not upheld**, but the note was not right either | One side only is moved, so 2 at most. The direction is wrong in the original: 0x492152 to 0x492158 subtracts A's y from B's **x**. Measured: 2, 1, 2, 2 pixels for the same line drawn level, level turned round, upright, upright turned round, as the formula gives |
+| F4, states depend on the card | Upheld in words, no effect: the other branch is for emulated cards, which are never offered (0x40cb80, switch +0x13 = 0). Specular and fog are never set | 0x40b5b0; note reworded |
+| F5, bit 0x80 | Upheld, added | 0x40d080 |
+| F6, night vision | Upheld: sprites, shadows, particles and lines too | Measured with the player, a line and particles in the picture: no red or blue anywhere |
+| F7, "gamma on light only" | Upheld, reworded | 0x482920 |
+| Open: z constants | Read from the file: 0x51aac4 = 1.000625, 0x51aac8 = -20.01251, the same for sprites, lines and particles (0x51aacc, 0x51aad4, 0x51aa80) | data section |
+| Open: index 0 in every texture | Yes. All makers of textures pass kind 1, whose key flag is set | 0x403c24, 0x4046b0, 0x404be0; 0x4051c0 case 1. All textures were A1R5G5B5 in the run |
+| Open: do textures repeat | Yes. The address mode is state 3 (`TEXTUREADDRESS`), not 5 and 6: 1 = wrap, 3 = clamp when a clamp flag is set, as for sprites | 0x43a4c0; seen on every floor of the measured pictures |
+| Open: corner order and rounding of the triangle cut | Equal to the original's list in 16876 of 16879 faces | read from memory, note 5 and 8.1 |
+
+Found while checking: brush faces always cut out index 0 (0x498200 sets 0x80000) and never count as walls for the mip;
+the wall flag 0x4000 is not in the map files, the loader sets it (0x496994 to 0x496a22).

@@ -65,3 +65,16 @@ Spec: `d3d-mode.md:109` says 32 is vp_ambientlight (default, settable/clamped 0.
   - NuclearRodAI (0x037934-0x037953): i=200, RGB=200,150,150, r=500, clears 0x100000 -> both. Colours/intensity/raw r correct; annotation "(=496)" wrong (F1).
   - Glow (`Glow` 0x34ba7-0x34bc3): sets field 0x47 flags = 0x47320031|0x20000, radius field 0x53, number field 0x54 = intensity. 0x486b90 test/white-fill confirms white in 3D for number with zero upper 24 bits. Row's "both" is wrong (F2).
 - Section 9 agreement: points 1, 2, 4 (modulo hardcoded 32, F6), 8 agree with the checked code; point 3 agrees on the sum form, both light kinds, 16 limit/slot order, colour/white rule and brush exclusion, except `r = radius & 0xff0` (F1) and the missing active-sign-bit condition (F3). Point 8 (one colour, shadow black 150) confirmed.
+
+## Resolution (coordinator, after the audit)
+
+By the drafter of the note (Claude Opus 5.6), 2026-12-23, with the disassembly and the running original. Not yet verified by a second model.
+
+| Finding | Result | Evidence |
+|---|---|---|
+| F1, radius cut to 16 | **Not upheld.** The cut applies in the local game too | Line 107479 writes the server's own record of what a client has (third argument of 0x47abb0), not the actor that is drawn. The drawer reads the client's actor (0x5253cc), filled from the message by 0x41b8d0. Measured in a single-player level, server radius → client radius: 10 → 0, 20 → 16, 92 → 80, 100 → 96, 200 → 192, 500 → 496; the lights' R followed (100: 112..175). The script table now says that it holds the scripts' numbers |
+| F2, Glow | Upheld: 3D only | 0x47320031 holds 0x100000; no clearing in `Glow` |
+| F3, flag 0x80000000 | Upheld, added, with the other conditions for a place among the 16 | 0x486bb0, 0x486cac |
+| F4, sprite mask | Upheld: distance <= flickering R and d2 < r*r | 0x486b90 end, 0x48eba0 |
+| F5, 32, 205, +150/+50, pulse not visible | They are in the machine code; the decompiler drops them | 0x48deda (`fild 0x6b61d0`, compare, take the larger), same at 0x48ec41; 205 at 0x4e53c8; +50 and +150 at 0x4e53d4 and 0x4e53d8, used 0x48eae6 to 0x48eb0e; pulse 0x4913ab: `100 + 64*sin(...)`, rounded after the product, so not -1..1. Measured: pulse 0.23 to 0.80 against 0.24 to 0.81; blended sprites with 205 off by 1 to 3 |
+| F6, 32 is a variable | Upheld | `vp_ambientlight 100`: off 0.55 with 100, 2.4 with 32 |
