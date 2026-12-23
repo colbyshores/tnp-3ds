@@ -8,7 +8,8 @@
  *   friction    0x46f0b0
  *
  * The mover itself (sweeps, floors, steps) is world_collide.c. Polyobjs and subactors
- * are moved by world_effects.c, which also runs last in a frame.
+ * are moved by world_effects.c: brushes before the first actor, as in 0x402b80, subactors
+ * last in a frame.
  *
  * WHEN AN ACTOR MOVES (0x462920). Horizontal speed of 1 unit/s or less per axis counts as
  * none. An actor that came to rest on world floor (+0x120 0x20000) then sleeps until
@@ -19,10 +20,6 @@
  * FRICTION runs after the move, only with +0x11c bit 1 and only on the ground (0x800).
  *
  * PORT DECISIONS
- *   PD-WM1 Order. Retail runs every actor's script, then moves every brush, then every
- *          actor. World_Tick likewise runs all scripts, then calls this hook for every
- *          actor, but brushes move after that, in WorldEffects_Tick. Within a frame an
- *          actor thus meets the brushes where the previous frame left them.
  *   PD-WM2 The gravity and friction switches of world.h are test aids and have no retail
  *          counterpart; both are on in the game.
  *   PD-WM3 Gravity and friction constants come from World.params, not from the live

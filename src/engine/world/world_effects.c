@@ -119,6 +119,7 @@ static struct {
     uint8_t           scriptUnlinked[ENTITY_MAX_SLOTS];
     uint32_t          linkClock;        /* the pool's at the last upkeep */
     WorldEffectsStats stats;
+    int               brushesDone;  /* they moved in this frame's World_Tick       */
 } S;
 
 /* ---- entity access ------------------------------------------------------ */
@@ -1416,13 +1417,13 @@ void WorldEffects_OnDestroy(int slot)
     Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
 }
 
-void WorldEffects_Tick(float dt)
+/* The second loop of 0x402b80 (line 1396): every brush, in slot order. World_Tick calls it
+ * between the scripts and the other actors. */
+static void brushes_move(float dt)
 {
     uint32_t i;
     int      slot;
 
-    if (S.pool == NULL)
-        return;
     for (i = 0; S.polys != NULL && i < S.map->polyobjCount; i++) {
         Poly         *p = &S.polys[i];
         const Entity *e = (p->block != NULL && p->owner >= 0) ? live(p->owner) : NULL;
@@ -1446,6 +1447,25 @@ void WorldEffects_Tick(float dt)
         poly_link(e, 0);
         poly_texture(e);
     }
+}
+
+static void brushes_hook(World *world, float dt)
+{
+    if (S.pool == NULL || world != S.world)
+        return;
+    brushes_move(dt);
+    S.brushesDone = 1;
+}
+
+void WorldEffects_Tick(float dt)
+{
+    int slot;
+
+    if (S.pool == NULL)
+        return;
+    if (!S.brushesDone)                 /* no World_Tick before this: a level start, a test */
+        brushes_move(dt);
+    S.brushesDone = 0;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         Entity *e = live(slot);
         if (e != NULL && Entity_HasFlag(e, F_SUBACTOR))
@@ -1461,6 +1481,8 @@ void WorldEffects_Uninstall(void)
     uint32_t i;
     int      slot;
 
+    if (S.world != NULL && S.world->brushFn == brushes_hook)
+        S.world->brushFn = NULL;
     PcodePrims_SetActorGridProvider(NULL, NULL);
     PcodePrims_SetSetAnimProvider(NULL, NULL);
     PcodePrims_SetSubactorProvider(NULL, NULL);
@@ -1540,6 +1562,8 @@ int WorldEffects_Install(World *world, Map *map, EntityPool *pool,
 
     WorldEffects_Uninstall();
     S.world = world;
+    if (world != NULL)
+        world->brushFn = brushes_hook;
     S.map = map;
     S.pool = pool;
     S.particles = particles;

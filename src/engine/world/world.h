@@ -301,6 +301,9 @@ typedef void (*WorldMotionFn)(struct World *world, Entity *e, int slot, float dt
  * input wins over the script's. If it destroys the actor, the slot is not moved. */
 typedef void (*WorldPreMotionFn)(struct World *world, Entity *e, int slot);
 
+/* Moves every brush, once per tick, after the scripts and before any other actor. */
+typedef void (*WorldBrushFn)(struct World *world, float dt);
+
 typedef struct World {
     EntityPool         *pool;    /* borrowed; must outlive the World           */
     const PcodeObject  *object;  /* borrowed .RPC for name lookups, may be NULL */
@@ -314,6 +317,7 @@ typedef struct World {
 
     /* --- mover motion (C11). Off until World_SetMotion (world_motion.c). ------ */
     WorldMotionFn       motionFn;       /* NULL = no motion applied in a tick    */
+    WorldBrushFn        brushFn;        /* NULL = brushes move in WorldEffects_Tick */
     WorldPreMotionFn    preMotion;      /* NULL = no pre-motion intent override  */
     const Map          *map;            /* collision source, borrowed            */
     PhysGrids          *grids;          /* grids in use (points at embeddedGrids */
@@ -496,11 +500,12 @@ void World_ResetStats(World *world);
 /* Mover motion (C11)                                                  */
 /* ------------------------------------------------------------------ */
 /*
- * After every script of the frame has run, World_Tick calls the motion hook once per live
- * slot, in slot order. world_motion.c installs the retail actor driver (0x462920); its
- * header describes the rules and world_collide.h the mover. In short:
+ * After every script of the frame has run, World_Tick moves the brushes (brushFn, installed
+ * by world_effects.c) and then calls the motion hook once per live slot, in slot order.
+ * world_motion.c installs the retail actor driver (0x462920); its header describes the
+ * rules and world_collide.h the mover. In short:
  *
- *   - polyobjs and subactors are skipped: world_effects.c moves them;
+ *   - polyobjs and subactors are skipped: world_effects.c moves them, subactors last;
  *   - an actor at rest on world floor sleeps; one with +0x11c bit 3 falls until it rests;
  *     any other actor moves only while it has speed (own, or +0x80 for one frame);
  *   - gravity acts inside the move, on the step and, when nothing is underfoot, on the

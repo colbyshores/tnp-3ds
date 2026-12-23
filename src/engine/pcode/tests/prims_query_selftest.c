@@ -662,6 +662,40 @@ static void test_link_order(void)
     CALL("clearLineOfMotion", E_(me), E_(b));        want_i("not into the other", PCV_INT, 0);
 }
 
+/* 0x402b80: every script, then every brush, then every other actor. */
+static int   g_order_door;
+static float g_order_seen;
+static void order_probe(World *w, Entity *e, int slot, float dt)
+{
+    (void)w; (void)e; (void)dt;
+    if (slot != g_order_door)
+        g_order_seen = primi_getf(ent(g_order_door), 0x70u);
+}
+
+static void test_brush_order(void)
+{
+    int d;
+
+    reset();
+    (void)spawn(-500, 0, 0, 0, 5, 40);          /* a lower slot than the brush's */
+    g_order_door = d = door();
+    g_order_seen = -1.0f;
+    g_world.pool = &g_pool;
+    g_world.motionFn = order_probe;
+    primi_setf(ent(d), 0x7cu, 200.0f);          /* rises at 200 to z 100 */
+    primi_setf(ent(d), 0x98u, 0.0f);
+    primi_setf(ent(d), 0x9cu, -300.0f);
+    primi_setf(ent(d), 0xa0u, 100.0f);
+    (void)World_Tick(&g_world, 0.25f);
+    CHECK(g_order_seen == 50.0f, "an actor meets the brush where this frame has put it");
+    WorldEffects_Tick(0.25f);
+    CHECK(primi_getf(ent(d), 0x70u) == 50.0f, "and the brush moves once a frame");
+    WorldEffects_Tick(0.25f);
+    CHECK(primi_getf(ent(d), 0x70u) == 100.0f, "without World_Tick it moves here");
+    g_world.motionFn = NULL;
+    g_world.pool = NULL;
+}
+
 static void test_finders(void)
 {
     int me, ahead, left, behind, high;
@@ -827,6 +861,7 @@ int main(void)
             test_notch();
     }
     test_counts();
+    test_brush_order();
     test_finders();
     test_link_order();
     test_non_thinking();

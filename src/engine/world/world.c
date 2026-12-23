@@ -424,9 +424,13 @@ int World_Tick(World *world, float dt)
         }
 
     }
-    /* 2. mover motion (C11), after every script has run (0x402b80 makes it a separate
-     * pass). The hook is NULL unless World_SetMotion installed it, so world.c never
-     * names a Phys_* symbol. */
+    /* 2. brushes, after every script has run and before any actor moves (the second loop of
+     * 0x402b80, line 1396): an actor meets them where they are now, and what they carry
+     * (+0x80, +0x8c) is of this frame. */
+    if (world->brushFn != NULL)
+        world->brushFn(world, dt);
+    /* 3. mover motion (C11), the third loop. The hook is NULL unless World_SetMotion
+     * installed it, so world.c never names a Phys_* symbol. */
     for (slot = 0; world->motionFn != NULL && slot < WORLD_MAX_SCRIPTS; slot++) {
         if (Entity_IsLive(world->pool, slot))
             world->motionFn(world, Entity_At(world->pool, slot), slot, dt);
