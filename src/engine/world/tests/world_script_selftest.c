@@ -130,6 +130,10 @@ int main(void)
     CHECK(Entity_GetInt(Entity_At(&pool, child), 9) == 1 && Entity_GetFloat(Entity_At(&pool, child), 0xa4 / 4) == 1.0f && Entity_GetFloat(Entity_At(&pool, child), 0xa8 / 4) == 0.0f, "spawner and yaw only");
     a[1] = vf(7); a[2] = vf(8); a[3] = vf(9); r = call("spawnXYZ", 1, 4, a);
     CHECK(r.v.i > 0 && Entity_GetFloat(Entity_At(&pool, r.v.i), 0x6c / 4) == 8.0f, "spawnXYZ position");
+    a[0].tag = PCV_INT; a[0].v.i = 0;
+    CHECK(!Entity_IsLive(&pool, 0) && (r = call("spawn", 0, 1, a)).v.i > 0 && Entity_IsLive(&pool, r.v.i), "spawn(0) by a level service: slot 0 is free");
+    a[0].v.i = -1;
+    CHECK(call("spawn", 0, 1, a).v.i == -1, "no such spawner");
 
     /* CRT rand: the documented MSVC sequence from seed 1 is 41, 18467, 6334 */
     World_SeedRand(1u);

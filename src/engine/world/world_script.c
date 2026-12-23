@@ -261,8 +261,9 @@ int World_ScriptSpawn(void *user, int spawnerIndex, float levelClock)
     int     slot;
 
     (void)user;
-    if (g_pool == NULL || !Entity_IsLive(g_pool, spawnerIndex))
-        return -1;
+    /* PINNED: 0x44e320 takes the spawner's record by index and does not ask whether it is in
+     * use. The level services run as slot 0, which is normally free: their spawn(0) must work
+     * (proving_post 0x46be6 starts PROVING's blades through such a helper). */
     spawner = Entity_At(g_pool, spawnerIndex);
     if (spawner == NULL)
         return -1;
