@@ -466,17 +466,17 @@ static void test_convert(void)
     expect_int(Pcode_ValueConvert(I_CVFI, vf(-2.7f), &o), o, -3, "CVFI -2.7 -> -3");
     expect_int(Pcode_ValueConvert(I_CVFI, vf(0.0f), &o), o, 0, "CVFI 0.0");
     expect_int(Pcode_ValueConvert(I_CVFI, vf(-0.0f), &o), o, 0, "CVFI -0.0");
-    /* PORT PD1: out of range and NaN give INT32_MIN (retail stores 0) */
-    expect_int(Pcode_ValueConvert(I_CVFI, vf(1e20f), &o), o, INT32_MIN,
-               "CVFI huge -> INT32_MIN");
-    expect_int(Pcode_ValueConvert(I_CVFI, vf(-1e20f), &o), o, INT32_MIN,
-               "CVFI tiny -> INT32_MIN");
+    /* PINNED 0x43e510: the low dword of the 64-bit result; 0 for the x87 indefinite */
+    expect_int(Pcode_ValueConvert(I_CVFI, vf(1e20f), &o), o, 0,
+               "CVFI huge -> 0");
+    expect_int(Pcode_ValueConvert(I_CVFI, vf(-1e20f), &o), o, 0,
+               "CVFI hugely negative -> 0");
     expect_int(Pcode_ValueConvert(I_CVFI, vf(2147483648.0f), &o), o, INT32_MIN,
                "CVFI 2^31 -> INT32_MIN");
-    expect_int(Pcode_ValueConvert(I_CVFI, vf(INFINITY), &o), o, INT32_MIN,
-               "CVFI +inf -> INT32_MIN");
-    expect_int(Pcode_ValueConvert(I_CVFI, vf(NAN), &o), o, INT32_MIN,
-               "CVFI NaN -> INT32_MIN");
+    expect_int(Pcode_ValueConvert(I_CVFI, vf(INFINITY), &o), o, 0,
+               "CVFI +inf -> 0");
+    expect_int(Pcode_ValueConvert(I_CVFI, vf(NAN), &o), o, 0,
+               "CVFI NaN -> 0");
     /* largest float that survives a round-to-nearest into int32 */
     expect_int(Pcode_ValueConvert(I_CVFI, vf(2147483520.0f), &o), o, 2147483520,
                "CVFI 2^31-128 is the last in-range float");

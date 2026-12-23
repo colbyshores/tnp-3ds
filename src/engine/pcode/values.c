@@ -85,10 +85,7 @@
  *       (int)2.5 == 2 in the shipped engine. A caller that installs a chop
  *       control word (the render bracket) truncates instead; this port has no
  *       control word and pins nearest-even. Out-of-range or NaN input yields
- *       INT32_MIN; retail stores the low dword of the x87 integer indefinite,
- *       which is 0 — a documented divergence, chosen because C's out-of-range
- *       float->int cast is undefined behaviour and 0 would silently alias a real
- *       value.
+ *       the low dword retail stores (Pcode_FloatToInt).
  *   PD2 DIV by zero is NOT an error here: it reproduces the retail result
  *       (FLT_MAX float, or 0.0f for 0/0) and returns 0, because the retail
  *       interpreter continues after printing to the console. The console message
@@ -175,10 +172,6 @@ enum {
  * involved. Absolute, not relative. */
 #define PCODE_FLOAT_EQ_EPSILON 0.01
 
-/* CVFI input range that survives a round-to-nearest into int32. The largest
- * float below 2^31 is 2^31-128; INT32_MIN is exactly representable. */
-#define PCODE_CVFI_LO (-2147483648.0f)
-#define PCODE_CVFI_HI 2147483520.0f
 
 static void pcv_clear(PcodeValue *out)
 {
@@ -264,6 +257,17 @@ static int32_t f32_round_even(float f)
         r += 1;                           /* tie: move to the even neighbour */
     }
     return r;
+}
+
+/* PINNED 0x43e510: `fistp qword` under the default control word, then the LOW dword.
+ * A value outside int64, or NaN, stores the x87 integer indefinite, whose low dword is 0. */
+int32_t Pcode_FloatToInt(float f)
+{
+    if (f >= -2147483648.0f && f < 2147483648.0f)
+        return f32_round_even(f);
+    if (f > -9223372036854775808.0f && f < 9223372036854775808.0f)
+        return (int32_t)(uint32_t)(uint64_t)(int64_t)f;   /* integral at this size */
+    return 0;
 }
 
 /* strcmp with the C semantics the port decision names (compare as unsigned char,
@@ -575,13 +579,7 @@ int Pcode_ValueConvert(int op, PcodeValue in, PcodeValue *out)
             out->v.i = in.v.i;
             return PCODE_VALUE_OK;
         }
-        /* PD1: round to nearest, ties to even (retail fistp under the default
-         * control word). Out of range or NaN -> INT32_MIN. */
-        if (!(in.v.f >= PCODE_CVFI_LO && in.v.f <= PCODE_CVFI_HI)) {
-            out->v.i = INT32_MIN;
-            return PCODE_VALUE_OK;
-        }
-        out->v.i = f32_round_even(in.v.f);
+        out->v.i = Pcode_FloatToInt(in.v.f);
         return PCODE_VALUE_OK;
 
     default:

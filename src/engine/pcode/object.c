@@ -501,7 +501,10 @@ object_result Object_Load(const void *blob, size_t len,
         uint32_t off = o->stringOffsets[i];
         size_t   scan;
 
-        if (off < OBJECT_HEADER_SIZE || off >= infoOffset) {
+        /* Ascending: Object_StringIdentity searches on it, and the compiler writes the
+         * heap in table order. */
+        if (off < OBJECT_HEADER_SIZE || off >= infoOffset ||
+            (i > 0u && off <= o->stringOffsets[i - 1u])) {
             Object_Free(o);
             return OBJECT_ERR_RANGE;
         }
@@ -868,7 +871,7 @@ int32_t Object_StringIdentity(const PcodeObject *o, const char *s)
 
     if (o == NULL || s == NULL)
         return -1;
-    /* The loader walks the heap once, so stringOffsets ascends. */
+    /* Object_Load refuses a table whose offsets do not ascend. */
     if (o->stringCount > 0 &&
         (uintptr_t)s >= (uintptr_t)(o->blob + o->stringOffsets[0]) &&
         (uintptr_t)s <= (uintptr_t)(o->blob + o->stringOffsets[o->stringCount - 1])) {

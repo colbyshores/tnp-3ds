@@ -1432,18 +1432,15 @@ static void test_var_deposit_coercion(void)
     Asm a;
     int rc;
 
-    /* float 2.5 into an int slot. The port's float->int deposit truncation is
-     * pre-existing and left alone; retail's `fistp` under the default control word
-     * rounds to nearest (values.c PD1). That divergence is orthogonal to the
-     * type-error class this rule removes and is called out in vm_deposit. */
+    /* PINNED (case 0x46): a float ROUNDS into an int slot, 2.7 -> 3. */
     asm_reset(&a);
-    asm_b(&a, I_PUSHF); asm_f32(&a, 2.5f);
+    asm_b(&a, I_PUSHF); asm_f32(&a, 2.7f);
     asm_var(&a, I_DPGI, 0);
     asm_var(&a, I_EXGI, 0);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
     expect_clean(&vm, rc);
-    expect_int_top(&vm, 2);
+    expect_int_top(&vm, 3);
 
     /* int 7 into a float slot: retail stores `(float)(int)`, so exactly 7.0f. */
     asm_reset(&a);
@@ -3094,7 +3091,7 @@ static void test_member_i_float_coercion(void)
     asm_ret(&a);
     rc = run_self(&vm, &a, ent);
     expect_clean(&vm, rc);
-    CHECKF(entity_u32_at(ent, 3) == 9u, "DPMI stored %u, expected 9 (truncated)",
+    CHECKF(entity_u32_at(ent, 3) == 10u, "DPMI stored %u, expected 10 (rounded)",
            entity_u32_at(ent, 3));
 
     asm_reset(&a);
@@ -3103,7 +3100,7 @@ static void test_member_i_float_coercion(void)
     asm_ret(&a);
     rc = run_self(&vm, &a, ent);
     expect_clean(&vm, rc);
-    expect_int_top(&vm, 9);
+    expect_int_top(&vm, 10);
 }
 
 /* A string member holds a string-table INDEX; a raw index round-trips. */
@@ -3268,6 +3265,23 @@ static void test_run_service_takes_index(void)
     PcodePrim_Call(PcodePrims_FindByName("runService"), &vm, arg, 2, &ret);
     CHECKF(g_ran[0] == '\0', "an index outside the table runs nothing");
     PcodePrims_SetServiceProvider(NULL, NULL);
+    /* a service name kept in a local is still that name, not string 0 */
+    {
+        Asm a;
+        int sv = (int)Object_StringCount(o);
+        asm_reset(&a);
+        asm_b(&a, I_PUSHS); asm_i16(&a, (int16_t)sv);
+        asm_var(&a, I_DPLS, 0);
+        asm_var(&a, I_EXLS, 0);
+        asm_ret(&a);
+        PcodeVm_Init(&vm);
+        PcodeVm_BindObject(&vm, o);
+        expect_clean(&vm, PcodeVm_Execute(&vm, a.code, a.len, 0));
+        CHECKF(Object_String(o, sv) == NULL || vm.stack[0].v.i == sv,
+               "service name index %d came back as %d", sv, vm.stack[0].v.i);
+        CHECKF(Object_StringIdentity(o, Object_String(o, sv)) == (Object_String(o, sv) ? sv : -1),
+               "identity of a service name");
+    }
     Object_Free(o);
 }
 

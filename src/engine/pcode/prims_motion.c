@@ -140,7 +140,9 @@ static int prim_find_texture(PcodeVm *vm, const PcodeValue *args, int argc,
         id = args[0].v.i;
     } else if (args[0].tag == (uint8_t)PCV_STRING && args[0].v.s != NULL &&
                vm != NULL && vm->object != NULL) {
-        id = (int)Object_StringIndex(vm->object, args[0].v.s);
+        id = (int)Object_StringIdentity(vm->object, args[0].v.s);
+        if (id < 0)                          /* host text: look it up */
+            id = (int)Object_StringIndex(vm->object, args[0].v.s);
         if (id == 0) {                       /* 0 is also the interner's miss */
             const char *first = Object_String(vm->object, 0);
             if (first == NULL || strcmp(first, args[0].v.s) != 0)

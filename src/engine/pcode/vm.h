@@ -132,6 +132,8 @@ typedef struct {
 int Pcode_ValueArith   (int op, PcodeValue a, PcodeValue b, PcodeValue *out);
 int Pcode_ValueCompare (int op, PcodeValue a, PcodeValue b, int *outBool);
 int Pcode_ValueConvert (int op, PcodeValue in, PcodeValue *out);
+/* The engine's one float -> integer rule: round to nearest even (values.c). */
+int32_t Pcode_FloatToInt(float f);
 
 /*
  * One saved exec frame. A CALL stores the caller's resume state here so I_RET

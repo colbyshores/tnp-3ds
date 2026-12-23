@@ -1384,7 +1384,7 @@ static int vm_deposit_member(PcodeVm *vm, int scope, int type, unsigned member,
             memcpy(&payload, &f, sizeof payload);
         }
     } else if (isFloat) {                         /* non-F member: store an int */
-        payload = (uint32_t)(int32_t)val.v.f;
+        payload = (uint32_t)Pcode_FloatToInt(val.v.f);
     }
     pc_wr32(addr, payload);
     return 0;
@@ -1486,16 +1486,9 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx, unsigned o
     /* A resolved string (PCV_STRING = char*) must be stored as its string-table
      * INDEX, not the ASLR-dependent pointer (audit: string slot = index). */
     if (val.tag == (uint8_t)PCV_STRING && vm->object != NULL) {
-        uint32_t n = Object_StringCount(vm->object);
-        uint32_t i;
-        int32_t  hit = -1;
-        for (i = 0; i < n; i++) {
-            if (Object_String(vm->object, (int32_t)i) == val.v.s) {
-                hit = (int32_t)i;
-                break;
-            }
-        }
-        val = pc_from_raw32((uint32_t)(hit < 0 ? 0 : hit), (uint8_t)PCV_STRING_INDEX);
+        uint32_t index = 0;                  /* text outside the table stores 0 */
+        (void)pc_string_index_of(vm, val.v.s, &index);
+        val = pc_from_raw32(index, (uint8_t)PCV_STRING_INDEX);
     }
     want = pc_type_tag(type);
     if (val.tag == (uint8_t)PCV_VOID) {
@@ -1505,14 +1498,8 @@ static int vm_deposit(PcodeVm *vm, int scope, int type, unsigned idx, unsigned o
     } else if (want == (uint8_t)PCV_FLOAT) {
         val = pc_float((float)(int32_t)pc_raw32(&val));  /* retail `(float)(int)slot` */
     } else if (val.tag == (uint8_t)PCV_FLOAT) {
-        /* Non-float slot, float value: retail converts with CRT_FloatToInteger.
-         * The port's existing float->int rounding in the deposit paths is C
-         * truncation (vm_deposit_member does the same, and vm_selftest pins it);
-         * retail's `fistp` under the default control word rounds to nearest
-         * (values.c PD1). That divergence is PRE-EXISTING and orthogonal to the
-         * fault classes this pass removes, so it is carried over unchanged rather
-         * than silently re-rounded here. */
-        val = pc_int((int32_t)val.v.f);
+        /* PINNED (cases 0x46, 0x48..0x4a): a float rounds into a non-float slot. */
+        val = pc_int(Pcode_FloatToInt(val.v.f));
     } else if (want == (uint8_t)PCV_STRING) {
         val = pc_from_raw32(pc_raw32(&val), (uint8_t)PCV_STRING_INDEX);
     } else {
