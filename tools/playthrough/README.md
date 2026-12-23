@@ -159,6 +159,23 @@ counts speed upwards like speed downwards, `player_ai` 0x924b), which costs abou
 cent of his speed. The movement code follows the original there (0x461700), so the original should
 do the same at such frame rates; that was not tried on it.
 
+Other things measured from the same start each, at 20, 30, 60, 120 and 144 steps a second (n/a: not measured):
+
+| | 20 | 30 | 60 | 120 | 144 |
+|---|---|---|---|---|---|
+| walking, ground covered a second | 99 | 99 | 99 | 99 | 101 |
+| running, the same, start included | 287 | 283 | 282 | 280 | 284 |
+| running jump, height | 60 | 65 | 70 | 72.5 | 72.9 |
+| running jump, length | 134 | 139 | 144 | 144 | 144 |
+| the same with Muscle Enhancers, length | 297 | 297 | 307 | 307 | n/a |
+| flamethrower on a cart, health a second | 185 | 180 | 179 | 185 | 189 |
+| lift coming down on the player, health a second | 629 | 943 | 1879 | 3787 | 4517 |
+| caught in NUCLEAR's revolving door, health a second | 20 | 30 | 0 | 0 | 0 |
+| riding a lift down, share of steps off its floor | 0 % | 50 % | 75 % | 87 % | 90 % |
+
+Brushes that are held up do their damage once a step. The revolving door stops holding him where its
+movement at his place falls below 1 unit a step.
+
 ### Not played
 
 What MISSION, SEWER and CATHEDRA hold beside these routes, and everything on the two hardest skills.
