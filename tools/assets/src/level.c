@@ -571,7 +571,8 @@ static uint8_t *blob(level_t *lv, const blobs_t *b, int row, size_t want, tool_e
 
 int level_actors(level_t *lv, const tri_entity_t *first, tool_err err)
 {
-    static const char *const skip[] = { "origin", "classname", "cast_shadows", "rcv_shadows", "polyentityindex" };
+    /* Keys the record itself carries, or that only the light compiler reads. */
+    static const char *const skip[] = { "cast_shadows", "classname", "origin", "polyentityindex", "rcv_shadows" };
     const tri_entity_t *e;
     const tri_kv_t     *k;
     int     n = 0, pairs = 0, i;
