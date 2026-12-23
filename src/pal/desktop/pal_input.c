@@ -120,6 +120,9 @@ void PAL_Input_SetGrab(int on)
 #endif
 }
 
+static int g_quit;                       /* window closed */
+int PAL_QuitRequested(void) { return g_quit; }
+
 void PAL_Input_Pump(void)
 {
     if (!in.inited)
@@ -161,6 +164,7 @@ void PAL_Input_Pump(void)
             break;
         }
         case SDL_QUIT:
+            g_quit = 1;
             break;
         default:
             break;

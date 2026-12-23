@@ -142,6 +142,20 @@ void PAL_FS_FreeFile(void *p)
     free(p);
 }
 
+pal_result PAL_FS_Rename(const char *from, const char *to)
+{
+    int fd, ok;
+
+    if (!from || !to)
+        return PAL_ERROR;
+    fd = open(from, O_RDONLY);
+    if (fd < 0)
+        return PAL_NOTFOUND;
+    ok = fsync(fd) == 0;              /* the contents reach the disk before the name */
+    close(fd);
+    return ok && rename(from, to) == 0 ? PAL_OK : PAL_ERROR;
+}
+
 int PAL_FS_Exists(const char *path)
 {
     struct stat st;

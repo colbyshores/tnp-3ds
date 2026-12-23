@@ -96,6 +96,12 @@ pal_result PAL_Init(void);
 void       PAL_Shutdown(void);
 
 /*
+ * PAL_QuitRequested — 1 once the platform has asked the program to end (window closed,
+ * console HOME menu). It stays set; the engine leaves its loop and shuts down in order.
+ */
+int PAL_QuitRequested(void);
+
+/*
  * PAL_FatalError — the platform half of Sys_Error (resource-layer.md §1.4:
  * vsnprintf, flush, MessageBoxA("Fatal Error...Shutting down"), exit(1)). The
  * engine formats the message; the PAL shows the platform dialog and aborts.
@@ -577,6 +583,13 @@ pal_result PAL_FS_LoadFile(const char *path, void **out, size_t *outSize);
 
 /* PAL_FS_FreeFile — free a buffer from PAL_FS_LoadFile. */
 void PAL_FS_FreeFile(void *p);
+
+/*
+ * PAL_FS_Rename — give a closed file a new name, replacing any file of that name. After
+ * a crash or power loss `to` is either the old file or the complete new one, so a
+ * saved game is written under a temporary name first. Both paths are on one volume.
+ */
+pal_result PAL_FS_Rename(const char *from, const char *to);
 
 /* PAL_FS_Exists — 1 if the path exists (the _findfirst existence test, resource §4.1). */
 int PAL_FS_Exists(const char *path);

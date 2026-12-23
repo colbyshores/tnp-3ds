@@ -7,9 +7,9 @@
  *
  *   RIFF 'MIDS'
  *     'fmt '  u32 timeFormat (ticks per quarter), u32 maxBuffer, u32 flags (bit 0 =
- *             no stream id in events)
+ *             packed events; refused, as the game does)
  *     'data'  u32 blockCount, then per block: u32 startTick, u32 byteCount, events
- *   event     u32 deltaTicks, [u32 streamId], u32 event, [parameters]
+ *   event     u32 deltaTicks, u32 streamId, u32 event, [parameters]
  *             event>>24: 0 short MIDI message, 1 tempo (low 24 bits, us/quarter),
  *             bit 7 = long: low 24 bits is a byte count, padded to 4, follows.
  */

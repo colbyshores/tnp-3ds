@@ -22,7 +22,8 @@ static uint32_t note_step(int note, int bend, int rate)
 {
     double f = 8.175798915643707 * semitone[note % 12] * (double)(1 << (note / 12));
     f *= 1.0 + (double)bend * (0.122462048 / 8192.0);     /* +-2 semitones, linear */
-    return (uint32_t)(f / (double)rate * 4294967296.0);
+    f = f / (double)rate * 4294967296.0;
+    return f < 4294967295.0 ? (uint32_t)f : 0xffffffffu;
 }
 
 /* 64-entry sine, 8-bit amplitude */
@@ -59,7 +60,7 @@ static int next_block(MdsSynth *s)
 }
 
 static void rewind_stream(MdsSynth *s)
-{ s->block = 0; s->blockEnd = 4; s->pos = 4; }
+{ s->block = 0; s->blockEnd = 4; s->pos = 4; s->tempo = 500000; }
 
 int Mds_Start(MdsSynth *s, const uint8_t *f, size_t len, int rate, int loop)
 {
@@ -83,9 +84,9 @@ int Mds_Start(MdsSynth *s, const uint8_t *f, size_t len, int rate, int loop)
         }
         p += 8 + n + (n & 1u);
     }
-    if (s->data == NULL || s->ppq == 0 || s->ppq > 0x7fff || s->blocks == 0)
+    /* PINNED 0x4a94a0: flag bit 0 is refused ("Compressed streams not supported"). */
+    if (s->data == NULL || s->ppq == 0 || s->ppq > 0x7fff || s->blocks == 0 || (s->flags & 1u))
         return 0;
-    s->tempo = 500000;
     s->rate = rate;
     s->loop = loop;
     for (i = 0; i < 16; i++) { s->volume[i] = 100; s->expr[i] = 127; s->pan[i] = 64; }
@@ -170,7 +171,7 @@ static void midi(MdsSynth *s, uint32_t m)
 /* Read one event: its delta in *delta and, when `apply`, act on it. 0 = stream end. */
 static int event(MdsSynth *s, uint32_t *delta, int peek)
 {
-    size_t   hdr = (s->flags & 1u) ? 8u : 12u, p;
+    size_t   hdr = 12u, p;                       /* delta, stream id, event */
     uint32_t e, n = 0;
 
     if (s->pos + hdr > s->blockEnd && !next_block(s))
@@ -216,7 +217,10 @@ void Mds_Mix(MdsSynth *s, int32_t *out, int frames, int gain)
 
         while (s->samplesToEvent < 1.0) {        /* everything due now */
             if (!event(s, &d, 0)) {
+                int k, c;
                 if (!s->loop || s->events == 0) { s->playing = 0; break; }
+                for (c = 0; c < 16; c++)         /* no note may hang over the seam */
+                    for (k = 0; k < 128; k++) note_off(s, c, k);
                 rewind_stream(s);
                 s->events = 0;
             }

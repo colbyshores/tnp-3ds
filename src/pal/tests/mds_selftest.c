@@ -27,6 +27,17 @@ int main(int argc, char **argv)
     CHECK(i == 10000, "silent before the note at 0.25 s (5512 samples)");
     Mds_Mix(&s, mix, 2000, 256); for (i = 0; i < 4000 && mix[i] == 0; i++) ;
     CHECK(i >= 1020 && i < 1100, "note starts on its sample");
+    f[28] = 1; CHECK(!Mds_Start(&s, f, n, 22050, 0), "packed stream refused, as retail"); f[28] = 0;
+    CHECK(Mds_Start(&s, f, n, 4000, 0) == 1, "lowest rate");
+    n = dl - 4; dl = n + 4; tag("data"); w32(0); w32(1);             /* loop: tempo set mid-stream */
+    { size_t b = n; w32(0); w32(0); w32(0); w32(0); w32(0x00643c90u);
+      w32(100); w32(0); w32(0x01000000u | 250000u); w32(100); w32(0); w32(0x00643e90u);
+      f[b + 4] = (uint8_t)(n - b - 8); } f[dl] = (uint8_t)(n - dl - 4);
+    CHECK(Mds_Start(&s, f, n, 22050, 1) == 1, "loop stream starts");
+    Mds_Mix(&s, mix, 15000, 256); CHECK(s.tempo == 250000, "0.68 s: the second tempo is active");
+    Mds_Mix(&s, mix, 9500, 256); CHECK(s.tempo == 500000, "1.11 s: the loop starts at the default tempo");
+    for (i = 0, notes = 0; i < MDS_VOICES; i++) notes += s.v[i].on && !s.v[i].releasing;
+    CHECK(notes == 1, "only the new pass's note is held after the seam");
     f[16] = 0; CHECK(!Mds_Start(&s, f, 10, 22050, 0), "short file refused"); f[8] = 'X';
     CHECK(!Mds_Start(&s, f, n, 22050, 0), "wrong form type refused");
     for (i = 1; i < argc; i++) {

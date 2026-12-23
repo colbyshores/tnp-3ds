@@ -61,7 +61,7 @@ static void mix(int16_t *out)
                 int      x;
                 if (p >= sl->len) {
                     if (!v->loop) { v->active = 0; break; }
-                    v->pos -= sl->len << 12;
+                    v->pos %= sl->len << 12;
                     p = v->pos >> 12;
                 }
                 x = (int)sl->pcm[p] - 128;
@@ -94,13 +94,25 @@ static void feeder(void *arg)
 }
 static void on_frame(void *arg) { (void)arg; LightEvent_Signal(&a.wake); }
 
-static int dsp_up(void)
+static void free_buffers(void)
+{
+    int i;
+    for (i = 0; i < BUFFERS; i++) {
+        if (a.buf[i] != NULL) linearFree(a.buf[i]);
+        a.buf[i] = NULL;
+    }
+}
+
+static pal_result dsp_up(void)
 {
     float vol[12] = { 1.0f, 1.0f };
     int   i;
 
-    if (a.dsp) return 1;
-    if (R_FAILED(ndspInit())) return 0;
+    if (a.dsp) return PAL_OK;
+    if (R_FAILED(ndspInit())) {
+        PAL_Log("AUDIO: no DSP firmware (sdmc:/3ds/dspfirm.cdc); the game runs silent");
+        return PAL_NOTAVAILABLE;
+    }
     LightLock_Init(&a.lock);
     LightEvent_Init(&a.wake, RESET_ONESHOT);
     ndspSetOutputMode(NDSP_OUTPUT_STEREO);
@@ -111,7 +123,7 @@ static int dsp_up(void)
     ndspChnSetMix(0, vol);
     for (i = 0; i < BUFFERS; i++) {
         a.buf[i] = (int16_t *)linearAlloc(FRAMES * 4);
-        if (a.buf[i] == NULL) { ndspExit(); return 0; }
+        if (a.buf[i] == NULL) { free_buffers(); ndspExit(); return PAL_ERROR; }
         memset(a.buf[i], 0, FRAMES * 4);
         memset(&a.wb[i], 0, sizeof a.wb[i]);
         a.wb[i].data_vaddr = a.buf[i];
@@ -121,12 +133,17 @@ static int dsp_up(void)
     a.dsp = 1;
     ndspSetCallback(on_frame, NULL);
     a.thread = threadCreate(feeder, NULL, 16 * 1024, 0x18, -2, false);
-    if (a.thread == NULL) { ndspSetCallback(NULL, NULL); ndspExit(); a.dsp = 0; return 0; }
-    return 1;
+    if (a.thread == NULL) {
+        ndspSetCallback(NULL, NULL);
+        ndspExit();
+        free_buffers();
+        a.dsp = 0;
+        return PAL_ERROR;
+    }
+    return PAL_OK;
 }
 static void dsp_down(void)
 {
-    int i;
     if (!a.dsp || a.sfx || a.music) return;
     a.quit = 1;
     LightEvent_Signal(&a.wake);
@@ -134,30 +151,36 @@ static void dsp_down(void)
     threadFree(a.thread);
     ndspSetCallback(NULL, NULL);
     ndspExit();
-    for (i = 0; i < BUFFERS; i++) linearFree(a.buf[i]);
+    free_buffers();
     a.dsp = 0;
 }
 
 static void apply(Voice *v)
 {   /* 128 (8-bit peak) * 128 = 16384: two full-scale voices before clipping */
     float g = (v->cb <= -10000) ? 0.0f : powf(10.0f, (float)v->cb / 2000.0f) * a.master;
-    float l = g, r = g;
-    if (v->pan > 0) l *= powf(10.0f, -(float)v->pan / 2000.0f);
-    if (v->pan < 0) r *= powf(10.0f, (float)v->pan / 2000.0f);
+    float l = g, r = g;                      /* pan as on the desktop: linear to silence */
+    if (v->pan > 0) l *= 1.0f - (float)v->pan / 1000.0f;
+    if (v->pan < 0) r *= 1.0f + (float)v->pan / 1000.0f;
     v->l = (int32_t)(l * 128.0f);
     v->r = (int32_t)(r * 128.0f);
 }
 
 pal_result PAL_Audio_Init(int rate, int maxVoices)
 {
-    (void)maxVoices;
+    pal_result r;
+
+    (void)maxVoices;                         /* the mixer itself stops at ACTIVE */
     if (a.sfx) return PAL_OK;
-    if (rate < 4000 || !dsp_up()) return PAL_NOTAVAILABLE;
+    if (rate < 4000 || rate > 48000) return PAL_ERROR;
+    r = dsp_up();
+    if (r != PAL_OK) return r;
     a.slot = (Slot *)calloc(SLOTS, sizeof *a.slot);
     if (a.slot == NULL) { dsp_down(); return PAL_ERROR; }
+    LightLock_Lock(&a.lock);                 /* the feeder already runs */
     a.rate = (uint32_t)rate;
     a.master = 1.0f;
     a.sfx = 1;
+    LightLock_Unlock(&a.lock);
     return PAL_OK;
 }
 void PAL_Audio_Shutdown(void)
@@ -226,7 +249,12 @@ pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
     if (outInstance != NULL) *outInstance = k;
     return PAL_OK;
 }
-void PAL_Audio_Stop(int slot, int k) { Voice *v = voice(slot, k); if (v != NULL) v->active = 0; }
+void PAL_Audio_Stop(int slot, int k)
+{
+    Voice *v = voice(slot, k);
+    if (v == NULL) return;
+    LightLock_Lock(&a.lock); v->active = 0; LightLock_Unlock(&a.lock);
+}
 void PAL_Audio_SetVolume(int slot, int k, int cb)
 {
     Voice *v = voice(slot, k);
@@ -237,17 +265,39 @@ void PAL_Audio_SetPan(int slot, int k, int pan)
 {
     Voice *v = voice(slot, k);
     if (v == NULL) return;
-    LightLock_Lock(&a.lock); v->pan = pan < -10000 ? -10000 : pan > 10000 ? 10000 : pan; apply(v); LightLock_Unlock(&a.lock);
+    LightLock_Lock(&a.lock); v->pan = pan < -1000 ? -1000 : pan > 1000 ? 1000 : pan; apply(v); LightLock_Unlock(&a.lock);
 }
-int  PAL_Audio_IsPlaying(int slot, int k) { Voice *v = voice(slot, k); return v != NULL && v->active; }
-void PAL_Audio_SetMasterVolume(float s)   { a.master = s < 0 ? 0 : s > 1 ? 1 : s; }
+int  PAL_Audio_IsPlaying(int slot, int k)
+{
+    Voice *v = voice(slot, k);
+    int    on;
+    if (v == NULL) return 0;
+    LightLock_Lock(&a.lock); on = v->active; LightLock_Unlock(&a.lock);
+    return on;
+}
+void PAL_Audio_SetMasterVolume(float s)
+{
+    int i, k;
+    if (!a.sfx) return;
+    LightLock_Lock(&a.lock);
+    a.master = s < 0 ? 0 : s > 1 ? 1 : s;
+    for (i = 0; i < SLOTS; i++)              /* sounds already playing follow too */
+        for (k = 0; k < a.slot[i].instances; k++)
+            if (a.slot[i].v[k].active) apply(&a.slot[i].v[k]);
+    LightLock_Unlock(&a.lock);
+}
 
 pal_result PAL_MIDI_Init(void)
 {
+    pal_result r;
+
     if (a.music) return PAL_OK;
-    if (!dsp_up()) return PAL_NOTAVAILABLE;
+    r = dsp_up();
+    if (r != PAL_OK) return r;
+    LightLock_Lock(&a.lock);
     a.musicGain = 256;
     a.music = 1;
+    LightLock_Unlock(&a.lock);
     return PAL_OK;
 }
 void PAL_MIDI_Stop(void)
@@ -259,7 +309,13 @@ void PAL_MIDI_Stop(void)
     LightLock_Unlock(&a.lock);
     free(old);
 }
-void PAL_MIDI_Shutdown(void) { PAL_MIDI_Stop(); a.music = 0; dsp_down(); }
+void PAL_MIDI_Shutdown(void)
+{
+    if (!a.music) return;
+    PAL_MIDI_Stop();
+    LightLock_Lock(&a.lock); a.music = 0; LightLock_Unlock(&a.lock);
+    dsp_down();
+}
 pal_result PAL_MIDI_Play(const uint8_t *mds, size_t len)
 {
     uint8_t *copy, *old;
@@ -278,6 +334,22 @@ pal_result PAL_MIDI_Play(const uint8_t *mds, size_t len)
     if (!ok) free(copy);
     return ok ? PAL_OK : PAL_ERROR;
 }
-void PAL_MIDI_Pause(int on)        { a.paused = on ? 1 : 0; }
-void PAL_MIDI_SetVolume(float s)   { a.musicGain = (int)((s < 0 ? 0 : s > 1 ? 1 : s) * 256.0f); }
-int  PAL_MIDI_IsPlaying(void)      { return a.music && a.syn.playing && !a.paused; }
+void PAL_MIDI_Pause(int on)
+{
+    if (!a.music) return;
+    LightLock_Lock(&a.lock); a.paused = on != 0; LightLock_Unlock(&a.lock);
+}
+void PAL_MIDI_SetVolume(float s)
+{
+    if (!a.music) return;
+    LightLock_Lock(&a.lock);
+    a.musicGain = (int)((s < 0 ? 0 : s > 1 ? 1 : s) * 256.0f);
+    LightLock_Unlock(&a.lock);
+}
+int  PAL_MIDI_IsPlaying(void)
+{
+    int on;
+    if (!a.music) return 0;
+    LightLock_Lock(&a.lock); on = a.syn.playing && !a.paused; LightLock_Unlock(&a.lock);
+    return on;
+}

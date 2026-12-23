@@ -36,17 +36,17 @@
 /* ---- core --------------------------------------------------------------- */
 
 static FILE        *g_log;
+static int          g_up, g_quit;
 static u64          g_tick0;
 static PrintConsole g_bottom;
 
 pal_result PAL_Init(void)
 {
-    static int up;
-    bool       isNew = false;
+    bool isNew = false;
 
-    if (up)
+    if (g_up)
         return PAL_OK;
-    up = 1;
+    g_up = 1;
     g_tick0 = svcGetSystemTick();
     mkdir("sdmc:/3ds", 0777);
     mkdir("sdmc:/3ds/tnp", 0777);
@@ -65,8 +65,12 @@ void PAL_Shutdown(void)
     if (g_log != NULL)
         fclose(g_log);
     g_log = NULL;
-    gfxExit();
+    if (g_up)
+        gfxExit();
+    g_up = 0;
 }
+
+int PAL_QuitRequested(void) { return g_quit; }
 
 void PAL_Log(const char *msg)
 {
@@ -94,7 +98,7 @@ void PAL_FatalError(const char *msg)
     exit(1);
 }
 
-void *PAL_Mem_Alloc(size_t n)           { return calloc(1, n); }   /* contract: zeroed */
+void *PAL_Mem_Alloc(size_t n)           { return calloc(1, n ? n : 1); }   /* contract: zeroed */
 void *PAL_Mem_Realloc(void *p, size_t n) { return realloc(p, n); }
 void  PAL_Mem_Free(void *p)             { free(p); }
 
@@ -104,8 +108,14 @@ double PAL_Time_Seconds(void)
 }
 int  PAL_Time_Milliseconds(void)        { return (int)(PAL_Time_Seconds() * 1000.0); }
 void PAL_Time_Sleep(unsigned int ms)    { svcSleepThread((s64)ms * 1000000LL); }
-void PAL_Srand(unsigned int seed)       { srand(seed); }
-int  PAL_Rand(void)                     { return rand() & 0x7fff; }
+/* Contract: the original compiler's generator, bit-identical on every platform. */
+static uint32_t g_seed = 1;
+void PAL_Srand(unsigned int seed)       { g_seed = seed; }
+int  PAL_Rand(void)
+{
+    g_seed = g_seed * 0x343fdu + 0x269ec3u;
+    return (int)((g_seed >> 16) & 0x7fffu);
+}
 
 /* VFP11 has no x87 precision/rounding split: single-precision arithmetic already
  * matches the 24-bit half of the original's render bracket. */
@@ -124,7 +134,11 @@ static struct {
 
 pal_result PAL_Video_Init(int width, int height, int fullscreen)
 {
+    int i;
+
     (void)fullscreen;
+    for (i = 0; i < 256; i++)            /* grey ramp until the game sets a palette */
+        vid.pal[i] = (u16)((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
     if (width <= 0 || height <= 0 || PAL_Init() != PAL_OK)
         return PAL_ERROR;
     free(vid.fb);
@@ -195,9 +209,9 @@ static void present(const uint8_t *src, int sw, int sh)
 void PAL_Video_Update(void)
 {
     present(vid.fb, vid.w, vid.h);
-    if (!aptMainLoop()) {                /* HOME > close: leave through the shell */
+    if (!g_quit && !aptMainLoop()) {     /* HOME > close: the engine shuts down in order */
         PAL_Log("APT: exit requested");
-        exit(0);
+        g_quit = 1;
     }
 }
 
@@ -214,20 +228,22 @@ pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride)
 
 void PAL_Present_SetBlitGate(int gate)   { vid.gate = gate ? 1 : 0; }
 int  PAL_Present_GetBlitGate(void)       { return vid.gate; }
-int  PAL_Video_SupportsOverlayBlits(void) { return 0; }
+int  PAL_Video_SupportsOverlayBlits(void) { return 1; }   /* the software-path value */
 
 pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
                                     int x, int y, uint8_t bg)
 {
-    int r;
-    if (vid.fb == NULL || src == NULL || srcW <= 0 || srcH <= 0 || x < 0 || y < 0 ||
-        x + srcW > vid.w || y + srcH > vid.h)
-        return PAL_ERROR;
+    int64_t x0 = x < 0 ? 0 : x, x1 = (int64_t)x + srcW;
+    int64_t r  = y < 0 ? 0 : y, y1 = (int64_t)y + srcH;
+
+    if (vid.fb == NULL || src == NULL)
+        return PAL_NOTREADY;
+    if (x1 > vid.w) x1 = vid.w;
+    if (y1 > vid.h) y1 = vid.h;
     memset(vid.fb, bg, (size_t)vid.w * (size_t)vid.h);
-    for (r = 0; r < srcH; r++)
-        memcpy(vid.fb + (size_t)(y + r) * (size_t)vid.w + x, src + (size_t)r * (size_t)srcW,
-               (size_t)srcW);
-    PAL_Video_Update();
+    for (; r < y1 && x0 < x1; r++)
+        memcpy(vid.fb + (size_t)r * (size_t)vid.w + x0,
+               src + (size_t)(r - y) * (size_t)srcW + (size_t)(x0 - x), (size_t)(x1 - x0));
     return PAL_OK;
 }
 
@@ -235,7 +251,7 @@ pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
  *   Circle Pad / D-Pad  move + strafe     L / R      turn
  *   A attack   B jump   Y use   X run     START menu (Esc)   SELECT accept (Enter)
  *   Touch       drag on the bottom screen = mouse look
- * In menus the D-Pad doubles as the arrow keys and A as Enter.
+ * There is no text entry (g_charfn never fires): the console is not reachable.
  */
 static pal_key_fn   g_keyfn;
 static pal_char_fn  g_charfn;
@@ -292,19 +308,23 @@ int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
     circlePosition c;
     u32            held;
 
-    if (index != 0 || axes == NULL)
+    if (index != 0)
         return 0;
-    memset(axes, 0, 6 * sizeof axes[0]);
-    hidCircleRead(&c);
     held = hidKeysHeld();
-    axes[0] = (float)c.dx / 156.0f;
-    axes[1] = (float)-c.dy / 156.0f;
-    if (held & KEY_DLEFT)  axes[0] = -1.0f;
-    if (held & KEY_DRIGHT) axes[0] = 1.0f;
-    if (held & KEY_DUP)    axes[1] = -1.0f;
-    if (held & KEY_DDOWN)  axes[1] = 1.0f;
+    if (axes != NULL) {
+        memset(axes, 0, 6 * sizeof axes[0]);
+        hidCircleRead(&c);               /* dy is positive upwards; the contract is not */
+        axes[0] = (float)c.dx / 156.0f;
+        axes[1] = (float)-c.dy / 156.0f;
+        if (held & KEY_DLEFT)  axes[0] = -1.0f;
+        if (held & KEY_DRIGHT) axes[0] = 1.0f;
+        if (held & KEY_DUP)    axes[1] = -1.0f;
+        if (held & KEY_DDOWN)  axes[1] = 1.0f;
+    }
     if (buttons != NULL)
-        *buttons = ((held & KEY_A) ? 1u : 0u) | ((held & KEY_B) ? 2u : 0u);
+        *buttons = ((held & KEY_A) ? 1u : 0u) | ((held & KEY_B) ? 2u : 0u) |
+                   ((held & KEY_X) ? 4u : 0u) | ((held & KEY_Y) ? 8u : 0u) |
+                   ((held & KEY_L) ? 16u : 0u) | ((held & KEY_R) ? 32u : 0u);
     return 1;
 }
 
@@ -339,13 +359,23 @@ pal_result PAL_FS_OpenMode(const char *path, pal_file *out, size_t *outSize, int
     if (i == MAX_FILES)
         return PAL_ERROR;
     g_files[i] = fopen(full, mode == PAL_FS_WRITE ? "wb" : "rb");
+    if (g_files[i] == NULL && mode != PAL_FS_WRITE && strlen(full) + 1 < sizeof full) {
+        strcat(full, "~");               /* an interrupted PAL_FS_Rename */
+        g_files[i] = fopen(full, "rb");
+    }
     if (g_files[i] == NULL)
         return PAL_NOTFOUND;
     /* SD latency dominates small reads (the VPK index is 64-byte records). */
     setvbuf(g_files[i], NULL, _IOFBF, 32 * 1024);
     if (outSize != NULL) {
-        fseek(g_files[i], 0, SEEK_END);
-        *outSize = (size_t)ftell(g_files[i]);
+        long n = 0;
+        if (mode != PAL_FS_WRITE &&
+            (fseek(g_files[i], 0, SEEK_END) != 0 || (n = ftell(g_files[i])) < 0)) {
+            fclose(g_files[i]);
+            g_files[i] = NULL;
+            return PAL_ERROR;
+        }
+        *outSize = (size_t)n;
         rewind(g_files[i]);
     }
     *out = i;
@@ -376,9 +406,10 @@ pal_result PAL_FS_LoadFile(const char *path, void **out, size_t *outSize)
         return r;
     buf = (char *)malloc(n + 1);
     if (buf == NULL || PAL_FS_Read(f, buf, n) != n) {
+        r = buf == NULL ? PAL_ERROR : PAL_TRUNCATED;
         free(buf);
         PAL_FS_Close(f);
-        return PAL_ERROR;
+        return r;
     }
     buf[n] = '\0';
     PAL_FS_Close(f);
@@ -387,6 +418,32 @@ pal_result PAL_FS_LoadFile(const char *path, void **out, size_t *outSize)
     return PAL_OK;
 }
 void PAL_FS_FreeFile(void *p) { free(p); }
+
+/* FAT cannot replace a file in one step. The old one steps aside to "<to>~" first, and
+ * PAL_FS_OpenMode reads that copy if power is lost before the new one has its name. */
+pal_result PAL_FS_Rename(const char *from, const char *to)
+{
+    char src[256], dst[256], old[258];
+
+    if (from == NULL || to == NULL)
+        return PAL_ERROR;
+    fix_path(from, src, sizeof src);
+    fix_path(to, dst, sizeof dst);
+    if (access(src, F_OK) != 0)
+        return PAL_NOTFOUND;
+    snprintf(old, sizeof old, "%s~", dst);
+    if (access(dst, F_OK) == 0) {
+        remove(old);
+        if (rename(dst, old) != 0)
+            return PAL_ERROR;
+    }
+    if (rename(src, dst) != 0) {
+        rename(old, dst);
+        return PAL_ERROR;
+    }
+    remove(old);
+    return PAL_OK;
+}
 int  PAL_FS_Exists(const char *path)
 {
     char full[256]; struct stat st;
@@ -395,18 +452,26 @@ int  PAL_FS_Exists(const char *path)
     return stat(full, &st) == 0;
 }
 
-static struct { DIR *d; char prefix[64]; } g_find[4];
+static struct { DIR *d; char prefix[64]; const char *suffix; } g_find[4];
 int PAL_FS_FindNext(pal_find h, char *outName, size_t cap)
 {
     struct dirent *e;
     if (h < 0 || h >= 4 || g_find[h].d == NULL || outName == NULL || cap == 0)
         return 0;
-    while ((e = readdir(g_find[h].d)) != NULL)
-        if (strncasecmp(e->d_name, g_find[h].prefix, strlen(g_find[h].prefix)) == 0) {
+    while ((e = readdir(g_find[h].d)) != NULL) {
+        size_t n = strlen(e->d_name), a = strlen(g_find[h].prefix);
+        size_t b = g_find[h].suffix != NULL ? strlen(g_find[h].suffix) : 0;
+
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0)
+            continue;
+        if (n >= a + b && (g_find[h].suffix != NULL || n == a) &&
+            strncasecmp(e->d_name, g_find[h].prefix, a) == 0 &&
+            (b == 0 || strcasecmp(e->d_name + n - b, g_find[h].suffix) == 0)) {
             strncpy(outName, e->d_name, cap - 1);
             outName[cap - 1] = '\0';
             return 1;
         }
+    }
     return 0;
 }
 void PAL_FS_FindClose(pal_find h)
@@ -424,7 +489,11 @@ pal_find PAL_FS_FindFirst(const char *pattern, char *outName, size_t cap)
         return PAL_FIND_NONE;
     strncpy(g_find[h].prefix, slash + 1, sizeof g_find[h].prefix - 1);
     g_find[h].prefix[sizeof g_find[h].prefix - 1] = '\0';
-    if ((star = strchr(g_find[h].prefix, '*')) != NULL) *star = '\0';
+    g_find[h].suffix = NULL;             /* no wildcard: the whole name must match */
+    if ((star = strchr(g_find[h].prefix, '*')) != NULL) {
+        *star = '\0';
+        g_find[h].suffix = strcmp(star + 1, ".*") == 0 ? "" : star + 1;    /* *.* = all */
+    }
     *slash = '\0';
     g_find[h].d = opendir(full);
     if (g_find[h].d == NULL)
@@ -453,15 +522,15 @@ void PAL_Net_Shutdown(void)       { }
 const pal_transport_t *PAL_Net_Transport(void) { return NULL; }
 pal_result PAL_UDP_Open(pal_udp_socket *s) { if (s) { s->fd = -1; s->bound = 0; } return PAL_NOTAVAILABLE; }
 pal_result PAL_UDP_Bind(pal_udp_socket *s, int p, int *o) { (void)s; (void)p; (void)o; return PAL_NOTAVAILABLE; }
-void PAL_UDP_Close(pal_udp_socket *s) { (void)s; }
+void PAL_UDP_Close(pal_udp_socket *s) { if (s) { s->fd = -1; s->bound = 0; } }
 int PAL_UDP_Send(pal_udp_socket *s, const void *d, int n, const pal_udp_addr *a) { (void)s; (void)d; (void)n; (void)a; return -1; }
 int PAL_UDP_Recv(pal_udp_socket *s, void *d, int n, pal_udp_addr *a) { (void)s; (void)d; (void)n; (void)a; return -1; }
 pal_result PAL_UDP_SetAddr(pal_udp_addr *a, const char *h, int p) { (void)a; (void)h; (void)p; return PAL_NOTAVAILABLE; }
-int PAL_UDP_AddrPort(const pal_udp_addr *a) { (void)a; return 0; }
+int PAL_UDP_AddrPort(const pal_udp_addr *a) { (void)a; return -1; }
 int PAL_UDP_AddrEqual(const pal_udp_addr *a, const pal_udp_addr *b) { return memcmp(a, b, sizeof *a) == 0; }
 
 pal_result PAL_AVI_Init(void)  { return PAL_NOTAVAILABLE; }
 void PAL_AVI_Shutdown(void)    { }
 pal_result PAL_AVI_Open(const char *p) { (void)p; return PAL_NOTAVAILABLE; }
-int  PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h) { (void)rgb; (void)w; (void)h; return 0; }
+int  PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h) { (void)rgb; (void)w; (void)h; return PAL_NOTAVAILABLE; }
 void PAL_AVI_Close(void)       { }

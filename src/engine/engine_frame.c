@@ -1249,7 +1249,7 @@ double Engine_TotalTime(void) { return fr.total_time; }
 int  Engine_MenuSkill(void) { return g_menu_skill; }
 
 void Engine_RequestQuit(void) { g_quit_requested = 1; }
-int  Engine_QuitRequested(void) { return g_quit_requested; }
+int  Engine_QuitRequested(void) { return g_quit_requested || PAL_QuitRequested(); }
 
 long   Engine_FrameCount(void) { return fr.frame_count; }
 
