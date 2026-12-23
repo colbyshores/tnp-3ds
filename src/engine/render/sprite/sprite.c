@@ -223,8 +223,14 @@ static SprSlot  g_sheets[SPRITE_SHEET_KEYS + 1];   /* [0] is key -1 */
 static size_t   g_sheetBytes;
 static uint32_t g_sheetStamp;
 
+static void   (*g_onDrop)(void);
+
+void Sprite_OnDrop(void (*fn)(void)) { g_onDrop = fn; }
+
 static void spr_drop(SprSlot *slot)
 {
+    if (g_onDrop != NULL)
+        g_onDrop();
     g_sheetBytes -= slot->sheet->size;
     Sprite_Free(slot->sheet);
     slot->sheet = NULL;
@@ -401,9 +407,9 @@ typedef struct { Ren_Vec3 p; float u, v; } SprWVert;
  * attributes interpolate linearly in screen space (port decision: the note
  * does not pin the sprite quad's interpolation; perspective-correct matches
  * the world path's intent, renderer.md §7). */
-typedef struct { float x, y, au, av, r; } SprSVert;
+typedef SpriteCorner SprSVert;
 
-#define SPR_MAX_CLIP 16 /* 4 corners + 1 per clip plane, with slack */
+#define SPR_MAX_CLIP SPRITE_QUAD_CORNERS /* 4 corners + 1 per clip plane, with slack */
 
 static float spr_lerp(float a, float b, float t) { return a + t * (b - a); }
 
@@ -492,6 +498,7 @@ static int spr_clip_world_near(SprWVert *v, int n, Ren_Vec3 eye, Ren_Vec3 f)
 typedef struct {
     const uint8_t *tint;
     const uint8_t *trans;
+    const uint8_t *colormap;
     int            row;
     int            blend;
 } SprPaint;
@@ -644,8 +651,8 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
                          const SprSVert *L, const SprSVert *R,
                          const Ren_Texture *tex, const SprPaint *paint)
 {
-    const uint8_t *cm = g_colormap != NULL ? g_colormap + (size_t)paint->row * SPRITE_COLORMAP_COLS
-                                           : NULL;
+    const uint8_t *cm = paint->colormap != NULL
+                            ? paint->colormap + (size_t)paint->row * SPRITE_COLORMAP_COLS : NULL;
     const float    span = R->x - L->x, inv = 1.0f / span;
     const float    dr = R->r - L->r, du = R->au - L->au, dv = R->av - L->av;
     const float    slackU = 3.0e-5f + 3.0e-6f * (float)tex->width;
@@ -878,16 +885,14 @@ typedef struct {
  * corrected engine projection (projection.md §1/§4 — fx = width/vpFov,
  * fy = fx*aspect, centre offset by -0.5, true 1/w divide; same convention as
  * project.c / Proj_Face), clip to the draw-state rect in pixel-BOUND space
- * [clipX0, clipX1+1] x [clipY0, clipY1+1], and scan-fill. Sprite_DrawQuad and
+ * [clipX0, clipX1+1] x [clipY0, clipY1+1], and spr_fill_convex fills it. Sprite_DrawQuad and
  * Sprite_DrawQuadOriented differ ONLY in how they choose axR/axU.
  */
-static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
-                           Ren_Vec3 worldPos, Ren_Vec3 axR, Ren_Vec3 axU,
-                           const SprExtent *e, const SprPaint *paint,
-                           const Ren_View *v)
+static int spr_corners(SprSVert *sv, const Ren_DrawState *ds, const Ren_Texture *frame,
+                       Ren_Vec3 worldPos, Ren_Vec3 axR, Ren_Vec3 axU, const SprExtent *e,
+                       const Ren_View *v)
 {
     SprWVert wv[SPR_MAX_CLIP];             /* the near plane can add a corner */
-    SprSVert sv[SPR_MAX_CLIP];
     int n, i;
 
     /* Corners TL, TR, BR, BL with texture coords in texel units:
@@ -955,9 +960,7 @@ static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
     n = spr_clip_screen_half(sv, n, 1, 1, (float)ds->clipY0 - 0.5f);
     if (n < 3) return 0;
     n = spr_clip_screen_half(sv, n, 1, 0, (float)ds->clipY1 + 0.5f);
-    if (n < 3) return 0;
-
-    return spr_fill_convex(ds, sv, n, frame, paint);
+    return n < 3 ? 0 : n;
 }
 
 static int spr_render_centred(Ren_DrawState *ds, const Ren_Texture *frame,
@@ -965,9 +968,11 @@ static int spr_render_centred(Ren_DrawState *ds, const Ren_Texture *frame,
                               float hw, float hh, int row, const Ren_View *v)
 {
     SprExtent e = { -hw, hw, hh, -hh, 0 };
-    SprPaint  p = { NULL, NULL, row, SPRITE_BLEND_NONE };
+    SprPaint  p = { NULL, NULL, g_colormap, row, SPRITE_BLEND_NONE };
+    SprSVert  sv[SPR_MAX_CLIP];
+    int       n = spr_corners(sv, ds, frame, worldPos, axR, axU, &e, v);
 
-    return spr_render_axes(ds, frame, worldPos, axR, axU, &e, &p, v);
+    return n == 0 ? 0 : spr_fill_convex(ds, sv, n, frame, &p);
 }
 
 int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
@@ -1172,14 +1177,12 @@ int Sprite_LightRow(int stored)
     return (255 - light) >> 2;
 }
 
-int Sprite_DrawActor(Ren_DrawState *ds, const SpriteFrame *frame,
-                     const Sprite_Actor *a, const Ren_View *v)
+int Sprite_ActorQuad(const Ren_DrawState *ds, const SpriteFrame *frame, const Sprite_Actor *a,
+                     const Ren_View *v, SpriteQuad *out)
 {
     Ren_DrawState at;
     SpriteBasis b;
     SprExtent   e;
-    SprPaint    p;
-    Ren_Texture tex;
     Ren_Vec3    pos;
     float       lift;
 
@@ -1232,12 +1235,13 @@ int Sprite_DrawActor(Ren_DrawState *ds, const SpriteFrame *frame,
     pos = a->pos;
     pos.z += lift;
 
-    p.tint  = a->tint;
-    p.trans = a->trans;
-    p.blend = a->trans ? a->blend : SPRITE_BLEND_NONE;
-    p.row   = a->row < 0 ? 0 : (a->row > (int)SPRITE_COLORMAP_ROWS - 1
-                                ? (int)SPRITE_COLORMAP_ROWS - 1 : a->row);
-    Ren_TextureInit(&tex, frame->pixels, frame->width, frame->height, frame->width);
+    out->tint  = a->tint;
+    out->trans = a->trans;
+    out->colormap = g_colormap;
+    out->blend = a->trans ? a->blend : SPRITE_BLEND_NONE;
+    out->row   = a->row < 0 ? 0 : (a->row > (int)SPRITE_COLORMAP_ROWS - 1
+                                   ? (int)SPRITE_COLORMAP_ROWS - 1 : a->row);
+    Ren_TextureInit(&out->tex, frame->pixels, frame->width, frame->height, frame->width);
     /* 0x48f250 stops every polygon, world or sprite, half a pixel short of the far
      * edges, so the last column and row are never drawn. */
     at = *ds;
@@ -1245,5 +1249,34 @@ int Sprite_DrawActor(Ren_DrawState *ds, const SpriteFrame *frame,
         at.clipX1 = v->width - 2;
     if (at.clipY1 > v->height - 2)
         at.clipY1 = v->height - 2;
-    return spr_render_axes(&at, &tex, pos, b.right, b.up, &e, &p, v);
+    out->clipX1 = at.clipX1;
+    out->clipY1 = at.clipY1;
+    out->n = spr_corners(out->corner, &at, &out->tex, pos, b.right, b.up, &e, v);
+    return out->n;
+}
+
+int Sprite_FillQuad(const Ren_DrawState *ds, const SpriteQuad *q)
+{
+    Ren_DrawState at = *ds;
+    SprPaint      p;
+
+    if (at.clipX1 > q->clipX1)
+        at.clipX1 = q->clipX1;
+    if (at.clipY1 > q->clipY1)
+        at.clipY1 = q->clipY1;
+    p.tint  = q->tint;
+    p.trans = q->trans;
+    p.colormap = q->colormap;
+    p.row   = q->row;
+    p.blend = q->blend;
+    return spr_fill_convex(&at, q->corner, q->n, &q->tex, &p);
+}
+
+int Sprite_DrawActor(Ren_DrawState *ds, const SpriteFrame *frame,
+                     const Sprite_Actor *a, const Ren_View *v)
+{
+    SpriteQuad q;
+    int        n = Sprite_ActorQuad(ds, frame, a, v, &q);
+
+    return n > 0 ? Sprite_FillQuad(ds, &q) : n;
 }

@@ -11,4 +11,7 @@
 int  N3dsAudio_MovieHold(void);
 void N3dsAudio_MovieRelease(void);
 
+/* pal_n3ds.c: 1 when threads may run on the system's core. */
+extern int N3ds_SecondCore;
+
 #endif /* TNP_PAL_N3DS_AUDIO_H */

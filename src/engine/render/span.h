@@ -141,6 +141,7 @@ typedef struct Ren_DrawState {
      * the test would fail at every pixel. */
     int     (*zNeed)(struct Ren_DrawState *ds, int x0, int y0, int x1, int y1, float near,
                      float least);
+    void     *zUser;      /* for zNeed */
 } Ren_DrawState;
 
 /* Full-framebuffer clip, no Z stage. */

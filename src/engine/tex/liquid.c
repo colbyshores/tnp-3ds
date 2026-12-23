@@ -23,7 +23,8 @@ typedef struct {
     int     amplitude, speed, uScroll, vScroll, damage;   /* sequence: amplitude = pictures */
     Tex    *tex[LIQUID_FRAMES];
     uint8_t tried[LIQUID_FRAMES];
-    uint8_t *warped;
+    uint8_t *warped;                          /* the newest, one of `buffer` */
+    uint8_t *buffer[2];                       /* in turns: the last picture may still be drawn */
     int     at[3];                            /* the phase and scroll `warped` was made for */
 } Liquid;
 
@@ -272,8 +273,10 @@ static int liquid_warp(Liquid *q, const uint8_t *src, int w, int h, float second
     at[2] = liquid_steps((double)q->vScroll * (double)seconds, h);
     if (q->warped != NULL && memcmp(at, q->at, sizeof at) == 0)
         return 1;
-    if (q->warped == NULL && (q->warped = (uint8_t *)PAL_Mem_Alloc((size_t)w * (size_t)h)) == NULL)
+    x = q->warped != NULL && q->warped == q->buffer[0];
+    if (q->buffer[x] == NULL && (q->buffer[x] = (uint8_t *)PAL_Mem_Alloc((size_t)w * (size_t)h)) == NULL)
         return 0;
+    q->warped = q->buffer[x];
     memcpy(q->at, at, sizeof at);
     for (x = 0; x < w; x++)
         shift[x] = ((q->amplitude * sine[(at[0] + x) & 127]) >> 16) + at[2];
@@ -323,7 +326,10 @@ void Tex_LiquidFlush(void)
             g_liquid[i].tex[n] = NULL;
             g_liquid[i].tried[n] = 0;
         }
-        PAL_Mem_Free(g_liquid[i].warped);
+        for (n = 0; n < 2; n++) {
+            PAL_Mem_Free(g_liquid[i].buffer[n]);
+            g_liquid[i].buffer[n] = NULL;
+        }
         g_liquid[i].warped = NULL;
     }
 }

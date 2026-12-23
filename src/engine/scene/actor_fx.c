@@ -2,8 +2,9 @@
  * actor_fx.c - the effects of actors; see actor_fx.h.
  *
  * PORT DECISIONS: random numbers of its own, so that a picture cannot change a fight. An actor
- * that moved more than FX_JUMP in a frame is taken for another one in the same slot, or for one
- * that was teleported, and trails nothing; retail draws a few sprites on the way.
+ * that is further from its last place than its speed can explain is taken for another one in the
+ * same slot, or for one that was teleported: it starts anew and trails nothing. Retail draws a few
+ * sprites on the way there.
  *
  * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
@@ -24,7 +25,7 @@
 #define FALLS         0x00000008u         /* a_gravity 2400 */
 #define FALLS_SLOWLY  0x00800000u         /* a_lowgravity 1200 */
 #define INSTANT       0.02f               /* drawn once, at any frame rate */
-#define FX_JUMP       512.0f
+#define FX_JUMP       64.0f               /* further than twice its speed allows */
 
 /* How a sprite changes from frame to frame. */
 enum { STILL, SHRINK, SHRINK_FAST, SHRINK_BY, TUMBLE, SPIN, SMOKE, FADE, RISE, DRIFT };
@@ -51,6 +52,8 @@ static float unit(void) { return (float) raw() * (1.0f / 32767.0f); }
 static float half(void) { return unit() - 0.5f; }
 static int byte(void) { return raw() * 255 / 32767; }
 static int number(float f) { return f >= 1.0f ? (f < 1000.0f ? (int) f : 1000) : 0; }
+/* How often a loop runs that counts while it is below `f`. */
+static int turns(float f) { return f > 0.0f ? (f < 1000.0f ? (int) ceilf(f) : 1000) : 0; }
 /* About `rate` / 256 times a second, never twice in a frame. */
 static int due(float rate) { return (int) (F.dt * rate) > byte(); }
 
@@ -440,7 +443,7 @@ static void net(const Scene_FxActor *a)
 
     glow = glow > 7 ? 15 - glow : glow;
     for (i = 0; F.line != NULL && i < 20; i++) {
-        float e[2][3], off[3], n;
+        float e[2][3], at[2][3], off[3], n;
 
         for (k = 0; k < 2; k++) {
             const float *q = knot[thread[i][k]];
@@ -453,10 +456,10 @@ static void net(const Scene_FxActor *a)
         off[1] = e[0][0] - e[1][0];
         off[2] = -3.0f;
         n = sqrtf(off[0] * off[0] + off[1] * off[1] + 9.0f);
+        go(at[0], e[0], off, 1.0f / n);
+        go(at[1], e[1], off, 1.0f / n);
+        F.line(F.user, at[0], at[1], glow + 0xa8, a->flags);
         F.line(F.user, e[0], e[1], glow + 0xa4, a->flags);
-        go(e[0], e[0], off, 1.0f / n);
-        go(e[1], e[1], off, 1.0f / n);
-        F.line(F.user, e[0], e[1], glow + 0xa8, a->flags);
     }
 }
 
@@ -521,17 +524,15 @@ void Scene_FxRun(const Scene_FxActor *a)
     if (a->slot < 0 || a->slot >= SCENE_FX_ACTORS || !(F.dt > 0.0f))
         return;
     from = g_slot[a->slot].at;
-    if (g_slot[a->slot].effect != a->effect || g_slot[a->slot].seen != g_frame - 1) {
+    for (i = 0, r = FX_JUMP; i < 3; i++) {
+        moved |= fabsf(a->at[i] - from[i]) >= 1e-6f;
+        r += (2.0f * fabsf(a->vel[i]) * F.dt) - fabsf(a->at[i] - from[i]);
+    }
+    if (g_slot[a->slot].effect != a->effect || g_slot[a->slot].seen != g_frame - 1 || r < 0.0f) {
         g_slot[a->slot].effect = a->effect;
         g_slot[a->slot].phase = a->p[3];
         g_slot[a->slot].over = 0;
-    }
-    if (g_slot[a->slot].seen == g_frame - 1) {
-        for (i = 0, r = 0.0f; i < 3; i++) {
-            moved |= fabsf(a->at[i] - from[i]) >= 1e-6f;
-            r += fabsf(a->at[i] - from[i]);
-        }
-        moved = moved && r < FX_JUMP;
+        moved = 0;
     }
     memcpy(at, a->at, sizeof at);
     switch (a->effect) {
@@ -543,13 +544,13 @@ void Scene_FxRun(const Scene_FxActor *a)
         particles(3, (int) a->p[0], at, v, -a->yaw);
         break;
     case 8: case 51:                      /* 0x4238d0, 0x423920 */
-        for (n = number(a->p[2]); n > 0; n--)
+        for (n = turns(a->p[2]); n > 0; n--)
             piece(a, a->effect == 8);
         break;
     case 10:                              /* 0x4235d0: explosions on the actor */
-        for (n = number(a->p[2]), i = 0; i < n; i++) {
+        for (n = turns(a->p[2]), i = 0; i < n; i++) {
             memcpy(at, a->at, sizeof at);
-            if (n == 1 && !(a->p[3] > 0.0f)) {
+            if (a->p[2] == 1.0f && !(a->p[3] > 0.0f)) {
                 at[2] += a->height * 0.5f;
             } else {
                 at[0] += half() * a->p[3];

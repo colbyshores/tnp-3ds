@@ -1110,6 +1110,41 @@ static void test_actor_draw(void)
     CHECK(Sprite_DrawActor(&ds, &f, &a, &v) < n1, "S farther actor is occluded");
     a.pos.x = 100.0f;
 
+    /* In parts: the quad is worked out once and drawn three rows at a time, from the bottom, with
+     * parts of it out of sight. The same pixels, depths and count as in one go. */
+    for (i = 0; i < 24; i++) {
+        static uint16_t want[ZB_TOTAL];
+        static uint8_t  pic[FB_W * FB_H];
+        SpriteQuad      q;
+        Ren_DrawState   part = ds;
+        size_t          y;
+        int             n, count = 0, from;
+
+        a.type = i % 3 == 0 ? SPRITE_TYPE_CAMERA : SPRITE_TYPE_FULL;
+        a.angles = Ren_V3(3.0f + 0.1f * (float)i, 0.05f * (float)i, 0.3f * (float)i);
+        a.pos.y = 9.0f * (float)(i - 12);
+        a.pos.z = 5.0f * (float)(i % 7 - 3);
+        fb_setup(&fb); zb_setup(0xFFFFu);
+        n = Sprite_DrawActor(&ds, &f, &a, &v);
+        for (y = 0; y < FB_H; y++)
+            memcpy(pic + y * FB_W, fb.pixels + y * (size_t)fb.stride, FB_W);
+        memcpy(want, g_zMem, sizeof g_zMem);
+        fb_setup(&fb); zb_setup(0xFFFFu);
+        CHECK((Sprite_ActorQuad(&ds, &f, &a, &v, &q) > 0) >= (n > 0), "S a quad for what is drawn");
+        for (from = (FB_H - 1) / 3 * 3; from >= 0 && q.n > 0; from -= 3) {
+            part.clipY0 = from;
+            part.clipY1 = from + 2 < FB_H ? from + 2 : FB_H - 1;
+            count += Sprite_FillQuad(&part, &q);
+        }
+        CHECK(count == n && memcmp(want, g_zMem, sizeof g_zMem) == 0, "S in parts: count and depth");
+        for (y = 0, from = 1; y < FB_H; y++)
+            from = from && memcmp(pic + y * FB_W, fb.pixels + y * (size_t)fb.stride, FB_W) == 0;
+        CHECK(from, "S in parts: the same picture");
+    }
+    a.type = SPRITE_TYPE_CAMERA;
+    a.angles = Ren_V3(0.0f, 0.0f, 0.0f);
+    a.pos = Ren_V3(100.0f, 0.0f, 0.0f);
+
     /* Mirrored: the columns swap about the anchor. */
     fb_setup(&fb); zb_setup(0xFFFFu);
     a.mirror = 1;

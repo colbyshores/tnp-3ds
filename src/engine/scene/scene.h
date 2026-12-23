@@ -231,6 +231,15 @@ void Scene_SetAnimTime(float seconds);
  * each picture with the seconds since the last; without it they follow Scene_SetAnimTime. */
 void Scene_RunPictures(float seconds);
 
+/* With a second processor the sprites and what else is drawn over the world can be left for later:
+ * after Scene_LeaveRow(1) the next picture lacks them, and perhaps some of the world. Then
+ * Scene_RowBands says into how many bands to cut what is left, and Scene_RowBand(row, i) draws band
+ * i into the same buffer, on any processor. 0 = the picture is finished. PAL_Video_UpdateAfter has
+ * to follow at once: it sees to the world, and the next picture but one uses `row` again. */
+void Scene_LeaveRow(int leave);
+int  Scene_RowBands(int *row);
+void Scene_RowBand(int row, int band);
+
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam);
 

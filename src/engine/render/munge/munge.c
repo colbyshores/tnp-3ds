@@ -66,6 +66,18 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
     return Munge_BakeCells(decoded, su, sv, tex, texW, texH, offU, offV, colormap, mip, all, out);
 }
 
+int Munge_Fits(int su, int sv, int texW, int texH, int mip)
+{
+    int w, h;
+
+    /* PINNED (decomp: `0x16900 < H * (16 + W)`, 16 >> mip there): the staging copy is the
+     * texture with one cell of wrapped columns. (Reading it as W*(W+H) refused every
+     * 256x128 wall.) */
+    return texW > 0 && texH > 0 && Munge_SurfaceDims(su, sv, mip, &w, &h) &&
+           (size_t) texH * ((size_t) texW + (size_t) (MUNGE_SURFACE_SCALE >> mip)) <=
+               MUNGE_STAGING_LIMIT;
+}
+
 int Munge_BakeCells(const uint8_t *decoded, int su, int sv,
                     const uint8_t *tex, int texW, int texH,
                     int offU, int offV, const uint8_t *colormap, int mip,
@@ -75,16 +87,11 @@ int Munge_BakeCells(const uint8_t *decoded, int su, int sv,
     int w, h, scale, c0, c1, y1, sy, i;
 
     if (decoded == NULL || tex == NULL || colormap == NULL || out == NULL || cells == NULL ||
-        texW <= 0 || texH <= 0 || !Munge_SurfaceDims(su, sv, mip, &w, &h)) {
+        !Munge_Fits(su, sv, texW, texH, mip)) {
         return 0;
     }
+    (void) Munge_SurfaceDims(su, sv, mip, &w, &h);
     scale = MUNGE_SURFACE_SCALE >> mip;
-    /* PINNED (decomp: `0x16900 < H * (16 + W)`, 16 >> mip there): the staging copy is the
-     * texture with one cell of wrapped columns. (Reading it as W*(W+H) refused every
-     * 256x128 wall.) */
-    if ((size_t) texH * ((size_t) texW + (size_t) scale) > MUNGE_STAGING_LIMIT) {
-        return 0;
-    }
     c0 = cells[0] > 0 ? cells[0] : 0;
     c1 = cells[2] < w / scale ? cells[2] : w / scale;
     sy = (cells[1] > 0 ? cells[1] : 0) * scale;

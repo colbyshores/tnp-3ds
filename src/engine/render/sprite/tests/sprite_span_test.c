@@ -106,7 +106,7 @@ int main(void)
     for (i = 0; i < (long)sizeof g_cm; i++) g_cm[i] = (uint8_t)rand();
     for (i = 0; i < (long)sizeof g_trans; i++) g_trans[i] = (uint8_t)rand();
     for (i = 0; i < 256; i++) g_tint[i] = (uint8_t)rand();
-    Sprite_SetColormap(g_cm);
+
     Ren_FramebufferBind(&fb, g_row, W, W, 1);
     Ren_DrawStateInit(&ds, &fb);
     ds.zbuf = g_z;
@@ -149,6 +149,7 @@ int main(void)
         p.row = rand() % 64;
         p.blend = rand() % 4;
         p.trans = g_trans;
+        p.colormap = g_cm;
         p.tint = rand() % 2 ? g_tint : NULL;
         ds.zTest = rand() % 2;
         ds.zWrite = rand() % 2;

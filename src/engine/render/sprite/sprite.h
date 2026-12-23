@@ -169,6 +169,8 @@ const Sprite *Sprite_Acquire(int key, const char *path);
 int Sprite_Preload(int key, const char *path);
 
 void   Sprite_FlushCache(void);
+/* `fn` is called before a cached sheet is freed, for whoever still has to draw from one. */
+void Sprite_OnDrop(void (*fn)(void));
 size_t Sprite_CacheBytes(void);           /* decoded bytes held now */
 
 /* Frame count, 0 for NULL. */
@@ -341,6 +343,22 @@ uint16_t Sprite_Z16(float invDepth);
  * depth passes); only opaque pixels write Z. Same return value as Sprite_DrawQuad. */
 int Sprite_DrawActor(Ren_DrawState *ds, const SpriteFrame *frame,
                      const Sprite_Actor *a, const Ren_View *v);
+
+/* The same in two steps, so that the filling can be done later, by another processor and in
+ * parts. Sprite_ActorQuad works out the quad for all of ds: its corner count, 0 = nothing to
+ * draw, -1 = bad arguments. Sprite_FillQuad draws the rows ds->clipY0..clipY1 of it; parts that
+ * do not overlap may be drawn at the same time. The corners come last: only `n` count. */
+#define SPRITE_QUAD_CORNERS 16
+typedef struct { float x, y, au, av, r; } SpriteCorner;   /* r = 1/depth, au = u * r, av = v * r */
+typedef struct {
+    Ren_Texture    tex;
+    const uint8_t *tint, *trans, *colormap;
+    int            row, blend, clipX1, clipY1, n;
+    SpriteCorner   corner[SPRITE_QUAD_CORNERS];
+} SpriteQuad;
+int Sprite_ActorQuad(const Ren_DrawState *ds, const SpriteFrame *frame, const Sprite_Actor *a,
+                     const Ren_View *v, SpriteQuad *out);
+int Sprite_FillQuad(const Ren_DrawState *ds, const SpriteQuad *q);
 
 #ifdef __cplusplus
 }

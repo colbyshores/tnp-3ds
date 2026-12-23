@@ -15,6 +15,7 @@
  */
 #include "project.h"
 
+#include <limits.h>
 #include <string.h>
 
 #define PROJ_SUBDIV 16      /* pixels per perspective correction */
@@ -235,10 +236,18 @@ static float g_nearest;
 /* `_DAT_00691590`, which 0x48d890 (decomp 119887, 120803) compares with the mip distances. */
 float Proj_NearestDepth(void) { return g_nearest; }
 
+/* The corners of the last face seen from the eye, for Proj_FaceAgain. */
+static struct {
+    const MapFace *face;
+    unsigned       any;
+    ProjViewVert   at[PROJ_MAX_FACE_VERTS];
+} g_seen;
+
+enum { SHAPE, WHOLE, AGAIN };             /* AGAIN = WHOLE for the last face, which was in view */
 static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut,
-                     int wantUv)
+                     int want)
 {
-    ProjViewVert src[PROJ_MAX_FACE_VERTS];
+    ProjViewVert *const src = g_seen.at;
     ProjViewVert buf[2][2 * PROJ_MAX_FACE_VERTS];
     const ProjViewVert *poly = src;
     unsigned all = 0x1fu, any = 0u;       /* outside near / left / right / top / bottom */
@@ -256,7 +265,12 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
     sameX = g_scr.plane[0][2] == g_scr.plane[1][2];
     sameY = g_scr.plane[2][2] == g_scr.plane[3][2];
 
-    for (i = 0; i < n; i++) {
+    if (want == AGAIN) {
+        all = 0u;
+        any = g_seen.any;
+    }
+    g_seen.face = NULL;
+    for (i = 0; i < n && want != AGAIN; i++) {
         const MapVertex *mv = f->vertices[i];
         ProjViewVert    *s = &src[i];
         Ren_Vec3         d;
@@ -291,6 +305,8 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
     }
     if (all != 0u)
         return PROJ_REJECT;               /* wholly beyond one edge, or behind the eye */
+    g_seen.face = f;
+    g_seen.any = any;
 
     /*
      * uv -> vertex mapping. The face record carries no per-vertex texture
@@ -305,7 +321,7 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
      * baked surface. originU/V (+0x40) is a fraction of the TEXTURE size and is
      * applied by whoever knows that size (the bake, or the unlit path).
      */
-    if (wantUv) {
+    if (want != SHAPE) {
         double sx = 0.0, sy = 0.0, sz = 0.0;
         double tx = 0.0, ty = 0.0, tz = 0.0;
 
@@ -385,8 +401,8 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
             else if (y > yMax) y = yMax;
             out[i].x = x;
             out[i].y = y;
-            out[i].u = wantUv ? proj_chop(poly[i].u) : 0;
-            out[i].v = wantUv ? proj_chop(poly[i].v) : 0;
+            out[i].u = want != SHAPE ? proj_chop(poly[i].u) : 0;
+            out[i].v = want != SHAPE ? proj_chop(poly[i].v) : 0;
             out[i].w = inv_w;                        /* r3d.h: w is 1/depth */
         }
     }
@@ -395,12 +411,17 @@ static int proj_face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, i
 
 int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut)
 {
-    return proj_face(v, f, out, maxOut, 1);
+    return proj_face(v, f, out, maxOut, WHOLE);
+}
+
+int Proj_FaceAgain(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut)
+{
+    return proj_face(v, f, out, maxOut, f != NULL && g_seen.face == f ? AGAIN : WHOLE);
 }
 
 int Proj_FaceShape(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut)
 {
-    return proj_face(v, f, out, maxOut, 0);
+    return proj_face(v, f, out, maxOut, SHAPE);
 }
 
 /* ------------------------------------------------------------------ */
@@ -417,6 +438,7 @@ int Proj_CoverInit(ProjCover *c, int width, int height)
 
     c->rows = c->openRows = 0;
     c->far = NULL;
+    c->later = NULL;
     if (width <= 0 || height <= 0 || width > PROJ_COVER_WIDTH || height > PROJ_COVER_ROWS)
         return 0;
     c->rows = height;
@@ -451,15 +473,13 @@ int Proj_CoverOpen(const ProjCover *c, int y, int x0, int x1)
 /* Claim the first open run inside [x0, x1]; 0 when nothing is open there. A row never runs
  * out of intervals: two of them have a closed pixel between them, so there are at most
  * (width + 1) / 2, which is what `iv` holds. */
-int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
+static inline int cover_take(ProjCover *c, int y, int x0, int x1, int *a, int *b)
 {
-    ProjInterval *v;
+    ProjInterval *v = c->iv[y];
+    const int     n = c->n[y];
     int           i, k, s, e;
 
-    if (y < 0 || y >= c->rows)
-        return 0;
-    v = c->iv[y];
-    for (i = 0; i < c->n[y]; i++) {
+    for (i = 0; i < n; i++) {
         if (v[i].b < x0)
             continue;
         if (v[i].a > x1)
@@ -467,7 +487,7 @@ int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
         s = v[i].a > x0 ? v[i].a : x0;
         e = v[i].b < x1 ? v[i].b : x1;
         if (s > v[i].a && e < v[i].b) {
-            for (k = c->n[y]; k > i + 1; k--) v[k] = v[k - 1];
+            for (k = n; k > i + 1; k--) v[k] = v[k - 1];
             v[i + 1].a = (int16_t)(e + 1); v[i + 1].b = v[i].b;
             v[i].b = (int16_t)(s - 1);
             c->n[y]++;
@@ -476,7 +496,7 @@ int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
         } else if (e < v[i].b) {
             v[i].a = (int16_t)(e + 1);
         } else {
-            for (k = i + 1; k < c->n[y]; k++) v[k - 1] = v[k];
+            for (k = i + 1; k < n; k++) v[k - 1] = v[k];
             if (--c->n[y] == 0) c->openRows--;
         }
         cover_extent(c, y);
@@ -484,6 +504,11 @@ int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
         return 1;
     }
     return 0;
+}
+
+int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
+{
+    return y >= 0 && y < c->rows && cover_take(c, y, x0, x1, a, b);
 }
 
 /* One row's u/z, v/z, 1/z lines, valid for pixel centres lo..hi. */
@@ -742,39 +767,40 @@ static void edges_build(ProjEdge *e, const Ren_ScreenVert *verts, int n, int lo,
  * first or the last of the whole span. */
 static void far_note(ProjFar *f, const SpanGrad *g, int y, int a, int b, double xr)
 {
-    float z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
-    float z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
-    float least = z0 < z1 ? z0 : z1;
-    int   row = y * f->tiles, t;
+    const float z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
+    const float z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
+    const float most = z0 > z1 ? z0 : z1;
+    float       least = z0 < z1 ? z0 : z1;
+    const int   row = y * f->tiles;
+    int         t;
 
     if (least < f->all) f->all = least;
-    if (f->most != NULL) {
-        const float most = z0 > z1 ? z0 : z1;
-
+    if (f->most != NULL)
         for (t = a / PROJ_FAR_TILE; t <= b / PROJ_FAR_TILE; t++)
             if (most > f->most[row + t])
                 f->most[row + t] = most;
-    }
     if ((a == g->lo && (double)a < g->xl + PROJ_FAR_EDGE) ||
         (b == g->hi && (double)b >= xr - PROJ_FAR_EDGE)) {
+        float e0, e1;
+
         if (a == g->lo && (double)a < g->xl + PROJ_FAR_EDGE) a++;
         if (b == g->hi && (double)b >= xr - PROJ_FAR_EDGE) b--;
         if (a > b)
             return;
-        z0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
-        z1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
-        least = z0 < z1 ? z0 : z1;
+        e0 = (float)(g->zl + ((double)a - g->xl) * g->dz);
+        e1 = (float)(g->zl + ((double)b - g->xl) * g->dz);
+        least = e0 < e1 ? e0 : e1;
     }
-    for (t = a / PROJ_FAR_TILE; t <= b / PROJ_FAR_TILE; t++) {
-        const int at = row + t;
-        const int from = a > t * PROJ_FAR_TILE ? a : t * PROJ_FAR_TILE;
-        const int to = b < (t + 1) * PROJ_FAR_TILE - 1 ? b : (t + 1) * PROJ_FAR_TILE - 1;
+    for (t = a / PROJ_FAR_TILE; a <= b; t++) {
+        const int at = row + t, end = (t + 1) * PROJ_FAR_TILE;
+        const int left = f->open[at] - ((b < end ? b + 1 : end) - a);
 
         if (least < f->least[at])
             f->least[at] = least;
-        f->open[at] = (uint8_t)(f->open[at] - (to - from + 1));
-        if (f->open[at] == 0u)
+        f->open[at] = (uint8_t)left;
+        if (left == 0)
             f->tile[at] = f->least[at];
+        a = end;
     }
 }
 
@@ -784,15 +810,132 @@ void Proj_DrawFace(Ren_DrawState *ds, const Ren_Texture *tex,
     Proj_DrawFaceCovered(ds, tex, verts, n, NULL);
 }
 
-void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
-                          const Ren_ScreenVert *verts, int n, ProjCover *cov)
-{
+/* What a row needs of a polygon. */
+typedef struct {
     ProjEdge    edge[PROJ_MAX_SCREEN_VERTS];
     ProjEdgeTex et[PROJ_MAX_SCREEN_VERTS];
     PieceTex    pt;
+} Poly;
+
+static void poly_texture(Poly *p, const Ren_DrawState *ds, const Ren_Texture *tex,
+                         const Ren_ScreenVert *verts, int n)
+{
+    int i;
+
+    piece_setup(&p->pt, ds, tex);
+    p->pt.tame = p->pt.plain && !p->pt.wrap;
+    for (i = 0; i < n; i++) {
+        const Ren_ScreenVert *a = &verts[i], *b = &verts[i + 1 < n ? i + 1 : 0];
+        ProjEdgeTex          *t = &p->et[i];
+
+        p->pt.tame = p->pt.tame && a->w > 1.0e-9f && a->u < 1 << 29 && a->u > -(1 << 29) &&
+                     a->v < 1 << 29 && a->v > -(1 << 29);
+        t->z  = a->w;
+        t->dz = (double)b->w - (double)a->w;
+        t->u  = (double)a->u * a->w;
+        t->du = (double)b->u * b->w - t->u;
+        t->v  = (double)a->v * a->w;
+        t->dv = (double)b->v * b->w - t->v;
+    }
+}
+
+/* Where a row enters and leaves the polygon: x, the edge, and how far along it. */
+typedef struct { double xl, xr, tl, tr; int el, er; } Crossing;
+
+/* Among the edges live[0..lives - 1]. 0 = the row crosses fewer than two. */
+static int row_cross(const Poly *p, const int *live, int lives, int y, Crossing *c)
+{
+    const double sample = (double)y;
+    int          k, crossings = 0;
+
+    if (lives == 2) {                       /* nearly always: which of them is on the left? */
+        const ProjEdge *e = &p->edge[live[0]], *f = &p->edge[live[1]];
+        const double    te = (sample - e->y0) / e->dy, xe = e->x + te * e->dx;
+        const double    tf = (sample - f->y0) / f->dy, xf = f->x + tf * f->dx;
+        const int       swap = xf < xe;
+
+        c->xl = swap ? xf : xe;  c->xr = swap ? xe : xf;
+        c->tl = swap ? tf : te;  c->tr = swap ? te : tf;
+        c->el = live[swap];      c->er = live[!swap];
+        return 1;
+    }
+    for (k = 0; k < lives; k++) {
+        const int       i = live[k];
+        const ProjEdge *e = &p->edge[i];
+        const double    t = (sample - e->y0) / e->dy, xx = e->x + t * e->dx;
+
+        if (crossings == 0) {
+            c->xl = c->xr = xx; c->tl = c->tr = t; c->el = c->er = i;
+        } else if (xx < c->xl) {
+            c->xl = xx; c->tl = t; c->el = i;
+        } else if (xx > c->xr) {
+            c->xr = xx; c->tr = t; c->er = i;
+        }
+        crossings++;
+    }
+    return crossings >= 2;
+}
+
+/* The columns that the pixels of rows y..until can lie in, the same edges crossing them all.
+ * Every step of row_cross's arithmetic only rises or only falls with y, so the ends tell. */
+static void run_columns(const Poly *p, const int *live, int lives, int y, int until,
+                        int *from, int *to)
+{
+    double lo = 1.0e9, hi = -1.0e9;
+    int    k, end;
+
+    for (k = 0; k < lives; k++) {
+        const ProjEdge *e = &p->edge[live[k]];
+
+        for (end = 0; end < 2; end++) {
+            const double xx = e->x + ((double)(end ? until : y) - e->y0) / e->dy * e->dx;
+
+            if (xx < lo) lo = xx;
+            if (xx > hi) hi = xx;
+        }
+    }
+    *from = proj_ceil_i(lo);
+    *to   = proj_ceil_i(hi) - 1;
+}
+
+/* The row's lines. Edge crossings carry u/z, v/z and 1/z, which ARE linear in screen space. */
+static void row_depth(const Poly *p, const Crossing *c, SpanGrad *g, double inv)
+{
+    g->xl = c->xl;
+    g->zl = p->et[c->el].z + c->tl * p->et[c->el].dz;
+    g->dz = (p->et[c->er].z + c->tr * p->et[c->er].dz - g->zl) * inv;
+}
+
+static void row_uv(const Poly *p, const Crossing *c, SpanGrad *g, double inv)
+{
+    g->ul = p->et[c->el].u + c->tl * p->et[c->el].du;
+    g->vl = p->et[c->el].v + c->tl * p->et[c->el].dv;
+    g->du = (p->et[c->er].u + c->tr * p->et[c->er].du - g->ul) * inv;
+    g->dv = (p->et[c->er].v + c->tr * p->et[c->er].dv - g->vl) * inv;
+}
+
+/* The row's pixels inside the clip. 0 = none. proj_ceil_i holds them within the range of an int. */
+static int row_bounds(const Ren_DrawState *ds, const Crossing *c, SpanGrad *g)
+{
+    g->lo = proj_ceil_i(c->xl);
+    g->hi = proj_ceil_i(c->xr) - 1;
+    if (g->lo < ds->clipX0) g->lo = ds->clipX0;
+    if (g->hi > ds->clipX1) g->hi = ds->clipX1;
+    return g->lo <= g->hi;
+}
+
+/* PINNED cadence (renderer.md span drawers): u and v are re-derived through 1/z every 16 pixels
+ * and stepped linearly in between. The 16-pixel cells are aligned to the SCREEN, so a span gives
+ * the same pixels whether it is drawn whole or in the pieces the coverage buffer leaves open. */
+void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
+                          const Ren_ScreenVert *verts, int n, ProjCover *cov)
+{
+    Poly     p;
     int      live[PROJ_MAX_SCREEN_VERTS];   /* the edges crossed by rows up to `until` */
     double yMin, yMax;
+    ProjPieces *later = cov != NULL ? cov->later : NULL;
     int y, yFirst, yLast, i, lives = 0, until = -1;
+    int from = 0, to = 0;                   /* the columns those rows can reach */
 
     if (!ds || !ds->fb || !ds->fb->pixels || !verts || n < 3)
         return;
@@ -825,100 +968,96 @@ void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
     yLast  = row_from((float)yMax, ds->clipY0, ds->clipY1) - 1;
     if (yFirst > yLast)
         return;
-    edges_build(edge, verts, n, yFirst, yLast);
-    if (tex != NULL) {
-        piece_setup(&pt, ds, tex);
-        pt.tame = pt.plain && !pt.wrap;
-        for (i = 0; i < n; i++) {
-            const Ren_ScreenVert *a = &verts[i], *b = &verts[i + 1 < n ? i + 1 : 0];
-
-            pt.tame = pt.tame && a->w > 1.0e-9f && a->u < 1 << 29 && a->u > -(1 << 29) &&
-                      a->v < 1 << 29 && a->v > -(1 << 29);
-            et[i].z  = a->w;
-            et[i].dz = (double)b->w - (double)a->w;
-            et[i].u  = (double)a->u * a->w;
-            et[i].du = (double)b->u * b->w - et[i].u;
-            et[i].v  = (double)a->v * a->w;
-            et[i].dv = (double)b->v * b->w - et[i].v;
-        }
-    }
+    edges_build(p.edge, verts, n, yFirst, yLast);
+    if (tex != NULL)
+        poly_texture(&p, ds, tex, verts, n);
 
     for (y = yFirst; y <= yLast; y++) {
-        const double sample = (double)y;
-        double xl = 0.0, xr = 0.0, tl = 0.0, tr = 0.0;
-        double ul, vl, zl, ur, vr, zr;
-        double inv;
+        Crossing c;
         SpanGrad g;
-        int crossings = 0, el = 0, er = 0;
-        int x0, x1, x, k;
+        double   inv;
+        int      x, a, b;
 
         if (cov != NULL && y < cov->rows && cov->n[y] == 0)
             continue;                                       /* row already complete */
         if (y > until) {                    /* an edge begins or ends: which ones cross now? */
             for (i = 0, lives = 0, until = yLast; i < n; i++) {
-                if (y >= edge[i].first && y <= edge[i].last) {
+                if (y >= p.edge[i].first && y <= p.edge[i].last) {
                     live[lives++] = i;
-                    if (edge[i].last < until) until = edge[i].last;
-                } else if (edge[i].first > y && edge[i].first <= until) {
-                    until = edge[i].first - 1;
+                    if (p.edge[i].last < until) until = p.edge[i].last;
+                } else if (p.edge[i].first > y && p.edge[i].first <= until) {
+                    until = p.edge[i].first - 1;
                 }
             }
+            if (cov != NULL)
+                run_columns(&p, live, lives, y, until, &from, &to);
         }
-        for (k = 0; k < lives; k++) {
-            const ProjEdge *e = &edge[i = live[k]];
-            double          t, xx;
-
-            t  = (sample - e->y0) / e->dy;
-            xx = e->x + t * e->dx;
-            if (crossings == 0) {
-                xl = xr = xx; tl = tr = t; el = er = i;
-            } else if (xx < xl) {
-                xl = xx; tl = t; el = i;
-            } else if (xx > xr) {
-                xr = xx; tr = t; er = i;
-            }
-            crossings++;
-        }
-        if (crossings < 2)
+        if (cov != NULL && (y >= cov->rows || cov->first[y] > to || cov->last[y] < from))
+            continue;                                       /* nothing left here */
+        if (!row_cross(&p, live, lives, y, &c) || !row_bounds(ds, &c, &g))
             continue;
-
-        /* Span bounds; proj_ceil_i holds them within the range of an int. */
-        x0 = proj_ceil_i(xl);
-        x1 = proj_ceil_i(xr) - 1;
-        if (x0 < ds->clipX0) x0 = ds->clipX0;
-        if (x1 > ds->clipX1) x1 = ds->clipX1;
-        if (x0 > x1)
-            continue;
-        if (!tex) {
-            Ren_DrawSolidSpan(ds, x0, x1, y, (uint8_t)PROJ_SOLID_COLOR);
+        if (tex == NULL) {
+            Ren_DrawSolidSpan(ds, g.lo, g.hi, y, (uint8_t)PROJ_SOLID_COLOR);
             continue;
         }
-
-        /* PINNED cadence (renderer.md span drawers): u and v are re-derived through
-         * 1/z every 16 pixels and stepped linearly in between. The 16-pixel cells are
-         * aligned to the SCREEN, so a span gives the same pixels whether it is drawn
-         * whole or in the pieces the coverage buffer leaves open. */
-        /* Edge crossings carry u/z, v/z and 1/z, which ARE linear in screen space. */
-        ul = et[el].u + tl * et[el].du;  ur = et[er].u + tr * et[er].du;
-        vl = et[el].v + tl * et[el].dv;  vr = et[er].v + tr * et[er].dv;
-        zl = et[el].z + tl * et[el].dz;  zr = et[er].z + tr * et[er].dz;
-        inv = (xr > xl) ? 1.0 / (xr - xl) : 0.0;
-        g.xl = xl; g.ul = ul; g.vl = vl; g.zl = zl;
-        g.du = (ur - ul) * inv; g.dv = (vr - vl) * inv; g.dz = (zr - zl) * inv;
-        g.lo = x0; g.hi = x1;
+        if (cov != NULL && !cover_take(cov, y, g.lo, g.hi, &a, &b))
+            continue;
+        inv = c.xr > c.xl ? 1.0 / (c.xr - c.xl) : 0.0;
+        row_depth(&p, &c, &g, inv);
+        if (later == NULL)
+            row_uv(&p, &c, &g, inv);
         if (cov == NULL) {
-            draw_piece(ds, tex, &pt, &g, y, x0, x1);
-        } else {
-            int a, b;
+            draw_piece(ds, tex, &p.pt, &g, y, g.lo, g.hi);
+            continue;
+        }
+        do {
+            if (later == NULL) {
+                draw_piece(ds, tex, &p.pt, &g, y, a, b);
+            } else if (later->n < later->cap) {
+                ProjPiece *to = &later->at[later->n++];
 
-            x = x0;
-            while (x <= x1 && Proj_CoverTake(cov, y, x, x1, &a, &b)) {
-                draw_piece(ds, tex, &pt, &g, y, a, b);
-                if (cov->far != NULL)
-                    far_note(cov->far, &g, y, a, b, xr);
-                x = b + 1;
+                to->y = (int16_t)y;
+                to->a = (int16_t)a;
+                to->b = (int16_t)b;
+            } else {
+                row_uv(&p, &c, &g, inv);
+                draw_piece(ds, tex, &p.pt, &g, y, a, b);
+            }
+            if (cov->far != NULL)
+                far_note(cov->far, &g, y, a, b, c.xr);
+            x = b + 1;
+        } while (x <= g.hi && cover_take(cov, y, x, g.hi, &a, &b));
+    }
+}
+
+void Proj_DrawPieces(Ren_DrawState *ds, const Ren_Texture *tex, const Ren_ScreenVert *verts, int n,
+                     const ProjPiece *piece, int count)
+{
+    Poly     p;
+    Crossing c;
+    SpanGrad g;
+    int      live[PROJ_MAX_SCREEN_VERTS], lives, i, y = INT_MIN, ok = 0;
+
+    if (n < 3 || n > PROJ_MAX_SCREEN_VERTS)
+        return;
+    edges_build(p.edge, verts, n, ds->clipY0, ds->clipY1);
+    poly_texture(&p, ds, tex, verts, n);
+    for (; count > 0; count--, piece++) {
+        if (piece->y != y) {
+            y = piece->y;
+            for (i = 0, lives = 0; i < n; i++)
+                if (y >= p.edge[i].first && y <= p.edge[i].last)
+                    live[lives++] = i;
+            ok = row_cross(&p, live, lives, y, &c) && row_bounds(ds, &c, &g);
+            if (ok) {
+                const double inv = c.xr > c.xl ? 1.0 / (c.xr - c.xl) : 0.0;
+
+                row_depth(&p, &c, &g, inv);
+                row_uv(&p, &c, &g, inv);
             }
         }
+        if (ok)
+            draw_piece(ds, tex, &p.pt, &g, y, piece->a, piece->b);
     }
 }
 

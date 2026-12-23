@@ -567,13 +567,21 @@ PcodePrim *PcodePrims_Find(int nativeIdentity)
 
 PcodePrim *PcodePrims_FindByName(const char *name)
 {
-    int i;
+    /* The interpreter asks for every call, with names from the object's table: where the last
+     * search for a name at that address ended is looked at first. Names are unique (PD-P6). */
+    static uint16_t last[256];
+    uint16_t       *at = &last[((uintptr_t)name >> 2) % 256u];
+    int             i = *at;
 
     if (name == NULL) {
         return NULL;
     }
+    if (i < g_prim_count && prim_name_eq(g_prims[i].name, name)) {
+        return &g_prims[i];
+    }
     for (i = 0; i < g_prim_count; i++) {
         if (prim_name_eq(g_prims[i].name, name)) {
+            *at = (uint16_t)i;
             return &g_prims[i];
         }
     }

@@ -61,6 +61,7 @@ levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && 
 flics|p|$LINK -Wl,--wrap=PAL_Video_SetPalette tests/engine_flic_selftest.c $LIBS -o $W/flics && mkdir -p $W/save5 && cd $W/save5 && set -o pipefail && $W/flics $T $M 2>&1 | grep -av 'INFO: frame'
 demo-loop|D|$LINK tests/engine_demo_selftest.c $LIBS -o $W/dloop && mkdir -p $W/save6 && cd $W/save6 && set -o pipefail && $W/dloop $T $M $P 2>&1 | grep -av 'INFO: frame'
 frame|p|$LINK -Wl,--wrap=PAL_Time_Seconds,--wrap=Scene_SetAnimTime,--wrap=PAL_Video_GetFramebuffer tests/engine_frame_selftest.c $LIBS -o $W/framet && mkdir -p $W/save7 && cd $W/save7 && set -o pipefail && $W/framet $T $M 2>&1 | grep -av 'INFO: frame'
+twocores|p|$LINK -D_DEFAULT_SOURCE -DPAL_JOBS_PTHREAD -Wl,--wrap=PAL_Video_GetFramebuffer,--wrap=Scene_RowBand,--wrap=PAL_Video_Update,--wrap=PAL_Video_UpdateAfter tests/engine_twocores_selftest.c ../pal/common/jobs.c $LIBS -lpthread -o $W/twocores && mkdir -p $W/save9 && cd $W/save9 && set -o pipefail && $W/twocores $T $M 2>&1 | grep -av 'INFO: '
 parity||make -s -C $W/tools/parity selftest
 saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
 settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && set -o pipefail && $W/settings $T $M 2>&1 | grep -av 'INFO: frame'

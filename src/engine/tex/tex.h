@@ -244,6 +244,10 @@ Tex *Tex_Load(const char *name);
  */
 void Tex_Free(Tex *tex);
 
+/* `fn` is called before Tex_Load or Tex_Free, which can take the pixels of any texture away, for
+ * whoever still has to draw from one. */
+void Tex_OnChange(void (*fn)(void));
+
 /*
  * Tex_GetMips — fill out[0..3] with the four mip pointers and sizes. Returns
  * TEX_OK on success, TEX_ERR_ARG on a NULL argument, or TEX_ERR_MEMORY when the

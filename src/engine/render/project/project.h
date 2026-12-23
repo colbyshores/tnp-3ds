@@ -145,6 +145,9 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
  * visibility and depth passes. */
 int Proj_FaceShape(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut);
 
+/* Proj_Face for the face the last call was about, in the same view and unchanged: cheaper. */
+int Proj_FaceAgain(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut);
+
 /* The view depth of the nearest corner of the polygon the last Proj_Face or Proj_FaceShape
  * returned, clipped as it was. Not the same as 1 / w: 1 / (1 / 250.0f) is below 250. */
 float Proj_NearestDepth(void);
@@ -172,8 +175,16 @@ typedef struct ProjFar {
     float   *most;                           /* per run, the largest 1/w drawn in it, edges
                                               * too; starts at 0. NULL = not wanted         */
 } ProjFar;
+/* Pixels a..b of row y of some polygon, claimed but not drawn yet. */
+typedef struct ProjPiece { int16_t y, a, b; } ProjPiece;
+typedef struct ProjPieces {
+    ProjPiece *at;
+    int        n, cap;
+} ProjPieces;
+
 typedef struct ProjCover {
     ProjFar     *far;                        /* NULL (Proj_CoverInit) = not wanted */
+    ProjPieces  *later;                      /* the same; else see Proj_DrawPieces */
     int          rows, openRows;             /* openRows == 0: the frame is complete */
     uint16_t     n[PROJ_COVER_ROWS];
     int16_t      first[PROJ_COVER_ROWS];     /* leftmost and rightmost open pixel;     */
@@ -192,6 +203,13 @@ int  Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b);
 void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
                           const Ren_ScreenVert *verts, int n, ProjCover *cov);
 int  Proj_FaceVisible(const Ren_ScreenVert *verts, int n, const ProjCover *cov);
+
+/* With cov->later set, Proj_DrawFaceCovered claims its pixels and notes them there instead of
+ * drawing them (it draws those there is no room for). This draws such pieces of that polygon, in
+ * any order and on any processor: each pixel belongs to one of them, and all are the same as if
+ * drawn at once. Several pieces of one row should follow each other. */
+void Proj_DrawPieces(Ren_DrawState *ds, const Ren_Texture *tex, const Ren_ScreenVert *verts, int n,
+                     const ProjPiece *piece, int count);
 
 /*
  * The see-through faces (retail 0x493970 and the drawers 0x4934c0 chooses): every pixel is

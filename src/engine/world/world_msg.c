@@ -38,15 +38,29 @@ static int ci_eq(const char *a, const char *b)
     return *a == *b;
 }
 
+/* The place where the last search for a name at that address ended is looked at first. */
 static int nat_index(const World *w, const char *name)
 {
-    uint32_t i;
+    static const void *object;
+    static uint8_t     last[64];
+    uint8_t           *at = &last[((uintptr_t)name >> 2) % 64u];
+    uint32_t           i;
 
     if (w->object == NULL || name == NULL)
         return -1;
+    if (object != (const void *)w->object) {
+        object = w->object;
+        memset(last, 0, sizeof last);
+    }
+    i = *at;
+    if (i < w->object->natCount && i < PC_NATS_MAX && w->object->nats[i].name != NULL &&
+        ci_eq(w->object->nats[i].name, name))
+        return (int)i;
     for (i = 0; i < w->object->natCount && i < PC_NATS_MAX; i++)
-        if (w->object->nats[i].name != NULL && ci_eq(w->object->nats[i].name, name))
+        if (w->object->nats[i].name != NULL && ci_eq(w->object->nats[i].name, name)) {
+            *at = (uint8_t)(i < 256u ? i : 0u);
             return (int)i;
+        }
     return -1;
 }
 

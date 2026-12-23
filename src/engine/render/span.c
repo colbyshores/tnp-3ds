@@ -58,6 +58,7 @@ void Ren_DrawStateInit(Ren_DrawState *ds, Ren_Framebuffer *fb)
     ds->zTest   = 0;
     ds->zWrite  = 0;
     ds->zNeed   = 0;
+    ds->zUser   = 0;
 }
 
 /* Clip a span to the draw state. Returns 0 when the span is fully outside. */

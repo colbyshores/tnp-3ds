@@ -219,8 +219,27 @@ int main(int argc, char **argv)
     a = actor(23, 281.0f, 12.0f, 0.0f, 0.0f, 0.0f);
     CHECK(frames(&a, 1, 30.0f) == 0, "none for a new one");
     CHECK(frames(&a, 1, 0.0f) == 0, "none for one that stands");
-    CHECK(frames(&a, 1, 2000.0f) == 0, "none for one that was put elsewhere");
+    CHECK(frames(&a, 1, 2000.0f) != 0, "but for one as fast as that");
+    fresh();
+    (void)frames(&a, 1, 0.0f);
+    a.at[1] += 200.0f;
+    CHECK(frames(&a, 1, 0.0f) == 0, "none for one that was put elsewhere");
     CHECK(frames(&a, 1, 48.0f) == 6, "48 units at 12: six streaks");
+
+    /* a count is one for each number below it */
+    fresh();
+    a = actor(8, 520.0f, 519.0f, 2.5f, 300.0f, 0.0f);
+    CHECK(frames(&a, 1, 0.0f) == 3, "two and a half pieces are three");
+    fresh();
+    a = actor(10, 34.0f, 1.0f, 1.5f, 0.0f, 0.0f);
+    CHECK(frames(&a, 1, 0.0f) == 2, "one and a half explosions two");
+
+    /* the ring: once for an actor, but the next in its slot has one too */
+    fresh();
+    a = actor(30, 37.0f, 38.0f, 1.0f, 0.0f, 0.0f);
+    CHECK(frames(&a, 2, 0.0f) == 7, "one ring");
+    a.at[1] += 300.0f;
+    CHECK(frames(&a, 1, 0.0f) == 14, "the next actor's");
 
     /* never more than there is room for, and still well */
     fresh();

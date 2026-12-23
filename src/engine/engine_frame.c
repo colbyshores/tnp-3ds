@@ -778,19 +778,53 @@ static void reset_frame_counters(void)
  * produced by this pass yet) and PAL_Video_Update is a no-op without a window. */
 #define LIVE_W 320
 #define LIVE_H 200
-static uint8_t live_fb[LIVE_W * LIVE_H];
+static uint8_t live_fbs[2][LIVE_W * LIVE_H];
+static uint8_t *live_fb = live_fbs[0];        /* the last picture's, or the one being made */
 static uint8_t world_fb[LIVE_W * LIVE_H];   /* world raster before letterbox placement */
 
-static void live_blit(uint8_t *dst, int stride)
+/* With a second processor the picture is finished while the game goes on: Scene_LeaveRow, then
+ * PAL_Video_UpdateAfter in phase_present. What is drawn over the world waits in a layer meanwhile,
+ * where 0 is clear: neither the status bar nor the text ever writes that. The next picture is made
+ * in the other buffer. */
+typedef struct {
+    uint8_t *dst, *fb;
+    int      stride, row;
+    uint32_t over[LIVE_W * LIVE_H / 4];
+} Unfinished;
+static Unfinished  g_unfinished[2];
+static Unfinished *g_later;               /* this frame's; NULL = there is none */
+
+static void live_blit(uint8_t *dst, int stride, const uint8_t *fb)
 {
     int y;
     if (stride == LIVE_W) {
-        memcpy(dst, live_fb, sizeof(live_fb));
+        memcpy(dst, fb, LIVE_W * LIVE_H);
         return;
     }
     for (y = 0; y < LIVE_H; y++)
         memcpy(dst + (size_t)y * (size_t)stride,
-               live_fb + (size_t)y * LIVE_W, LIVE_W);
+               fb + (size_t)y * LIVE_W, LIVE_W);
+}
+
+/* An unfinished picture's steps, on either processor. */
+static void live_band(void *picture, int band)
+{
+    Scene_RowBand(((const Unfinished *)picture)->row, band);
+}
+
+static void live_finish(void *picture)
+{
+    const Unfinished *u = (const Unfinished *)picture;
+    const uint8_t    *over = (const uint8_t *)u->over;
+    size_t            i;
+    int               k;
+
+    for (i = 0; i < sizeof u->over / sizeof u->over[0]; i++)
+        if (u->over[i] != 0u)
+            for (k = 0; k < 4; k++)
+                if (over[i * 4u + (size_t)k] != 0u)
+                    u->fb[i * 4u + (size_t)k] = over[i * 4u + (size_t)k];
+    live_blit(u->dst, u->stride, u->fb);
 }
 
 /* --- Screen Size presentation (FUN_00486670 :116309-116330) -------------- */
@@ -816,17 +850,30 @@ static void screen_scale_step(void)
     Ren_SetScreenScale(g_screen_animated);
 }
 
+/* Can this frame's picture be left unfinished? The PDD's panel over it has black in it. */
+static int may_leave(void)
+{
+    return PAL_Jobs_Helper() && Engine_Map() != NULL && !Menu_IsOpen() && !ConsoleUI_IsOpen() &&
+           (EnginePlayers_Pdd()->openSection < 0 || PAL_Video_SecondScreen(NULL, NULL));
+}
+
 static void phase_render(void)
 {
     Map        *map = Engine_Map();
-    uint8_t    *dst = NULL;
-    int         stride = 0, height = 0, drawn = 0, pslot = -1;
+    static uint8_t *dst;
+    static int  stride, height, asked;
+    int         drawn = 0, pslot = -1;
     Ren_Rect    sub;
     Scene_FollowRig rig;
     Scene_Camera    cam;
 
-    if (PAL_Video_GetFramebuffer(&dst, &stride, &height) != PAL_OK || dst == NULL)
-        return;
+    /* Asking for the framebuffer waits for the last picture: not from one unfinished picture to
+     * the next, during which it stays where it is. */
+    if (!may_leave() || !asked) {
+        if (PAL_Video_GetFramebuffer(&dst, &stride, &height) != PAL_OK || dst == NULL)
+            return;
+        asked = may_leave();
+    }
     if (stride < LIVE_W || height < LIVE_H)
         return;
 
@@ -841,13 +888,13 @@ static void phase_render(void)
         if (ConsoleUI_IsOpen())
             (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
         fr.faces_drawn = 0;
-        live_blit(dst, stride);
+        live_blit(dst, stride, live_fb);
         return;
     }
     if (map == NULL) {
         if (ConsoleUI_IsOpen()) {
             (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
-            live_blit(dst, stride);
+            live_blit(dst, stride, live_fb);
         }
         return;
     }
@@ -931,6 +978,10 @@ static void phase_render(void)
         if (rw > LIVE_W) rw = LIVE_W;
         if (rh > LIVE_H) rh = LIVE_H;
 
+        const int full = rw == LIVE_W && rh == LIVE_H;      /* no border: draw it in place */
+        /* the PDD's panel over the picture has black in it */
+        const int later = full && may_leave();
+        uint8_t  *over;
         int y, was = Prof_Enter(PROF_SPRITES);
         Scene_RunPictures((float)fr.frame_time);   /* 0x486a67: with every picture of the world */
         Engine_SyncClactors();
@@ -940,8 +991,23 @@ static void phase_render(void)
                                 : fr.frame_time >= 0.0 ? (float)fr.frame_time : 0.0f);
         Scene_SetParticles(Engine_Particles());
         Prof_Leave(was);
+        if (!later && asked) {            /* a picture with a border: into the same buffer */
+            asked = 0;
+            (void)PAL_Video_GetFramebuffer(&dst, &stride, &height);
+        }
+        if (later) {
+            const int i = live_fb == live_fbs[0];
+
+            g_later = &g_unfinished[i];
+            g_later->dst = dst;
+            g_later->stride = stride;
+            g_later->fb = live_fb = live_fbs[i];
+            memset(g_later->over, 0, sizeof g_later->over);
+        }
+        over = later ? (uint8_t *)g_later->over : live_fb;
         PAL_FpuBeginRender();
-        (void)Scene_RenderMapToIndex8Entities(map, rw, rh, world_fb, &drawn,
+        Scene_LeaveRow(later);
+        (void)Scene_RenderMapToIndex8Entities(map, rw, rh, full ? live_fb : world_fb, &drawn,
                                              &cam, NULL, 0, Engine_EntityPool(), NULL);
         PAL_FpuEndRender();
 
@@ -949,8 +1015,9 @@ static void phase_render(void)
          * sub-rect, the HUD/console draw at absolute full-surface coordinates
          * (FUN_00434510/FUN_0042f320), and the full surface is presented with
          * the border left at the clear colour. */
-        memset(live_fb, 0, sizeof live_fb);
-        for (y = 0; y < rh; y++)
+        if (!full)
+            memset(live_fb, 0, LIVE_W * LIVE_H);
+        for (y = 0; !full && y < rh; y++)
             memcpy(live_fb + (size_t)(sub.y + y) * LIVE_W + sub.x,
                    world_fb + (size_t)y * rw, (size_t)rw);
 
@@ -976,7 +1043,7 @@ static void phase_render(void)
             } else {
                 Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
             }
-            Hud_Draw(live_fb, LIVE_W, LIVE_H, &st);
+            Hud_Draw(over, LIVE_W, LIVE_H, &st);
             Prof_Leave(was);
         }
 
@@ -984,7 +1051,8 @@ static void phase_render(void)
             (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
 
         fr.faces_drawn = (unsigned long)(drawn > 0 ? drawn : 0);
-        live_blit(dst, stride);
+        if (!later)
+            live_blit(dst, stride, live_fb);
         (void)height;
     }
 }
@@ -1106,7 +1174,14 @@ static void phase_present(void)
 {
     Ren_Present_SyncBlitGate();   /* no-op until a Blit decision; then hand it to PAL */
     Engine_SecondScreen();
-    PAL_Video_Update();
+    if (g_later != NULL) {
+        const int bands = Scene_RowBands(&g_later->row);
+
+        PAL_Video_UpdateAfter(live_band, bands, live_finish, g_later);
+        g_later = NULL;
+    } else {
+        PAL_Video_Update();
+    }
 }
 
 /* "AfterBlit": console/overlay draw tail — OVL_DrawList 0x44d030,

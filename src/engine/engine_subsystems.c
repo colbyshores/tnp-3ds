@@ -722,6 +722,7 @@ void ENT_Shutdown(void)
  * engine boots, the entity tick simply has no object to bind entries from.
  */
 static PcodeObject *g_scripts_rpc = NULL;
+static int          g_scripts_new;        /* engine_sync_naturals has not seen it yet */
 static void        *g_scripts_blob = NULL;   /* Resource_LoadFile buffer, caller-free */
 
 static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st);
@@ -760,6 +761,7 @@ int PC_Init(void)
     }
     g_scripts_blob = blob;
     g_scripts_rpc  = obj;
+    g_scripts_new  = 1;
     pc_unregistered_reset();
     PcodePrims_SetUnregisteredObserver(pc_unregistered_observer);
     PcodeVm_FaultProbe = pc_fault_observer;
@@ -1126,13 +1128,22 @@ static uint8_t g_nat_seen[PC_NATS_MAX];
 
 static void engine_sync_naturals(void)
 {
+    static int          cvars;          /* how many variables there were to find twins among */
+    static ConsoleCvar *twin[PC_NATS_MAX];
     uint32_t i;
 
     if (g_scripts_rpc == NULL)
         return;
+    if (g_scripts_new || cvars != Console_CvarCount()) {
+        g_scripts_new = 0;
+        cvars = Console_CvarCount();
+        for (i = 0; i < PC_NATS_MAX; i++)
+            twin[i] = i < g_scripts_rpc->natCount
+                          ? Console_FindVariable(g_scripts_rpc->nats[i].name) : NULL;
+    }
     for (i = 0; i < g_scripts_rpc->natCount && i < PC_NATS_MAX; i++) {
         const char  *name = g_scripts_rpc->nats[i].name;
-        ConsoleCvar *c = Console_FindVariable(name);
+        ConsoleCvar *c = twin[i];
         float        con, vm;
 
         if (c == NULL || Console_CvarIsString(c))

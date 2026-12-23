@@ -60,6 +60,15 @@ static void blit(const Bar *b, const Hud_Glyph *g, int vx, int vy)
         const uint8_t *row = g->pixels + (size_t)((long)y * g->height / dh) * (size_t)g->width;
         if (y0 + y < 0 || y0 + y >= b->h)
             continue;
+        if (dw == g->width) {                       /* 320 columns: one for one */
+            uint8_t  *to = b->fb + (size_t)(y0 + y) * (size_t)b->w;
+            const int end = b->w - x0 < dw ? b->w - x0 : dw;
+
+            for (x = x0 < 0 ? -x0 : 0; x < end; x++)
+                if (row[x] != 0)
+                    to[x0 + x] = row[x];
+            continue;
+        }
         for (x = 0; x < dw; x++) {
             uint8_t v = row[(long)x * g->width / dw];
             if (v != 0 && x0 + x >= 0 && x0 + x < b->w)

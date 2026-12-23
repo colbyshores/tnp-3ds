@@ -1075,15 +1075,14 @@ static uint8_t color(Ren_ParticlePool *p, int type, int sub, float life)
 
 /* PINNED, 0x48d230: a box of half a pixel to four each way, without the corners when it is large
  * enough to have thirds; behind what is nearer, and like it in the Z buffer afterwards. */
-static int draw(Ren_ParticlePool *p, int i, const Ren_View *view, Ren_DrawState *ds,
-                const uint8_t *trans)
+static int box(Ren_ParticlePool *p, int i, const Ren_View *view, Ren_DrawState *ds,
+               Ren_ParticleBox *out)
 {
     const int   type = Ren_ParticleGetEffect(p, i), sub = Ren_ParticleGetSprite(p, i);
     const float life = Ren_ParticleGetScalar5(p, i);
     const float wide = (float) view->width, high = (float) view->height;
     float       pos[3], w, x, y, size, half[2], x0, x1, y0, y1;
-    int         blend = 0, k, line, mid0, mid1, in0, in1;
-    uint16_t    z;
+    int         blend = 0, k;
     Ren_Vec3    d;
 
     Ren_ParticleGetPos(p, i, pos);
@@ -1129,44 +1128,88 @@ static int draw(Ren_ParticlePool *p, int i, const Ren_View *view, Ren_DrawState 
     y1 = y1 < high ? y1 : high - 1.0f;
     if (!(y1 > y0))
         return 0;
-    z = Ren_Z16(1.0f / w);
-    k = (int) ((y1 - y0) / 3.0f);
     if (ds->zbuf != NULL && ds->zNeed != NULL &&
         !ds->zNeed(ds, (int) x0, (int) y0, (int) x1, (int) y1, 1.0f / w, 1.0f / w))
         return 0;
-    mid0 = (int) (y0 + (float) k);
-    mid1 = (int) (y1 - (float) k);
+    out->near = 1.0f / w;
+    out->z    = Ren_Z16(out->near);
+    out->blend = blend;
+    out->x[0] = (int) x0;                 /* columns and rows, the last ones not drawn */
+    out->x[1] = (int) x1;
+    out->y[0] = (int) y0;
+    out->y[1] = (int) y1;
     k = (int) ((x1 - x0) / 3.0f);
-    in0 = (int) (x0 + (float) k);
-    in1 = (int) (x1 - (float) k);
-    for (line = (int) y0; line < (int) y1; line++) {
-        const int     full = line >= mid0 && line < mid1;
-        const int     from = full ? (int) x0 : in0, to = full ? (int) x1 : in1;
-        const uint8_t ink = color(p, type, sub, life);
+    out->midX[0] = (int) (x0 + (float) k);
+    out->midX[1] = (int) (x1 - (float) k);
+    k = (int) ((y1 - y0) / 3.0f);
+    out->midY[0] = (int) (y0 + (float) k);
+    out->midY[1] = (int) (y1 - (float) k);
+    if (out->y[1] - out->y[0] > REN_PARTICLE_LINES)
+        out->y[1] = out->y[0] + REN_PARTICLE_LINES;
+    for (k = 0; k < out->y[1] - out->y[0]; k++)
+        out->ink[k] = color(p, type, sub, life);
+    return 1;
+}
+
+void Ren_ParticleDrawBox(Ren_DrawState *ds, const Ren_ParticleBox *b, const uint8_t *trans)
+{
+    const int first = b->y[0] > ds->clipY0 ? b->y[0] : ds->clipY0;
+    const int last = b->y[1] - 1 < ds->clipY1 ? b->y[1] - 1 : ds->clipY1;
+    int       line, k;
+
+    if (first > last || b->x[0] >= b->x[1])
+        return;
+    if (ds->zbuf != NULL && ds->zNeed != NULL &&
+        !ds->zNeed(ds, b->x[0], first, b->x[1], last, b->near, b->near))
+        return;
+    for (line = first; line <= last; line++) {
+        const int     full = line >= b->midY[0] && line < b->midY[1];
+        const int     from = full ? b->x[0] : b->midX[0], to = full ? b->x[1] : b->midX[1];
+        const uint8_t ink = b->ink[line - b->y[0]];
         uint8_t      *out = ds->fb->pixels + (size_t) line * (size_t) ds->fb->stride;
         uint16_t     *zs = ds->zbuf != NULL ? ds->zbuf + (size_t) line * (size_t) ds->zstride : NULL;
 
         for (k = from; k < to; k++) {
             if (zs != NULL) {
-                if (z >= zs[k])
+                if (b->z >= zs[k])
                     continue;
-                zs[k] = z;
+                zs[k] = b->z;
             }
-            out[k] = blend && trans != NULL ? trans[ink << 8 | out[k]] : ink;
+            out[k] = b->blend && trans != NULL ? trans[ink << 8 | out[k]] : ink;
         }
     }
-    return 1;
 }
 
-int Ren_ParticleDrawAll(Ren_ParticlePool *p, const Ren_View *view, Ren_DrawState *ds,
-                     const uint8_t *trans)
+int Ren_ParticleBoxes(Ren_ParticlePool *p, const Ren_View *view, Ren_DrawState *ds,
+                      void (*fn)(void *user, const Ren_ParticleBox *box), void *user)
 {
-    int i, n = 0;
+    Ren_ParticleBox b;
+    int             i, n = 0;
 
-    if (p == NULL || view == NULL || ds == NULL || ds->fb == NULL ||
+    if (p == NULL || view == NULL || ds == NULL || ds->fb == NULL || fn == NULL ||
         view->width > ds->fb->width || view->height > ds->fb->height)
         return 0;
     for (i = Ren_ParticleActiveHead(p); i >= 0; i = Ren_ParticleActiveNext(p, i))
-        n += draw(p, i, view, ds, trans);
+        if (box(p, i, view, ds, &b)) {
+            fn(user, &b);
+            n++;
+        }
     return n;
+}
+
+typedef struct { Ren_DrawState *ds; const uint8_t *trans; } BoxPen;
+
+static void draw_box(void *user, const Ren_ParticleBox *b)
+{
+    const BoxPen *pen = (const BoxPen *) user;
+
+    Ren_ParticleDrawBox(pen->ds, b, pen->trans);
+}
+
+int Ren_ParticleDrawAll(Ren_ParticlePool *p, const Ren_View *view, Ren_DrawState *ds,
+                        const uint8_t *trans)
+{
+    BoxPen pen = { ds, trans };
+
+    return Ren_ParticleBoxes(p, view, ds, draw_box, &pen);
 }

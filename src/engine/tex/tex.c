@@ -455,6 +455,10 @@ struct Tex {
     TexMip     mip[TEX_MIP_LEVELS];
 };
 
+static void (*g_onChange)(void);
+
+void Tex_OnChange(void (*fn)(void)) { g_onChange = fn; }
+
 Tex *Tex_Load(const char *name)
 {
     Zone *zone;
@@ -469,6 +473,8 @@ Tex *Tex_Load(const char *name)
     size_t size[TEX_MIP_LEVELS];
     int i;
 
+    if (g_onChange != NULL)
+        g_onChange();
     g_texError[0] = '\0';
 
     zone = Zone_Current();
@@ -600,6 +606,8 @@ void Tex_Free(Tex *tex)
     if (tex == NULL) {
         return;
     }
+    if (g_onChange != NULL)
+        g_onChange();
     /*
      * The pixel block is purgable with tex->pixels as its owner slot, so a purge
      * already nulled it; only free it when still resident. The handle is

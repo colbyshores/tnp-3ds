@@ -133,7 +133,10 @@ static pal_result dsp_up(void)
     a.quit = 0;
     a.dsp = 1;
     ndspSetCallback(on_frame, NULL);
-    a.thread = threadCreate(feeder, NULL, 16 * 1024, 0x18, -2, false);
+    /* On the system's core if it lends some of it, ahead of the drawing helper there. */
+    a.thread = N3ds_SecondCore ? threadCreate(feeder, NULL, 16 * 1024, 0x18, 1, false) : NULL;
+    if (a.thread == NULL)
+        a.thread = threadCreate(feeder, NULL, 16 * 1024, 0x18, -2, false);
     if (a.thread == NULL) {
         ndspSetCallback(NULL, NULL);
         ndspExit();

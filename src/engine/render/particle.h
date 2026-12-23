@@ -170,6 +170,23 @@ void Ren_ParticleRunEmitters(Ren_ParticlePool *pool, float dt);
 int Ren_ParticleDrawAll(Ren_ParticlePool *pool, const Ren_View *view, Ren_DrawState *ds,
                         const uint8_t *trans);
 
+/* The same in two steps, so that the filling can be done later, by another processor and in
+ * parts. Ren_ParticleBoxes hands out every particle on the screen that ds->zNeed does not know
+ * to be hidden, with the colour of each of its rows, which can be a random one.
+ * Ren_ParticleDrawBox draws the rows ds->clipY0..clipY1 of it. */
+#define REN_PARTICLE_LINES 256            /* 8 for each 200 of the frame's height */
+typedef struct {
+    float    near;                        /* 1/depth */
+    int      x[2], y[2];                  /* past the last column and row */
+    int      midX[2], midY[2];            /* only the rows of midY are drawn in full */
+    int      blend;
+    uint16_t z;
+    uint8_t  ink[REN_PARTICLE_LINES];     /* last: only y[1] - y[0] of them count */
+} Ren_ParticleBox;
+int  Ren_ParticleBoxes(Ren_ParticlePool *pool, const Ren_View *view, Ren_DrawState *ds,
+                       void (*fn)(void *user, const Ren_ParticleBox *box), void *user);
+void Ren_ParticleDrawBox(Ren_DrawState *ds, const Ren_ParticleBox *box, const uint8_t *trans);
+
 /* ---- Pinned thinker-array spawn (FX_SpawnParticleThinker @ 0x48bc20) -------- */
 /*
  * Scan the 64-slot thinker array for the first slot whose lifetime <= 0 and fill it:

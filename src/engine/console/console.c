@@ -5,6 +5,7 @@
  */
 #include "console.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -234,14 +235,23 @@ int Console_FindCommand(const char *name)
     return -1;
 }
 
+/* Asked a hundred times a frame, nearly always with the same literals: where the last search
+ * for a name at that address ended is looked at first. */
 ConsoleCvar *Console_FindVariable(const char *name)
 {
-    int i;
+    static uint8_t last[64];
+    uint8_t       *at = &last[((uintptr_t)name >> 2) % 64u];
+    int            i = *at;
+
     if (name == NULL)
         return NULL;
+    if (i < g_ncvars && g_cvars[i].used && con_ci_eq(g_cvars[i].name, name))
+        return &g_cvars[i];
     for (i = 0; i < g_ncvars; i++)
-        if (g_cvars[i].used && con_ci_eq(g_cvars[i].name, name))
+        if (g_cvars[i].used && con_ci_eq(g_cvars[i].name, name)) {
+            *at = (uint8_t)(i < 256 ? i : 0);
             return &g_cvars[i];
+        }
     return NULL;
 }
 

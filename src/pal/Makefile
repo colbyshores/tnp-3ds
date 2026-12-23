@@ -73,7 +73,10 @@ desktop/%.o: desktop/%.c pal.h $(HEADERS)
 
 # Link a minimal driver against the library to prove every PAL symbol resolves.
 # The generated source lives in /tmp so it never pollutes the repo.
-check: $(LIB) tests/selftest tests/logbuf_selftest tests/padkeys_selftest tests/n3ds_files_selftest
+check: $(LIB) tests/selftest tests/logbuf_selftest tests/padkeys_selftest tests/n3ds_files_selftest \
+       tests/jobs_selftest tests/jobs_selftest_two
+	@./tests/jobs_selftest
+	@./tests/jobs_selftest_two
 	@./tests/logbuf_selftest
 	@./tests/padkeys_selftest
 	@./tests/n3ds_files_selftest
@@ -89,9 +92,15 @@ tests/n3ds_files_selftest: tests/n3ds_files_selftest.c n3ds/pal_n3ds.c pal.h
 	sed -n '/---- files ---/,/---- absent hardware/p' n3ds/pal_n3ds.c | sed '$$d' > tests/n3ds_files.inc
 	$(CC) $(CSTD) $(WARN) -I. -Itests $< -o $@
 
+tests/jobs_selftest: tests/jobs_selftest.c common/jobs.c common/jobs.h pal.h
+	$(CC) $(CSTD) $(WARN) $(CPPBASE) -O2 $< common/jobs.c -o $@
+
+tests/jobs_selftest_two: tests/jobs_selftest.c common/jobs.c common/jobs.h pal.h
+	$(CC) $(CSTD) $(WARN) $(CPPBASE) -O2 -DPAL_JOBS_PTHREAD $< common/jobs.c -lpthread -o $@
+
 tests/selftest: tests/selftest.c $(LIB) pal.h
 	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) $< $(LIB) $(LDLIBS) -lm -o $@
 
 clean:
 	rm -f $(OBJS) $(LIB) tests/selftest tests/logbuf_selftest tests/padkeys_selftest \
-	      tests/n3ds_files_selftest tests/n3ds_files.inc
+	      tests/n3ds_files_selftest tests/n3ds_files.inc tests/jobs_selftest tests/jobs_selftest_two

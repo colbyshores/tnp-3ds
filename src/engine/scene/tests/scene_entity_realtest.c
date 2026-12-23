@@ -55,6 +55,7 @@
 #include "../entity/entity.h"
 #include "../map/map.h"
 #include "../resource/resource.h"
+#include "../render/sprite/sprite.h"
 #include "../zone/zone.h"
 #include "../tex/tex.h"
 #include "../seq/seq.h"
@@ -444,6 +445,47 @@ int main(int argc, char **argv)
                    frames);
             PAL_Mem_Free(want);
         }
+    }
+
+    /* --- an actor has a shadow if something of it can be seen ------------- */
+    {
+        static EntityPool pool;
+        static uint8_t    pic[3][FB_W * FB_H];
+        static const uint32_t kind[3] = { 0u, SPRITE_AF_SHADOW,
+                                          SPRITE_AF_SHADOW | SPRITE_AF_SHADOW_ANY };
+        int seen = 0, unseen = 0, wrong = 0, dx, up, k;
+
+        EntityPool_Init(&pool);
+        k = Entity_Spawn(&pool, SCENE_SPAWN_X, SCENE_SPAWN_Y, SCENE_SPAWN_Z, 0.0f, 0.0f, 0.0f);
+        CHECK(k >= 0, "no entity for the shadow test");
+        for (dx = -600; k >= 0 && dx <= 600; dx += 12)
+            for (up = 0; up <= 120; up += 40) {
+                Entity     *e = Entity_At(&pool, k);
+                const float at[3] = { SCENE_SPAWN_X + (float) dx, SCENE_SPAWN_Y,
+                                      SCENE_SPAWN_Z + (float) up };
+                int         p, wrote = 0;
+
+                Entity_SetInt(e, ENTITY_O_STATE / 4u, TEST_STATE);
+                Entity_SetInt(e, ENTITY_O_UNION_08 / 4u, TEST_CURSOR_FRAME);
+                Entity_SetFloat(e, ENTITY_O_VSCALE / 4u, 1.0f);
+                Entity_SetOrigin(e, at[0], at[1], at[2]);
+                for (p = 0; p < 3; p++) {
+                    Entity_AndFlags(e, ~(SPRITE_AF_SHADOW | SPRITE_AF_SHADOW_ANY));
+                    Entity_OrFlags(e, kind[p]);
+                    (void) Scene_RenderMapToIndex8Entities(map, FB_W, FB_H, pic[p], NULL, &cam,
+                                                           NULL, 0, &pool, &g_stats);
+                    wrote += g_stats.drawn;
+                }
+                CHECK(wrote == 0 || wrote == 3, "the shadow changed what is seen: %d", wrote);
+                if (memcmp(pic[0], pic[2], sizeof pic[0]) == 0)
+                    continue;                       /* no shadow to be seen here at all */
+                seen += wrote != 0;
+                unseen += wrote == 0;
+                wrong += memcmp(pic[1], pic[wrote != 0 ? 2 : 0], sizeof pic[0]) != 0;
+            }
+        printf("shadow: %d places with the actor in sight, %d without\n", seen, unseen);
+        CHECK(seen > 0 && unseen > 0, "one of the two cases did not come up");
+        CHECK(wrong == 0, "%d wrong shadows", wrong);
     }
 
     /* --- bad arguments are refused, not crashed -------------------------- */

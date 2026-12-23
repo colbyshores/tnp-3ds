@@ -958,6 +958,37 @@ int PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h);
 /* PAL_AVI_Close — close the current movie. */
 void PAL_AVI_Close(void);
 
+/* ------------------------------------------------------------------ */
+/* 9. A second processor                                               */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Small pieces of work that do not depend on each other, for a machine whose second processor is
+ * idle (the Old 3DS's system core). One row of work at a time, from one thread:
+ *
+ *   PAL_Jobs_Open(fn, ctx);  PAL_Jobs_Add(n) as items get ready, any number of times;
+ *   PAL_Jobs_Close();        does what is left, and comes back when all is done
+ *
+ * fn(ctx, item) runs once for each item, 0, 1, 2..., on either processor, begun in this order. What
+ * it reads must stay as it is until PAL_Jobs_Close or PAL_Jobs_Wait (the same, but the row goes on).
+ * Without a second processor PAL_Jobs_Add runs the items itself.
+ */
+typedef void (*pal_job_fn)(void *ctx, int item);
+void PAL_Jobs_Open(pal_job_fn fn, void *ctx);
+void PAL_Jobs_Add(int n);
+void PAL_Jobs_Wait(void);
+void PAL_Jobs_Close(void);
+int  PAL_Jobs_Helper(void);             /* 1 when there is a second processor */
+
+/*
+ * PAL_Video_Update for a picture that is not finished: does the items 0..n-1 of fn, then last(ctx),
+ * which leaves the framebuffer ready, and shows it. With a second processor it comes back at once,
+ * and that goes on beside the next row. PAL_Jobs_Settle waits for it, and so does the next
+ * PAL_Video_* call, except PAL_Video_SecondScreen. Neither fn nor last may call any of those.
+ */
+void PAL_Jobs_Settle(void);
+void PAL_Video_UpdateAfter(pal_job_fn fn, int n, void (*last)(void *ctx), void *ctx);
+
 #ifdef __cplusplus
 }
 #endif

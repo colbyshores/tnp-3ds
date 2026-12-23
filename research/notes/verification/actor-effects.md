@@ -141,3 +141,17 @@ a different final colour; the two write orders are not commutative.
 - Effect 32's knot table and exact glow modulus were not line-by-line
   re-derived; only the draw order was compared.
 - `hud_pdd.c` was not run under ASan; the bounds conclusion is from source.
+
+## Resolution
+
+By the drafter of the code (Claude Opus 5.6), 2026-12-23. Not yet verified by a second model.
+
+| Finding | Verdict | Evidence | Change | Test |
+|---|---|---|---|---|
+| F1, counts | Real for 8, 51 and 10, which count while they are below the number. Shipped numbers are whole, so nothing changes in play. The other effects convert first (0x43e510) and were right | 0x4238d0, 0x423920, 0x4235d0 | `turns()` rounds up; effect 10 takes the middle only for exactly 1 | `scene_fx_realtest`: 2.5 pieces are 3, 1.5 explosions 2 |
+| F2, no trail after a long step | Real as a contract. The rule stays a port decision, but the fixed 512 units are gone | | An actor counts as another one, or as teleported, when it is more than 64 units further than twice its speed explains. A fast projectile keeps its trail at any frame rate | a step of 2000 units at that speed trails, 200 units without speed does not |
+| F3, `due()` | **Refuted.** The compare is retail's own: 18 and 22 go on when the byte is *below* the rate, 24 and 25 when it is *not above* it, so the extra 1/256 is in the binary | 0x424b45 `jge`, 0x4242db `jge`; 0x425095 `jg`, 0x425295 `jg` | None | |
+| F4, ring and reused slot | Real when the slot is taken again between two pictures | 0x425ac0 clears the flag in the actor | The same rule as F2 starts the slot's state anew | the next actor in the slot has its ring |
+| F5, spritetype from 5 up | Real in the code, no shipped case: the scripts write 0, 2, 3 and 4 to +0x130, never more | 0x4907a0 | The condition is retail's now | |
+| F6, order of the lines | Real | 0x426060 | The offset line first | |
+| Open: effect 56 | Right as it is. The lost operand is p[2]: `fld [ebp+0x54]`, times 0.15, 0x42722b. `w_plasma_burst2` leaves it at 0, and the shot's own routine then sets it: on the recorded route it is 25 and 50, i.e. 3 and 7 strands | 0x427220; route log, 224 frames | None | |

@@ -755,6 +755,86 @@ static void test_coverage(void)
     CHECK(hiddenOk, "Proj_FaceVisible agrees with what drawing closes");
 }
 
+/* The same frame when the pieces are only noted and drawn afterwards, in any order (Proj_DrawPieces);
+ * and the same bounds (ProjFar). When there is no more room for notes, the rest is drawn at once. */
+static void test_pieces(void)
+{
+    enum { W = 160, H = 100, N = 40, TILES = W / PROJ_FAR_TILE, MANY = 6000 };
+    static uint8_t        pic[2][W * H], tx[N][32 * 16], open[2][H * TILES];
+    static float          least[2][H * TILES], tile[2][H * TILES], most[2][H * TILES];
+    static ProjCover      cov[2];
+    static ProjPiece      piece[MANY];
+    static Ren_ScreenVert v[N][4];
+    struct { int face, from, n; } run[N];
+    Ren_Texture           t[N];
+    int                   round, i, k, same = 1, bounds = 1, pieces = 0;
+
+    for (round = 0; round < 60; round++) {
+        Ren_Framebuffer f[2];
+        Ren_DrawState   ds[2];
+        ProjFar         far[2];
+        ProjPieces      list = { piece, 0, round % 4 == 3 ? 500 : MANY };
+        int             runs = 0;
+
+        memset(pic, 0, sizeof pic);
+        for (k = 0; k < 2; k++) {
+            Ren_FramebufferBind(&f[k], pic[k], W, W, H);
+            Ren_DrawStateInit(&ds[k], &f[k]);
+            (void)Proj_CoverInit(&cov[k], W, H);
+            for (i = 0; i < H * TILES; i++) {
+                open[k][i] = PROJ_FAR_TILE;
+                least[k][i] = 1e30f;
+                tile[k][i] = most[k][i] = 0.0f;
+            }
+            far[k] = (ProjFar){ TILES, open[k], least[k], tile[k], 1e30f, most[k] };
+            cov[k].far = &far[k];
+        }
+        for (i = 0; i < N; i++) {
+            const float x = (float)(cv_rand() % 1500) / 10.0f - 0.5f;
+            const float y = (float)(cv_rand() % 900) / 10.0f - 0.5f;
+
+            for (k = 0; k < 32 * 16; k++)
+                tx[i][k] = (uint8_t)(1 + cv_rand() % 255);
+            Ren_TextureInit(&t[i], tx[i], 32, 16, 32);
+            t[i].wrap = 1;
+            set_rect(v[i], x, y, x + 3.0f + (float)(cv_rand() % 900) / 10.0f,
+                     y + 2.0f + (float)(cv_rand() % 700) / 10.0f);
+            for (k = 0; k < 4; k++) {
+                v[i][k].x += (float)(cv_rand() % 100) / 50.0f;
+                if (v[i][k].x > W - 0.5f) v[i][k].x = W - 0.5f;
+                if (v[i][k].y > H - 0.5f) v[i][k].y = H - 0.5f;
+                v[i][k].w = 0.01f + (float)(cv_rand() % 100) / 1000.0f;
+                v[i][k].u = k == 1 || k == 2 ? 40 << 16 : 0;
+                v[i][k].v = k >= 2 ? 20 << 16 : 0;
+            }
+            Proj_DrawFaceCovered(&ds[0], &t[i], v[i], 4, &cov[0]);
+        }
+        /* noted */
+        cov[1].later = &list;
+        for (i = 0; i < N; i++) {
+            run[runs].face = i;
+            run[runs].from = list.n;
+            Proj_DrawFaceCovered(&ds[1], &t[i], v[i], 4, &cov[1]);
+            run[runs].n = list.n - run[runs].from;
+            runs++;
+        }
+        while (runs > 0) {                        /* the last ones first, and in two parts */
+            const int half = run[--runs].n / 2, at = run[runs].from;
+
+            Proj_DrawPieces(&ds[1], &t[run[runs].face], v[run[runs].face], 4, piece + at + half,
+                            run[runs].n - half);
+            Proj_DrawPieces(&ds[1], &t[run[runs].face], v[run[runs].face], 4, piece + at, half);
+        }
+        pieces += list.n;
+        same = same && memcmp(pic[0], pic[1], sizeof pic[0]) == 0;
+        bounds = bounds && memcmp(tile[0], tile[1], sizeof tile[0]) == 0 &&
+                 memcmp(most[0], most[1], sizeof most[0]) == 0 && far[0].all == far[1].all;
+    }
+    CHECK(pieces > 60 * 100, "pieces were noted");
+    CHECK(same, "noted and drawn later: the same frame");
+    CHECK(bounds, "and the same bounds");
+}
+
 /* 1/w of a quad at a pixel, straight from the edges its row crosses. */
 static double quad_depth(const Ren_ScreenVert *v, int x, int y)
 {
@@ -1238,6 +1318,7 @@ int main(void)
     test_slats();
     test_absurd();
     test_nearest_depth();
+    test_pieces();
     test_large_stride();
     test_blended();
     test_project_gates();

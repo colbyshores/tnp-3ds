@@ -111,6 +111,9 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
                int offU, int offV,
                const uint8_t *colormap, int mip, uint8_t *out);
 
+/* Can Munge_Bake do it? 0 = bad sizes, or a texture over MUNGE_STAGING_LIMIT. */
+int Munge_Fits(int su, int sv, int texW, int texH, int mip);
+
 /*
  * The same for some cells of a surface that is there already: cells[0] <= column < cells[2],
  * cells[1] <= row < cells[3], bounded to the surface. `out` is the whole surface.

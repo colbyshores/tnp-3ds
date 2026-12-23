@@ -30,6 +30,8 @@
 #include <unistd.h>
 
 #include "../pal.h"
+#include "../common/jobs.h"
+#include "pal_n3ds_audio.h"
 
 #define N3DS_ROOT "sdmc:/3ds/tnp/"
 #define TOP_W 400
@@ -246,6 +248,50 @@ static void log_open(void)
     g_log.thread = threadCreate(log_writer, NULL, 4096, prio - 1, -2, false);
 }
 
+/* ---- the second core ----------------------------------------------------- */
+
+/*
+ * An Old 3DS lends a program part of the system's core, once it asks (APT); the system keeps the
+ * rest and comes first. The helper there turns the picture into the panel's colours while the game
+ * is at the next frame, and draws (PAL_Jobs_*). Without it, everything is done here as before.
+ */
+static Thread g_helper;
+int N3ds_SecondCore;
+
+static void helper_main(void *arg) { (void)arg; jobs_run(); }
+
+static void helper_start(void)
+{
+    static const u32 share[] = { 80, 50, 30 };   /* percent; what a launcher allows differs */
+    char   line[96];
+    size_t i;
+
+    for (i = 0; i < sizeof share / sizeof share[0]; i++)
+        if (R_SUCCEEDED(APT_SetAppCpuTimeLimit(share[i])))
+            break;
+    if (i < sizeof share / sizeof share[0]) {
+        N3ds_SecondCore = 1;
+        jobs_start();
+        g_helper = threadCreate(helper_main, NULL, 64 * 1024, 0x30, 1, false);
+        if (g_helper == NULL)
+            jobs_quit();
+    }
+    snprintf(line, sizeof line, "PAL: second core %s%lu%%", g_helper != NULL ? "" : "not to be had, ",
+             g_helper != NULL ? share[i] : 0);
+    PAL_Log(line);
+}
+
+static void helper_stop(void)
+{
+    if (g_helper == NULL)
+        return;
+    jobs_wait();
+    jobs_quit();
+    threadJoin(g_helper, 1000000000ULL);
+    threadFree(g_helper);
+    g_helper = NULL;
+}
+
 /* ---- core --------------------------------------------------------------- */
 
 static int          g_up, g_quit;
@@ -269,11 +315,13 @@ pal_result PAL_Init(void)
     if (isNew)
         osSetSpeedupEnable(true);        /* 804 MHz + L2 where the hardware has it */
     printf("Take No Prisoners\n%s 3DS\n", isNew ? "New" : "Old");
+    helper_start();
     return PAL_OK;
 }
 
 void PAL_Shutdown(void)
 {
+    helper_stop();
     log_close();
     if (g_up)
         gfxExit();
@@ -297,6 +345,7 @@ void PAL_Log(const char *msg)
 
 void PAL_FatalError(const char *msg)
 {
+    jobs_wait();
     PAL_Log(msg);
     (void)log_flush();
     printf("\nFATAL: %s\nPress START to exit.\n", msg != NULL ? msg : "?");
@@ -353,6 +402,7 @@ pal_result PAL_Video_Init(int width, int height, int fullscreen)
         vid.pal[i] = (u16)((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
     if (width <= 0 || height <= 0 || PAL_Init() != PAL_OK)
         return PAL_ERROR;
+    jobs_wait();
     free(vid.fb);
     vid.fb = (uint8_t *)calloc((size_t)width, (size_t)height);
     if (vid.fb == NULL)
@@ -362,7 +412,7 @@ pal_result PAL_Video_Init(int width, int height, int fullscreen)
     return PAL_OK;
 }
 
-void PAL_Video_Shutdown(void) { free(vid.fb); vid.fb = NULL; }
+void PAL_Video_Shutdown(void) { jobs_wait(); free(vid.fb); vid.fb = NULL; }
 void PAL_Video_Show(int visible) { (void)visible; }
 
 int PAL_Video_ListModes(pal_mode *out, int max)
@@ -378,6 +428,7 @@ pal_result PAL_Video_GetFramebuffer(uint8_t **pixels, int *stride, int *height)
 {
     if (vid.fb == NULL)
         return PAL_NOTREADY;
+    jobs_wait();                   /* the last picture may still be on its way out */
     if (pixels != NULL) *pixels = vid.fb;
     if (stride != NULL) *stride = vid.w;
     if (height != NULL) *height = vid.h;
@@ -389,6 +440,7 @@ pal_result PAL_Video_SetPalette(const uint8_t *rgb)
     int i;
     if (rgb == NULL)
         return PAL_ERROR;
+    jobs_wait();
     for (i = 0; i < 256; i++, rgb += 3)
         vid.pal[i] = (u16)(((rgb[0] >> 3) << 11) | ((rgb[1] >> 2) << 5) | (rgb[2] >> 3));
     return PAL_OK;
@@ -397,13 +449,17 @@ pal_result PAL_Video_SetPalette(const uint8_t *rgb)
 /* The LCD is mounted sideways: framebuffer columns are screen rows, bottom first. The
  * picture is stretched to the panel by repeating pixels, so a screen column that shows the
  * same source column as its neighbour is copied from it. */
-static void present(const uint8_t *src, int sw, int sh)
+static void present(void *unused)
 {
-    static u32 row[TOP_H];               /* source offset of output pixel i of a column */
-    static int rowh, roww;
+    const uint8_t *src = vid.fb;
+    const int      sw = vid.w, sh = vid.h;
+    static u32     row[TOP_H];           /* source offset of output pixel i of a column */
+    static int     rowh, roww;
+    static int     sixes;                /* output pixels in groups of 6, each 5 rows on, see below */
     u16 *dst = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
     int  x, i;
 
+    (void)unused;
     if (dst == NULL || src == NULL)
         return;
     if (vid.mapw != sw) {
@@ -416,17 +472,43 @@ static void present(const uint8_t *src, int sw, int sh)
 
         for (i = 0; i < TOP_H; i++)
             row[i] = (((unsigned)(TOP_H - 1 - i) * step) >> 16) * (unsigned)sw;
+        /* 200 rows on 240: pixels 6n..6n+5 show rows r, r-1..r-5, and the next group starts with
+         * r-5 again. Only the very last pixel does not fit in. */
+        for (i = 0; i < TOP_H - 6; i++)
+            if (row[i] != row[0] - (u32)(i / 6 * 5 + i % 6) * (u32)sw)
+                break;
+        sixes = i / 6 * 6;
         rowh = sh;
         roww = sw;
     }
     for (x = 0; x < TOP_W; x++) {
         const uint8_t *col = src + vid.srcx[x];
         u16           *out = dst + x * TOP_H;
-        const u32     *r = row, *end = row + (TOP_H & ~1);
+        const u32     *r = row + sixes, *end = row + (TOP_H & ~1);
 
         if (x > 0 && vid.srcx[x] == vid.srcx[x - 1]) {
             memcpy(out, out - TOP_H, TOP_H * sizeof *out);
             continue;
+        }
+        if (sixes != 0) {
+            const uint8_t *from = col + row[0];
+            const u16     *pal = vid.pal;
+            u32           *to = (u32 *)(void *)out;     /* a column begins on a word */
+
+            for (i = 0; i < sixes; i += 6, to += 3) {
+                u32 a, b;
+
+                a = pal[*from]; from -= sw;
+                b = pal[*from]; from -= sw;
+                to[0] = a | b << 16;
+                a = pal[*from]; from -= sw;
+                b = pal[*from]; from -= sw;
+                to[1] = a | b << 16;
+                a = pal[*from]; from -= sw;
+                b = pal[*from];
+                to[2] = a | b << 16;
+            }
+            out += sixes;
         }
         for (; r < end; r += 2, out += 2) {     /* two pixels per store */
             const u32 pair = vid.pal[col[r[0]]] | (u32)vid.pal[col[r[1]]] << 16;
@@ -454,19 +536,40 @@ pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
 
     if (src == NULL || dst == NULL || w != BOTTOM_W || h != TOP_H)
         return PAL_ERROR;
+    jobs_wait();
     for (x = 0; x < w; x++, dst += TOP_H)
         for (y = 0; y < h; y++)
             dst[TOP_H - 1 - y] = vid.pal[src[y * w + x]];
     return PAL_OK;                       /* flushed with the next top-screen present */
 }
 
-void PAL_Video_Update(void)
+static void system_turn(void)
 {
-    present(vid.fb, vid.w, vid.h);
+    jobs_wait();                         /* the system may take the screens away in aptMainLoop */
     if (!g_quit && !aptMainLoop()) {     /* HOME > close: the engine shuts down in order */
         PAL_Log("APT: exit requested");
         g_quit = 1;
     }
+}
+
+void PAL_Video_Update(void)
+{
+    system_turn();
+    jobs_later(present, NULL);
+}
+
+static void (*g_last)(void *ctx);
+static void finish(void *ctx)
+{
+    g_last(ctx);
+    present(NULL);
+}
+
+void PAL_Video_UpdateAfter(pal_job_fn fn, int n, void (*last)(void *ctx), void *ctx)
+{
+    system_turn();
+    g_last = last;
+    jobs_row(fn, n, finish, ctx);
 }
 
 pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride)
@@ -492,6 +595,7 @@ pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
 
     if (vid.fb == NULL || src == NULL)
         return PAL_NOTREADY;
+    jobs_wait();
     if (x1 > vid.w) x1 = vid.w;
     if (y1 > vid.h) y1 = vid.h;
     memset(vid.fb, bg, (size_t)vid.w * (size_t)vid.h);
