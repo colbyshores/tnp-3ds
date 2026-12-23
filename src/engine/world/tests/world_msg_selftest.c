@@ -204,6 +204,12 @@ int main(void)
     svcs[0].name = "PlayerThink"; svcs[0].codeAddr = r; obj.serviceCount = 1;
     s = actor(0, -1.0f); s = actor(0, -1.0f); w.playerSlot = s; World_Tick(&w, 0.75f);
     CHECK(mf(s, 2) == 0.75f, "PlayerThink sees the advanced CurrentTime");
+    reset(); r = begin(); b(op_exnf); b(5); b(op_dpsf); b(2); b(END);
+    svcs[0].name = "PlayerThink"; svcs[0].codeAddr = r; obj.serviceCount = 1;
+    s = actor(0, -1.0f); World_Tick(&w, 0.75f);
+    CHECK(s == 0 && w.playerSlot == -1 && mf(s, 2) == 0.0f, "nobody plays until somebody is named");
+    w.playerSlot = s; World_Tick(&w, 0.75f);
+    CHECK(mf(s, 2) == 1.5f, "a player in slot 0 thinks too");
 
     printf("world_msg_selftest: %d checks, %d failures\n", checks, failures);
     return failures != 0;

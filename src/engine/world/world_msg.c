@@ -217,7 +217,7 @@ void World_BeginFrame(World *w, float dt)
     nat_store(w, w->msg.natTime, w->time);
     nat_store(w, w->msg.natFrame, dt);
     /* SV_RunServerThink 0x44d930 runs ahead of the actor sweep, on the same clock. */
-    if (w->playerSlot > 0 && Entity_IsLive(w->pool, w->playerSlot))
+    if (w->playerSlot >= 0 && Entity_IsLive(w->pool, w->playerSlot))
         (void)World_RunService(w, w->playerSlot, "PlayerThink");
 }
 

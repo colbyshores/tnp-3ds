@@ -1184,7 +1184,9 @@ void Engine_RunPlayerThink(float dt)
     (void)dt;
     (void)World_SetNatural(&g_world, "actorsInUse",
                            (float)EntityPool_LiveCount(&g_entity_pool));
-    g_world.playerSlot = (slot > 0 && g_scripts_rpc != NULL) ? slot : 0;
+    /* Slot 0 is as good as any: the allocator wraps round to it (0x401460), and a level one
+     * comes back to is full enough for that. */
+    g_world.playerSlot = g_scripts_rpc != NULL ? slot : -1;
 }
 
 /* Everything bound to the CURRENT map: script spawn/key-value providers and mover

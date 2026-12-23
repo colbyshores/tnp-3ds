@@ -329,7 +329,7 @@ typedef struct World {
     /* Animation driver, run for an actor right after its pump unless the pump says
      * skip (0x402b80); NULL = none. Receives the level clock. */
     int               (*animate)(int slot, float now);
-    int                 playerSlot;     /* actor that runs PlayerThink, 0 = none */
+    int                 playerSlot;     /* actor that runs PlayerThink, -1 = none (slot 0 is a slot) */
 } World;
 
 /* Driver-detected fault codes (negative: never collide with the VM's PCVM_*). */
