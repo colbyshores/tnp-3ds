@@ -546,6 +546,8 @@ int Entity_ApplySpawnKey(Entity *e, const char *key, const char *value);
  * (CLACTORS) lane can mirror spawn/destroy without entity.c depending on it. */
 typedef void (*EntityPoolSpawnFn)(void *user, const Entity *entity, int slot);
 typedef void (*EntityPoolDestroyFn)(void *user, int slot);
+/* Destroys an actor that is pending when its slot is wanted, with all that goes with it. */
+typedef int (*EntityPoolReclaimFn)(void *pool, int slot);
 
 typedef struct EntityPool {
     Entity   slots[ENTITY_MAX_SLOTS];
@@ -562,6 +564,7 @@ typedef struct EntityPool {
     EntityPoolSpawnFn   spawnObserver;   /* optional, may be NULL */
     EntityPoolDestroyFn destroyObserver; /* optional, may be NULL */
     void               *observerUser;
+    EntityPoolReclaimFn reclaim;         /* NULL = Entity_Destroy */
 } EntityPool;
 
 void EntityPool_SetEventCallbacks(EntityPool *pool, EntityPoolSpawnFn spawn,
@@ -692,8 +695,8 @@ int Entity_World_Spawn(EntityPool *pool, const Map *map, EntityWorldSpawn *stats
  * `Actor_GridUnlink` (FUN_00402a60) insert into / remove from the cell the
  * entity's ORIGIN maps to:
  *
- *   cx = (int)((entity[0x68] - originX) * 0.00390625);   // (x - originX) / 256
- *   cy = (int)((entity[0x6c] - originY) * 0.00390625);   // (y - originY) / 256
+ *   cx = floor((entity[0x68] - originX) * 0.00390625);   // (x - originX) / 256
+ *   cy = floor((entity[0x6c] - originY) * 0.00390625);   // (y - originY) / 256
  *   if (0 <= cx < cols && 0 <= cy < rows) cell = cy*cols + cx;
  *
  * PORT DECISION PD-G1 — index links, not pointers. The retail links and heads

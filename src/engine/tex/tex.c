@@ -457,7 +457,11 @@ struct Tex {
 
 static void (*g_onChange)(void);
 
-void Tex_OnChange(void (*fn)(void)) { g_onChange = fn; }
+void Tex_OnChange(void (*fn)(void))
+{
+    g_onChange = fn;
+    Zone_OnPurge(fn);                   /* the zone throws out pixels by itself, too */
+}
 
 Tex *Tex_Load(const char *name)
 {

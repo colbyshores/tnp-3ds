@@ -157,8 +157,9 @@ uint64_t WorldCollide_ActorKey(const struct PhysGrid *g, const EntityPool *pool,
 int      WorldCollide_BrushFirst(const struct PhysGrid *g, const Map *map, int col, int row,
                                  int a, int b);
 
-/* Forget everything remembered about the map and the pool: a level was loaded or freed, or
- * a saved one put back. World_SetMotion and World_DisableMotion call it. */
+/* Forget everything remembered about the map and the actors' grid: a level was loaded or freed,
+ * or a saved one put back. The order in which actors were linked is the pool's
+ * (EntityPool_Init). World_SetMotion and World_DisableMotion call it. */
 void WorldCollide_Reset(void);
 
 /* The last step of the overlap test 0x466c00: does the hull (middle c, semi-axes r, r, half)

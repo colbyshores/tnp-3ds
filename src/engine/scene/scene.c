@@ -844,17 +844,26 @@ static uint32_t g_bake_budget = SCENE_BAKE_BUDGET, g_baked;
 
 void Scene_SetBakeBudget(uint32_t texelsPerFrame) { g_bake_budget = texelsPerFrame; }
 
-/* The finished surface of a face at a mip, if there is one. */
-static int scene_cached_surface(const Map *map, const MapFace *face, int mip,
-                                uint8_t **outSurface)
+/* Is there a finished surface of a face at a mip? */
+static scene_munge_entry *scene_cached_entry(const Map *map, const MapFace *face, int mip)
 {
     scene_munge_entry *e;
 
     if (s_munge_entries == NULL || Tex_Colormap() == NULL || face->lightmap == NULL ||
         face < map->faces || face >= map->faces + map->faceCount)
-        return 0;
+        return NULL;
     e = &s_munge_entries[(size_t) (face - map->faces) * MUNGE_MIPS + (size_t) mip];
-    if (e->surface == NULL || e->textureId != face->textureId)
+    return e->surface != NULL && e->textureId == face->textureId ? e : NULL;
+}
+
+/* That surface, to draw with: it counts as used now, and g_over.hit says whether the last picture
+ * used it. Only the first call in a picture can tell. */
+static int scene_cached_surface(const Map *map, const MapFace *face, int mip,
+                                uint8_t **outSurface)
+{
+    scene_munge_entry *e = scene_cached_entry(map, face, mip);
+
+    if (e == NULL)
         return 0;
     g_over.hit = e->stamp - g_over.from - 1u < g_over.to - g_over.from;
     e->stamp = ++s_munge_stamp;
@@ -923,13 +932,12 @@ static int scene_try_munge(const Map *map, const MapFace *face, const Ren_Textur
  */
 static int scene_mip_now(const Map *map, const MapFace *face, int mip)
 {
-    uint8_t *unused;
-    int      m, w, h;
+    int m, w, h;
 
-    if (g_bake_budget == 0u || scene_cached_surface(map, face, mip, &unused))
+    if (g_bake_budget == 0u || scene_cached_entry(map, face, mip) != NULL)
         return mip;
     for (m = mip + 1; m < MUNGE_MIPS; m++)
-        if (scene_cached_surface(map, face, m, &unused))
+        if (scene_cached_entry(map, face, m) != NULL)
             break;
     for (; mip < m; mip++)
         if (g_baked == 0u || !Munge_SurfaceDims((int) face->lightWidth, (int) face->lightHeight,

@@ -971,7 +971,7 @@ void PAL_AVI_Close(void);
  *
  * fn(ctx, item) runs once for each item, 0, 1, 2..., on either processor, begun in this order. What
  * it reads must stay as it is until PAL_Jobs_Close or PAL_Jobs_Wait (the same, but the row goes on).
- * Without a second processor PAL_Jobs_Add runs the items itself.
+ * Without a second processor PAL_Jobs_Add runs the items itself. A row has 65535 items at most.
  */
 typedef void (*pal_job_fn)(void *ctx, int item);
 void PAL_Jobs_Open(pal_job_fn fn, void *ctx);

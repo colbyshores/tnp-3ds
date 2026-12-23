@@ -287,7 +287,7 @@ static void helper_stop(void)
         return;
     jobs_wait();
     jobs_quit();
-    threadJoin(g_helper, 1000000000ULL);
+    threadJoin(g_helper, U64_MAX);       /* its stack goes next; it has nothing left to do */
     threadFree(g_helper);
     g_helper = NULL;
 }
@@ -398,11 +398,11 @@ pal_result PAL_Video_Init(int width, int height, int fullscreen)
     int i;
 
     (void)fullscreen;
+    jobs_wait();
     for (i = 0; i < 256; i++)            /* grey ramp until the game sets a palette */
         vid.pal[i] = (u16)((i >> 3) << 11 | (i >> 2) << 5 | i >> 3);
     if (width <= 0 || height <= 0 || PAL_Init() != PAL_OK)
         return PAL_ERROR;
-    jobs_wait();
     free(vid.fb);
     vid.fb = (uint8_t *)calloc((size_t)width, (size_t)height);
     if (vid.fb == NULL)
@@ -575,6 +575,8 @@ void PAL_Video_UpdateAfter(pal_job_fn fn, int n, void (*last)(void *ctx), void *
 pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride)
 {
     int y;
+
+    jobs_wait();
     if (vid.fb == NULL || dst == NULL || dstStride < vid.w)
         return PAL_ERROR;
     for (y = 0; y < vid.h; y++)

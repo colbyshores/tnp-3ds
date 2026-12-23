@@ -494,6 +494,7 @@ void EntityPool_Init(EntityPool *pool)
     pool->spawnObserver   = NULL;
     pool->destroyObserver = NULL;
     pool->observerUser    = NULL;
+    pool->reclaim         = NULL;
 }
 
 void EntityPool_SetEventCallbacks(EntityPool *pool, EntityPoolSpawnFn spawn,
@@ -532,11 +533,11 @@ int Entity_Spawn(EntityPool *pool,
             /* free slot — take it */
         } else if ((flags & ENTITY_FLAG_PENDING_DESTROY) != 0u) {
             /* In use but pending destruction: the original destroys it on the
-             * spot and reuses it (FUN_00401460 LAB_004014fa path), so the slot
-             * leaves the live set here and re-enters it below. */
-            pool->liveCount--;
-            if (pool->destroyObserver != NULL)
-                pool->destroyObserver(pool->observerUser, (int)slot);
+             * spot (0x401460 calls 0x402660: what it carries goes, too) and
+             * reuses the slot. */
+            if (pool->reclaim != NULL)
+                (void)pool->reclaim(pool, (int)slot);
+            Entity_Destroy(pool, (int)slot);        /* nothing, if that was done */
         } else {
             continue;
         }

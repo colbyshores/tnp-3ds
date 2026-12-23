@@ -513,6 +513,20 @@ static void test_split(void)
 
 #define NPURG 10
 
+/* Zone_OnPurge: asked before each block goes, with all of them still whole. */
+static void *g_purged[NPURG];
+static int   g_purges, g_torn;
+
+static void on_purge(void)
+{
+    int i, whole = 0;
+
+    for (i = 0; i < NPURG; i++)
+        whole += g_purged[i] != NULL && *(void **) g_purged[i] != NULL;
+    g_torn += whole != NPURG - g_purges;
+    g_purges++;
+}
+
 static void test_purge(void)
 {
     Zone *z;
@@ -545,13 +559,20 @@ static void test_purge(void)
           "the request genuinely does not fit (%u free)", st.freeBytes);
     CHECK(Zone_CheckHeap(z, msg, sizeof msg) == 0, "heap: %s", msg);
 
+    for (i = 0; i < NPURG; i++)
+        g_purged[i] = &owner[i];
+    g_purges = g_torn = 0;
+    Zone_OnPurge(on_purge);
     pressure = Zone_Alloc(z, 32u * 1024u, "pressure");
+    Zone_OnPurge(NULL);
     CHECK(pressure != NULL, "allocation succeeded by purging");
     for (i = 0; i < NPURG; i++) {
         if (owner[i] == NULL) {
             nulled++;
         }
     }
+    CHECK(g_purges == nulled && g_torn == 0, "told before each one (%d/%d, %d late)",
+          g_purges, nulled, g_torn);
     CHECK(nulled > 0, "purged blocks nulled their owner slots (%d/%d)", nulled, NPURG);
     CHECK(nulled < NPURG,
           "the purge is partial and cursor-relative, not a global sweep (%d/%d nulled)",

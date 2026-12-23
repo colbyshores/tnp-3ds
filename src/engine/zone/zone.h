@@ -260,6 +260,10 @@ void *Zone_Alloc(Zone *zone, size_t size, const char *tag);
 void *Zone_TagAlloc(Zone *zone, size_t size, uint32_t tag,
                     void **ownerSlot, const char *name);
 
+/* PORT SEAM: fn is called before a purgable block goes, for whatever reason: somebody may still be
+ * reading it on another processor. It must not allocate or free here. NULL = nobody. */
+void Zone_OnPurge(void (*fn)(void));
+
 /*
  * Zone_Free — MM_Free 0x440080. ZONEID check, double-free check, owner-slot
  * nulling, unconditional bidirectional coalescing, purge/rescan flag. The

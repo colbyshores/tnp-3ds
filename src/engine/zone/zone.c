@@ -579,6 +579,9 @@ void Zone_Destroy(Zone *zone)
 /* Free and coalescing (MM_Free 0x440080)                              */
 /* ------------------------------------------------------------------ */
 
+static void (*g_onPurge)(void);
+void Zone_OnPurge(void (*fn)(void)) { g_onPurge = fn; }
+
 static void zone_free_block(Zone *zone, void *user)
 {
     ZoneBlock *block = zone_block_of(user);
@@ -594,6 +597,8 @@ static void zone_free_block(Zone *zone, void *user)
         zone_fatal("MM_Free: freed a freed pointer");
         return;
     }
+    if (block->tag >= ZONE_TAG_PURGABLE && g_onPurge != NULL)
+        g_onPurge();                        /* while the block is still whole */
     /*
      * Owner-slot nulling: `2` is the deliberate no-owner sentinel, so the field
      * is only dereferenced when it looks like a real pointer (> 0x100). The

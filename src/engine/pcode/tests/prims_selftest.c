@@ -1227,11 +1227,13 @@ static void test_key_string_for(void)
 static int g_grid_calls;
 static int g_grid_last_index;
 static int g_grid_last_link;
+static int g_grid_links;                /* a digit for each call: 1 = out, 2 = in */
 
 static int test_grid_provider(void *user, int entityIndex, int link)
 {
     (void)user;
     g_grid_calls++;
+    g_grid_links = g_grid_links * 10 + 1 + link;
     g_grid_last_index = entityIndex;
     g_grid_last_link  = link;
     return 0;
@@ -2206,11 +2208,11 @@ static void test_find_and_particle(void)
             float    got[3];
             memcpy(pool + 1 * PC_ENTITY_SIZE_BYTES + 0x120, &(uint32_t){ 0x20000u }, 4);
             args[0] = vi(1); args[1] = vf(mv[0]); args[2] = vf(mv[1]); args[3] = vf(mv[2]);
-            g_grid_calls = 0;
+            g_grid_calls = g_grid_links = 0;
             PcodePrims_SetActorGridProvider(test_grid_provider, NULL);
             CHECK(PcodePrim_Call(p, &vm, args, 4, &ret) == PCODE_PRIM_OK &&
                   ret.tag == PCV_VOID, "moveActor is void");
-            CHECK(g_grid_calls == 2 && g_grid_last_index == 1 && g_grid_last_link == 1,
+            CHECK(g_grid_links == 12 && g_grid_last_index == 1,
                   "moveActor takes the actor out of the grid and links it again");
             PcodePrims_SetActorGridProvider(NULL, NULL);
             memcpy(got, pool + 1 * PC_ENTITY_SIZE_BYTES + 0x68, sizeof got);

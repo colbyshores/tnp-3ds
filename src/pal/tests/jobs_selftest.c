@@ -151,6 +151,52 @@ static void test_brink(void)
     CHECK(ok && atomic_load(&w.lasts) == 100000 && atomic_load(&w.early) == 0);
 }
 
+#ifdef PAL_JOBS_PTHREAD
+/* The system stops the helper between its look at a row and its claim (JOBS_PAUSE in jobs.c), for so
+ * long that the row is over and the next one has begun. */
+static __thread int t_helper;
+static atomic_int   g_stop, g_stopped;
+void jobs_pause(void);
+void jobs_pause(void)
+{
+    if (!t_helper || !atomic_load(&g_stop))
+        return;
+    atomic_store(&g_stopped, 1);
+    while (atomic_load(&g_stop)) { }
+}
+
+static void test_late_claim(void)
+{
+    static Work w[2];
+    int         left;                       /* 1: the new row is one with something to do last */
+
+    for (left = 0; left < 2; left++) {
+        memset(w, 0, sizeof w);
+        atomic_store(&g_stopped, 0);
+        atomic_store(&g_stop, 1);
+        PAL_Jobs_Open(item, &w[0]);
+        PAL_Jobs_Add(1);
+        while (!atomic_load(&g_stopped)) { }
+        PAL_Jobs_Close();                   /* the game does it by itself */
+        CHECK(once(&w[0], 1));
+        w[1].n = 3;
+        PAL_Jobs_Open(item, &w[1]);         /* in the same place, and still without items */
+        atomic_store(&g_stop, 0);
+        usleep(20000);
+        CHECK(once(&w[1], 0));
+        if (left) {
+            jobs_row(item, 3, last, &w[1]);
+            PAL_Jobs_Settle();
+            CHECK(atomic_load(&w[1].lasts) == 1 && atomic_load(&w[1].early) == 0);
+        } else {
+            PAL_Jobs_Add(3);
+            PAL_Jobs_Close();
+        }
+        CHECK(once(&w[0], 1) && once(&w[1], 3));
+    }
+}
+#endif
+
 static void test_update(void)
 {
     static Work w;
@@ -169,6 +215,7 @@ static void test_update(void)
 #include <pthread.h>
 static void *helper(void *unused)
 {
+    t_helper = 1;
     jobs_run();
     return unused;
 }
@@ -191,6 +238,9 @@ int main(void)
     test_beside();
     test_brink();
     test_update();
+#ifdef PAL_JOBS_PTHREAD
+    test_late_claim();
+#endif
 #ifdef PAL_JOBS_PTHREAD
     jobs_quit();
     pthread_join(thread, NULL);

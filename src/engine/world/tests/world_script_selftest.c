@@ -53,6 +53,7 @@ static PcodeValue call(const char *name, int self, int n, const PcodeValue *a)
     (void)PcodePrim_Call(PcodePrims_FindByName(name), &w.vm, a, n, &r);
     return r;
 }
+static int reclaim(void *p, int slot) { World_DestroyActor(&w, p, slot); return 1; }
 static PcodeValue vi(int i)         { PcodeValue v; v.tag = PCV_INT; v.v.i = i; return v; }
 static PcodeValue ve(int i)         { PcodeValue v; v.tag = PCV_ENTITY; v.v.i = i; return v; }
 static PcodeValue vf(float f)       { PcodeValue v; v.tag = PCV_FLOAT; v.v.f = f; return v; }
@@ -153,6 +154,16 @@ int main(void)
         Entity_SetInt(Entity_At(&pool, s[5]), 0x140 / 4, s[5]);     /* itself */
         World_DestroyActor(&w, &pool, s[5]);
         CHECK((int)EntityPool_LiveCount(&pool) == before, "a broken chain ends there");
+        /* 0x401460: the same when the slot of a pending actor is wanted */
+        for (k = 0; k < 3; k++) s[k] = Entity_Spawn(&pool, 0, 0, 0, 0, 0, 0);
+        Entity_SetInt(Entity_At(&pool, s[0]), 0x140 / 4, s[1]);
+        Entity_SetInt(Entity_At(&pool, s[1]), 0x138 / 4, s[2]);
+        Entity_OrFlags(Entity_At(&pool, s[0]), ENTITY_FLAG_PENDING_DESTROY);
+        pool.reclaim = reclaim;
+        pool.cursor = (uint32_t)s[0];
+        CHECK(Entity_Spawn(&pool, 0, 0, 0, 0, 0, 0) == s[0] && !Entity_IsLive(&pool, s[1]) && !Entity_IsLive(&pool, s[2]) &&
+              (int)EntityPool_LiveCount(&pool) == before + 1, "a pending actor takes along what it carries");
+        World_DestroyActor(&w, &pool, s[0]);
     }
 
     /* CRT rand: the documented MSVC sequence from seed 1 is 41, 18467, 6334 */

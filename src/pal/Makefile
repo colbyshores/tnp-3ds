@@ -96,7 +96,7 @@ tests/jobs_selftest: tests/jobs_selftest.c common/jobs.c common/jobs.h pal.h
 	$(CC) $(CSTD) $(WARN) $(CPPBASE) -O2 $< common/jobs.c -o $@
 
 tests/jobs_selftest_two: tests/jobs_selftest.c common/jobs.c common/jobs.h pal.h
-	$(CC) $(CSTD) $(WARN) $(CPPBASE) -O2 -DPAL_JOBS_PTHREAD $< common/jobs.c -lpthread -o $@
+	$(CC) $(CSTD) $(WARN) $(CPPBASE) -O2 -DPAL_JOBS_PTHREAD -DJOBS_PAUSE=jobs_pause $< common/jobs.c -lpthread -o $@
 
 tests/selftest: tests/selftest.c $(LIB) pal.h
 	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) $< $(LIB) $(LDLIBS) -lm -o $@

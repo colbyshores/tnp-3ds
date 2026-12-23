@@ -649,8 +649,7 @@ static int engine_destroy_entity(void *user, int entityIndex)
     return 1;
 }
 
-/* The slot is already free here: World_DestroyActor did what needs a live actor. This
- * catches slots the pool reclaims by itself. */
+/* The slot is already free here: World_DestroyActor did what needs a live actor. */
 static void engine_entity_gone(void *user, int slot)
 {
     World_ClearMessages(&g_world, slot);
@@ -673,6 +672,7 @@ int ENT_Init(void)
     }
     EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
                                  engine_entity_gone, &g_clactors);
+    g_entity_pool.reclaim = engine_destroy_entity;
     EngineAudio_SetRenderFlagsProvider(Clactors_RenderFlagsProvider, &g_clactors);
     PcodePrims_SetDestroyProvider(engine_destroy_entity, &g_entity_pool);
     World_Init(&g_world, &g_entity_pool, NULL);
@@ -1307,6 +1307,7 @@ int Engine_SwapMap(const char *level)
     EntityPool_Init(&g_entity_pool);
     EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
                                  engine_entity_gone, &g_clactors);
+    g_entity_pool.reclaim = engine_destroy_entity;
     Clactors_Init(&g_clactors);
     Ren_ParticleInit(&g_particles);
     World_ResetMessages(&g_world);
@@ -2162,6 +2163,7 @@ int CON_Init(void)
     size_t           i;
 
     Console_Init();
+    g_scripts_new = 1;                  /* engine_sync_naturals looks for its variables again */
     ConsoleUI_Init();
     Console_SetPrint(con_print_bridge, NULL);
     Input_Init();

@@ -5,6 +5,10 @@
  * how many are finished. Each side takes the next one when it has time, so it does not matter how
  * much of the second processor the system lets us have: at worst the game does everything itself.
  *
+ * `ready` and `taken` carry the number of the row in their upper half. The system may stop the helper
+ * for any time between its look at them and its claim; by then the row may be over and its place
+ * taken by the next one, and the claim has to fail.
+ *
  * There are two rows, because one that nobody waits for (jobs_row) may still go on while the game
  * fills the next. The helper looks at the older one first.
  *
@@ -52,7 +56,9 @@ typedef struct {
     void       *ctx;
     int         added;                  /* the game's own count: `ready` without a load */
     void      (*last)(void *ctx);       /* what to do after item `added` - 1, see jobs_row */
-    atomic_int  ready, taken, done;
+    unsigned    no;                     /* the row's number << 16 */
+    atomic_uint ready, taken;           /* no | how many */
+    atomic_int  done;
     atomic_int  left;                   /* 1 = `last` has not been done yet */
 } Row;
 
@@ -70,18 +76,32 @@ static struct {
     atomic_int    later;                /* 1 = fn is to be done */
 } H;
 
+#ifdef JOBS_PAUSE                       /* the test stops the helper there */
+void JOBS_PAUSE(void);
+#else
+#define JOBS_PAUSE() ((void)0)
+#endif
+
+/* Is there an item to take? Both numbers of the same row, or no. */
+static int more(unsigned taken, unsigned ready)
+{
+    return taken >> 16 == ready >> 16 && taken < ready;
+}
+
 /* Do one item. 0 = there is none. */
 static int take(Row *r)
 {
-    int at = atomic_load_explicit(&r->taken, memory_order_relaxed), added;
-    void (*last)(void *);
+    unsigned at = atomic_load_explicit(&r->taken, memory_order_acquire);
+    int      added;
+    void   (*last)(void *);
 
     do {
-        if (at >= atomic_load_explicit(&r->ready, memory_order_acquire))
+        if (!more(at, atomic_load_explicit(&r->ready, memory_order_acquire)))
             return 0;
-    } while (!atomic_compare_exchange_weak_explicit(&r->taken, &at, at + 1, memory_order_relaxed,
-                                                    memory_order_relaxed));
-    r->fn(r->ctx, at);
+        JOBS_PAUSE();
+    } while (!atomic_compare_exchange_weak_explicit(&r->taken, &at, at + 1u, memory_order_acquire,
+                                                    memory_order_acquire));
+    r->fn(r->ctx, (int)(at & 0xffffu));
     last = r->last;                     /* the row may be gone once this item counts as done */
     added = last != NULL ? r->added : 0;
     /* These two in the strictest order: the helper looks at H.waiting next, and the game says there
@@ -95,7 +115,7 @@ static int take(Row *r)
 
 static int any(const Row *r)
 {
-    return atomic_load(&r->taken) < atomic_load(&r->ready);
+    return more(atomic_load(&r->taken), atomic_load(&r->ready));
 }
 
 void jobs_start(void)
@@ -141,6 +161,7 @@ void jobs_quit(void)
 {
     if (!H.up)
         return;
+    jobs_wait();
     H.up = 0;
     atomic_store(&H.quit, 1);
     SIGNAL(&g_wake);
@@ -196,14 +217,14 @@ void PAL_Jobs_Open(pal_job_fn fn, void *ctx)
     if (H.up)
         wait_for(r);
     g_now = r;
-    /* `ready` first: the helper looks at `taken` against it */
-    atomic_store(&r->ready, 0);
+    r->no += 1u << 16;
+    atomic_store(&r->ready, r->no);
     atomic_store(&r->done, 0);
     r->fn = fn;
     r->ctx = ctx;
     r->last = NULL;
     r->added = 0;
-    atomic_store(&r->taken, 0);
+    atomic_store(&r->taken, r->no);
 }
 
 void PAL_Jobs_Add(int n)
@@ -214,7 +235,7 @@ void PAL_Jobs_Add(int n)
         return;
     }
     g_now->added += n;
-    atomic_store(&g_now->ready, g_now->added);
+    atomic_store(&g_now->ready, g_now->no | (unsigned)g_now->added);
     wake();
 }
 

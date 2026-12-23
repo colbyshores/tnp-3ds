@@ -25,16 +25,19 @@
 #include "engine_subsystems.h"
 #include "pal.h"
 #include "../pal/common/jobs.h"
+#include "scene/scene.h"
 #include "world/world.h"
 
 #define FRAMES 260
 
 /* Places with see-through faces that glow, liquids, many sprites, shadows and shots; and one with
- * so little memory that textures are thrown out and loaded again all the time. */
-static const struct { const char *map, *warp, *zone; } k_run[] = {
-    { "COMPANY", "881 -64 17 -117", "16" }, { "BAMC", "338 -729 -187 45", "16" },
-    { "MISSION", "1116 612 470 90", "16" }, { "MISSION", "-1056 832 10 120", "16" },
-    { "PRISON", "425 -84 -135 63", "6" }, { "SEWER", "7088 -3184 1 0", "16" } };
+ * so little memory that textures are thrown out and loaded again all the time. The last ones bake
+ * as the 3DS does (bake: SCENE_BAKE_BUDGET). */
+static const struct { const char *map, *warp, *zone; unsigned bake; } k_run[] = {
+    { "COMPANY", "881 -64 17 -117", "16", 0 }, { "BAMC", "338 -729 -187 45", "16", 0 },
+    { "MISSION", "1116 612 470 90", "16", 0 }, { "MISSION", "-1056 832 10 120", "16", 0 },
+    { "PRISON", "425 -84 -135 63", "6", 0 }, { "SEWER", "7088 -3184 1 0", "16", 0 },
+    { "COMPANY", "881 -64 17 -117", "16", 65536 }, { "MISSION", "1116 612 470 90", "16", 65536 } };
 #define RUNS ((int)(sizeof k_run / sizeof k_run[0]))
 
 pal_result __real_PAL_Video_GetFramebuffer(uint8_t **p, int *stride, int *h);
@@ -134,6 +137,7 @@ static int play(const char *tnp, const char *maps, int run, int two)
     if (Engine_SpawnWorldEntities() <= 0 || !EngineScript_Load(name))
         return 2;
     Engine_SetFixedStep(1.0 / 30.0);
+    Scene_SetBakeBudget(k_run[run].bake);
     for (g_frame = 1; g_frame <= FRAMES; g_frame++)
         Engine_Frame();
     jobs_wait();
