@@ -80,6 +80,13 @@ Hud_IconDrawer Hud_GetIconDrawer(void)
     return g_iconDrawer;
 }
 
+static Hud_IconDrawer g_statbarDrawer = NULL;
+
+void Hud_InstallStatbarDrawer(Hud_IconDrawer drawer)
+{
+    g_statbarDrawer = drawer;
+}
+
 /* ------------------------------------------------------------------ */
 /* Weapon-list visibility + draw seam                                  */
 /* ------------------------------------------------------------------ */
@@ -315,13 +322,12 @@ static void hud_draw_panel(uint8_t *fb, int w, int h,
 static int hud_sx(int v, int w) { return (int)((long)v * w / HUD_VIRT_W); }
 static int hud_sy(int v, int h) { return (int)((long)v * h / HUD_VIRT_H); }
 
-void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st)
+/* The bar without its art: panels and digits at placeholder positions, for runs
+ * with no pack or no live player. */
+static void hud_draw_placeholder(uint8_t *fb, int w, int h, const Hud_State *st)
 {
     const Hud_DigitFont *f;
 
-    if (fb == NULL || w <= 0 || h <= 0 || st == NULL) {
-        return;
-    }
     f = (g_style.font != NULL) ? g_style.font : &HUD_BUILTIN_DIGITS;
 
     /* Placeholder panels (PORT DECISION — real art is statbar\*.sfd). */
@@ -365,6 +371,16 @@ void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st)
                    st->health, 3, f, g_style.inkHealth);
     Hud_DrawDigits(fb, w, h, hud_sx(HUD_ARMOR_X, w),  hud_sy(HUD_ARMOR_Y, h),
                    st->armor,  3, f, g_style.inkArmor);
+}
+
+void Hud_Draw(uint8_t *fb, int w, int h, const Hud_State *st)
+{
+    if (fb == NULL || w <= 0 || h <= 0 || st == NULL) {
+        return;
+    }
+    if (g_statbarDrawer == NULL || g_statbarDrawer(fb, w, h, st) == 0) {
+        hud_draw_placeholder(fb, w, h, st);
+    }
 
     /*
      * Text layers at the pinned overlay origins (centerprint always; chat or ALT

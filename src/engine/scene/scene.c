@@ -107,6 +107,7 @@
 #include "render/sprite/sprite.h"
 #include "tex/tex.h"
 #include "seq/seq.h"
+#include "resource/resource.h"
 #include "entity/entity.h"
 
 /*
@@ -266,7 +267,10 @@ static int scene_build_mip0(const SceneTex *slot, Ren_Texture *out)
  *
  * Freed at exit and by Scene_FlushMungeCache(); the engine also flushes it at
  * map/texture teardown. */
+/* Evicts least-recently-used surfaces; a platform sets its own budget at build time. */
+#ifndef SCENE_MUNGE_CACHE_BYTES
 #define SCENE_MUNGE_CACHE_BYTES (96u * 1024u * 1024u)
+#endif
 
 typedef struct {
     uint8_t      *surface;
@@ -371,10 +375,14 @@ static int scene_offscreen(const Ren_ScreenVert *sv, int n)
     return x0 == x1 || y0 == y1;
 }
 
+static void scene_depth_free(void);
+
 void Scene_FlushMungeCache(void)
 {
     scene_tex_cache_free();
     scene_munge_cache_free();
+    Sprite_FlushCache();
+    scene_depth_free();
 }
 
 static void scene_munge_cache_atexit(void)
@@ -498,6 +506,18 @@ static int scene_munge_cache_put(uint32_t idx, uint8_t *surface, int w, int h,
     return 1;
 }
 
+/* originU/originV are fractions of the texture: PINNED ((int)(W*origin)+64000) % W. */
+static int scene_tex_offset(float origin, int size)
+{
+    float f = origin * (float) size;
+    int   v;
+
+    if (size <= 0 || !(f > -1.0e9f && f < 1.0e9f))
+        return 0;                       /* two shipped faces hold garbage floats */
+    v = ((int) f + 64000) % size;
+    return v < 0 ? v + size : v;
+}
+
 /*
  * scene_try_munge — bake one face's shaded surface (SURFACE-CACHE LIGHTING).
  *
@@ -558,7 +578,8 @@ static int scene_try_munge(const Map *map, const MapFace *face,
         return 0;
     }
     if (!Munge_Bake(decoded, su, sv, mip0->pixels, mip0->width, mip0->height,
-                    colormap, surface, w, h)) {
+                    scene_tex_offset(face->uv[0], mip0->width),
+                    scene_tex_offset(face->uv[1], mip0->height), colormap, surface, w, h)) {
         PAL_Mem_Free(decoded);
         PAL_Mem_Free(surface);
         return 0;
@@ -659,9 +680,9 @@ static int scene_stricmp(const char *a, const char *b)
 
 /*
  * Resolve a world-actor `type` through the SEQ registry to a loaded `.SFD` frame:
- * type -> state -> start frame -> "sprites\<name>.sfd" -> Sprite_LoadSFD ->
- * frame at sfdFrameIndex. On success returns 1 and the caller owns *outSprite
- * (Sprite_Free it); *outFrame and *outSeq are filled. Returns 0 (nothing to free)
+ * type -> state -> start frame -> "sprites\<name>.sfd" -> sheet cache ->
+ * frame at sfdFrameIndex. On success returns 1 with *outSprite borrowed from the
+ * cache; *outFrame and *outSeq are filled. Returns 0
  * on any miss. This is the pinned actor-defs.md §2 chain.
  */
 /*
@@ -697,13 +718,68 @@ void Scene_SetAnimTime(float seconds)
     scene_anim_elapsed = seconds;
 }
 
-static int scene_resolve_sfd(const char *type, Sprite **outSprite,
+/* The state's start frame index. Anim_StartFrameForState finds it by comparing the
+ * start record with the whole frame table (~3900 reads), so remember the answer. */
+#define SCENE_STATE_MEMO 1024
+static int scene_start_frame(int state)
+{
+    static int16_t memo[SCENE_STATE_MEMO];      /* 0 unknown, -1 none, else frame + 1 */
+    static int     memoFrames;
+    int            start;
+
+    if (memoFrames != Seq_FrameCount()) {       /* another registry was loaded */
+        memoFrames = Seq_FrameCount();
+        for (start = 0; start < SCENE_STATE_MEMO; start++)
+            memo[start] = 0;
+    }
+    if (state >= 0 && state < SCENE_STATE_MEMO && memo[state] != 0)
+        return memo[state] > 0 ? memo[state] - 1 : -1;
+    if (!Anim_StartFrameForState(state, &start))
+        start = -1;
+    if (state >= 0 && state < SCENE_STATE_MEMO && start < 32767)
+        memo[state] = (int16_t)(start >= 0 ? start + 1 : -1);
+    return start;
+}
+
+static int scene_seq_frame(int frameIndex, SeqFrame *out, void *user)
+{
+    (void)user;
+    return Seq_FrameAt(frameIndex, out);
+}
+
+/* The cached sheet a .SEQ frame draws from, or NULL. */
+static const Sprite *scene_sheet(const SeqFrame *fr)
+{
+    const Sprite *s;
+    char          path[128];
+
+    if (Sprite_Cached(fr->sfdNameIndex, &s))
+        return s;
+    if (Seq_SfdPath(fr, path, sizeof path) != SEQ_OK)
+        return NULL;
+    return Sprite_Acquire(fr->sfdNameIndex, path);
+}
+
+/* The sheet cache key of an .SFD base name, or -1. Tool path only: it scans names. */
+static int scene_sheet_key(const char *name)
+{
+    SeqFrame f;
+    int      i;
+
+    for (i = 0; i < Seq_SfdCount(); i++) {
+        f.sfdNameIndex = i;
+        if (scene_stricmp(Seq_SfdName(&f), name))
+            return i;
+    }
+    return -1;
+}
+
+static int scene_resolve_sfd(const char *type, const Sprite **outSprite,
                              SpriteFrame *outFrame, SeqFrame *outSeq)
 {
-    SeqFrame fr;
-    char     path[128];
-    int      state;
-    Sprite  *sp;
+    SeqFrame      fr;
+    int           state;
+    const Sprite *sp;
 
     if (type == NULL || outSprite == NULL || outFrame == NULL || outSeq == NULL)
         return 0;
@@ -715,19 +791,14 @@ static int scene_resolve_sfd(const char *type, Sprite **outSprite,
     /* Animate over time when a clock is set: the state's SFD sheet is fixed by
      * the start frame; only the frame index advances (Anim_FrameAt). */
     if (scene_anim_elapsed >= 0.0f) {
-        int af;
-        if (Anim_FrameAt(state, scene_anim_elapsed, &af) && af >= 0)
+        int af, start = scene_start_frame(state);
+        if (start >= 0 && Anim_FrameAtFrom(start, scene_anim_elapsed, scene_seq_frame,
+                                           NULL, Seq_FrameCount(), NULL, &af) && af >= 0)
             fr.sfdFrameIndex = af;
     }
-    if (Seq_SfdPath(&fr, path, sizeof(path)) != SEQ_OK)
+    sp = scene_sheet(&fr);
+    if (sp == NULL || !Sprite_GetFrame(sp, fr.sfdFrameIndex, outFrame))
         return 0;
-    sp = Sprite_LoadSFD(path);
-    if (sp == NULL)
-        return 0;
-    if (!Sprite_GetFrame(sp, fr.sfdFrameIndex, outFrame)) {
-        Sprite_Free(sp);
-        return 0;
-    }
     *outSprite = sp;
     *outSeq = fr;
     return 1;
@@ -899,6 +970,245 @@ static void scene_log_diag(uint32_t idx, const char *type, int status,
     PAL_Log(msg);
 }
 
+/* ------------------------------------------------------------------ */
+/* What sprites need from the world: depth and floor light             */
+/* ------------------------------------------------------------------ */
+
+static uint16_t *g_depth;
+static size_t    g_depth_cap;             /* pixels */
+
+static void scene_depth_free(void)
+{
+    PAL_Mem_Free(g_depth);
+    g_depth = NULL;
+    g_depth_cap = 0;
+}
+
+/* Nearest-depth fill of one projected face; 1/w is linear across the screen. */
+static void scene_depth_face(uint16_t *z, int w, int h, const Ren_ScreenVert *v, int n)
+{
+    float ymin = v[0].y, ymax = v[0].y;
+    int   i, y;
+
+    for (i = 1; i < n; i++) {
+        if (v[i].y < ymin) ymin = v[i].y;
+        if (v[i].y > ymax) ymax = v[i].y;
+    }
+    y = (int) ceilf(ymin - 0.5f);
+    for (y = y < 0 ? 0 : y; y < h && (float) y + 0.5f < ymax; y++) {
+        const float at = (float) y + 0.5f;
+        float       xl = 0.0f, xr = 0.0f, zl = 0.0f, zr = 0.0f, step;
+        int         crossings = 0, x, x1;
+
+        for (i = 0; i < n; i++) {
+            const Ren_ScreenVert *a = &v[i], *b = &v[(i + 1) % n];
+            float t, cx, cz;
+            if ((a->y <= at) == (b->y <= at))
+                continue;
+            t  = (at - a->y) / (b->y - a->y);
+            cx = a->x + t * (b->x - a->x);
+            cz = a->w + t * (b->w - a->w);
+            if (crossings == 0 || cx < xl) { xl = cx; zl = cz; }
+            if (crossings == 0 || cx > xr) { xr = cx; zr = cz; }
+            crossings++;
+        }
+        if (crossings < 2 || !(xr > xl))
+            continue;
+        step = (zr - zl) / (xr - xl);
+        x  = (int) ceilf(xl - 0.5f);
+        x1 = (int) ceilf(xr - 0.5f) - 1;
+        if (x < 0) x = 0;
+        if (x1 > w - 1) x1 = w - 1;
+        for (; x <= x1; x++) {
+            uint16_t d = Sprite_Z16(zl + ((float) x + 0.5f - xl) * step);
+            if (d < z[(size_t) y * (size_t) w + (size_t) x])
+                z[(size_t) y * (size_t) w + (size_t) x] = d;
+        }
+    }
+}
+
+/*
+ * Give the sprite passes a Z buffer. Retail's world spans write one as they draw
+ * (0x490160 / 0x499780); the port's painter pass does not, so the opaque faces are
+ * walked again for depth alone. Without it every actor on the level shows through
+ * the floors. On an allocation failure the sprites draw untested.
+ */
+static void scene_depth_begin(const Map *map, Ren_DrawState *ds, const Ren_View *view)
+{
+    const int    w = view->width, h = view->height;
+    const size_t need = (size_t) w * (size_t) h;
+    WorldFace   *faces;
+    Ren_Vec3     eye = view->origin;
+    int          count, stop = 0, i;
+
+    if (need > g_depth_cap) {
+        scene_depth_free();
+        g_depth = (uint16_t *) PAL_Mem_Alloc(need * sizeof *g_depth);
+        if (g_depth == NULL)
+            return;
+        g_depth_cap = need;
+    }
+    faces = (WorldFace *) PAL_Mem_Alloc((size_t) map->faceCount * sizeof *faces);
+    if (faces == NULL)
+        return;
+    count = World_CollectFaces(view, &eye, map, faces, (int) map->faceCount,
+                               SCENE_FACE_CAP, &stop);
+    if (count >= 0 && g_face_merge != NULL) {
+        float e[3] = { eye.x, eye.y, eye.z };
+        count = g_face_merge(map, e, faces, count, (int) map->faceCount);
+    }
+    for (i = 0; i < (int) need; i++)
+        g_depth[i] = 0xFFFFu;
+    for (i = 0; i < count; i++) {
+        Ren_ScreenVert sv[PROJ_MAX_SCREEN_VERTS];
+        int            n;
+        if (faces[i].translucent || faces[i].face == NULL)
+            continue;
+        n = Proj_Face(view, faces[i].face, sv, PROJ_MAX_SCREEN_VERTS);
+        if (n >= 3 && !scene_offscreen(sv, n))
+            scene_depth_face(g_depth, w, h, sv, n);
+    }
+    PAL_Mem_Free(faces);
+    ds->zbuf    = g_depth;
+    ds->zstride = w;
+    ds->zTest   = 1;
+    ds->zWrite  = 1;
+}
+
+/* Is (x, y) inside the face seen from above? Convex, either winding, 0.1 slack. */
+static int scene_face_covers(const MapFace *f, float x, float y)
+{
+    int i, pos = 0, neg = 0;
+
+    if (x < f->mins[0] - 0.1f || x > f->maxs[0] + 0.1f ||
+        y < f->mins[1] - 0.1f || y > f->maxs[1] + 0.1f)
+        return 0;
+    for (i = 0; i < (int) f->vertexCount; i++) {
+        const MapVertex *a = f->vertices[i];
+        const MapVertex *b = f->vertices[(i + 1) % (int) f->vertexCount];
+        float ex = b->x - a->x, ey = b->y - a->y;
+        float side = ex * (y - a->y) - ey * (x - a->x);
+        float slack = 0.1f * sqrtf(ex * ex + ey * ey);
+        if (side > slack) pos = 1;
+        if (side < -slack) neg = 1;
+    }
+    return !(pos && neg);
+}
+
+/*
+ * The lit floor under a point and its height: 0x483ac0's drop from one unit above the
+ * actor to the bottom of the map. Retail walks the BSP, whose face lists hold no
+ * brushes; the face grid gives the same first upward face. 0xc101e are the face kinds
+ * 0x483260 looks through.
+ */
+static const MapFace *scene_floor_face(const Map *map, const float at[3], float *floorZ)
+{
+    const MapFaceGrid       *grid = Map_FaceGrid(map);
+    const MapFaceCellRecord *rec;
+    const MapFace           *best = NULL;
+    uint32_t                 n = 0, i, p;
+    int                      cell;
+
+    if (grid == NULL)
+        return NULL;
+    cell = Map_CellIndex(at[0], at[1], grid->cols, grid->rows, grid->originX, grid->originY);
+    if (cell < 0)
+        return NULL;
+    rec = Map_CellFaces(grid, (uint32_t) cell, &n);
+    for (i = 0; rec != NULL && i < n; i++) {
+        const MapFace *f = rec[i].face;
+        float          nz, z;
+
+        if (f == NULL || f->plane == NULL || (f->flags & 0xc101eu) != 0u)
+            continue;
+        nz = f->plane->normal[2];
+        if (((f->flags & MAP_FF_DISAGREE) ? -nz : nz) < 0.001f)
+            continue;
+        z = (f->plane->dist - f->plane->normal[0] * at[0] - f->plane->normal[1] * at[1]) / nz;
+        if (z > at[2] + 1.0f || (best != NULL && z <= *floorZ) ||
+            !scene_face_covers(f, at[0], at[1]))
+            continue;
+        for (p = 0; p < map->polyobjCount; p++)
+            if (f - map->faces >= map->polyobjs[p].startFace &&
+                f - map->faces < map->polyobjs[p].startFace + map->polyobjs[p].faceCount)
+                break;
+        if (p < map->polyobjCount)
+            continue;
+        best = f;
+        *floorZ = z;
+    }
+    return best;
+}
+
+/* Colormap row for a sprite standing on `f` (0x49173d): the floor's lightmap sample
+ * under it plus its dimmers. PORT GAP: moving lights (0x6b82e0) are not added. */
+static int scene_floor_row(const Map *map, const MapFace *f, const float at[3])
+{
+    uint8_t       *texels = map->buildSurface;       /* the map's own decode scratch */
+    const int      w = f != NULL ? (int) f->lightWidth : 0;
+    const int      h = f != NULL ? (int) f->lightHeight : 0;
+    float          d[3];
+    int            uv[2], k, light;
+
+    if (f == NULL || f->texSys == NULL || w <= 0 || h <= 0 || texels == NULL ||
+        Map_LightmapDecode(f, texels, (size_t) map->maxLightmapArea) != w * h)
+        return SPRITE_ROW_IDENTITY;
+    d[0] = at[0] - f->uv[2];
+    d[1] = at[1] - f->uv[3];
+    d[2] = at[2] - f->f50;
+    for (k = 0; k < 2; k++) {
+        const float *axis = &f->texSys->uv[k * 3];
+        float len = sqrtf(axis[0] * axis[0] + axis[1] * axis[1] + axis[2] * axis[2]);
+        float t   = len > 0.0f
+                  ? (d[0] * axis[0] + d[1] * axis[1] + d[2] * axis[2]) / len : 0.0f;
+        int   max = (k == 0 ? w : h) - 1;
+        uv[k] = t > 0.0f ? (t < 65536.0f ? (int) t >> 4 : max) : 0;
+        if (uv[k] > max)
+            uv[k] = max;
+    }
+    light = texels[uv[1] * w + uv[0]];
+    for (k = 0; k < (int) f->dimCount && f->dims != NULL; k++)
+        if (f->dims[k].dimmer != NULL && f->dims[k].staticMap != NULL)
+            light += (int) ((float) f->dims[k].staticMap[uv[1] * w + uv[0]] *
+                            f->dims[k].dimmer->intensity) & 0xff;
+    return Sprite_LightRow(light);
+}
+
+/* The remap an actor's tint number (entity +0x170) names, loaded once: 0x6b83e4.. */
+static const uint8_t *scene_tint_table(int tint)
+{
+    static const char *const names[10] = {
+        "red1", "slime", "char", "black1", "red2brn",
+        "bluetst", "water", "goldtst", "redtint", "grblood"
+    };
+    static uint8_t tables[10][256];
+    static uint8_t state[10];             /* 0 not tried, 1 loaded, 2 missing */
+    int            i;
+
+    if (tint < 1 || tint > 10)
+        return NULL;
+    if (state[tint - 1] == 0) {
+        char   path[32];
+        void  *blob = NULL;
+        size_t size = 0;
+
+        i = scene_put_str(path, 0, "tables\\");
+        i = scene_put_str(path, i, names[tint - 1]);
+        i = scene_put_str(path, i, ".tbl");
+        path[i] = '\0';
+        state[tint - 1] = 2;
+        if (Resource_LoadFile(path, &blob, &size) == RESOURCE_OK && blob != NULL) {
+            if (size >= 256u) {
+                for (i = 0; i < 256; i++)
+                    tables[tint - 1][i] = ((const uint8_t *) blob)[i];
+                state[tint - 1] = 1;
+            }
+            Resource_Free(blob);
+        }
+    }
+    return state[tint - 1] == 1 ? tables[tint - 1] : NULL;
+}
+
 /*
  * scene_draw_sprites — the world-actor `def_sprite` pass (Phase 3 C11).
  *
@@ -910,12 +1220,13 @@ static void scene_log_diag(uint32_t idx, const char *type, int status,
  * of sprites that wrote pixels. The SEQ registry is process-owned (engine slot
  * 6); this pass only borrows it and never releases it.
  *
- * PORT DECISIONS (unpinned in the notes, recorded not hidden):
- *   - Billboard orientation: the exact normal/roll -> spritetype mapping is not
- *     pinned, so every prop uses SPRITE_TYPE_CAMERA (view-aligned).
+ * Retail has no such pass: a `def_sprite` is an entity like any other. So this runs
+ * only for still dumps with no live world, and the running game skips it.
+ *
+ * PORT DECISIONS (this pass only; entities follow the binary):
+ *   - Billboard orientation: every prop uses SPRITE_TYPE_CAMERA (view-aligned).
  *   - World scale: 1 world unit per SFD pixel, i.e. the quad height equals the
  *     frame's pixel height.
- *   - Lighting: colormap row 0 (full-bright) for unlit static props.
  *   - Anchor: the frame's originX/originY is placed at the actor origin (the
  *     sprite.h README contract), offset along the view right/up axes.
  */
@@ -927,7 +1238,7 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
     int        unresolved = 0;
     int        verbose = scene_sprites_verbose();
     int        nWalked = 0, nBehind = 0, nOffscreen = 0, nDegenerate = 0, nInFrustum = 0;
-    Sprite     *sp;
+    const Sprite *sp;
     SpriteFrame sf;
     SeqFrame   fr;
 
@@ -958,20 +1269,21 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         return 0;
     }
 
+    Sprite_SetColormap(Tex_Colormap());
+    scene_depth_begin(map, ds, view);
+    if (g_entity_cursors)
+        return 0;
+
     if (scene_resolve_sfd("b_gurney_pillow", &sp, &sf, &fr)) {
         scene_log_sprite("b_gurney_pillow", &fr, &sf);
-        Sprite_Free(sp);
     } else {
         PAL_Log("sprite: b_gurney_pillow UNRESOLVED");
     }
     if (scene_resolve_sfd("p_toilet", &sp, &sf, &fr)) {
         scene_log_sprite("p_toilet", &fr, &sf);
-        Sprite_Free(sp);
     } else {
         PAL_Log("sprite: p_toilet UNRESOLVED");
     }
-
-    Sprite_SetColormap(Tex_Colormap());
 
     for (a = 0; a < map->worldActorCount; a++) {
         const MapWorldActor *wa = &map->worldActors[a];
@@ -979,8 +1291,8 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         const MapKeyValuePair *kvType;
         Ren_Texture tex;
         Ren_Vec3    pos;
-        float       dx, dy, size;
-        int         wrote;
+        float       dx, dy, size, floorZ = 0.0f;
+        int         wrote, row;
 
         kvActor = Map_FindKey(map, a, "actortype");
         if (kvActor == NULL || !scene_stricmp(kvActor->value, "def_sprite"))
@@ -1003,12 +1315,13 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
         pos = Ren_V3Add(pos, Ren_V3Scale(view->right, dx));
         pos = Ren_V3Add(pos, Ren_V3Scale(view->up, dy));
         size = (float) sf.height * SCENE_SPRITE_UNITS_PER_PIXEL;
+        row  = scene_floor_row(map, scene_floor_face(map, wa->origin, &floorZ), wa->origin);
 
         if (verbose) {
             int   pw = 0, ph = 0;
             float depth = 0.0f;
             int   status = scene_diag_classify(view, &sf, pos, size, &pw, &ph, &depth);
-            wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, view);
+            wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, (uint8_t) row, view);
             switch (status) {
             case SPR_DIAG_BEHIND:     nBehind++;     break;
             case SPR_DIAG_OFFSCREEN:  nOffscreen++;  break;
@@ -1018,11 +1331,10 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
             }
             scene_log_diag(a, kvType->value, status, pw, ph, depth, wrote);
         } else {
-            wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, view);
+            wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, (uint8_t) row, view);
         }
         if (wrote > 0)
             spritesDrawn++;
-        Sprite_Free(sp);
     }
 
     if (unresolved > 0) {
@@ -1072,11 +1384,9 @@ static int scene_draw_sprites(const Map *map, Ren_DrawState *ds, const Ren_View 
  * scene_draw_sprites: the frame's originX/originY offset is applied along the
  * view right/up axes (dx = w/2 - originX, dy = originY - h/2) and the default
  * size is the frame's pixel height at SCENE_SPRITE_UNITS_PER_PIXEL. The
- * colormap is the shared Tex_Colormap() table, row 0 — the same row the prop
- * pass uses.
+ * colormap is the shared Tex_Colormap() table at its identity row.
  *
- * Sheets are loaded per call and released again: this is the --actor-sprite
- * verification path, not a per-frame cache. Returns the number of actors that
+ * This is the --actor-sprite verification path. Returns the number of actors that
  * wrote at least one pixel.
  */
 static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
@@ -1094,7 +1404,9 @@ static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
         char         path[128];
         const char  *src;
         char        *dst;
-        Sprite      *s;
+        const Sprite *s;
+        Sprite      *owned = NULL;    /* a sheet ANIMS.SEQ does not name */
+        int          key;
         SpriteFrame  fr;
         Ren_Texture  tex;
         Ren_Vec3     pos;
@@ -1115,7 +1427,8 @@ static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
             *dst++ = *src;
         *dst = '\0';
 
-        s = Sprite_LoadSFD(path);
+        key = scene_sheet_key(a->sfdName);
+        s = key >= 0 ? Sprite_Acquire(key, path) : (owned = Sprite_LoadSFD(path));
         if (s == NULL) {
             char msg[192];
             int  p = 0;
@@ -1130,7 +1443,7 @@ static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
         }
         if (!Sprite_GetFrame(s, a->frameIndex, &fr) ||
             !Sprite_FrameToTexture(s, a->frameIndex, &tex)) {
-            Sprite_Free(s);
+            Sprite_Free(owned);
             continue;
         }
 
@@ -1142,10 +1455,10 @@ static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
         size = (a->size > 0.0f) ? a->size
                                 : (float)fr.height * SCENE_SPRITE_UNITS_PER_PIXEL;
 
-        wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, v);
+        wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, SPRITE_ROW_IDENTITY, v);
         if (wrote > 0)
             drawn++;
-        Sprite_Free(s);
+        Sprite_Free(owned);
     }
     return drawn;
 }
@@ -1179,25 +1492,15 @@ static int scene_draw_actors(Ren_DrawState *ds, const Ren_View *v,
 #define SCENE_ENT_M_DEADLINE (ENTITY_O_ANIM_END  / 4u)
 #define SCENE_ENT_M_VSCALE   (ENTITY_O_VSCALE    / 4u)
 
-/*
- * ENTITY BILLBOARD SIZE — PORT DECISION (the RE record does not pin it).
- *
- * The quad height is the `.SFD` frame's pixel height at this lane's
- * 1-world-unit-per-pixel baseline (SCENE_SPRITE_UNITS_PER_PIXEL), multiplied by
- * the entity's own `vscale` (+0x128, the PINNED `vscale` spawn KV, init 1.0,
- * entity.h). So an entity that the mapper scaled writes its scaled billboard and
- * an unscaled one draws at the sheet's own size — the same convention the prop
- * pass and Scene_ActorSprite already use, which keeps props and entities on one
- * scale.
- *
- * The entity's *extent* fields are deliberately NOT the size source: +0xdc
- * (collider radius, init 2.0) and +0xe0 (collider height, init 2.0) are the
- * collision capsule (actor-entity.md, entity.h +0xdc/+0xe0), and at 1 unit per
- * pixel a 2.0-unit capsule is a two-pixel billboard — every entity would vanish.
- * `hscale` (+0x124) is the width axis and cannot be honoured through
- * Sprite_DrawQuad, which derives the quad width from the frame aspect; recorded
- * as a gap rather than approximated by scaling the height.
- */
+/* The rest of what VP_RenderActor reads, by the client mirror (0x47b1xx writer):
+ * +0xe0 * +0xe4 raises the anchor (collider height times its centre fraction),
+ * +0x124/+0x128 scale the frame at one world unit per texel, +0x130 is the
+ * spritetype and +0x170 the tint number. */
+#define SCENE_ENT_M_HEIGHT   (ENTITY_O_HEIGHT    / 4u)
+#define SCENE_ENT_M_CENTRE   (ENTITY_O_E4        / 4u)
+#define SCENE_ENT_M_HSCALE   (ENTITY_O_HSCALE    / 4u)
+#define SCENE_ENT_M_SPRTYPE  (ENTITY_O_ANGLE_DIRTY / 4u)
+#define SCENE_ENT_M_TINT     (0x170u / 4u)
 
 /* Append a float with two decimals (fixed point). scene.c's platform surface is
  * PAL plus the whitelisted float intrinsics, so there is no printf here. */
@@ -1309,6 +1612,15 @@ static int scene_entity_resolve(const Map *map, const Entity *e, SceneEntPick *o
             return 1;
         }
     }
+    /* The running game draws exactly the cursor: that index is all retail sends to the
+     * view (0x47b0xx, client +0x24), so an actor that never set a state shows nothing. */
+    if (g_entity_cursors) {
+        if (state <= 0 || !Seq_FrameAt(cursor, &out->frame))
+            return 0;
+        out->source     = SCENE_ENTSRC_FRAME;
+        out->frameIndex = cursor;
+        return 1;
+    }
     /* 1. the entity's own frame cursor. Skipped when +0x11c bit 15 makes +0x08
      *    the polyobj arm, or when the index is outside the frame table. */
     if (state > 0 && !polyobj && Seq_FrameAt(cursor, &out->frame)) {
@@ -1320,8 +1632,7 @@ static int scene_entity_resolve(const Map *map, const Entity *e, SceneEntPick *o
      *    state, so it is the frame the entity is showing when its cursor is not
      *    readable as a frame index. */
     if (state > 0 && Seq_FrameForState(state, &out->frame)) {
-        if (!Anim_StartFrameForState(state, &start))
-            start = -1;
+        start = scene_start_frame(state);
         out->source     = SCENE_ENTSRC_STATE;
         out->frameIndex = start;
         return 1;
@@ -1345,8 +1656,7 @@ static int scene_entity_resolve(const Map *map, const Entity *e, SceneEntPick *o
                 st = Seq_StateFromName(kv->value);
                 if (st < 0 || !Seq_FrameForState(st, &out->frame))
                     continue;
-                if (!Anim_StartFrameForState(st, &start))
-                    start = -1;
+                start = scene_start_frame(st);
                 out->source     = (k == 0) ? SCENE_ENTSRC_TYPEKV
                                            : SCENE_ENTSRC_ACTORTYPEKV;
                 out->frameIndex = start;
@@ -1416,16 +1726,146 @@ static void scene_log_entity(const Scene_EntityDraw *d, float deadline)
     PAL_Log(msg);
 }
 
+typedef struct {
+    const Map         *map;
+    Ren_DrawState     *ds;
+    const Ren_View    *view;
+    const EntityPool  *pool;
+    Scene_EntityStats *stats;
+    int                verbose;
+} SceneEntPass;
+
+/* A blended actor or a floor shadow, drawn after every opaque actor. */
+typedef struct {
+    int   slot;
+    int   shadow;
+    float key;                            /* height of its anchor */
+} SceneDeferred;
+#define SCENE_MAX_DEFERRED 256            /* 0x4907a0 drops the rest too */
+
+/* Outside the view cone by more than `radius`? Saves the light lookup and the draw. */
+static int scene_out_of_view(const Ren_View *v, Ren_Vec3 p, float radius)
+{
+    const float vp = v->vpFov > 0.0f ? v->vpFov : 1.5f;
+    const float tx = 0.5f * vp, ty = 0.5f * vp * (float) v->height / ((float) v->width * v->aspect);
+    Ren_Vec3    d = Ren_V3Sub(p, v->origin);
+    float       w = Ren_V3Dot(d, v->forward);
+
+    return w < -radius ||
+           fabsf(Ren_V3Dot(d, v->right)) > w * tx + radius * (1.0f + tx) ||
+           fabsf(Ren_V3Dot(d, v->up))    > w * ty + radius * (1.0f + ty);
+}
+
+static void scene_record_entity(const SceneEntPass *ps, const Entity *e, int slot,
+                                const SceneEntPick *pick, const float org[3],
+                                float size, int wrote)
+{
+    Scene_EntityDraw d;
+    const char      *nm = Seq_SfdName(&pick->frame);
+    int              i, wa = Entity_KVIndex(e);
+
+    d.slot          = slot;
+    d.state         = Entity_GetInt(e, SCENE_ENT_M_STATE);
+    d.cursor        = Entity_GetInt(e, SCENE_ENT_M_UNION08);
+    d.source        = pick->source;
+    d.frameIndex    = pick->frameIndex;
+    d.sfdFrameIndex = pick->frame.sfdFrameIndex;
+    d.wrote         = wrote;
+    d.polyobj       = Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ);
+    d.size          = size;
+    for (i = 0; i < 3; i++)
+        d.origin[i] = org[i];
+    scene_project_point(ps->view, Ren_V3(org[0], org[1], org[2]), &d.screenX, &d.screenY);
+    for (i = 0; nm[i] != '\0' && i < (int) sizeof d.sfd - 1; i++)
+        d.sfd[i] = nm[i];
+    d.sfd[i] = '\0';
+
+    if (ps->stats != NULL) {
+        const MapKeyValuePair *kv = (wa >= 0 && ps->map != NULL)
+                                  ? Map_FindKey(ps->map, (uint32_t) wa, "actortype") : NULL;
+        if (kv != NULL && scene_stricmp(kv->value, "def_sprite"))
+            ps->stats->overlapProp++;
+        if (wrote > 0)
+            ps->stats->drawn++;
+        if (wrote > 0 && ps->stats->listed < SCENE_ENTITY_DRAW_LOG_MAX)
+            ps->stats->draws[ps->stats->listed++] = d;
+    }
+    if (ps->verbose)
+        scene_log_entity(&d, Entity_GetFloat(e, SCENE_ENT_M_DEADLINE));
+}
+
+/* Draw one entity's frame, or its floor shadow. Returns pixels written. */
+static int scene_draw_entity(const SceneEntPass *ps, int slot, const SceneEntPick *pick,
+                             int shadow)
+{
+    const Entity   *e = Entity_ConstAt(ps->pool, slot);
+    const uint32_t  flags = Entity_Flags(e);
+    const Sprite   *sheet = scene_sheet(&pick->frame);
+    const MapFace  *floor = NULL;
+    SpriteFrame     sf;
+    Sprite_Actor    a;
+    float           org[3], floorZ = 0.0f, reach;
+    int             wrote = 0;
+
+    if (sheet == NULL || !Sprite_GetFrame(sheet, pick->frame.sfdFrameIndex, &sf)) {
+        if (ps->stats != NULL && !shadow) {
+            if (sheet == NULL)
+                ps->stats->loadFailed++;
+            else
+                ps->stats->unresolved++;
+        }
+        return 0;
+    }
+    Entity_GetOrigin(e, org);
+    a.pos    = Ren_V3(org[0], org[1], org[2]);
+    a.angles = Ren_V3(Entity_GetFloat(e, ENTITY_O_YAW / 4u),
+                      Entity_GetFloat(e, ENTITY_O_PITCH / 4u),
+                      Entity_GetFloat(e, ENTITY_O_ROLL / 4u));
+    a.type   = Entity_GetInt(e, SCENE_ENT_M_SPRTYPE);
+    a.hscale = Entity_GetFloat(e, SCENE_ENT_M_HSCALE);
+    a.vscale = Entity_GetFloat(e, SCENE_ENT_M_VSCALE);
+    a.lift   = Entity_GetFloat(e, SCENE_ENT_M_HEIGHT) * Entity_GetFloat(e, SCENE_ENT_M_CENTRE);
+    a.mirror = (flags & SPRITE_AF_MIRROR) != 0u;
+    a.row    = SPRITE_ROW_IDENTITY;
+    a.blend  = shadow ? SPRITE_BLEND_SHADOW : Sprite_ActorBlend(flags);
+    a.tint   = scene_tint_table(Entity_GetInt(e, SCENE_ENT_M_TINT) & 0xff);
+    a.trans  = Tex_TransTBL();
+
+    reach = (float) (sf.width + sf.height) * (a.hscale > a.vscale ? a.hscale : a.vscale) +
+            fabsf(a.lift);
+    if (!scene_out_of_view(ps->view, a.pos, reach)) {
+        if (shadow || (flags & (SPRITE_AF_PULSE | SPRITE_AF_FULLBRIGHT)) == 0u)
+            floor = scene_floor_face(ps->map, org, &floorZ);
+        if (shadow) {                     /* 0x493560 case 1: laid on the floor, offset */
+            float up = org[2] - floorZ;
+            if (floor != NULL && (floor->flags & MAP_FF_LIQUID) == 0u && up >= 0.0f) {
+                a.pos.x += up * 0.125f + 4.0f;
+                a.pos.y -= up / 6.0f + 3.0f;
+                a.pos.z  = floorZ + 3.0f;
+                a.lift   = 0.0f;
+                a.type   = SPRITE_TYPE_FLOOR;
+                wrote = Sprite_DrawActor(ps->ds, &sf, &a, ps->view);
+            }
+        } else {
+            if (flags & SPRITE_AF_PULSE) {               /* 0x491674: two-second swing */
+                float t = scene_anim_elapsed > 0.0f ? fmodf(scene_anim_elapsed, 2.0f) : 0.0f;
+                a.row = (int) (sinf(t * SCENE_PI + (float) slot * 0.34906584f) * 16.0f + 32.0f);
+            } else if ((flags & SPRITE_AF_FULLBRIGHT) == 0u) {
+                a.row = scene_floor_row(ps->map, floor, org);
+            }
+            wrote = Sprite_DrawActor(ps->ds, &sf, &a, ps->view);
+        }
+    }
+    if (!shadow)
+        scene_record_entity(ps, e, slot, pick, org, (float) sf.height * a.vscale, wrote);
+    return wrote;
+}
+
 /*
- * scene_draw_entities — the runtime entity pass (Phase 3 C11).
- *
- * Walks the engine's pool in slot order and draws every slot carrying
- * ENTITY_FLAG_IN_USE (the same +0x11c bit 31 test Actor_TickEntities and
- * World_Tick apply), at the frame its own animation state resolves to. The
- * anchor, camera-facing orientation, colormap row and world scale are the prop
- * pass's conventions (see scene_draw_sprites), so props and entities sit on one
- * scale and one lighting row. Returns the number of entities that wrote pixels
- * and fills `stats` (either may be NULL).
+ * scene_draw_entities — the runtime entity pass: 0x486ac0's walk over the actors, then
+ * 0x493970's blended actors and shadows from the highest down. Returns the number of
+ * entities that wrote pixels and fills `stats` (either may be NULL). Not drawn: the
+ * particle and beam effects (flag 0x40000, table 0x4efc08) and spritetypes from 5 up.
  *
  * The `.SEQ` registry is process-owned by the engine SEQ subsystem (slot 6).
  * Seq_Init here is idempotent and the render passes never shut it down; a
@@ -1435,10 +1875,10 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
                                const Ren_View *view, const EntityPool *pool,
                                Scene_EntityStats *stats)
 {
-    int   slot;
-    int   verbose = scene_sprites_verbose();
-    int   drawn = 0;
-    char  path[128];
+    SceneEntPass  ps = { map, ds, view, pool, stats, scene_sprites_verbose() };
+    SceneDeferred later[SCENE_MAX_DEFERRED];
+    SceneEntPick  pick;
+    int           slot, i, n = 0, drawn = 0;
 
     scene_entity_stats_reset(stats);
     if (pool == NULL)
@@ -1450,32 +1890,22 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
     Sprite_SetColormap(Tex_Colormap());
 
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
-        const Entity     *e;
-        SceneEntPick      pick;
-        const SeqFrame   *fr;
-        Sprite           *sp;
-        SpriteFrame       sf;
-        Ren_Texture       tex;
-        Ren_Vec3          pos;
-        Scene_EntityDraw  d;
-        const char       *nm;
-        float             org[3];
-        float             dx, dy, size, vscale, deadline;
-        int               polyobj;
-        int               wrote;
-        int               i;
+        const Entity *e;
+        uint32_t      flags;
+        float         org[3], key;
+        int           wrote = 0, kinds[2], nk = 0, k;
 
         if (!Entity_IsLive(pool, slot))
             continue;
-        if (stats != NULL)
+        e     = Entity_ConstAt(pool, slot);
+        flags = Entity_Flags(e);
+        if (stats != NULL) {
             stats->live++;
-
-        e        = Entity_ConstAt(pool, slot);
-        polyobj  = Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ);
-        deadline = Entity_GetFloat(e, SCENE_ENT_M_DEADLINE);
-        if (polyobj && stats != NULL)
-            stats->polyobjUnion++;
-
+            if (flags & ENTITY_FLAG_POLYOBJ)
+                stats->polyobjUnion++;
+        }
+        if (!Sprite_ActorVisible(flags, Entity_GetInt(e, SCENE_ENT_M_SPRTYPE)))
+            continue;
         if (!scene_entity_resolve(map, e, &pick)) {
             if (stats != NULL)
                 stats->noState++;
@@ -1483,96 +1913,35 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
         }
         if (stats != NULL)
             stats->attempted++;
-        fr = &pick.frame;
 
-        if (Seq_SfdPath(fr, path, sizeof path) != SEQ_OK) {
-            if (stats != NULL)
-                stats->unresolved++;
-            continue;
+        if (Sprite_ActorBlend(flags) != SPRITE_BLEND_NONE) {
+            kinds[nk++] = 0;
+        } else {
+            wrote = scene_draw_entity(&ps, slot, &pick, 0);
+            if (wrote > 0)
+                drawn++;
+            if ((flags & SPRITE_AF_SHADOW) != 0u &&
+                (wrote > 0 || (flags & SPRITE_AF_SHADOW_ANY) != 0u))
+                kinds[nk++] = 1;
         }
-        sp = Sprite_LoadSFD(path);
-        if (sp == NULL) {
-            if (stats != NULL)
-                stats->loadFailed++;
-            if (verbose) {
-                char msg[192];
-                int  p = 0;
-                p = scene_put_str(msg, p, "entdiag: slot=");
-                p = scene_put_int(msg, p, slot);
-                p = scene_put_str(msg, p, " sfd load failed: ");
-                p = scene_put_bounded(msg, p, path, 96);
-                p = scene_put_str(msg, p, " (");
-                p = scene_put_bounded(msg, p, Sprite_LastError(), 48);
-                p = scene_put_str(msg, p, ")");
-                msg[p] = '\0';
-                PAL_Log(msg);
-            }
-            continue;
-        }
-        if (!Sprite_GetFrame(sp, fr->sfdFrameIndex, &sf) ||
-            !Sprite_FrameToTexture(sp, fr->sfdFrameIndex, &tex)) {
-            Sprite_Free(sp);
-            if (stats != NULL)
-                stats->unresolved++;
-            continue;
-        }
-
         Entity_GetOrigin(e, org);
-        vscale = Entity_GetFloat(e, SCENE_ENT_M_VSCALE);
-        if (!(vscale > 0.0f))
-            vscale = 1.0f;          /* +0x128 init 1.0; contain a 0/negative */
-
-        dx   = ((float) sf.width * 0.5f - (float) sf.originX);
-        dy   = ((float) sf.originY - (float) sf.height * 0.5f);
-        pos  = Ren_V3(org[0], org[1], org[2]);
-        pos  = Ren_V3Add(pos, Ren_V3Scale(view->right, dx));
-        pos  = Ren_V3Add(pos, Ren_V3Scale(view->up, dy));
-        size = (float) sf.height * SCENE_SPRITE_UNITS_PER_PIXEL * vscale;
-
-        wrote = Sprite_DrawQuad(ds, &tex, pos, size, SPRITE_TYPE_CAMERA, 0, view);
-        if (wrote > 0) {
-            drawn++;
-            if (stats != NULL)
-                stats->drawn++;
+        key = org[2] + Entity_GetFloat(e, SCENE_ENT_M_HEIGHT) *
+                       Entity_GetFloat(e, SCENE_ENT_M_CENTRE);
+        for (k = 0; k < nk && n < SCENE_MAX_DEFERRED; k++) {
+            for (i = n++; i > 0 && later[i - 1].key < key; i--)
+                later[i] = later[i - 1];
+            later[i].slot   = slot;
+            later[i].shadow = kinds[k];
+            later[i].key    = key;
         }
-
-        /* One census record per resolved entity: kept in `stats` when it wrote at
-         * least one pixel, and logged whole under the verbose gate. */
-        d.slot          = slot;
-        d.state         = Entity_GetInt(e, SCENE_ENT_M_STATE);
-        d.cursor        = Entity_GetInt(e, SCENE_ENT_M_UNION08);
-        d.source        = pick.source;
-        d.frameIndex    = pick.frameIndex;
-        d.sfdFrameIndex = fr->sfdFrameIndex;
-        d.wrote         = wrote;
-        d.polyobj       = polyobj;
-        d.origin[0]     = org[0];
-        d.origin[1]     = org[1];
-        d.origin[2]     = org[2];
-        d.size          = size;
-        scene_project_point(view, Ren_V3(org[0], org[1], org[2]),
-                            &d.screenX, &d.screenY);
-        nm = Seq_SfdName(fr);
-        for (i = 0; nm != NULL && nm[i] != '\0' && i < (int) sizeof d.sfd - 1; i++)
-            d.sfd[i] = nm[i];
-        d.sfd[i] = '\0';
-
-        if (stats != NULL) {
-            int wa = Entity_KVIndex(e);
-            if (wa >= 0 && map != NULL) {
-                const MapKeyValuePair *kv = Map_FindKey(map, (uint32_t) wa, "actortype");
-                if (kv != NULL && scene_stricmp(kv->value, "def_sprite") == 0)
-                    stats->overlapProp++;
-            }
-            if (wrote > 0 && stats->listed < SCENE_ENTITY_DRAW_LOG_MAX)
-                stats->draws[stats->listed++] = d;
-        }
-        if (verbose)
-            scene_log_entity(&d, deadline);
-        Sprite_Free(sp);
     }
-
-    /* See the prop pass: the registry outlives the render. */
+    for (i = 0; i < n; i++) {
+        if (!scene_entity_resolve(map, Entity_ConstAt(pool, later[i].slot), &pick))
+            continue;
+        if (scene_draw_entity(&ps, later[i].slot, &pick, later[i].shadow) > 0 &&
+            !later[i].shadow)
+            drawn++;
+    }
     return drawn;
 }
 
@@ -1616,6 +1985,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     Ren_ScreenVert  sv[PROJ_MAX_SCREEN_VERTS];
     WorldFace      *collected;
     SceneTex       *cache;
+    static ProjCover cover;             /* ~94 KB: not on a console stack */
     int             collectedCount;
     int             drawn = 0;
     int             textured = 0;
@@ -1730,8 +2100,10 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         return -1;
     }
 
-    /* --- draw opaque faces far-to-near (painter's algorithm) ------------- */
-    for (i = collectedCount - 1; i >= 0; i--) {
+    /* --- draw opaque faces near-to-far through the coverage buffer: the same picture as
+     * the painter's order, but hidden faces cost neither pixels nor a texture bake ---- */
+    Proj_CoverInit(&cover, w, h);
+    for (i = 0; i < collectedCount && cover.openRows > 0; i++) {
         const MapFace *face;
         Ren_Texture    tex;
         uint8_t        onePixel;
@@ -1746,8 +2118,8 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         n = Proj_Face(&view, face, sv, PROJ_MAX_SCREEN_VERTS);
         if (n < 3)
             continue;                   /* behind near plane / degenerate */
-        if (scene_offscreen(sv, n))
-            continue;                   /* covers no pixel: skip its texture + bake */
+        if (scene_offscreen(sv, n) || !Proj_FaceVisible(sv, n, &cover))
+            continue;                   /* covers no open pixel: skip texture + bake */
 
         if (face->textureId < map->textureCount) {
             scene_try_load(map, &cache[face->textureId], face->textureId);
@@ -1763,7 +2135,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
                         Ren_Texture litTex;
 
                         Ren_TextureInit(&litTex, lit, litW, litH, litW);
-                        Proj_DrawFace(&ds, &litTex, sv, n);
+                        Proj_DrawFaceCovered(&ds, &litTex, sv, n, &cover);
                         if (munged == 1)
                             PAL_Mem_Free(lit);   /* 2 = cache-owned */
                         litCount++;
@@ -1772,7 +2144,17 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
                         continue;
                     }
                 }
-                Proj_DrawFace(&ds, &tex, sv, n);
+                {   /* unlit: the raw texture, so its own offset goes on the vertices */
+                    int32_t du = (int32_t) scene_tex_offset(face->uv[0], tex.width) * 65536;
+                    int32_t dv = (int32_t) scene_tex_offset(face->uv[1], tex.height) * 65536;
+                    int   k;
+                    tex.wrap = 1;
+                    for (k = 0; k < n; k++) {
+                        sv[k].u += du;
+                        sv[k].v += dv;
+                    }
+                }
+                Proj_DrawFaceCovered(&ds, &tex, sv, n, &cover);
                 textured++;
                 drawn++;
                 continue;
@@ -1782,7 +2164,7 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
         /* Unresolvable texture (or a purge): flat colour so geometry still shows. */
         onePixel = scene_face_color(face->textureId);
         Ren_TextureInit(&tex, &onePixel, 1, 1, 1);
-        Proj_DrawFace(&ds, &tex, sv, n);
+        Proj_DrawFaceCovered(&ds, &tex, sv, n, &cover);
         fallback++;
         drawn++;
     }

@@ -1125,6 +1125,14 @@ static void vm_resolve_string_index(const PcodeVm *vm, PcodeValue *v)
     }
 }
 
+/* Two table indices compare raw, as retail does (string equality IS index equality).
+ * An index is only turned into text when the other side is already text. */
+static void vm_resolve_string_pair(const PcodeVm *vm, PcodeValue *a, PcodeValue *b)
+{
+    if (a->tag == (uint8_t)PCV_STRING) vm_resolve_string_index(vm, b);
+    if (b->tag == (uint8_t)PCV_STRING) vm_resolve_string_index(vm, a);
+}
+
 /*
  * Resolve a G/L/N slot pointer and bounds-check the index (PD-V15). scope is
  * PC_SCOPE_NATURAL, PC_SCOPE_GLOBAL or PC_SCOPE_LOCAL (the caller has already
@@ -1543,11 +1551,11 @@ static int vm_alter(PcodeVm *vm, int scope, unsigned altop, unsigned idx,
     if (vm_pop(vm, &rhs) != 0) {
         return -1;
     }
-    if (slot->tag == (uint8_t)PCV_VOID) {   /* uninitialized: do not invent an INT */
-        vm->fault = PCVM_VAR_UNINIT;
-        return -1;
-    }
     lhs = *slot;
+    if (lhs.tag == (uint8_t)PCV_VOID) {
+        /* Retail slots are untyped and start as 0: the operand's type decides. */
+        lhs = (rhs.tag == (uint8_t)PCV_FLOAT) ? pc_float(0.0f) : pc_int(0);
+    }
     if (Pcode_ValueArith(PC_OP_ADD + (int)altop, lhs, rhs, &out) != 0) {
         pcvm_probe(opcode, PCVM_TYPE, (int)lhs.tag, (int)rhs.tag);
         vm->fault = PCVM_TYPE;
@@ -1575,11 +1583,9 @@ static int vm_incdec(PcodeVm *vm, int scope, unsigned incdec, unsigned idx,
     if (vm_slot(vm, scope, idx, &slot) != 0) {
         return -1;
     }
-    if (slot->tag == (uint8_t)PCV_VOID) {   /* uninitialized: do not invent an INT */
-        vm->fault = PCVM_VAR_UNINIT;
-        return -1;
-    }
     cur = *slot;
+    if (cur.tag == (uint8_t)PCV_VOID)
+        cur = pc_int(0);                    /* never written: retail reads 0 */
     if (cur.tag == (uint8_t)PCV_FLOAT) {
         one = pc_float(1.0f);
     } else if (cur.tag == (uint8_t)PCV_INT) {
@@ -1920,8 +1926,7 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
             /* A member-extracted string arrives as a raw table index (EXMS/EXSS);
              * resolve it so it compares as text against a literal, per the port's
              * content-comparison decision (values.c PD5). */
-            vm_resolve_string_index(vm, &a);
-            vm_resolve_string_index(vm, &b);
+            vm_resolve_string_pair(vm, &a, &b);
             if (Pcode_ValueCompare(pcode_value_op(instr.opcode), a, b, &truth) != 0) {
                 pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)b.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);
@@ -2054,8 +2059,7 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
 
             PCVM_POP(b);
             PCVM_POP(a);
-            vm_resolve_string_index(vm, &a);
-            vm_resolve_string_index(vm, &b);
+            vm_resolve_string_pair(vm, &a, &b);
             if (Pcode_ValueCompare(pcode_compare_op(instr.opcode), a, b, &truth) != 0) {
                 pcvm_probe(instr.opcode, PCVM_TYPE, (int)a.tag, (int)b.tag);
                 PCVM_SET_FAULT(PCVM_TYPE);

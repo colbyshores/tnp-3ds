@@ -76,6 +76,7 @@ typedef struct Hud_IconFrame {
     int  valid;           /* 1 when a frame was resolved */
     int  state;           /* the SEQ animation state index the service returned */
     int  sfdFrameIndex;   /* frame index within the `.sfd` (-1 unresolved) */
+    int  sheet;           /* sheet cache key (sprite.h): the .SEQ name index */
     char sfd[32];         /* `.sfd` base name, e.g. "Weapon1" ("" unresolved) */
 } Hud_IconFrame;
 

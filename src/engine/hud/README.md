@@ -14,6 +14,14 @@ arithmetic. "pinned" below means the mechanism is established from the decompile
 `tnp.exe` (`~/tools/ws/tnp_analysis/decomp/tnp_decompiled.c`) and the research
 notes; "PORT DECISION" means this lane chose something the record does not pin.
 
+
+**The live bar is `hud_statbar.c`**: the retail sheets, digit fonts, gauges and lists at
+the positions read from the binary's `.data` tables (`0x4ee6f8..`, `0x4ef068..`,
+`0x4ef0b8..`). What the sections below call unpinned positions or placeholder panels
+describes the fallback `Hud_Draw` uses when the art or the player is missing.
+Not done: the PDD panel and its overlays, the 250 px/s slide of the two lists, and a
+caller for the message lamp (`Hud_SetMessageLamp`) and item list (`Hud_ToggleItemlist`).
+
 ---
 
 ## 0. Headline — what the HUD actually is

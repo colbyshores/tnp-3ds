@@ -148,6 +148,26 @@ const Ren_Vec3 *Proj_CameraOrigin(void);
  */
 int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxOut);
 
+/* Open pixel intervals per row; see Proj_CoverInit in project.c. */
+#define PROJ_COVER_ROWS  480
+#define PROJ_COVER_SPANS 48
+typedef struct { int16_t a, b; } ProjInterval;
+typedef struct ProjCover {
+    int          rows, openRows;             /* openRows == 0: the frame is complete */
+    uint8_t      n[PROJ_COVER_ROWS];
+    ProjInterval iv[PROJ_COVER_ROWS][PROJ_COVER_SPANS + 1];
+} ProjCover;
+void Proj_CoverInit(ProjCover *c, int width, int height);
+int  Proj_CoverOpen(const ProjCover *c, int y, int x0, int x1);
+int  Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b);
+
+/* Proj_DrawFace through a coverage buffer: near-to-far, only open pixels, which it then
+ * closes. cov NULL = plain Proj_DrawFace. Proj_FaceVisible asks whether any pixel of
+ * the polygon is still open, without drawing (so a hidden face is never baked). */
+void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
+                          const Ren_ScreenVert *verts, int n, ProjCover *cov);
+int  Proj_FaceVisible(const Ren_ScreenVert *verts, int n, const ProjCover *cov);
+
 /*
  * Scan-convert a projected convex polygon row by row and emit one span call per
  * row: `Ren_DrawTexturedSpan` when `tex != NULL`, `Ren_DrawSolidSpan` with

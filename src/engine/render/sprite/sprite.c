@@ -10,7 +10,7 @@
  *   2. The billboard draw: world corners per spritetype -> near-plane clip ->
  *      project (project.h convention) -> screen-rect clip -> per-row span
  *      fill with the LOCAL sprite scanline filler (per-pixel
- *      `colormap[row*256 + texel]`, retail strict `zbuf < z` reverse-Z; the port zTest stage is disabled/inert and uses the opposite internal orientation). The filler lives here
+ *      `colormap[row*256 + texel]`, Z-tested). The filler lives here
  *      because the world span core is deliberately a pure copy (renderer.md
  *      §8) and must not gain a colormap path; the sprite path is the one the
  *      §8 correction says reads the colormap per pixel (0x499fa2/0x499fac).
@@ -202,6 +202,83 @@ void Sprite_Free(Sprite *s)
     PAL_Mem_Free(s);
 }
 
+/* ================================================================== */
+/* Sheet cache                                                         */
+/* ================================================================== */
+
+typedef struct {
+    Sprite  *sheet;
+    uint32_t used;                        /* stamp of the last hit */
+    uint8_t  tried;
+} SprSlot;
+
+static SprSlot  g_sheets[SPRITE_SHEET_KEYS + 1];   /* [0] is key -1 */
+static size_t   g_sheetBytes;
+static uint32_t g_sheetStamp;
+
+static void spr_drop(SprSlot *slot)
+{
+    g_sheetBytes -= slot->sheet->size;
+    Sprite_Free(slot->sheet);
+    slot->sheet = NULL;
+    slot->tried = 0;
+}
+
+int Sprite_Cached(int key, const Sprite **out)
+{
+    SprSlot *slot;
+
+    *out = NULL;
+    if (key < -1 || key >= SPRITE_SHEET_KEYS)
+        return 1;
+    slot = &g_sheets[key + 1];
+    if (!slot->tried)
+        return 0;
+    slot->used = ++g_sheetStamp;
+    *out = slot->sheet;
+    return 1;
+}
+
+const Sprite *Sprite_Acquire(int key, const char *path)
+{
+    const Sprite *hit;
+    SprSlot      *slot;
+
+    if (Sprite_Cached(key, &hit))
+        return hit;
+    slot = &g_sheets[key + 1];
+    slot->tried = 1;
+    slot->used = ++g_sheetStamp;
+    slot->sheet = Sprite_LoadSFD(path);
+    if (slot->sheet == NULL)
+        return NULL;
+    g_sheetBytes += slot->sheet->size;
+    while (g_sheetBytes > SPRITE_CACHE_BYTES) {
+        SprSlot *old = NULL;
+        int      i;
+        for (i = 0; i <= SPRITE_SHEET_KEYS; i++)
+            if (g_sheets[i].sheet != NULL && &g_sheets[i] != slot &&
+                (old == NULL || g_sheets[i].used < old->used))
+                old = &g_sheets[i];
+        if (old == NULL)
+            break;                        /* one sheet over budget: keep it alone */
+        spr_drop(old);
+    }
+    return slot->sheet;
+}
+
+void Sprite_FlushCache(void)
+{
+    int i;
+    for (i = 0; i <= SPRITE_SHEET_KEYS; i++) {
+        if (g_sheets[i].sheet != NULL)
+            spr_drop(&g_sheets[i]);
+        g_sheets[i].tried = 0;
+    }
+}
+
+size_t Sprite_CacheBytes(void) { return g_sheetBytes; }
+
 int Sprite_FrameCount(const Sprite *s)
 {
     return s ? s->frameCount : 0;
@@ -273,17 +350,16 @@ const uint8_t *Sprite_Colormap(void) { return g_colormap; }
  */
 #define SPRITE_NEAR_W 0.001f
 
-/* Z encoding: the 16-bit Z stores the view depth (distance along forward),
- * saturated to [0, 65535], rounded. The retail test is `zbuf < z16` (strict reverse-Z; port stage disabled, opposite orientation,
- * pinned), so smaller = nearer and the far clear (REN_Z_FAR 0xFFFF) loses to
- * everything. Port decision — the original's Z encoding is not pinned. */
-static uint16_t spr_z16(float depth)
+/* 0x499c3b: z = invDepth * 85943240704 - 2686504.25 as 16.16, i.e. retail's Z16 is
+ * about 1311390/depth - 41, larger when nearer and full at 20 units. Stored here as
+ * its complement so that the port's "smaller is nearer" clear and tests hold. */
+uint16_t Sprite_Z16(float invDepth)
 {
-    if (!(depth > 0.0f))
-        return 0;
-    if (depth > 65534.5f)
+    float z = (invDepth * 85943240704.0f - 2686504.25f) / 65536.0f;
+
+    if (!(z > 0.0f))
         return 0xFFFFu;
-    return (uint16_t)(depth + 0.5f);
+    return z < 65535.0f ? (uint16_t)(65535 - (int)z) : 0;
 }
 
 static int spr_finite(float x)
@@ -387,17 +463,25 @@ static int spr_clip_world_near(SprWVert *v, int n, Ren_Vec3 eye, Ren_Vec3 f)
     return m;
 }
 
+/* What happens to a texel on its way to the framebuffer. */
+typedef struct {
+    const uint8_t *tint;
+    const uint8_t *trans;
+    int            row;
+    int            blend;
+} SprPaint;
+
 /*
  * The local sprite scanline filler: one screen row of the quad. Interpolates
  * the perspective attributes across the span, samples the frame, applies
  * `colormap[row*256 + texel]` per pixel (renderer.md §8 correction — the
  * sprite path reads the colormap per pixel, unlike the baked world spans),
- * skips the transparent index, and honours the strict `z < zbuf` stage.
+ * skips the transparent index, and honours the `z <= zbuf` stage.
  * Returns the number of pixels written.
  */
 static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
                          const SprSVert *L, const SprSVert *R,
-                         const Ren_Texture *tex, int row)
+                         const Ren_Texture *tex, const SprPaint *paint)
 {
     const uint8_t *cm = g_colormap;
     float span = R->x - L->x;
@@ -407,16 +491,16 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
     for (x = x0; x <= x1; x++) {
         float t = (span > 0.0f) ? ((float)x + 0.5f - L->x) / span : 0.0f;
         float r = spr_lerp(L->r, R->r, t);
-        float u, vv, depth;
+        float u, vv;
         int tu, tv;
         uint8_t texel, color;
+        uint8_t *dst;
         uint16_t z;
 
         if (!(r > 0.0f))
             continue;
         u = spr_lerp(L->au, R->au, t) / r;
         vv = spr_lerp(L->av, R->av, t) / r;
-        depth = 1.0f / r;
 
         /* Clamp in float before the int cast: casting NaN/inf/huge is UB. */
         if (!(u >= 0.0f)) u = 0.0f;
@@ -434,16 +518,23 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
         if (texel == SPRITE_TRANS_INDEX)
             continue;                       /* transparent: no colour, no Z */
 
-        color = cm ? cm[(size_t)row * SPRITE_COLORMAP_COLS + texel] : texel;
-
-        z = spr_z16(depth);
-        if (ds->zbuf && ds->zTest) {
-            if (!(z < ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x]))
-                continue;                   /* strict less, pinned */
+        z = Sprite_Z16(r);
+        if (ds->zbuf && ds->zTest &&
+            z > ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x])
+            continue;
+        if (paint->tint)
+            texel = paint->tint[texel];
+        color = cm ? cm[(size_t)paint->row * SPRITE_COLORMAP_COLS + texel] : texel;
+        dst = &ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x];
+        switch (paint->blend) {
+        case SPRITE_BLEND_OVER:   color = paint->trans[((size_t)color << 8) | *dst]; break;
+        case SPRITE_BLEND_UNDER:  color = paint->trans[((size_t)*dst << 8) | color]; break;
+        case SPRITE_BLEND_SHADOW: color = paint->trans[((size_t)1 << 8) | *dst];     break;
+        default:                  break;
         }
-        ds->fb->pixels[(size_t)y * (size_t)ds->fb->stride + (size_t)x] = color;
+        *dst = color;
         wrote++;
-        if (ds->zbuf && ds->zWrite)
+        if (ds->zbuf && ds->zWrite && paint->blend == SPRITE_BLEND_NONE)
             ds->zbuf[(size_t)y * (size_t)ds->zstride + (size_t)x] = z;
     }
     return wrote;
@@ -455,7 +546,7 @@ static int spr_draw_span(Ren_DrawState *ds, int y, int x0, int x1,
  * polygon extent (the project.h coverage convention).
  */
 static int spr_fill_convex(Ren_DrawState *ds, const SprSVert *v, int n,
-                           const Ren_Texture *tex, int row)
+                           const Ren_Texture *tex, const SprPaint *paint)
 {
     float minY = v[0].y, maxY = v[0].y;
     int yStart, yEnd, y;
@@ -513,7 +604,7 @@ static int spr_fill_convex(Ren_DrawState *ds, const SprSVert *v, int n,
             if (x0 < ds->clipX0) x0 = ds->clipX0;
             if (x1 > ds->clipX1) x1 = ds->clipX1;
             if (x0 <= x1)
-                wrote += spr_draw_span(ds, y, x0, x1, &L, &R, tex, row);
+                wrote += spr_draw_span(ds, y, x0, x1, &L, &R, tex, paint);
         }
     }
     return wrote;
@@ -579,9 +670,15 @@ static Ren_Vec3 spr_vnorm(Ren_Vec3 a)
     return (l > 0.0f) ? Ren_V3Scale(a, 1.0f / l) : a;
 }
 
+/* A quad in its own plane: offsets along the width and height axes from the origin. */
+typedef struct {
+    float left, right, top, bottom;
+    int   mirror;
+} SprExtent;
+
 /*
  * Shared draw tail: build the four world corners from the (unit) width/height
- * axes and half-extents, near-plane clip in world space (the quad is planar, so
+ * axes and the extents, near-plane clip in world space (the quad is planar, so
  * the clip is exact and keeps the texel attributes linear), project with the
  * corrected engine projection (projection.md §1/§4 — fx = width/vpFov,
  * fy = fx*aspect, centre offset by -0.5, true 1/w divide; same convention as
@@ -591,7 +688,8 @@ static Ren_Vec3 spr_vnorm(Ren_Vec3 a)
  */
 static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
                            Ren_Vec3 worldPos, Ren_Vec3 axR, Ren_Vec3 axU,
-                           float hw, float hh, int row, const Ren_View *v)
+                           const SprExtent *e, const SprPaint *paint,
+                           const Ren_View *v)
 {
     SprWVert wv[4];
     SprSVert sv[SPR_MAX_CLIP];
@@ -601,17 +699,18 @@ static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
      * u in [0, width], v in [0, height] so u>>0 floor samples texels
      * 0..width-1 across the open span. */
     {
-        const float us[4] = { 0.0f, (float)frame->width,
-                              (float)frame->width, 0.0f };
+        const float u0 = e->mirror ? (float)frame->width : 0.0f;
+        const float u1 = (float)frame->width - u0;
+        const float us[4] = { u0, u1, u1, u0 };
         const float vs[4] = { 0.0f, 0.0f,
                               (float)frame->height, (float)frame->height };
-        const float ss[4] = { -1.0f, 1.0f, 1.0f, -1.0f };
-        const float tt[4] = { 1.0f, 1.0f, -1.0f, -1.0f };
+        const float ss[4] = { e->left, e->right, e->right, e->left };
+        const float tt[4] = { e->top, e->top, e->bottom, e->bottom };
 
         for (i = 0; i < 4; i++) {
             Ren_Vec3 p = worldPos;
-            p = Ren_V3Add(p, Ren_V3Scale(axR, ss[i] * hw));
-            p = Ren_V3Add(p, Ren_V3Scale(axU, tt[i] * hh));
+            p = Ren_V3Add(p, Ren_V3Scale(axR, ss[i]));
+            p = Ren_V3Add(p, Ren_V3Scale(axU, tt[i]));
             wv[i].p = p;
             wv[i].u = us[i];
             wv[i].v = vs[i];
@@ -663,7 +762,17 @@ static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
     n = spr_clip_screen_half(sv, n, 1, 0, (float)ds->clipY1 + 1.0f);
     if (n < 3) return 0;
 
-    return spr_fill_convex(ds, sv, n, frame, row);
+    return spr_fill_convex(ds, sv, n, frame, paint);
+}
+
+static int spr_render_centred(Ren_DrawState *ds, const Ren_Texture *frame,
+                              Ren_Vec3 worldPos, Ren_Vec3 axR, Ren_Vec3 axU,
+                              float hw, float hh, int row, const Ren_View *v)
+{
+    SprExtent e = { -hw, hw, hh, -hh, 0 };
+    SprPaint  p = { NULL, NULL, row, SPRITE_BLEND_NONE };
+
+    return spr_render_axes(ds, frame, worldPos, axR, axU, &e, &p, v);
 }
 
 int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
@@ -696,7 +805,7 @@ int Sprite_DrawQuad(Ren_DrawState *ds, const Ren_Texture *frame,
     if (g_colormap && row > (int)SPRITE_COLORMAP_ROWS - 1)
         row = (int)SPRITE_COLORMAP_ROWS - 1;
 
-    return spr_render_axes(ds, frame, worldPos, axR, axU, hw, hh, row, v);
+    return spr_render_centred(ds, frame, worldPos, axR, axU, hw, hh, row, v);
 }
 
 /*
@@ -834,5 +943,112 @@ int Sprite_DrawQuadOriented(Ren_DrawState *ds, const Ren_Texture *frame,
     if (g_colormap && row > (int)SPRITE_COLORMAP_ROWS - 1)
         row = (int)SPRITE_COLORMAP_ROWS - 1;
 
-    return spr_render_axes(ds, frame, worldPos, b.right, b.up, hw, hh, row, v);
+    return spr_render_centred(ds, frame, worldPos, b.right, b.up, hw, hh, row, v);
+}
+
+/* ================================================================== */
+/* World actors                                                        */
+/* ================================================================== */
+
+int Sprite_ActorVisible(uint32_t flags, int type)
+{
+    /* 0x479c20 leaves carried actors out of the view list; 0x4907a0 gives hidden ones,
+     * brushes and beam types (>= 5) no quad; 0x486ac0 holds back the goggles-only. */
+    return (flags & (SPRITE_AF_CARRIED | SPRITE_AF_NOSPRITE | SPRITE_AF_POLYOBJ |
+                     SPRITE_AF_GOGGLES)) == 0u &&
+           type >= SPRITE_TYPE_MIN && type <= SPRITE_TYPE_MAX;
+}
+
+int Sprite_ActorBlend(uint32_t flags)
+{
+    if (flags & SPRITE_AF_BLEND)
+        return SPRITE_BLEND_OVER;
+    return (flags & SPRITE_AF_BLEND_REV) ? SPRITE_BLEND_UNDER : SPRITE_BLEND_NONE;
+}
+
+int Sprite_LightRow(int stored)
+{
+    int light = stored + 20;
+
+    if (light > 127)
+        light = 127;
+    else if (light < 32)                  /* vp_ambientlight */
+        light = 32;
+    return (255 - light) >> 2;
+}
+
+int Sprite_DrawActor(Ren_DrawState *ds, const SpriteFrame *frame,
+                     const Sprite_Actor *a, const Ren_View *v)
+{
+    Ren_DrawState at;
+    SpriteBasis b;
+    SprExtent   e;
+    SprPaint    p;
+    Ren_Texture tex;
+    Ren_Vec3    pos;
+    float       lift;
+
+    if (!ds || !frame || !a || !v || !ds->fb || !ds->fb->pixels)
+        return -1;
+    if (!frame->pixels || frame->width <= 0 || frame->height <= 0 ||
+        !(a->hscale > 0.0f) || !(a->vscale > 0.0f) || !spr_finite(a->hscale) ||
+        !spr_finite(a->vscale) || !spr_finite(a->pos.x) || !spr_finite(a->pos.y) ||
+        !spr_finite(a->pos.z) || !spr_finite(a->lift) ||
+        (a->blend == SPRITE_BLEND_SHADOW && a->trans == NULL))
+        return 0;
+    if (a->type == SPRITE_TYPE_CAMERA) {  /* 0x4909f0: none within 5 units of the eye */
+        float dx = v->origin.x - a->pos.x, dy = v->origin.y - a->pos.y;
+        if (dx * dx + dy * dy < 25.0f)
+            return 0;
+    }
+    /* A vector sprite's supplied direction is the third row of the view matrix. */
+    if (!Sprite_OrientationBasis(a->type, a->angles, v->forward, v, a->pos, &b))
+        return 0;
+
+    if (a->mirror) {
+        e.left  = (float)(frame->originX - frame->width);
+        e.right = (float)frame->originX;
+    } else {
+        e.left  = (float)-frame->originX;
+        e.right = (float)(frame->width - frame->originX);
+    }
+    e.left  *= a->hscale;
+    e.right *= a->hscale;
+    e.top    = a->vscale * (float)frame->originY;
+    e.bottom = a->vscale * (float)(frame->originY - frame->height);
+    e.mirror = a->mirror != 0;
+
+    lift = a->lift;
+    if (a->type == SPRITE_TYPE_VECTOR) {  /* raised until its lowest corner is clear */
+        const float w[2] = { e.left, e.right }, h[2] = { e.top, e.bottom };
+        float far2 = 0.0f, clear;
+        int   i;
+        for (i = 0; i < 4; i++) {
+            float x = b.right.x * w[i & 1] + b.up.x * h[i >> 1];
+            float y = b.right.y * w[i & 1] + b.up.y * h[i >> 1];
+            if (x * x + y * y > far2)
+                far2 = x * x + y * y;
+        }
+        clear = (1.0f - b.normal.z * b.normal.z) * far2;
+        clear = clear > 0.0f ? sqrtf(clear) : 0.0f;
+        if (clear > lift)
+            lift = clear;
+    }
+    pos = a->pos;
+    pos.z += lift;
+
+    p.tint  = a->tint;
+    p.trans = a->trans;
+    p.blend = a->trans ? a->blend : SPRITE_BLEND_NONE;
+    p.row   = a->row < 0 ? 0 : (a->row > (int)SPRITE_COLORMAP_ROWS - 1
+                                ? (int)SPRITE_COLORMAP_ROWS - 1 : a->row);
+    Ren_TextureInit(&tex, frame->pixels, frame->width, frame->height, frame->width);
+    /* 0x48f250 stops every polygon, world or sprite, half a pixel short of the far
+     * edges, so the last column and row are never drawn. */
+    at = *ds;
+    if (at.clipX1 > v->width - 2)
+        at.clipX1 = v->width - 2;
+    if (at.clipY1 > v->height - 2)
+        at.clipY1 = v->height - 2;
+    return spr_render_axes(&at, &tex, pos, b.right, b.up, &e, &p, v);
 }

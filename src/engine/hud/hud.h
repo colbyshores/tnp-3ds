@@ -73,19 +73,10 @@ extern "C" {
 #define HUD_VIRT_H 200
 
 /* ------------------------------------------------------------------ */
-/* Field layout (VIRTUAL coords) — PORT DECISION                       */
+/* Placeholder field layout (VIRTUAL coords) — PORT DECISION           */
 /* ------------------------------------------------------------------ */
-/*
- * The original reads the numeric-field positions from static tables
- * (DAT_004ef070/074/078/07c for the weapon/health fields, DAT_004ef0b8/0bc for
- * items) offset by each overlay's screen position, which SB_LayoutOverlays
- * computes from the panel content sizes. Those table VALUES are not present in
- * the available Ghidra exports (data_symbols.txt carries no values for them), so
- * the exact pixel positions are NOT pinned. The constants below are read off the
- * reference frame (research/reference/frames/paired_company_t120s.png: health red
- * lower-left, ammo green upper-left, armor green upper-right) and are a PORT
- * DECISION, not a recovered layout. See hud/README.md "Open".
- */
+/* Used only when the status-bar art or a live player is missing. The real layout,
+ * from the .data tables, is hud_statbar.c. */
 #define HUD_PANEL_LEFT_X   2
 #define HUD_PANEL_LEFT_Y   2
 #define HUD_PANEL_LEFT_W   64
@@ -302,6 +293,10 @@ void Hud_InstallIconDrawer(Hud_IconDrawer drawer);
 
 /* The installed drawer (NULL when none). */
 Hud_IconDrawer Hud_GetIconDrawer(void);
+
+/* The real status bar (hud_statbar.c), same seam. When it returns nonzero it drew
+ * the whole bar and Hud_Draw skips the placeholder panel, digits, icons and list. */
+void Hud_InstallStatbarDrawer(Hud_IconDrawer drawer);
 
 /* ------------------------------------------------------------------ */
 /* Weapon-list visibility + draw seam                                  */

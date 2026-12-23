@@ -289,6 +289,15 @@ static int f32_eq_epsilon(float a, float b)
     return (double)fabsf(d) < PCODE_FLOAT_EQ_EPSILON;
 }
 
+/* PINNED (every arithmetic/compare case of PC_Interpret): only tag 2 (float) is
+ * special; an entity, code address or string index is the raw dword it is. */
+static PcodeValue pcv_raw(PcodeValue v)
+{
+    if (v.tag == PCV_ENTITY || v.tag == PCV_CODE || v.tag == PCV_STRING_INDEX)
+        v.tag = PCV_INT;
+    return v;
+}
+
 /* ------------------------------------------------------------------ arith -- */
 
 int Pcode_ValueArith(int op, PcodeValue a, PcodeValue b, PcodeValue *out)
@@ -297,6 +306,8 @@ int Pcode_ValueArith(int op, PcodeValue a, PcodeValue b, PcodeValue *out)
         return PCODE_VALUE_ERR_NULL;
     }
     pcv_clear(out);
+    a = pcv_raw(a);
+    b = pcv_raw(b);
 
     switch (op) {
     case PCODE_OPCODE_ADD:
@@ -498,11 +509,8 @@ int Pcode_ValueCompare(int op, PcodeValue a, PcodeValue b, int *outBool)
         return PCODE_VALUE_OK;
     }
 
-    /* Entity references compare as their slot index. Scripts compare a named
-     * finder result (PCV_ENTITY, incl. the -1 miss) against int sentinels; retail
-     * compares the raw dword, so mixed entity/int must not be a type fault. */
-    if (a.tag == PCV_ENTITY) a.tag = PCV_INT;
-    if (b.tag == PCV_ENTITY) b.tag = PCV_INT;
+    a = pcv_raw(a);
+    b = pcv_raw(b);
 
     if (!pcv_is_numeric(a) || !pcv_is_numeric(b)) {
         return PCODE_VALUE_ERR_TYPE;

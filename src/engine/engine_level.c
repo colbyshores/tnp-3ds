@@ -491,8 +491,10 @@ static void player_adopt(EntityPool *pool, int slot)
     Entity  *e = Entity_At(pool, slot);
     uint32_t flags = (uint32_t)geti(e, O_FLAGS);
 
-    seti(e, O_FLAGS, (int32_t)(((flags | FL_PLAYER) & ~4u) | 0xa0u));
-    seti(e, O_FLAGS2, (int32_t)((uint32_t)geti(e, O_FLAGS2) | 0x4000u));
+    /* 0x44d790 spawns the actor undrawn and frozen (&~4, |0xa0, +0x120 |= 0x4000);
+     * 0x47d390 releases it once the client is in. Local play does both at once. */
+    seti(e, O_FLAGS, (int32_t)(((flags | FL_PLAYER) & ~0xa0u) | 4u));
+    seti(e, O_FLAGS2, (int32_t)((uint32_t)geti(e, O_FLAGS2) & ~0x4000u));
     seti(e, O_OWNER, -1);
     Engine_SetPlayerSlot(slot);
     EnginePlayers_OnPlayerSpawned(slot);

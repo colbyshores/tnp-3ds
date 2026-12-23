@@ -37,6 +37,14 @@ actor→sprite resolution lane; nothing outside this directory was touched.
   cases 0–4): 0 full / 1 vertical / 2 floor / 3 vector / 4 camera-facing.
   The names and the fact that spritetype controls *orientation* are pinned.
 
+## World actors
+
+`Sprite_DrawActor` is what the running game uses, and it follows `0x4907a0` /
+`0x491000`: one world unit per texel times hscale/vscale, the frame origin as anchor
+raised by height x centre fraction, mirroring, tint table, light row, the two blend
+orders and floor shadows. `Sprite_Z16` is retail's encoding (`0x499c3b`) complemented;
+an equal depth draws. The decisions below concern the older `Sprite_DrawQuad` calls.
+
 ## What is PORT DECISION (documented, revisitable)
 
 - **Orientation math.** The decomp `SetupRenderSprite` 0x4909f0 cases 0–4 are
@@ -62,8 +70,6 @@ actor→sprite resolution lane; nothing outside this directory was touched.
 - **Size convention**: `size` is the full world-space HEIGHT; width
   preserves the frame aspect. The original's size→world-units mapping is
   not pinned.
-- **Z encoding**: `z16 = round(view depth)` saturated to [0, 65535]. The
-  test direction (`<`) is pinned; the encoding is not.
 - **Perspective-correct interpolation** of texel coords (`u*r`, `v*r`, `r`
   interpolated across the clipped polygon), matching the world path's
   intent (`renderer.md` §7). The original's sprite blitters are

@@ -23,8 +23,8 @@ extern "C" {
 
 /*
  * The default provider. Returns 0 and fills out->pixels/width/height (index-0
- * transparent, pixels borrowed from a cached Sprite) on success; returns nonzero
- * when the sheet cannot be loaded (no pack / unknown name / cache full) or the
+ * transparent, pixels borrowed from the sheet cache until the next call) on success; returns nonzero
+ * when the sheet cannot be loaded (no pack / unknown name) or the
  * frame index is out of range — the caller then draws the disclosed placeholder.
  * Matches the Hud_IconGlyphProvider signature exactly.
  */
@@ -37,7 +37,7 @@ int Hud_DefaultGlyphProvider(void *user, const Hud_IconFrame *frame, Hud_Glyph *
  */
 int Hud_GlyphFromSprite(const struct Sprite *s, int frameIndex, Hud_Glyph *out);
 
-/* Release every cached sheet. Call on teardown / level change. Idempotent. */
+/* Release the shared sheet cache (Sprite_FlushCache). Idempotent. */
 void Hud_Glyphs_Reset(void);
 
 #ifdef __cplusplus

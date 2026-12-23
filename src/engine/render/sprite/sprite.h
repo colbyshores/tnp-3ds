@@ -20,8 +20,8 @@
  *     `spritetype` (`*(char*)(DAT_006b73b4+0xb)`, cases 0-4 = full / vertical
  *     / floor / vector / camera-facing) and the sprite size; the quad is drawn
  *     by `VP_RenderSpriteQuad` 0x491000 (renderer.md §11, sfd.md §2 note).
- *   - Z semantics: 16-bit Z, write iff `z < zbuf` (strict) — renderer.md §0.2,
- *     §7, §10 (FUN_0048d670/0x48d6c0), same rule this port's span core uses.
+ *   - Z semantics: the sprite spans draw when retail `zbuf <= z` (0x499ba0), so an
+ *     equal depth passes; the world spans' own rule is span.h's.
  *
  * WHAT IS PINNED vs PORT DECISION: see sprite/README.md. In short: the `.SFD`
  * layout and index-0 transparency are pinned; the per-spritetype orientation
@@ -139,6 +139,34 @@ Sprite *Sprite_LoadSFDBlob(const void *blob, size_t size);
  * NULL is a no-op. */
 void Sprite_Free(Sprite *s);
 
+/* ------------------------------------------------------------------ */
+/* Sheet cache                                                         */
+/* ------------------------------------------------------------------ */
+
+/*
+ * Loaded sheets, kept across frames and evicted least-recently-used once their
+ * decoded size passes the budget; a platform sets its own at build time. The key is
+ * the .SEQ sheet-name index (-1 = the default sheet), so a hit is an array read.
+ * Sheets that no .SEQ frame names (the status-bar art) use SPRITE_SHEET_EXTRA + n.
+ */
+#ifndef SPRITE_CACHE_BYTES
+#define SPRITE_CACHE_BYTES (16u * 1024u * 1024u)
+#endif
+#define SPRITE_SHEET_KEYS  1024           /* retail ANIMS.SEQ names 464 sheets */
+#define SPRITE_SHEET_EXTRA 960
+
+/* 1 when `key` has been tried: *out is the sheet, or NULL if it failed to load
+ * (failures are remembered until the next flush). 0 = unknown, call Sprite_Acquire. */
+int Sprite_Cached(int key, const Sprite **out);
+
+/* The sheet for `key`, loading `path` on first use. NULL on failure or a key outside
+ * the table. The cache owns it: never Sprite_Free it, and do not keep it or its
+ * pixels past the next Sprite_Acquire, which may evict it. */
+const Sprite *Sprite_Acquire(int key, const char *path);
+
+void   Sprite_FlushCache(void);
+size_t Sprite_CacheBytes(void);           /* decoded bytes held now */
+
 /* Frame count, 0 for NULL. */
 int Sprite_FrameCount(const Sprite *s);
 
@@ -187,7 +215,7 @@ const uint8_t *Sprite_Colormap(void);
  *
  *   ds          target: framebuffer + inclusive clip rect + optional 16-bit
  *               Z stage. With zbuf && zTest a pixel writes iff
- *               z16 < zbuf (strict, pinned); zWrite stores z16 where a pixel
+ *               z16 <= zbuf (0x499ba0 draws on equal); zWrite stores z16 where a pixel
  *               is written. Transparent texels (index 0) write neither.
  *   frame       the frame pixels as a Ren_Texture (Sprite_FrameToTexture or
  *               any caller texture).
@@ -258,6 +286,57 @@ int Sprite_DrawQuadOriented(Ren_DrawState *ds, const Ren_Texture *frame,
                             Ren_Vec3 worldPos, float size, int spritetype,
                             uint8_t colormapRow, const Ren_View *v,
                             Ren_Vec3 angles, Ren_Vec3 normal);
+
+/* ------------------------------------------------------------------ */
+/* World actors (VP_RenderActor 0x4907a0, VP_RenderSpriteQuad 0x491000) */
+/* ------------------------------------------------------------------ */
+
+/* Entity +0x11c / client +0x28 bits the sprite path reads. */
+#define SPRITE_AF_SHADOW     0x00000001u  /* cast a floor shadow when drawn       */
+#define SPRITE_AF_PULSE      0x00000010u  /* light row swings with the clock      */
+#define SPRITE_AF_NOSPRITE   0x00000020u  /* hidden: at most a particle effect    */
+#define SPRITE_AF_MIRROR     0x00000080u
+#define SPRITE_AF_BLEND      0x00000200u  /* transtbl[lit][background]            */
+#define SPRITE_AF_BLEND_REV  0x00001000u  /* transtbl[background][lit]            */
+#define SPRITE_AF_POLYOBJ    0x00008000u  /* a brush, not a sprite                */
+#define SPRITE_AF_FULLBRIGHT 0x00400000u
+#define SPRITE_AF_GOGGLES    0x01000000u  /* only through special vision          */
+#define SPRITE_AF_SHADOW_ANY 0x04000000u  /* shadow even when the sprite is not   */
+#define SPRITE_AF_CARRIED    0x40000000u  /* in an inventory: never sent to view  */
+
+#define SPRITE_ROW_IDENTITY 32            /* colormap row that changes nothing    */
+
+enum { SPRITE_BLEND_NONE, SPRITE_BLEND_OVER, SPRITE_BLEND_UNDER, SPRITE_BLEND_SHADOW };
+
+typedef struct {
+    Ren_Vec3       pos;
+    Ren_Vec3       angles;      /* yaw, pitch, roll in radians */
+    int            type;        /* SPRITE_TYPE_* */
+    float          hscale, vscale;
+    float          lift;        /* height * centre fraction: raises the anchor */
+    int            mirror;
+    int            row;         /* colormap row */
+    int            blend;       /* SPRITE_BLEND_* */
+    const uint8_t *tint;        /* 256-entry remap applied before the row, or NULL */
+    const uint8_t *trans;       /* 64 KiB blend table; NULL draws opaque */
+} Sprite_Actor;
+
+/* 0 when retail draws no sprite for this flag word and spritetype. */
+int Sprite_ActorVisible(uint32_t flags, int type);
+
+/* SPRITE_BLEND_* the flag word selects. */
+int Sprite_ActorBlend(uint32_t flags);
+
+/* Colormap row for a stored 7-bit floor light: (255 - clamp(light + 20, 32, 127)) / 4. */
+int Sprite_LightRow(int stored);
+
+/* The Z16 of 1/depth (0x499c3b): 65535 minus retail's, so nearer is smaller. */
+uint16_t Sprite_Z16(float invDepth);
+
+/* Draw one actor frame, its anchor at pos. Z-tests against ds->zbuf when set (equal
+ * depth passes); only opaque pixels write Z. Same return value as Sprite_DrawQuad. */
+int Sprite_DrawActor(Ren_DrawState *ds, const SpriteFrame *frame,
+                     const Sprite_Actor *a, const Ren_View *v);
 
 #ifdef __cplusplus
 }

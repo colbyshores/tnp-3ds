@@ -469,33 +469,32 @@ static void test_ztest(void)
     ds.zTest = 1;
     ds.zWrite = 1;
 
-    /* Rects derived from the corrected projection (expected_rect). The depth-16
-     * and depth-32 rects sit inside the depth-8 rect, so the nearer sprite
+    /* Rects derived from the corrected projection (expected_rect). The depth-160
+     * and depth-320 rects sit inside the depth-80 rect, so the nearer sprite
      * covers them. */
-    expected_rect(&v, 16.0f, 4.0f, &rFar);
-    expected_rect(&v, 8.0f, 4.0f, &rNear);
-    expected_rect(&v, 32.0f, 4.0f, &rFar32);
+    expected_rect(&v, 160.0f, 40.0f, &rFar);
+    expected_rect(&v, 80.0f, 40.0f, &rNear);
+    expected_rect(&v, 320.0f, 40.0f, &rFar32);
 
-    /* Far sprite at depth 16, z = 16. */
-    wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(16.0f, 0.0f, 0.0f), 8.0f,
+    /* Far sprite at depth 160. */
+    wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(160.0f, 0.0f, 0.0f), 80.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == rect_area(&rFar), "D far sprite drawn");
 
-    /* Near sprite at depth 8 overwrites it (8 < 16), z = 8. */
-    wrote = Sprite_DrawQuad(&ds, &texB, Ren_V3(8.0f, 0.0f, 0.0f), 8.0f,
+    /* Near sprite at depth 80 overwrites it. */
+    wrote = Sprite_DrawQuad(&ds, &texB, Ren_V3(80.0f, 0.0f, 0.0f), 80.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == rect_area(&rNear), "D near sprite overwrites");
 
-    /* Farther sprite at depth 32 (inside the near one) is rejected everywhere
-     * (32 < 8 false). */
-    wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(32.0f, 0.0f, 0.0f), 8.0f,
+    /* Farther sprite at depth 320 (inside the near one) is rejected everywhere. */
+    wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(320.0f, 0.0f, 0.0f), 80.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
-    CHECK(wrote == 0, "D farther sprite rejected (strict <)");
+    CHECK(wrote == 0, "D farther sprite rejected");
 
     for (y = rNear.y0; y <= rNear.y1; y++)
         for (x = rNear.x0; x <= rNear.x1; x++) {
             if (fb.pixels[(size_t)y * fb.stride + x] != 0x55) bad++;
-            if (g_zPix[(size_t)y * ZB_STRIDE + x] != 8) bad++;
+            if (g_zPix[(size_t)y * ZB_STRIDE + x] != 49184) bad++;
         }
     CHECK(bad == 0, "D near bytes + zbuf store");
     CHECK(fb.pixels[0] == CLEAR_IDX, "D outside untouched");
@@ -504,7 +503,7 @@ static void test_ztest(void)
 
     /* zTest off: the same far sprite now draws over the near one. */
     ds.zTest = 0;
-    wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(32.0f, 0.0f, 0.0f), 8.0f,
+    wrote = Sprite_DrawQuad(&ds, &texA, Ren_V3(320.0f, 0.0f, 0.0f), 80.0f,
                             SPRITE_TYPE_CAMERA, 0, &v);
     CHECK(wrote == rect_area(&rFar32) &&
           fb.pixels[(size_t)rFar32.y0 * fb.stride + rFar32.x0] == 0x2A,
@@ -1014,6 +1013,120 @@ static void test_orientations(void)
     CHECK(guards_ok(), "H guards intact");
 }
 
+/* ------------------------------------------------------------------ */
+/* World actors: anchor, scale, mirror, Z, tint and blend order         */
+/* ------------------------------------------------------------------ */
+
+static uint8_t g_trans[65536];
+
+static void test_actor_rules(void)
+{
+    CHECK(Sprite_ActorVisible(0x88000000u, 2) == 1, "R plain actor drawn");
+    CHECK(Sprite_ActorVisible(0x88000020u, 2) == 0, "R 0x20 hidden");
+    CHECK(Sprite_ActorVisible(0xc8000000u, 2) == 0, "R carried hidden");
+    CHECK(Sprite_ActorVisible(0x88008000u, 2) == 0, "R brush is no sprite");
+    CHECK(Sprite_ActorVisible(0x89000000u, 2) == 0, "R goggles-only hidden");
+    CHECK(Sprite_ActorVisible(0x88000000u, 5) == 0, "R beam type has no quad");
+    CHECK(Sprite_ActorBlend(0x1200u) == SPRITE_BLEND_OVER &&
+          Sprite_ActorBlend(0x1000u) == SPRITE_BLEND_UNDER &&
+          Sprite_ActorBlend(0u) == SPRITE_BLEND_NONE, "R blend selection");
+    /* (255 - clamp(stored + 20, 32, 127)) >> 2 */
+    CHECK(Sprite_LightRow(127) == 32 && Sprite_LightRow(107) == 32, "R bright floor = identity");
+    CHECK(Sprite_LightRow(0) == 55 && Sprite_LightRow(12) == 55, "R ambient floor");
+    CHECK(Sprite_LightRow(60) == 43, "R mid light");
+    CHECK(Sprite_Z16(1.0f / 80.0f) == 49184 && Sprite_Z16(1.0f / 10.0f) == 0 &&
+          Sprite_Z16(0.0f) == 0xFFFF, "R z16 encoding");
+}
+
+static void test_actor_draw(void)
+{
+    /* 3x2, anchor one texel in from the left and at the bottom edge */
+    static const uint8_t px[6] = { 10, 11, 12, 13, 0, 15 };
+    static uint8_t tint[256];
+    SpriteFrame     f = { 3, 2, 1, 2, px, 6 };
+    Ren_Framebuffer fb;
+    Ren_DrawState   ds;
+    Ren_View        v;
+    Ren_Camera      cam;
+    Sprite_Actor    a;
+    float           scale;
+    int             cx, cy, i, n1, n2, step;
+
+    fb_setup(&fb);
+    zb_setup(0xFFFFu);
+    cm_setup();
+    View_Setup(&v, FB_W, FB_H);
+    memset(&cam, 0, sizeof cam);
+    View_SetCamera(&v, &cam, 1.5707963f);
+    Ren_DrawStateInit(&ds, &fb);
+    ds.zbuf = g_zPix; ds.zstride = ZB_STRIDE; ds.zTest = 1; ds.zWrite = 1;
+
+    memset(&a, 0, sizeof a);
+    a.pos = Ren_V3(100.0f, 0.0f, 0.0f);
+    a.type = SPRITE_TYPE_CAMERA;          /* up = +Z, faces the eye */
+    a.hscale = a.vscale = 1.0f;
+    /* Scale the frame so one texel covers several pixels, and sample texel centres. */
+    scale = 100.0f * 6.0f * v.vpFov / (float)v.width;
+    a.hscale = scale; a.vscale = scale / v.aspect;
+    step = 6;
+    cx = (int)v.centreX; cy = (int)v.centreY;
+#define AT(tx, ty) fb.pixels[(size_t)(cy + (ty) * step + step / 2) * fb.stride + \
+                             (size_t)(cx + (tx) * step + step / 2)]
+    n1 = Sprite_DrawActor(&ds, &f, &a, &v);
+    CHECK(n1 > 0 && AT(-1, -2) == 10 && AT(0, -2) == 11 && AT(1, -2) == 12 &&
+          AT(-1, -1) == 13 && AT(1, -1) == 15, "S anchor and texel order");
+    CHECK(AT(0, -1) == CLEAR_IDX && AT(0, 0) == CLEAR_IDX && AT(-2, -1) == CLEAR_IDX,
+          "S clear texel and nothing outside the frame");
+
+    /* Same depth draws again; anything already nearer blocks it. */
+    n2 = Sprite_DrawActor(&ds, &f, &a, &v);
+    CHECK(n2 == n1, "S equal depth passes");
+    a.pos.x = 140.0f;
+    CHECK(Sprite_DrawActor(&ds, &f, &a, &v) < n1, "S farther actor is occluded");
+    a.pos.x = 100.0f;
+
+    /* Mirrored: the columns swap about the anchor. */
+    fb_setup(&fb); zb_setup(0xFFFFu);
+    a.mirror = 1;
+    Sprite_DrawActor(&ds, &f, &a, &v);
+    CHECK(AT(0, -2) == 10 && AT(-1, -2) == 11 && AT(-2, -2) == 12, "S mirror");
+    a.mirror = 0;
+
+    /* The lift raises the anchor by world units. */
+    fb_setup(&fb); zb_setup(0xFFFFu);
+    a.lift = a.vscale;
+    Sprite_DrawActor(&ds, &f, &a, &v);
+    CHECK(AT(0, -3) == 11 && AT(-1, -2) == 13, "S lift");
+    a.lift = 0.0f;
+
+    /* Tint first, then the colormap row (5 adds 0x40). */
+    fb_setup(&fb); zb_setup(0xFFFFu);
+    for (i = 0; i < 256; i++) tint[i] = (uint8_t)(i + 1);
+    a.tint = tint; a.row = 5;
+    Sprite_DrawActor(&ds, &f, &a, &v);
+    CHECK(AT(-1, -2) == g_cm[5 * 256 + 11], "S tint before light");
+    a.tint = NULL; a.row = 0;
+
+    /* Blends index the table in opposite orders, and none of them writes Z. */
+    for (i = 0; i < 65536; i++) g_trans[i] = 0;
+    g_trans[(10 << 8) | CLEAR_IDX] = 0x71;
+    g_trans[(CLEAR_IDX << 8) | 10] = 0x72;
+    g_trans[(1 << 8) | CLEAR_IDX]  = 0x73;
+    a.trans = g_trans;
+    for (i = SPRITE_BLEND_OVER; i <= SPRITE_BLEND_SHADOW; i++) {
+        fb_setup(&fb); zb_setup(0xFFFFu);
+        a.blend = i;
+        Sprite_DrawActor(&ds, &f, &a, &v);
+        CHECK(AT(-1, -2) == 0x70 + i, "S blend mode");
+        CHECK(g_zPix[(size_t)(cy - 2 * step + step / 2) * ZB_STRIDE +
+                     (size_t)(cx - step + step / 2)] == 0xFFFFu, "S blend leaves Z");
+    }
+    a.trans = NULL;
+    CHECK(Sprite_DrawActor(&ds, &f, &a, &v) == 0, "S shadow without a table draws nothing");
+    CHECK(guards_ok() && zguards_ok(), "S guards intact");
+#undef AT
+}
+
 int main(void)
 {
     test_sfd_parse();
@@ -1024,6 +1137,8 @@ int main(void)
     test_clipping();
     test_spritetypes();
     test_orientations();
+    test_actor_rules();
+    test_actor_draw();
 
     printf("%d checks, %d failures\n", g_checks, g_fail);
     return g_fail ? 1 : 0;

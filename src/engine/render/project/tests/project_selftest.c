@@ -670,6 +670,53 @@ static void test_guard_degenerate(void)
 
 /* ------------------------------------------------------------------ */
 
+/* Coverage: random overlapping textured polygons drawn near-to-far through ProjCover
+ * must give exactly the frame that painting far-to-near gives, a hidden polygon must be
+ * reported invisible, and no pixel may be written twice. */
+static uint32_t cv_rand(void) { static uint32_t s = 12345; s = s * 1664525u + 1013904223u; return s >> 8; }
+static void test_coverage(void)
+{
+    enum { W = 160, H = 100, N = 40 };
+    static uint8_t pa[W * H], pb[W * H], tx[N][32 * 16];
+    static ProjCover cov;
+    static Ren_ScreenVert v[N][4];
+    Ren_Framebuffer fa, fb; Ren_DrawState da, db; Ren_Texture t[N];
+    int round, i, k, same = 1, hiddenOk = 1;
+
+    for (round = 0; round < 50; round++) {
+        memset(pa, 0, sizeof pa); memset(pb, 0, sizeof pb);
+        Ren_FramebufferBind(&fa, pa, W, W, H); Ren_DrawStateInit(&da, &fa);
+        Ren_FramebufferBind(&fb, pb, W, W, H); Ren_DrawStateInit(&db, &fb);
+        for (i = 0; i < N; i++) {
+            float x = (float)(cv_rand() % 150) - 0.5f, y = (float)(cv_rand() % 90) - 0.5f;
+            float w = 3.0f + (float)(cv_rand() % 900) / 10.0f, h = 2.0f + (float)(cv_rand() % 500) / 10.0f;
+            float sk = (float)(cv_rand() % 200) / 10.0f;
+            for (k = 0; k < 32 * 16; k++) tx[i][k] = (uint8_t)(1 + (cv_rand() % 255));
+            Ren_TextureInit(&t[i], tx[i], 32, 16, 32); t[i].wrap = 1;
+            v[i][0].x = x; v[i][0].y = y; v[i][1].x = x + w; v[i][1].y = y + sk * 0.3f;
+            v[i][2].x = x + w - sk * 0.2f; v[i][2].y = y + h + sk * 0.3f; v[i][3].x = x + sk * 0.1f; v[i][3].y = y + h;
+            for (k = 0; k < 4; k++) {
+                if (v[i][k].x > W - 0.5f) v[i][k].x = W - 0.5f;
+                if (v[i][k].y > H - 0.5f) v[i][k].y = H - 0.5f;
+                v[i][k].w = 0.01f + (float)(cv_rand() % 100) / 1000.0f;
+                v[i][k].u = (int32_t)((k == 1 || k == 2) ? 40 << 16 : 0); v[i][k].v = (int32_t)(k >= 2 ? 20 << 16 : 0);
+            }
+        }
+        for (i = N - 1; i >= 0; i--) Proj_DrawFace(&da, &t[i], v[i], 4);
+        Proj_CoverInit(&cov, W, H);
+        for (i = 0; i < N; i++) {
+            int vis = Proj_FaceVisible(v[i], 4, &cov), open0 = 0, open1 = 0, y, q;
+            for (y = 0; y < H; y++) for (q = 0; q < cov.n[y]; q++) open0 += cov.iv[y][q].b - cov.iv[y][q].a + 1;
+            Proj_DrawFaceCovered(&db, &t[i], v[i], 4, &cov);
+            for (y = 0; y < H; y++) for (q = 0; q < cov.n[y]; q++) open1 += cov.iv[y][q].b - cov.iv[y][q].a + 1;
+            if (vis != (open0 != open1)) hiddenOk = 0;
+        }
+        if (memcmp(pa, pb, sizeof pa) != 0) same = 0;
+    }
+    CHECK(same, "near-to-far with coverage == far-to-near painter, 50 random scenes");
+    CHECK(hiddenOk, "Proj_FaceVisible agrees with what drawing closes");
+}
+
 int main(void)
 {
     printf("== src/engine/render/project selftest ==\n");
@@ -677,6 +724,7 @@ int main(void)
     test_project_aspect();
     test_project_behind();
     test_project_straddle();
+    test_coverage();
     test_project_gates();
     test_draw_textured();
     test_draw_solid();

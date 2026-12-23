@@ -10,6 +10,7 @@
  *          silent configuration never touches the audio device.
  */
 #include "engine_players.h"
+#include "hud/hud_statbar.h"
 
 #include <string.h>
 
@@ -73,6 +74,10 @@ static int song_file(int song, char *out, size_t cap)
                 out[n++] = t[i];
             out[n] = '\0';
             found = n > 0;
+            /* MUSIC.TXT says "transit"; the pack's file is TRANSITM.MDS (retail never
+             * noticed: it played the CD track). PORT: use the file that exists. */
+            if (found && EngineLevel_SameName(out, "transit") && cap > 8)
+                strncpy(out, "TRANSITM", cap);
         }
         while (i < len && t[i] != '\n')
             i++;
@@ -262,13 +267,17 @@ static void cb_download(void *user, int func, int file)
         s->page[s->count++] = file;
     }
     s->current = i;
+    Hud_SetMessageLamp(1, World_Time(Engine_World()));   /* 0x420ef0: a page arrived */
 }
 
 static void cb_open_pdd(void *user, int slot, int func)
 {
     (void)user;
     if (is_local(slot))
+    {
         g_pdd.openSection = func;
+        Hud_SetMessageLamp(0, World_Time(Engine_World()));
+    }
 }
 
 static void cb_music(void *user, int song)

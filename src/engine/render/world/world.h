@@ -177,6 +177,7 @@ typedef struct WorldFace {
  * can assert termination and truncation instead of trusting a face count.
  */
 typedef struct World_Stats {
+    int nodesCulled, facesCulled;   /* outside the screen-edge planes */
     int nodesVisited;        /* BSP nodes actually entered                     */
     int nodesWithoutPlane;   /* entered with an out-of-range planeNum (PD-W7)  */
     int leafChildren;        /* child slots that were the leaf sentinel        */

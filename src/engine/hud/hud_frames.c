@@ -9,6 +9,7 @@
 #include "hud_frames.h"
 
 #include "hud_icons.h"        /* Hud_DrawIcon */
+#include "hud_statbar.h"
 #include "pcode/object.h"     /* PcodeObject, Object_Find*, Object_CodeAt */
 #include "pcode/vm.h"         /* PcodeVm, PcodeVm_* */
 #include "seq/seq.h"          /* Seq_IsLoaded, Seq_FrameForState, Seq_SfdName */
@@ -31,6 +32,7 @@ static void frame_clear(Hud_IconFrame *out)
     out->valid = 0;
     out->state = -1;
     out->sfdFrameIndex = -1;
+    out->sheet = -1;
     out->sfd[0] = '\0';
 }
 
@@ -123,6 +125,7 @@ int Hud_ResolveIconFrame(const struct PcodeObject *scripts, const char *service,
 
     frame_copy_str(out->sfd, (int)sizeof out->sfd, name);
     out->sfdFrameIndex = frame.sfdFrameIndex;
+    out->sheet = frame.sfdNameIndex;
     out->valid = 1;
     return 1;
 }
@@ -209,6 +212,13 @@ static int weaplist_drawer(uint8_t *fb, int w, int h, int overlay_x, int overlay
                               g_icon_provider, g_icon_user,
                               &g_icon_scroll_top,
                               NULL, HUD_INK_AMMO_PLACEHOLDER);
+}
+
+static int statbar_drawer(uint8_t *fb, int w, int h, const Hud_State *st)
+{
+    (void)st;                       /* the stat record is the richer source */
+    return Hud_DrawStatbar(fb, w, h, g_icon_stat, g_icon_scripts, g_icon_provider,
+                           g_icon_user);
 }
 
 /* Map a virtual statbar coordinate to the framebuffer (identity at 320x200), the
@@ -361,12 +371,14 @@ void Hud_Icons_Connect(const struct PcodeObject *scripts,
     g_icon_scroll_top = 0;
     Hud_InstallIconDrawer(Hud_DrawIcons);
     Hud_InstallWeaplistDrawer(weaplist_drawer);
+    Hud_InstallStatbarDrawer(statbar_drawer);
 }
 
 void Hud_Icons_Disconnect(void)
 {
     Hud_InstallIconDrawer(NULL);
     Hud_InstallWeaplistDrawer(NULL);
+    Hud_InstallStatbarDrawer(NULL);
     g_icon_scripts = NULL;
     g_icon_provider = NULL;
     g_icon_user = NULL;

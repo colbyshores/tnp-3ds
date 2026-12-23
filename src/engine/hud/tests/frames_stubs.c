@@ -18,6 +18,10 @@
 
 /* Set by the test to a directory containing ANIMS.SEQ, or NULL to fail all loads. */
 const char *g_frames_data_dir = NULL;
+/* When set, every load returns a copy of this blob instead; g_stub_loads counts all. */
+const void *g_stub_blob = NULL;
+size_t      g_stub_size = 0;
+int         g_stub_loads = 0;
 
 void *PAL_Mem_Alloc(size_t bytes)
 {
@@ -34,6 +38,12 @@ static resource_result stub_load(const char *name, void **out, size_t *len)
     FILE *f;
     long n;
     void *b;
+    g_stub_loads++;
+    if (g_stub_blob != NULL) {
+        *out = memcpy(malloc(g_stub_size), g_stub_blob, g_stub_size);
+        *len = g_stub_size;
+        return RESOURCE_OK;
+    }
     if (name == NULL || out == NULL || g_frames_data_dir == NULL)
         return RESOURCE_ERR_NOTMOUNTED;
     snprintf(path, sizeof path, "%s/%s", g_frames_data_dir, name);

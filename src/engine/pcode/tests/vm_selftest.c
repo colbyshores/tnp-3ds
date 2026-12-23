@@ -1147,7 +1147,7 @@ static void test_string_index_fault(void)
     asm_b(&a, I_TEQ);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    CHECK(rc != 0, "PUSHS;PUSHS;TEQ faults on unresolved string index (no pointer deref)");
+    CHECK(rc == 0 && vm.stack[0].v.i == 0, "two string indices compare raw, never dereferenced");
 }
 
 /* ------------------------------------------------------------------------ */
@@ -1365,13 +1365,14 @@ static void test_var_uninitialised(void)
     expect_clean(&vm, rc);
     expect_float_top(&vm, 0.0f);
 
-    /* INC on an unwritten slot is an UNINITIALIZED use -> FAULT (audit), not a
-     * silent int 0 that would mis-tag a float/entity/code variable. */
+    /* Retail slots are untyped and zeroed: INC on an unwritten one gives 1. */
     asm_reset(&a);
     asm_var(&a, I_INCG, 7);
+    asm_var(&a, I_EXGI, 7);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, "variable-uninitialized");
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 1);
 }
 
 /*
@@ -1710,13 +1711,15 @@ static void test_var_natural(void)
     expect_fault(&vm, rc, F_UNDER);
     expect_sp(&vm, 0);
 
-    /* an alter on an unwritten natural is an uninitialised use, as for G/L */
+    /* an alter on an unwritten natural starts from 0, as for G/L */
     asm_reset(&a);
     asm_b(&a, I_PSHID); asm_u32(&a, 1);
     asm_var(&a, I_ALTNA, 6);
+    asm_var(&a, I_EXNI, 6);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, "variable-uninitialized");
+    expect_clean(&vm, rc);
+    expect_int_top(&vm, 1);
 
     /* bounds: with a declared Nats count the index must be inside it, and an
      * in-range-but-unwritten natural reads back a typed zero */

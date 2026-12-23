@@ -287,10 +287,129 @@ int Proj_Face(const Ren_View *v, const MapFace *f, Ren_ScreenVert *out, int maxO
 
 /* ------------------------------------------------------------------ */
 /* Proj_DrawFace: convex polygon -> horizontal spans                   */
+/* ---- coverage ----------------------------------------------------------- *
+ * Per row, the still-open pixel intervals in ascending order. Drawing near-to-far and
+ * taking intervals as they are filled leaves the same picture as painting far-to-near,
+ * without touching hidden pixels (retail keeps equivalent span lists, 0x499700). */
+void Proj_CoverInit(ProjCover *c, int width, int height)
+{
+    int y;
+
+    c->rows = height < PROJ_COVER_ROWS ? height : PROJ_COVER_ROWS;
+    c->openRows = c->rows;
+    for (y = 0; y < c->rows; y++) {
+        c->n[y] = 1;
+        c->iv[y][0].a = 0;
+        c->iv[y][0].b = (int16_t)(width - 1);
+    }
+}
+
+int Proj_CoverOpen(const ProjCover *c, int y, int x0, int x1)
+{
+    int i;
+    if (y < 0 || y >= c->rows)
+        return 0;
+    for (i = 0; i < c->n[y]; i++)
+        if (c->iv[y][i].a <= x1 && c->iv[y][i].b >= x0)
+            return 1;
+    return 0;
+}
+
+/* Claim the first open run inside [x0, x1]; 0 when nothing is open there. */
+int Proj_CoverTake(ProjCover *c, int y, int x0, int x1, int *a, int *b)
+{
+    ProjInterval *v;
+    int           i, k, s, e;
+
+    if (y < 0 || y >= c->rows)
+        return 0;
+    v = c->iv[y];
+    for (i = 0; i < c->n[y]; i++) {
+        if (v[i].b < x0)
+            continue;
+        if (v[i].a > x1)
+            return 0;
+        s = v[i].a > x0 ? v[i].a : x0;
+        e = v[i].b < x1 ? v[i].b : x1;
+        if (s > v[i].a && e < v[i].b && c->n[y] < PROJ_COVER_SPANS) {
+            for (k = c->n[y]; k > i + 1; k--) v[k] = v[k - 1];
+            v[i + 1].a = (int16_t)(e + 1); v[i + 1].b = v[i].b;
+            v[i].b = (int16_t)(s - 1);
+            c->n[y]++;
+        } else if (s > v[i].a && e < v[i].b) {
+            e = v[i].b;                 /* list full: give up the tail (never seen) */
+            v[i].b = (int16_t)(s - 1);
+        } else if (s > v[i].a) {
+            v[i].b = (int16_t)(s - 1);
+        } else if (e < v[i].b) {
+            v[i].a = (int16_t)(e + 1);
+        } else {
+            for (k = i + 1; k < c->n[y]; k++) v[k - 1] = v[k];
+            if (--c->n[y] == 0) c->openRows--;
+        }
+        *a = s; *b = e;
+        return 1;
+    }
+    return 0;
+}
+
+/* One row's u/z, v/z, 1/z lines, valid for pixel centres lo..hi. */
+typedef struct { double xl, ul, vl, zl, du, dv, dz; int lo, hi; } SpanGrad;
+
+static void grad_at(const SpanGrad *g, int x, double *u, double *v)
+{
+    /* a cell edge outside the span is clamped to its end pixel, so nothing is ever
+     * extrapolated beyond the polygon */
+    double t, z;
+    if (x < g->lo) x = g->lo;
+    if (x > g->hi + 1) x = g->hi + 1;
+    t = (double)x + 0.5 - g->xl;
+    z = g->zl + t * g->dz;
+    if (!(z > 1e-12)) z = 1e-12;
+    z = 1.0 / z;
+    *u = (g->ul + t * g->du) * z;
+    *v = (g->vl + t * g->dv) * z;
+}
+
+static void draw_piece(Ren_DrawState *ds, const Ren_Texture *tex, const SpanGrad *g,
+                       int y, int x0, int x1)
+{
+    int    cell = x0 & ~(PROJ_SUBDIV - 1);
+    double u0, v0, u1, v1;
+
+    grad_at(g, cell, &u0, &v0);
+    while (cell <= x1) {
+        int    from = cell < g->lo ? g->lo : cell;
+        int    to   = cell + PROJ_SUBDIV > g->hi + 1 ? g->hi + 1 : cell + PROJ_SUBDIV;
+        int    a = x0 > from ? x0 : from, b = x1 < to - 1 ? x1 : to - 1;
+        double k = 1.0 / (double)(to - from), du, dv;
+
+        grad_at(g, to, &u1, &v1);
+        du = (u1 - u0) * k;
+        dv = (v1 - v0) * k;
+        if (a <= b) {
+            const int32_t iu = proj_round_i(du), iv = proj_round_i(dv);
+            /* step from the cell start in the same integer increments either way */
+            Ren_DrawTexturedSpan(ds, a, b, y, tex,
+                                 proj_chop(u0) + (int32_t)((uint32_t)iu * (uint32_t)(a - from)),
+                                 proj_chop(v0) + (int32_t)((uint32_t)iv * (uint32_t)(a - from)),
+                                 iu, iv);
+        }
+        cell += PROJ_SUBDIV;
+        u0 = u1; v0 = v1;
+    }
+}
+
 /* ------------------------------------------------------------------ */
 
 void Proj_DrawFace(Ren_DrawState *ds, const Ren_Texture *tex,
                    const Ren_ScreenVert *verts, int n)
+{
+    Proj_DrawFaceCovered(ds, tex, verts, n, NULL);
+}
+
+void Proj_DrawFaceCovered(Ren_DrawState *ds, const Ren_Texture *tex,
+                          const Ren_ScreenVert *verts, int n, ProjCover *cov)
 {
     double yMin, yMax;
     int y, yFirst, yLast, i;
@@ -334,7 +453,8 @@ void Proj_DrawFace(Ren_DrawState *ds, const Ren_Texture *tex,
         const double sample = (double)y + 0.5;
         /* Edge crossings carry u/z, v/z and 1/z, which ARE linear in screen space. */
         double xl = 0.0, xr = 0.0, ul = 0.0, vl = 0.0, zl = 0.0, ur = 0.0, vr = 0.0, zr = 0.0;
-        double sx0, sx1, inv, du, dv, dz, u0, v0, z0, ta, tb;
+        double sx0, sx1, inv;
+        SpanGrad g;
         int crossings = 0;
         int x0, x1, x;
 
@@ -382,31 +502,63 @@ void Proj_DrawFace(Ren_DrawState *ds, const Ren_Texture *tex,
         }
 
         /* PINNED cadence (renderer.md span drawers): u and v are re-derived through
-         * 1/z every 16 pixels and stepped linearly in between. */
+         * 1/z every 16 pixels and stepped linearly in between. The 16-pixel cells are
+         * aligned to the SCREEN, so a span gives the same pixels whether it is drawn
+         * whole or in the pieces the coverage buffer leaves open. */
         inv = (xr > xl) ? 1.0 / (xr - xl) : 0.0;
-        du = (ur - ul) * inv; dv = (vr - vl) * inv; dz = (zr - zl) * inv;
-        ta = (double)x0 + 0.5 - xl;
-        z0 = zl + ta * dz;
-        if (!(z0 > 0.0))
-            continue;
-        u0 = (ul + ta * du) / z0;
-        v0 = (vl + ta * dv) / z0;
-        for (x = x0; x <= x1; x += PROJ_SUBDIV) {
-            const int last = (x + PROJ_SUBDIV - 1 < x1) ? x + PROJ_SUBDIV - 1 : x1;
-            double    u1, v1, z1;
-
-            tb = ta + PROJ_SUBDIV;
-            z1 = zl + tb * dz;
-            if (z1 > 0.0) {
-                u1 = (ul + tb * du) / z1;
-                v1 = (vl + tb * dv) / z1;
-            } else {
-                u1 = u0; v1 = v0;               /* past the horizon: hold */
+        g.xl = xl; g.ul = ul; g.vl = vl; g.zl = zl;
+        g.du = (ur - ul) * inv; g.dv = (vr - vl) * inv; g.dz = (zr - zl) * inv;
+        g.lo = x0; g.hi = x1;
+        if (cov == NULL) {
+            draw_piece(ds, tex, &g, y, x0, x1);
+        } else {
+            int a, b;
+            x = x0;
+            while (x <= x1 && Proj_CoverTake(cov, y, x, x1, &a, &b)) {
+                draw_piece(ds, tex, &g, y, a, b);
+                x = b + 1;
             }
-            Ren_DrawTexturedSpan(ds, x, last, y, tex, proj_chop(u0), proj_chop(v0),
-                                 proj_round_i((u1 - u0) / PROJ_SUBDIV),
-                                 proj_round_i((v1 - v0) / PROJ_SUBDIV));
-            ta = tb; u0 = u1; v0 = v1;
         }
     }
+}
+
+int Proj_FaceVisible(const Ren_ScreenVert *verts, int n, const ProjCover *cov)
+{
+    double yMin, yMax, dFirst, dLast;
+    int    y, i;
+
+    if (verts == NULL || cov == NULL || n < 3)
+        return 0;
+    yMin = yMax = verts[0].y;
+    for (i = 1; i < n; i++) {
+        if ((double)verts[i].y < yMin) yMin = verts[i].y;
+        if ((double)verts[i].y > yMax) yMax = verts[i].y;
+    }
+    dFirst = proj_ceil(yMin - 0.5);
+    dLast  = proj_ceil(yMax - 0.5) - 1.0;
+    if (dFirst < 0.0) dFirst = 0.0;
+    if (dLast > (double)(cov->rows - 1)) dLast = (double)(cov->rows - 1);
+    for (y = (int)dFirst; (double)y <= dLast; y++) {
+        const double sample = (double)y + 0.5;
+        double       xl = 1e30, xr = -1e30;
+
+        if (cov->n[y] == 0)
+            continue;
+        for (i = 0; i < n; i++) {           /* same edge rule as the rasteriser */
+            const Ren_ScreenVert *a = &verts[i], *b = &verts[(i + 1) % n];
+            const double y0 = a->y, y1 = b->y;
+            double x;
+            if (!((sample >= y0 && sample < y1) || (sample >= y1 && sample < y0)))
+                continue;
+            x = (double)a->x + (sample - y0) / (y1 - y0) * ((double)b->x - (double)a->x);
+            if (x < xl) xl = x;
+            if (x > xr) xr = x;
+        }
+        if (xl <= xr) {
+            const int x0 = (int)proj_ceil(xl - 0.5), x1 = (int)proj_ceil(xr - 0.5) - 1;
+            if (x0 <= x1 && Proj_CoverOpen(cov, y, x0, x1))
+                return 1;
+        }
+    }
+    return 0;
 }

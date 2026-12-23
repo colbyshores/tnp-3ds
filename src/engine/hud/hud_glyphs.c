@@ -11,13 +11,8 @@
  * Hud_IconGlyphProvider seam (hud_frames.h), so hud.c / hud_icons.c stay free of
  * the renderer.
  *
- * LIFETIME. Sprite_GetFrame hands back pixels that are owned by the Sprite (or by
- * the blob a blob-load borrowed). The provider must keep the Sprite alive at least
- * until the caller has blitted the glyph, so loaded sheets are cached here and
- * released only by Hud_Glyphs_Reset (process teardown / level change). The cache
- * is bounded; once full a new sheet is refused (the caller then draws the disclosed
- * placeholder) rather than evicting a sheet whose pixels a live draw may still
- * borrow.
+ * LIFETIME. Sheets live in the shared sheet cache (sprite.h Sprite_Acquire), so the
+ * pixels handed back are good until the next glyph is asked for.
  *
  * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative. The
  * decompiled tnp.exe bodies cited by address are specification only.
@@ -33,15 +28,6 @@
  * tnp_decompiled.c:106907): "sprites\<name>.sfd". */
 #define HUD_GLYPH_SFD_DIR "sprites\\"
 #define HUD_GLYPH_SFD_EXT ".sfd"
-
-#define HUD_GLYPH_CACHE 32
-
-typedef struct Hud_GlyphCacheSlot {
-    char    name[32];   /* the `.sfd` base name it was loaded under ("" = empty) */
-    Sprite *sprite;     /* the loaded sheet (NULL = empty)                       */
-} Hud_GlyphCacheSlot;
-
-static Hud_GlyphCacheSlot g_cache[HUD_GLYPH_CACHE];
 
 /*
  * Hud_GlyphFromSprite — fill *out from frame `frameIndex` of a loaded sheet.
@@ -96,56 +82,30 @@ static void glyph_append(char *dst, size_t cap, size_t *pos, const char *src)
     dst[*pos] = '\0';
 }
 
-/* Find a cached sheet by base name, or load and cache it. NULL on miss+failure. */
-static Sprite *glyph_cache_get(const char *name)
+/* The frame's sheet. A name with a directory is a complete resource path (the
+ * status-bar art and fonts); a SEQ base name becomes "sprites\\<name>.sfd". */
+static const Sprite *glyph_sheet(const Hud_IconFrame *frame)
 {
-    char path[128];
-    size_t i, n, pos = 0;
-    Sprite *s;
+    const Sprite *s;
+    char          path[128];
+    size_t        pos = 0;
 
-    if (name == NULL || name[0] == '\0') {
-        return NULL;
-    }
-    for (i = 0; i < HUD_GLYPH_CACHE; i++) {
-        if (g_cache[i].sprite != NULL && strcmp(g_cache[i].name, name) == 0) {
-            return g_cache[i].sprite;
-        }
-    }
-
-    /* Build "sprites\<name>.sfd" and load it through the resource layer. */
-    n = strlen(name);
-    if (sizeof path < 16 + n + 4 + 1) {   /* dir + name + ext + NUL headroom */
-        return NULL;
-    }
+    if (Sprite_Cached(frame->sheet, &s))
+        return s;
     path[0] = '\0';
-    glyph_append(path, sizeof path, &pos, HUD_GLYPH_SFD_DIR);
-    glyph_append(path, sizeof path, &pos, name);
-    glyph_append(path, sizeof path, &pos, HUD_GLYPH_SFD_EXT);
-
-    s = Sprite_LoadSFD(path);
-    if (s == NULL) {
-        return NULL;
+    if (strchr(frame->sfd, '\\') != NULL) {
+        glyph_append(path, sizeof path, &pos, frame->sfd);
+    } else {
+        glyph_append(path, sizeof path, &pos, HUD_GLYPH_SFD_DIR);
+        glyph_append(path, sizeof path, &pos, frame->sfd);
+        glyph_append(path, sizeof path, &pos, HUD_GLYPH_SFD_EXT);
     }
-    /* Cache in the first free slot; if full, refuse (do not evict live pixels). */
-    for (i = 0; i < HUD_GLYPH_CACHE; i++) {
-        if (g_cache[i].sprite == NULL) {
-            size_t copy = n;
-            if (copy >= sizeof g_cache[i].name) {
-                copy = sizeof g_cache[i].name - 1;
-            }
-            memcpy(g_cache[i].name, name, copy);
-            g_cache[i].name[copy] = '\0';
-            g_cache[i].sprite = s;
-            return s;
-        }
-    }
-    Sprite_Free(s);   /* cache full: release and report failure (placeholder) */
-    return NULL;
+    return Sprite_Acquire(frame->sheet, path);
 }
 
 int Hud_DefaultGlyphProvider(void *user, const Hud_IconFrame *frame, Hud_Glyph *out)
 {
-    Sprite *s;
+    const Sprite *s;
 
     (void)user;
     if (out == NULL) {
@@ -157,9 +117,9 @@ int Hud_DefaultGlyphProvider(void *user, const Hud_IconFrame *frame, Hud_Glyph *
     if (frame == NULL || !frame->valid || frame->sfd[0] == '\0') {
         return 1;
     }
-    s = glyph_cache_get(frame->sfd);
+    s = glyph_sheet(frame);
     if (s == NULL) {
-        return 1;   /* sheet missing / no pack / cache full -> caller placeholder */
+        return 1;   /* sheet missing / no pack -> caller placeholder */
     }
     if (!Hud_GlyphFromSprite(s, frame->sfdFrameIndex, out)) {
         return 1;   /* frame index out of range -> caller placeholder */
@@ -169,12 +129,5 @@ int Hud_DefaultGlyphProvider(void *user, const Hud_IconFrame *frame, Hud_Glyph *
 
 void Hud_Glyphs_Reset(void)
 {
-    size_t i;
-    for (i = 0; i < HUD_GLYPH_CACHE; i++) {
-        if (g_cache[i].sprite != NULL) {
-            Sprite_Free(g_cache[i].sprite);
-            g_cache[i].sprite = NULL;
-            g_cache[i].name[0] = '\0';
-        }
-    }
+    Sprite_FlushCache();
 }

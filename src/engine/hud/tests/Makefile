@@ -29,6 +29,7 @@ ICONS   := hud_icons_test
 TEXT    := hud_text_test
 FRAMES  := hud_frames_test
 GLYPHS  := hud_glyphs_test
+STATBAR := hud_statbar_test
 
 # Sources every binary that calls Hud_Draw must link (the text composition).
 TEXTLINK := $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c ../../text/text.c text_stubs.c
@@ -89,7 +90,7 @@ $(TEXT): hud_text_test.c $(HUDDIR)/hud_text.c $(HUDDIR)/hud_text.h $(HUDDIR)/hud
 $(FRAMES): hud_frames_test.c $(HUDDIR)/hud_frames.c $(HUDDIR)/hud_frames.h \
            $(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c frames_stubs.c \
            $(PCODELINK) $(SEQC)
-	$(CC) $(CSTD) $(WARN) $(FRAMESINC) hud_frames_test.c $(HUDDIR)/hud_frames.c \
+	$(CC) $(CSTD) $(WARN) $(FRAMESINC) hud_frames_test.c $(HUDDIR)/hud_frames.c $(HUDDIR)/hud_statbar.c \
 		$(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c $(HUDDIR)/hud_text.c $(HUDDIR)/hud_effects.c \
 		../../text/text.c frames_stubs.c $(PCODELINK) $(SEQC) -lm -o $@
 
@@ -97,11 +98,19 @@ $(FRAMES): hud_frames_test.c $(HUDDIR)/hud_frames.c $(HUDDIR)/hud_frames.h \
 # stubs (frames_stubs.c). No pcode/SEQ needed — the mapping is blob-driven.
 $(GLYPHS): hud_glyphs_test.c $(HUDDIR)/hud_glyphs.c $(HUDDIR)/hud_glyphs.h \
            $(HUDDIR)/hud_frames.h $(HUDDIR)/hud.h $(SPRITEC) frames_stubs.c glyphs_stubs.c
-	$(CC) $(CSTD) $(WARN) $(GLYPHINC) hud_glyphs_test.c $(HUDDIR)/hud_glyphs.c \
+	$(CC) $(CSTD) $(WARN) $(GLYPHINC) -DSPRITE_CACHE_BYTES=120u hud_glyphs_test.c $(HUDDIR)/hud_glyphs.c \
 		$(SPRITEC) frames_stubs.c glyphs_stubs.c -lm -o $@
 
-check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS)
+# hud_statbar_test stubs the Translate* service and the art, so it needs no data.
+$(STATBAR): hud_statbar_test.c $(HUDDIR)/hud_statbar.c $(HUDDIR)/hud_statbar.h \
+            $(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c
+	$(CC) $(CSTD) $(WARN) $(TEXTINC) -I../../render -I../../../pal hud_statbar_test.c $(HUDDIR)/hud_statbar.c \
+		$(HUDDIR)/hud_icons.c $(HUDDIR)/hud.c $(TEXTLINK) -o $@
+
+check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS) $(STATBAR)
 	./$(BIN)
+	@echo
+	@./$(STATBAR)
 	@echo
 	@./$(PLAYER)
 	@echo
@@ -118,4 +127,4 @@ check: $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS)
 	else echo; echo "hud_frames real tier skipped (no SCRIPTS.RPC/ANIMS.SEQ at $(RPC))"; fi
 
 clean:
-	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS)
+	rm -f $(OBJS) $(BIN) $(PLAYER) $(EFFECTS) $(ICONS) $(TEXT) $(FRAMES) $(GLYPHS) $(STATBAR)

@@ -1176,7 +1176,7 @@ static int prim_key_value_for(PcodeVm *vm, const PcodeValue *args, int argc,
 {
     float def = 0.0f;
     int   entityIndex = -1;
-    int   kvIndex = -1;
+    int32_t   kvIndex = -1;
 
     ret_void(ret);
     if (argc != 3) {
@@ -1337,7 +1337,7 @@ static int prim_key_string_for(PcodeVm *vm, const PcodeValue *args, int argc,
                                PcodeValue *ret)
 {
     int entityIndex = -1;
-    int kvIndex     = -1;
+    int32_t kvIndex     = -1;
     int sid         = 0;
 
     ret_void(ret);
@@ -1679,7 +1679,7 @@ static int prim_spawn(PcodeVm *vm, const PcodeValue *args, int argc,
 static int prim_key_normal_for(PcodeVm *vm, const PcodeValue *args, int argc)
 {
     int          entityIndex = -1;
-    int          kvIndex     = -1;
+    int32_t          kvIndex     = -1;
     int          present     = 0;
     float        n[3];
     PcodeValue   v;
@@ -1739,7 +1739,7 @@ static int prim_key_normal_for(PcodeVm *vm, const PcodeValue *args, int argc)
 static int prim_many_key_values_for(PcodeVm *vm, const PcodeValue *args, int argc)
 {
     int          entityIndex = -1;
-    int          kvIndex     = -1;
+    int32_t          kvIndex     = -1;
     int          count       = 0;
     int          i;
     float        vals[PC_STACK_MAX];

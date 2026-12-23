@@ -85,6 +85,7 @@
  *   the mechanical form of PROJECT-SPEC §3.4.
  */
 #include "engine_players.h"
+#include "hud/hud_statbar.h"
 #include "engine_subsystems.h"
 
 #include "config/config.h"
@@ -940,6 +941,12 @@ static int Engine_SpawnPlayerEntity(void)
             pcsav = Entity_GetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u);
             pcsav |= 0x00004000u;
             Entity_SetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u, pcsav);
+            /* PINNED second half (0x47d390, the client's "entered" message): the actor
+             * is spawned undrawn (0x20) and frozen, then released. Local play has no
+             * such round trip, so both halves happen here. */
+            Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u,
+                          (Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u) & ~0x000000a0u) | 0x4u);
+            Entity_SetRaw(pe, ENTITY_O_PCSAV_FLAG / 4u, pcsav & ~0x00004000u);
             Clactors_SyncEntity(&g_clactors, pe, slot);
         }
         {
@@ -1565,6 +1572,14 @@ static void con_cmd_sb_toggle1(int argc, char **argv)
     Hud_ToggleWeaplist();
 }
 
+/* The item list, sb_toggle1's sibling. */
+static void con_cmd_sb_toggle2(int argc, char **argv)
+{
+    (void)argc;
+    (void)argv;
+    Hud_ToggleItemlist();
+}
+
 int CON_Init(void)
 {
     const TnpConfig *c = Config_Get();
@@ -1584,6 +1599,7 @@ int CON_Init(void)
     (void)Console_AddCommand("exec", Console_Exec, 0);
     /* Retail: CON_AddCommand("sb_toggle1", FUN_0041d9b0, 0) in SB_LoadGraphics. */
     (void)Console_AddCommand("sb_toggle1", con_cmd_sb_toggle1, 0);
+    (void)Console_AddCommand("sb_toggle2", con_cmd_sb_toggle2, 0);
     Console_SetExecReader(engine_exec_reader, NULL);
 
     cv_snd_active = Console_AddVariable("snd_active", 1.0f, 0.0f, 1.0f,

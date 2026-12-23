@@ -22,6 +22,8 @@
  */
 #include "world.h"
 
+#include <math.h>
+
 /* ------------------------------------------------------------------ */
 /* Local float square root                                             */
 /* ------------------------------------------------------------------ */
@@ -93,6 +95,8 @@ typedef struct {
     int             depth;    /* current recursion depth                    */
     int             count;    /* entries written so far                     */
     int             stopped;
+    int   planes;           /* screen-edge planes in use, 0 = no culling */
+    float plane[5][4];
 } World_Ctx;
 
 /* ------------------------------------------------------------------ */
@@ -128,6 +132,56 @@ static void world_stop(World_Ctx *c, int reasonCap)
     }
 }
 
+/* The four planes through the eye and the exact screen edges, plus the eye plane, as
+ * inward world-space normals. An unbuilt view (zero basis) culls nothing. */
+#define WORLD_BOX_SLACK 2.25f    /* measured worst overhang on the 23 maps: 1.99 */
+
+static void world_cull_setup(World_Ctx *c, const Ren_View *v)
+{
+    float fx, fy, cx, cy, e[5][3];
+    int   i;
+
+    c->planes = 0;
+    if (v == NULL || v->width <= 0 || v->height <= 0 ||
+        (v->forward.x == 0.0f && v->forward.y == 0.0f && v->forward.z == 0.0f))
+        return;
+    fx = (float) v->width / ((v->vpFov > 0.0f) ? v->vpFov : 1.5f);
+    fy = fx * v->aspect;
+    cx = v->centreX; cy = v->centreY;        /* edge at -0.5 with centre - 0.5 */
+    e[0][0] =  fx; e[0][1] = 0.0f; e[0][2] = cx;
+    e[1][0] = -fx; e[1][1] = 0.0f; e[1][2] = (float) v->width - cx;
+    e[2][0] = 0.0f; e[2][1] = -fy; e[2][2] = cy;
+    e[3][0] = 0.0f; e[3][1] =  fy; e[3][2] = (float) v->height - cy;
+    e[4][0] = 0.0f; e[4][1] = 0.0f; e[4][2] = 1.0f;
+    for (i = 0; i < 5; i++) {
+        float *n = c->plane[i];
+        n[0] = e[i][0] * v->right.x + e[i][1] * v->up.x + e[i][2] * v->forward.x;
+        n[1] = e[i][0] * v->right.y + e[i][1] * v->up.y + e[i][2] * v->forward.y;
+        n[2] = e[i][0] * v->right.z + e[i][1] * v->up.z + e[i][2] * v->forward.z;
+        n[3] = -(n[0] * v->origin.x + n[1] * v->origin.y + n[2] * v->origin.z);
+        /* rounding margin: the test must never lose a face that covers a pixel edge */
+        n[3] += 0.01f * (fabsf(n[0]) + fabsf(n[1]) + fabsf(n[2]));
+    }
+    c->planes = 5;
+}
+
+static int world_box_outside(const World_Ctx *c, const float mins[3], const float maxs[3],
+                             float slack)
+{
+    int i;
+
+    for (i = 0; i < c->planes; i++) {
+        const float *n = c->plane[i];
+        float d = n[3];
+        d += n[0] * (n[0] >= 0.0f ? maxs[0] + slack : mins[0] - slack);
+        d += n[1] * (n[1] >= 0.0f ? maxs[1] + slack : mins[1] - slack);
+        d += n[2] * (n[2] >= 0.0f ? maxs[2] + slack : mins[2] - slack);
+        if (d < 0.0f)
+            return 1;
+    }
+    return 0;
+}
+
 /*
  * R_EmitFace 0x48d740 + the reject head of R_DrawFace 0x48d890, in the order
  * README PD-W5 records. Returns nothing; a rejected face simply is not added.
@@ -148,6 +202,10 @@ static void world_emit_face(World_Ctx *c, int faceIndex)
     g_stats.facesExamined++;
 
     flags = f->flags;
+    if (world_box_outside(c, f->mins, f->maxs, 0.01f)) {
+        g_stats.facesCulled++;
+        return;
+    }
     if ((flags & WORLD_EMIT_SKIP_MASK) != 0u) {          /* R_EmitFace */
         g_stats.skipMask++;
         return;
@@ -266,6 +324,14 @@ static void world_walk(World_Ctx *c, int index)
     front = n->childFront;
     back = n->childBack;
 
+    /* Subtree reject on the node box (retail R_FrustumRejectFace on +0x14/+0x20). The
+     * boxes are shorts, so they are widened by the slack. */
+    if (world_box_outside(c, n->mins, n->maxs, WORLD_BOX_SLACK)) {
+        g_stats.nodesCulled++;
+        c->depth--;
+        return;
+    }
+
     if (n->planeNum < 0 || (uint32_t) n->planeNum >= map->planeCount) {
         /* PD-W7: no usable splitting plane, so no side test and no list. The
          * original would read planes[-1]; recursing both children is the safe
@@ -327,7 +393,6 @@ int World_CollectFaces(const Ren_View *v, const Ren_Vec3 *camPos, const Map *map
     World_Ctx c;
     int limit = max;
 
-    (void) v; /* reserved — see world.h: frustum rejection is the projection lane */
 
     if (map == NULL || camPos == NULL || out == NULL || max <= 0) {
         return -1;
@@ -363,6 +428,7 @@ int World_CollectFaces(const Ren_View *v, const Ren_Vec3 *camPos, const Map *map
     c.depth = 0;
     c.count = 0;
     c.stopped = 0;
+    world_cull_setup(&c, v);
 
     world_walk(&c, 0);
 

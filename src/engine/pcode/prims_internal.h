@@ -36,8 +36,9 @@ static inline int primi_int(const PcodeValue *a)
     return a->v.i;
 }
 
-/* Float argument. Retail reads the dword AS a float on both branches for the
- * motion prims but converts an int for others — check the body before using. */
+/* Float argument: a non-float tag is CONVERTED (retail `fild`, checked in the machine
+ * code of thrust 0x452460, jump 0x451cf0 and spawnXYZ 0x44e410; the decompiler prints
+ * both branches alike). */
 static inline float primi_float(const PcodeValue *a)
 {
     return (a->tag == (uint8_t)PCV_FLOAT) ? a->v.f : (float)a->v.i;
