@@ -11,14 +11,14 @@ make ENGINE=/path/to/src/engine          # needs libengine.a (make -C src/engine
 ./play.py --bot ./playbot --vpk TNP.VPK --vpk MAPS.VPK --out OUT new_game_0 COMPANY PRISON MDEPOT
 
 # the proof: same keys, plain engine, no bot
-tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --keys-only --frames 68578 \
+tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --keys-only --frames 68078 \
            --script tools/playthrough/routes/ending_recruit.keys
 ```
 
 The engine's log names the first level as `LEVEL: started COMPANY` and every later one as
 `LEVEL: entered NAME`; its last lines give the script faults. `--keys-only` makes the engine refuse a script that holds
 anything but `down` and `up` lines (no `warp`, no `cmd`).
-For a new route, `--frames` is the last frame in the file plus 60. With `--script` the engine
+For a new route, `--frames` is the last frame in the file plus a few hundred, so that the log shows what comes after it. With `--script` the engine
 takes fixed steps of 1/30 s (the first two frames are 1/10 s), plays no movies and loads no user
 settings. With `--flics` it plays them, and then the game runs differently: movies take frames, and a
 level that opens with one skips part of a frame. So a script fits the mode it was recorded in; give
@@ -31,7 +31,7 @@ so play the route again rather than expecting old keys to work.
 | `nav.c` | walkability and path search, from the map's polygons; it takes constants and entity offsets from the engine, but not its movers |
 | `play.py` | plays a list of plans, trying seeds |
 | `plans/` | the walkthrough of each level: where to go and what to press |
-| `routes/` | recorded key scripts, each with the commit it was made on |
+| `routes/` | recorded key scripts; the first line of each names the commit it was made on and its `--frames` |
 
 **What it may do.** It reads everything (actors, brushes, polygons). It plays through
 `Engine_HandleKey` alone and never writes an entity, a variable or a console command. No saves
@@ -61,6 +61,7 @@ One step per line, `#` comments. Coordinates are world units.
 | `crouch 0\|1` | stand up, crouch |
 | `shoot NAME N [X Y]`, `weapon N`, `item NAME` | fire at a thing; take a weapon; select an item and use it (`select NAME`: only select) |
 | `hold KEY N`, `sweep left\|right N` | bare keys, for machines such as the ILABS crane |
+| `drive X Y Z [R [V]]` | steer the vehicle one sits in (`press` mounts it) to there, at speed V |
 | `wait N [1]` | N frames; with 1, without fighting |
 | `exit LEVEL` | choose LEVEL at the exit just used and accept |
 | `end` | wait until the game has ended by itself and shows the menu |

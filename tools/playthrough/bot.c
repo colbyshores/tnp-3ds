@@ -818,12 +818,17 @@ static void play(void)
         }
         if (++age > 40) {
             car = g_nav; car.self = c; car.radius = mf(c, ENTITY_O_RADIUS); car.height = mf(c, ENTITY_O_HEIGHT); car.step = 3.0f; car.drop = 0.0f;
+            car.radius += 10.0f;         /* with room to turn, if there is such a way */
             n = Nav_Path(&car, o, s->v, r > 12.0f ? r - 4.0f : r, 60.0f, way, NAV_MAX_PATH); i = 0; age = 0;
+            car.radius -= 10.0f;
+            if (n == 0) n = Nav_Path(&car, o, s->v, r > 12.0f ? r - 4.0f : r, 60.0f, way, NAV_MAX_PATH);
             if (n == 0 && g_since % 41 == 1) { char m[120]; snprintf(m, sizeof m, "no way for the vehicle, closest %.0f,%.0f,%.0f", (double)g_nearest[0], (double)g_nearest[1], (double)g_nearest[2]); say(m); }
         }
         if (n == 0) { if (v > 0.0f) g_want[K_S] = 1; else if (v < 0.0f) g_want[K_W] = 1; if (g_since > 600) fail("no way for the vehicle"); return; }
+        car.radius -= 6.0f;              /* it may stand against a wall already */
         for (best = i, k = i; k < n && k < i + 16; k++) if (Nav_Straight(&car, o, way[k].p)) best = k;
-        i = best;
+        car.radius += 6.0f;
+        for (i = best; i < n - 1 && hypotf(way[i].p[0] - o[0], way[i].p[1] - o[1]) < 20.0f; i++) ;
         e = ang(atan2f(way[i].p[1] - o[1], way[i].p[0] - o[0]) - mf(c, ENTITY_O_YAW));
         if (hypotf(o[0] - was[0], o[1] - was[1]) > 1.0f) still = 0; else still++;
         memcpy(was, o, sizeof was);
