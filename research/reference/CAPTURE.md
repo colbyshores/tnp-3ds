@@ -151,3 +151,53 @@ Timings: dialogs appear ~4–6 s after launch; after the last OK the menu is up
 Only the harness's own processes were killed (`tnp.exe`, the `wineserver` under
 `/tmp/kilo/wine-tnp`, and `Xvfb :199`). A co-tenant `wineserver` (different
 prefix) was left untouched.
+
+## The 3D-card (Direct3D) mode
+
+Captured 2026-12-23. **It runs**: Wine 9.0's own `ddraw`, Mesa's software OpenGL, no dgVoodoo, no download. What was measured is in
+`research/notes/analysis/d3d-mode.md`, section 8.1. Pictures, scripts and the patched copy stay outside the repository
+(session folder `d3dcap/`: `env.sh start.sh stop.sh srv.py g.py sim.py cmpr.py mem.py t*.py patch.py cave*.s`).
+
+### Steps
+
+1. Private copy of `TC/`, with `research/bin/tnp_z_extract/tnp.exe` and `DEFAULT2.AVI` as `TNP/DEFAULT.AVI` (see above).
+2. Own display and prefix:
+   ```bash
+   Xvfb :1987 -screen 0 1024x768x24 +extension GLX +extension RANDR -nolisten tcp &
+   export DISPLAY=:1987 WINEPREFIX=<own folder> WINEARCH=win32 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe
+   wineboot --init
+   wine reg add 'HKCU\Software\Wine\Drivers' /v Audio /t REG_SZ /d "" /f                  # no sound
+   wine reg add 'HKCU\Software\Wine\Direct3D' /v VideoMemorySize /t REG_SZ /d 128 /f      # needed, see below
+   ```
+3. In `TNP.CFG`, take away the lines from `[directories]` on and add `vid_setmode 3` and `map nuclear`.
+   `vid_printavailablemodes` lists the modes; here: 0 and 1 windows, 2 `1024x768x8`, 3 `1024x768x16 D3D ALPHA FILTERED`.
+   Only the size of the Xvfb screen is offered.
+4. `wine tnp.exe -nosound -nointro -nomouse -logfile`. About 30 s later the level is on the screen. `import -window root x.png`.
+
+**The one trap**: "Insufficient texture memory. Returning to default video mode". The game reads the free texture memory as a
+signed number (0x403920) and wants 500000 bytes or more; the software driver reports gigabytes, which is negative.
+`VideoMemorySize` = 128 cures it. The mode choice itself needed no patch.
+
+### Patches in the private copy (all addresses virtual)
+
+| Address | Change | Why |
+|---|---|---|
+| 0x470e64, 0x4038d2, 0x47f9c6 | conditional jump made into a jump | no questions about movies, 256 colours, sound |
+| 0x480d0a | the call to 0x414ff0 (camera) goes to own code at 0x4eb6ac, in the room of unused `D3DERR_` texts | that code calls 0x414ff0, then puts a camera of ours into 0x6b8090 (eye), 0x6b8088 (yaw), 0x6b811c (pitch), 0x6b808c (roll) if asked, and runs one console command if asked |
+| in memory only: 0x4eb900 | copies two actor records of ours into the client's free slots 400 and 401 in each picture | a light and a sprite where we want them |
+| in memory only: 0x486c4e, 0x486c22 | the `and` masks of the flicker set to 0 | a moving light with a fixed radius |
+
+Nothing that draws or computes colours was changed, except the flicker while a light was compared.
+
+### Memory and camera
+
+`ptrace_scope` = 1 lets only a parent read the game's memory, so a small server starts Wine as its child and reads and writes
+`/proc/<pid>/mem` (as in `PAIRED_CAPTURE.md`). View direction = `(-sin(yaw)*sin(pitch), cos(yaw)*sin(pitch), -cos(pitch))`; pitch 0 looks
+straight down. Exact axes: 0x51a360 right, 0x51a370 up, 0x51a380 forward. Other useful places: 0x692720 (1 = 3D mode),
+0x6b6240 gamma table, 0x6b5d5c / 0x6b5da0 faces and their number, 0x5253cc client actors, 0x6bc580 squares of the lights' radii.
+
+### Mind
+
+* Brushes and items far from the player are not sent to the client, so they are missing where only the camera goes.
+* The colour of the screen is not cleared in a level: places without a face show the picture before.
+* Allow a few tenths of a second between a change and the picture; the software driver draws some 25 pictures a second.

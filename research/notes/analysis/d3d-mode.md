@@ -5,7 +5,8 @@ Drafted by Claude Opus 5.6. **Not yet checked by a second model** (project rule)
 
 Marks: **P** proven (read in the machine code or measured in the data), **I** inferred, **U** unknown.
 "3D" = Direct3D mode, "SW" = software mode. Addresses are virtual addresses in `tnp.exe`.
-Nothing here was compared with a picture of the original in 3D mode.
+Later the same day the original was run in its 3D mode and measured; section 8.1 says what that confirmed.
+Mark **M**: measured on the running original.
 
 ## 0. The answer in short
 
@@ -204,7 +205,7 @@ The code has a branch for an emulated card (flat shading, texture copied, no lig
 | Gamma | **not** applied to texels. The mode is set with the raw palette (0x482010 → 0x47e660 → 0x403920), later changes are ignored (0x4a4640). Only corner colours, particle and line colours go through the gamma table. GAMMA works by the light alone | P |
 | Index 0 | alpha 0 and black in every texture; all others alpha 255 (0x431870) | P |
 | Where index 0 is see-through | faces with flag 0x80000, faces with alpha < 255, all sprites. In a plain face it is drawn **black** | P |
-| Format | the card's best RGB with at least 4 bits a channel and 1 bit alpha, or paletted if offered (0x4050f0, 0x4051c0) | P |
+| Format | with Wine's driver A1R5G5B5, each channel cut to 5 bits without rounding (M). The rule: the card's best RGB with at least 4 bits a channel and 1 bit alpha, or paletted if offered (0x4050f0, 0x4051c0) | P |
 | Size | sides 16, 32, 64, 128, 256. Others are resized by picking single texels, no smoothing (0x405580, 0x431870) | P |
 | Mips | the TEX file's own mips 0, 1 and 2 as separate textures; mip 3 is never used (0x493b80) | P |
 | Choice of mip | one for the whole face, by its nearest corner in view depth `w`: 1 from 500, 2 from 1000. Walls (flag 0x4000): 320 and 640. That is twice the SW distance (`vp_mipdist` 250, `vp_mipdistwall` 160, 0x48d890) | P |
@@ -244,7 +245,8 @@ A card without alpha blending gets a dot pattern instead (stippled alpha). (P)
 
 ### 4.2 Order in a picture (0x486670)
 
-1. Clear screen and depth. 2. World faces front to back through the BSP, then solid actors and brushes.
+1. Clear depth; the colour is cleared only while a map loads or no level is shown (0x480a10, 0x403d30; seen: where no face covers the screen, the
+picture before stays). 2. World faces front to back through the BSP, then solid actors and brushes.
 3. Particles (0x48ca50). 4. See-through faces, blended sprites and shadows, sorted from far to near by height
 and plane (0x493970, the same list as SW). 5. Signs and names over players. 6. 2D. (P)
 
@@ -301,7 +303,7 @@ Pictures wider than 256 are cut in two halves (0x434140). (I)
 
 ### 4.7 Screen flashes and palette effects
 
-* `blackandwhite 1` (night vision, 0x482550): SW shows a grey palette. 3D sets the colour mask
+* `blackandwhite 1` (night vision, 0x482550): the status panels are hidden (0x41cd00). SW shows a grey palette. 3D sets the colour mask
   `DAT_006bc4a8` to 0xff00ff00: **only green light is left**, so the world is green. 2D is not changed. (P)
 * Every other palette change has no effect in 3D (0x4a4640). No separate screen flash was found. (P / U)
 
@@ -318,9 +320,13 @@ rhw = 1/w
 * `cx`, `cy` are width/2 and height/2; SW has them half a pixel less.
 * World faces are clipped to the view's planes, corner colours too (0x48f810); clipped brush and sprite likewise.
 * Triangles: **not a fan**. The loader cuts corners off, one by one, always the one whose triangle with its two
-  remaining neighbours is largest; of equal ones the first (end of 0x493f00, list at face +0x30). It counts in its own corner
+  remaining neighbours is largest; of equal ones the first (0x496267 to 0x4963e7, list at face +0x30). It counts in its own corner
   order, which is the file's order turned round. This matters, because colour is spread per triangle: the
-  port's fan (`triangleIndices`, PD-11) gives other colour runs inside faces with 4 or more corners. (P)
+  port's fan (`triangleIndices`, PD-11) gives other colour runs inside faces with 4 or more corners. (P, M)
+  "Largest" is decided on rounding, because equal areas are common: with `a = previous - corner`, `b = next - corner`
+  as 32 bit floats, the square of the cross product is `x*x + y*(float)y + z*(float)z` in double, and the best so
+  far is kept as a 32 bit float. For the last triangle the first corner that beats -1 is taken. Done like this the
+  list is equal to the original's in 16876 of 16879 faces; plain float or double arithmetic missed 1666 of 8281.
 * A face with more than 61 corners is not drawn. The largest that ships has 32. (P)
 * World faces are drawn only if the SW span test finds them visible; for a GPU with a depth buffer this has no effect on the picture. (I)
 * The picture is as large as the mode; the field of view does not depend on the mode.
@@ -393,12 +399,66 @@ and no see-through faces). They show that the reading makes sense; they are not 
 
 ## 8. Open questions
 
-1. No picture of the original in 3D mode was compared. `TC/dgVoodoo.conf` suggests that the installed copy can
-   run it: a screenshot of NUCLEAR at the test place would check the stretch, the gamma and the raw palette at once.
+1. Not measured on the running original: particles, lines, liquids, shadows, dimmers, faces with alpha 100, 2D by quads,
+   the change of mip at its distance.
 2. Cards differed: 16 bit, 4 or 5 bits a texel channel, dither. Which look is "right" is a decision.
 3. Effects 0x4efc08 (54 actor effects) draw through the functions above; they were not read one by one for 3D.
 4. Users of blend state 3 (0x43a620), and any full-screen flash, were not found. A search by calls only.
 5. Which weapon uses which muzzle flash.
+
+### 8.1 Measured on the running original (2026-12-23) - M
+
+The original runs in its 3D mode under Wine 9.0 with a software OpenGL (how: `research/reference/CAPTURE.md`, last part).
+Its memory was read, and its picture (1024x768, 16 bit) was compared with a small renderer of ours, made only from
+the formulas of this note, with the same camera. Our result was cut to 5-6-5 bits like the original's screen; one step
+of that is 8 for red and blue and 4 for green. "Off" is the mean absolute difference, in 0..255.
+
+**Compared exactly, in memory**
+
+| What | Result |
+|---|---|
+| Corner colours after the stretch (2.2) | NUCLEAR 46255 and MISSION 47633 corners: **no difference at all** |
+| Gamma table | GAMMA 0.8 and 0.4: no difference |
+| Triangle lists | NUCLEAR 8281 of 8281, MISSION 8595 of 8598 faces with 4 or more corners. A fan differs in 4009 and 4303 |
+| Radius of a moving light (2.4), some 400 pictures each | r 64: 64..127, r 96: 112..175, r 128: 65..315. Expected: 64..127, 112..175, 64..319 |
+| A light number without colour | becomes 0xffffffii: white |
+
+**Pictures.** Static world:
+
+| View (eye, direction) | Off | Same picture without the stretch | with gamma on texels too |
+|---|--:|--:|--:|
+| NUCLEAR -2522, 1737, -200, east (1) | 0.9 | 7.4 | 10.1 |
+| NUCLEAR, same place, south (1) | 0.7 | 5.6 | 8.3 |
+| the same at GAMMA 0.4 (1) | 1.1 | | |
+| MISSION 1203, 1561, 528, west | 0.55 | 8.6 (2) | 9.0 (2) |
+| MISSION 2427, 217, 528, east | 0.45 | 12.3 (2) | |
+| MISSION face 6575 (flag 2, alpha 150) | 0.9 on the face | | |
+
+(1) with whole 8 bit texels; the 5 bit texels were found after it. (2) only where the two differ by more than 12.
+Also worse where they differ: no gamma 4.9 against 0.5, no lower bound of 32 6.4 against 0.4 (MISSION west).
+Triangle cut: face 5922 off 2.7 with our cut and 11.0 with a fan, face 3611 0.5 and 7.7.
+
+Moving light, held at its smallest radius, at the corners it reaches: number 0x00c80064 r 96 off 0.4 (without the
+light 4.2), 0xc8782864 r 96 0.5 (7.1), white r 96 0.7 (10.8), 0x00c80064 r 208 0.4 (4.9). So the light works from corner to
+corner only, as section 6 says.
+
+Sprites: the player's picture was put on the blue street of MISSION and compared with itself at flag 0x400000
+(ratio of the mean brightness, red / green / blue):
+
+| Case | Measured | Formula |
+|---|---|---|
+| plain | 0.256 / 0.481 / 0.744 | 0.274 / 0.476 / 0.753 |
+| red light, r 128 | 1.115 / 0.481 / 0.744 | 1.145 / 0.476 / 0.753 |
+| the same, glowing (+50) | 1.352 / 0.669 / 0.909 | 1.374 / 0.661 / 0.918 |
+| light 40,40,200, r 96 | 0.346 / 0.598 / 1.000 | 0.369 / 0.601 / 1.000 |
+| flag 0x200, mean colour | 45.8 / 46.5 / 40.0 | 47.3 / 46.9 / 41.7 |
+| flag 0x1000, mean colour | 30.4 / 36.3 / 34.4 | 32.9 / 37.3 / 36.7 |
+| flag 0x10, range of the pulse | 0.23 to 0.80 | 0.24 to 0.81 |
+
+Night vision: red and blue are 0 in the whole world picture, green off 0.2.
+
+Limits: this is Wine's Direct3D on a software driver, not a card of 1997. Filter, dither and texture format depend on that.
+Wine showed no dither. What the program itself computes (all of the first table) does not depend on it.
 
 ## 9. For the GPU renderer
 
@@ -412,6 +472,7 @@ Minimum to be like the original:
    Colour = `number >> 8`; 0 means white. Take **both** kinds of light, with and without 0x100000. Not on brushes.
 4. `L = clamp(L, 32, 255)` per channel, then the gamma table (Tex_PresentPalette's curve, a 256-entry lookup).
 5. **Pixel** = texel (raw `VAMPIRE.PAL`, no gamma) x L / 255. Alpha = 1, or 150/255 (flag 2), or 100/255 (flag 4).
+   To look like a card of the time, cut texels to 5 bits a channel and the screen to 5-6-5; that is a matter of taste.
 6. **Texel** index 0: alpha 0. Discard for flag 0x80000, for flags 2 and 4 and for sprites; black elsewhere.
 7. **States**: depth test <=, depth write on for all; blend source alpha for see-through. Order as in 4.2.
 8. **Sprites**: one colour, formulas in 4.3. Shadow black with 150/255.
