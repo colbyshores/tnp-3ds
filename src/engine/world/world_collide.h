@@ -101,11 +101,14 @@ typedef struct WorldMove {
 /* Fill the block from the entity; delta = velocity * dt. */
 void WorldCollide_Begin(const World *w, int slot, float dt, WorldMove *m);
 
-/* Run the move. 0 = refused (ledge): the entity must keep its old state. Messages that
- * retail sends from inside the mover are posted here. */
+/* Run the move. 0 = refused (ledge, or dt <= 0): do not call _Finish, so the entity keeps
+ * its origin, velocity and +0x11c. (The driver has by then cleared "resting" and "on an
+ * actor" in +0x120, as retail does.) Messages that retail sends from inside the mover are
+ * posted here. */
 int  WorldCollide_Move(World *w, WorldMove *m, float dt);
 
-/* Write origin, velocity, flags and measured speed / heading back. */
+/* Write origin, velocity, flags and measured speed / heading back. With dt <= 0 the speed
+ * is 0. */
 void WorldCollide_Finish(World *w, const WorldMove *m, float dt);
 
 /* Post the collected events, then the touches of non-solid polyobjs. `total` is the

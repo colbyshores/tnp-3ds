@@ -41,27 +41,19 @@ SDL2_LIBS  := $(shell $(PKGCONFIG) --libs sdl2 2>/dev/null)
 MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
-# Everything the scene lane's render path reaches, i.e. the engine's own object
-# set minus the two files that belong to the binary rather than to the library.
-SRCS := scene_entity_realtest.c \
-        $(ENGINE)/scene/scene.c \
-        $(ENGINE)/anim/anim.c \
-        $(ENGINE)/entity/entity.c \
-        $(ENGINE)/map/map.c \
-        $(ENGINE)/seq/seq.c \
-        $(ENGINE)/tex/tex.c \
-        $(ENGINE)/resource/resource.c \
-        $(ENGINE)/zone/zone.c \
-        $(ENGINE)/render/fb.c \
-        $(ENGINE)/render/render.c \
-        $(ENGINE)/render/video_sink.c \
-        $(ENGINE)/render/span.c \
-        $(ENGINE)/render/view/view.c \
-        $(ENGINE)/render/world/world.c \
-        $(ENGINE)/render/project/project.c \
-        $(ENGINE)/render/munge/munge.c \
-        $(ENGINE)/render/sprite/sprite.c \
-        $(wildcard $(ENGINE)/pcode/*.c)
+SRCS := scene_entity_realtest.c
+
+.DEFAULT_GOAL := all
+LIBENGINE := $(ENGINE)/libengine.a
+.PHONY: engine-lib
+engine-lib:
+	@$(MAKE) -s -C $(ENGINE) libengine.a
+$(LIBENGINE): engine-lib
+
+# The sanitizer builds compile the engine sources too: the library is not instrumented.
+ENGINE_SRCS := $(filter-out $(ENGINE)/engine_main.c,$(wildcard $(ENGINE)/*.c)) \
+        $(filter-out $(ENGINE)/tests/%,$(wildcard $(ENGINE)/*/*.c)) \
+        $(foreach d,view world project munge sprite,$(wildcard $(ENGINE)/render/$(d)/*.c))
 
 HDRS := $(ENGINE)/scene/scene.h $(ENGINE)/entity/entity.h $(ENGINE)/map/map.h \
         $(ENGINE)/seq/seq.h $(ENGINE)/tex/tex.h $(ENGINE)/anim/anim.h
@@ -78,8 +70,8 @@ MAPNAME ?= MAPS\COMPANY.VBM
 
 all: $(BIN) $(ANIMBIN)
 
-$(BIN): $(SRCS) $(HDRS)
-	$(CC) $(CPPFLAGS) $(SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+$(BIN): $(SRCS) $(HDRS) $(LIBENGINE)
+	$(CC) $(CPPFLAGS) $(SRCS) $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 # The animation-tick harness compiles the same engine object set with its own
 # main; it reaches the anim clock directly (Anim_FrameAtFrame / Anim_ClassifyChain)
@@ -87,7 +79,7 @@ $(BIN): $(SRCS) $(HDRS)
 ANIM_SRCS := scene_anim_realtest.c $(filter-out scene_entity_realtest.c,$(SRCS))
 
 $(ANIMBIN): $(ANIM_SRCS) $(HDRS)
-	$(CC) $(CPPFLAGS) $(ANIM_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(ANIM_SRCS) $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 realtest: $(BIN)
 	./$(BIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
@@ -97,12 +89,12 @@ animtest: $(ANIMBIN)
 
 asan: scene_entity_realtest.c $(HDRS)
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) \
-	    $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $(BIN)-asan
+	    $(ENGINE_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $(BIN)-asan
 	./$(BIN)-asan "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 
 animtest-asan: scene_anim_realtest.c $(HDRS)
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(ANIM_SRCS) \
-	    $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $(ANIMBIN)-asan
+	    $(ENGINE_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $(ANIMBIN)-asan
 	./$(ANIMBIN)-asan "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 
 # The renderer-sink harness exercises only the Video-menu type-4 sinks (scene.h),
@@ -115,7 +107,7 @@ sinktest: $(SINKBIN)
 	./$(SINKBIN)
 
 $(SINKBIN): $(SINK_SRCS) $(HDRS)
-	$(CC) $(CPPFLAGS) $(SINK_SRCS) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+	$(CC) $(CPPFLAGS) $(SINK_SRCS) $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 clean:
 	rm -f $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)

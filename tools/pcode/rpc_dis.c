@@ -5,6 +5,7 @@
  *      src/engine/pcode/{object,opcodes}.c src/pal/libpal.a <SDL libs> -lm -o rpc_dis
  *   ./rpc_dis SCRIPTS.RPC PlayerThink [more names...]     (name or 0xCODEADDR)
  *   ./rpc_dis SCRIPTS.RPC -callers primName               who calls a prim/routine
+ *   ./rpc_dis SCRIPTS.RPC -all                            every service and routine
  *
  * Reads a user-supplied object; prints natural, prim, routine and string names.
  */
@@ -72,13 +73,17 @@ static void dis(uint32_t addr, const char *want)
 int main(int argc, char **argv)
 {
     FILE *f; long n; void *b; ObjectWarnings w; uint32_t i, k = 0; int a;
-    if (argc < 3 || !(f = fopen(argv[1], "rb"))) { fprintf(stderr, "usage: rpc_dis OBJ name... | -callers name\n"); return 2; }
+    if (argc < 3 || !(f = fopen(argv[1], "rb"))) { fprintf(stderr, "usage: rpc_dis OBJ name... | -callers name | -all\n"); return 2; }
     fseek(f, 0, SEEK_END); n = ftell(f); rewind(f); b = malloc(n);
     if (fread(b, 1, n, f) != (size_t)n || Object_Load(b, n, &O, &w) != 0) return 1;
     starts = malloc(sizeof *starts * (O->serviceCount + O->routineCount));
     for (i = 0; i < O->serviceCount; i++) starts[k++] = O->services[i].codeAddr;
     for (i = 0; i < O->routineCount; i++) starts[k++] = O->routines[i].codeAddr;
     qsort(starts, k, sizeof *starts, cmp); nstarts = k;
+    if (!strcmp(argv[2], "-all")) {
+        for (i = 0; i < nstarts; i++) if ((!i || starts[i] != starts[i-1]) && starts[i] != 0xffffffffu) dis(starts[i], NULL);
+        return 0;
+    }
     if (!strcmp(argv[2], "-callers") && argc > 3) {
         for (i = 0; i < nstarts; i++) if ((!i || starts[i] != starts[i-1]) && starts[i] != 0xffffffffu) dis(starts[i], argv[3]);
         return 0;

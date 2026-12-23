@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "prims.h"
+#include "object.h"
 #include "vm.h"
 
 /* ------------------------------------------------------------------ */
@@ -36,6 +37,14 @@
 
 static char g_pal_capture[512];
 static int  g_pal_calls;
+
+/* prims.c resolves literal names through the object; this suite has none
+ * (vm_selftest.c covers that path with a real one). */
+int32_t Object_StringIdentity(const PcodeObject *o, const char *s)
+{
+    (void)o; (void)s;
+    return -1;
+}
 
 void PAL_Log(const char *msg)
 {
@@ -208,7 +217,7 @@ static void test_registry_basics(void)
     PcodePrims_Reset();
     PcodePrims_Init();
 
-    CHECK(PcodePrims_Count() == 56, "Init registers exactly 56 built-ins");
+    CHECK(PcodePrims_Count() == 58, "Init registers exactly 58 built-ins");
 
     /* Pinned names present with pinned arities. */
     p = PcodePrims_FindByName("sysprint"); CHECK(p && p->arity == 1, "sysprint arity 1");
@@ -302,7 +311,7 @@ static void test_registry_basics(void)
 
     /* Init is idempotent. */
     PcodePrims_Init();
-    CHECK(PcodePrims_Count() == 56, "Init is idempotent");
+    CHECK(PcodePrims_Count() == 58, "Init is idempotent");
 }
 
 static void test_register_find_call(void)
@@ -2428,6 +2437,21 @@ static void test_camera_prims(void)
         CHECK(float_eq(vm.stack[0].v.f, 0.0f) && float_eq(vm.stack[1].v.f, 0.0f) &&
               float_eq(vm.stack[2].v.f, 1.0f), "crossProduct y x z = x");
     }
+
+    /* ---- normalize: MULTI, pushes z,y,x of v/|v|; acos ---- */
+    p = PcodePrims_FindByName("normalize");
+    CHECK(p != NULL && p->arity == 3, "normalize registered, arity 3");
+    if (p) {
+        vm.sp = 0;
+        args[0]=vf(2); args[1]=vf(-3); args[2]=vi(6);   /* |v| = 7 */
+        CHECK(PcodePrim_MultiCall(p, &vm, args, 3) == PCODE_PRIM_OK && vm.sp == 3,
+              "normalize pushes 3 floats");
+        CHECK(float_eq(vm.stack[0].v.f, 6.0f/7.0f) && float_eq(vm.stack[1].v.f, -3.0f/7.0f) &&
+              float_eq(vm.stack[2].v.f, 2.0f/7.0f), "normalize push order z, y, x");
+    }
+    p = PcodePrims_FindByName("acos");
+    CHECK(p != NULL && PcodePrim_Call(p, NULL, (args[0]=vf(-1), args), 1, &ret) == PCODE_PRIM_OK &&
+          ret.tag == PCV_FLOAT && float_eq(ret.v.f, 3.14159265f), "acos(-1) = pi");
 
     /* ---- findActor: MULTI, pool scan by type mask + count ---- */
     {

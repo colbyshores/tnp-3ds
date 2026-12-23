@@ -48,7 +48,7 @@ LDLIBS  := -lm
 
 SELF := vm_selftest
 SRCS  = vm_selftest.c $(PCODE)/vm.c $(PCODE)/opcodes.c $(VALUES) \
-        $(PCODE)/object.c $(PCODE)/prims.c
+        $(PCODE)/object.c $(PCODE)/prims.c $(PCODE)/prims_query.c
 
 .PHONY: all check asan clean
 
@@ -66,7 +66,7 @@ $(SELF): $(SRCS) $(PCODE)/vm.h $(PCODE)/opcodes.h $(PCODE)/object.h $(PCODE)/pri
 check: $(SELF)
 	./$(SELF)
 
-asan: $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/object.c $(PCODE)/prims.c vm_selftest.c
+asan: $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/object.c $(PCODE)/prims.c $(PCODE)/prims_query.c vm_selftest.c
 	$(CC) $(CPPFLAGS) -g -fsanitize=address,undefined $(SRCS) -o $(SELF)-asan $(LDLIBS)
 	./$(SELF)-asan
 

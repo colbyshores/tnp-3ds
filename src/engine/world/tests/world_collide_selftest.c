@@ -245,6 +245,19 @@ static const WorldMsg *msg(int slot, int type, int *count)
     return found;
 }
 
+/* Place of the first message of a type in the queue, -1 when absent. */
+static int msg_place(int slot, int type)
+{
+    int16_t h;
+    int     i, n = 0;
+
+    memcpy(&h, Entity_ConstAt(&T.pool, slot)->bytes + 0x1acu, sizeof h);
+    for (i = h; i > 0; i = T.world.msg.pool[i].next, n++)
+        if (T.world.msg.pool[i].type == type)
+            return n;
+    return -1;
+}
+
 static int is_msg(const WorldMsg *m, float a, float b, float c, float d)
 {
     return m != NULL && fabsf(m->p[0] - a) < 1e-3f && fabsf(m->p[1] - b) < 1e-3f &&
@@ -644,6 +657,31 @@ static void ledge(void)
        "0x10 = where it stands and the way back");
 }
 
+/* 0x4615e0 measures to the edges as pushed out by the probe's hull (radius 1 here). Ahead
+ * are edge A, 10 away and square on, and edge B, 1.9 away but at a slant: bare distances
+ * along the walk are 10 and 1.9 / 0.2 = 9.5, pushed-out ones 11 and 14.5. */
+static void ledge_edges(void)
+{
+    const float     nx = 0.2f, ny = sqrtf(1.0f - 0.04f);
+    const float     tx = nx * 1.9f - ny * 100.0f, ty = ny * 1.9f + nx * 100.0f;
+    const float     len = (10.0f - tx) / ny;
+    const float     a[3] = { tx, ty - 200.0f, 0 }, v[3] = { 0, 200, 0 };
+    const float     u[3] = { ny * len, -nx * len, 0 };
+    Entity         *w;
+    const WorldMsg *m;
+    int             ws;
+
+    reset();
+    (void)quad(a, u, v, 0);
+    (void)floor_at(-400, -400, 400, 400, -300, 0);
+    start();
+    w = actor(&ws, 0, 0, 0.25f, WC_F_SOLID | WC_F_GRAVITY | WC_F_LEDGE_STOP);
+    Entity_SetVelocity(w, 400, 0, 0);
+    step(1);
+    m = msg(ws, 0x10, NULL);
+    ok(m != NULL && fabsf(fabsf(m->p[3]) - PI) < 1e-3f, "0x10 picks the edge the hull crosses first");
+}
+
 static void ceilings(void)
 {
     const float     a[3] = { -400, -400, 100 }, u[3] = { 0, 800, 0 }, v[3] = { 800, 0, 0 };
@@ -687,12 +725,72 @@ static void turning(void)
     Entity_SetFloat(e, 0xd0u / 4u, 0.05f);
     step(2);
     ok(is_msg(msg(s, 0x39, NULL), 0, 0, -1, -1) && msg(s, 0x38, NULL) == NULL, "pitch arrival is 0x39");
+    /* 0x46f1b0 lands every axis that is within 0.01 before it turns any: roll (0x3a) is
+     * there already, pitch (0x39) gets there by turning, so roll reports first. */
+    World_ResetMessages(&T.world);
+    e = actor(&s, 0, 0, 100, WC_F_SOLID);
+    Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, WC_F1_TURN_MSG);
+    Entity_SetFloat(e, 0xc4u / 4u, 3.0f);
+    Entity_SetFloat(e, 0xd0u / 4u, 0.05f);
+    Entity_SetFloat(e, 0xc8u / 4u, 3.0f);
+    Entity_SetFloat(e, 0xd4u / 4u, 0.005f);
+    step(1);
+    ok(msg_place(s, 0x3a) == 0 && msg_place(s, 0x39) == 1, "axes already on target report first");
+    near_(Entity_GetFloat(e, 0xa8u / 4u), 0.05f, 1e-6f, "both arrive in that frame");
+    /* A speed of the wrong sign makes no difference within 0.01 of the target. */
+    e = actor(&s, 0, 0, 100, WC_F_SOLID);
+    Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, WC_F1_TURN_MSG);
+    Entity_SetFloat(e, 0xc4u / 4u, -1.0f);
+    Entity_SetFloat(e, 0xd0u / 4u, 0.005f);
+    step(1);
+    ok(Entity_GetFloat(e, 0xa8u / 4u) == 0.005f && Entity_GetFloat(e, 0xc4u / 4u) == 0.0f &&
+           msg_place(s, 0x39) == 0, "within 0.01 it snaps even with a negative speed");
+    e = actor(&s, 0, 0, 100, WC_F_SOLID);
     Entity_SetVelocity(e, 20000, 5, 5);
     step(1);
     ok(vel(e, 0) == 0.0f && vel(e, 1) == 0.0f && vel(e, 2) == 0.0f, "over 10000 is stopped");
     Entity_SetVelocity(e, NAN, 0, 0);
     step(1);
     ok(vel(e, 0) == 0.0f && pos(e, 0) == 0.0f, "so is a NaN");
+}
+
+static int hook_calls;
+
+static void kill_actor(World *w, Entity *e, int slot)
+{
+    (void)e;
+    hook_calls++;
+    Entity_Destroy(w->pool, slot);
+    /* what a port hook could leave in the freed slot */
+    Entity_SetVelocity(Entity_At(w->pool, slot), 300, 0, 0);
+}
+
+static void hooks(void)
+{
+    WorldMove m;
+    Entity   *e;
+    int       s;
+    float     x;
+
+    printf("port seams\n");
+    reset();
+    (void)floor_at(-400, -400, 400, 400, 0, 0);
+    start();
+    e = actor(&s, 5, 0, 100, WC_F_SOLID);
+    x = pos(e, 0);
+    hook_calls = 0;
+    World_SetPreMotion(&T.world, kill_actor);
+    T.world.motionFn(&T.world, e, s, DT);
+    World_SetPreMotion(&T.world, NULL);
+    ok(hook_calls == 1 && !Entity_IsLive(&T.pool, s), "the pre-motion hook may destroy the actor");
+    ok(pos(e, 0) != x + 300.0f * DT * 0.99f && !Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED),
+       "whose slot is then not moved");
+
+    e = actor(&s, 0, 0, 100, WC_F_SOLID);
+    WorldCollide_Begin(&T.world, s, 0.0f, &m);
+    m.origin[0] = 5.0f;
+    WorldCollide_Finish(&T.world, &m, 0.0f);
+    near_(Entity_GetFloat(e, WC_O_SPEED / 4u), 0.0f, 0.0f, "no time, no speed (not inf)");
 }
 
 static void pushing(void)
@@ -751,6 +849,25 @@ static void pushing(void)
     near_(pos(a, 2), 6.0f, 1e-2f, "who goes up with it");
     ok(Entity_GetInt(a, WC_O_RIDING / 4u) == bs, "and stays on");
 
+    /* The same lift with 3 units of headroom. The rider moves up 2 of 8 and is held; the
+     * room formula takes its movement along the push from the rider's own move block,
+     * whose z the mover has cleared, so those 2 units do not count:
+     * (1 - 1.5 + 0) * 0.95 < 0. Counting them would give 1.425 / 8. */
+    {
+        const float c[3] = { -400, -400, 44 }, cu[3] = { 0, 800, 0 }, cv[3] = { 800, 0, 0 };
+        const float l4[3] = { -50, -50, -10 }, h4[3] = { 50, 50, 0 }, up8[3] = { 0, 0, 8 };
+        reset();
+        (void)quad(c, cu, cv, 0);
+        brush(0, l4, h4, 0);
+        start();
+        a = actor(&as, 0, 0, 1, MOVER);
+        b = brush_actor(&bs, 0, 0);
+        near_(WorldCollide_PushLinear(&T.world, bs, up8, DT), 0.0f, 0.0f,
+              "a rider under a ceiling stops the lift outright");
+        near_(pos(a, 2), 3.0f, 1e-2f, "after taking up the headroom");
+        ok(is_msg(msg(bs, 0x14, NULL), (float)as, 0.0f, -1.0f, -1.0f), "and 0x14 says so");
+    }
+
     reset();
     (void)floor_at(-900, -900, 900, 900, -500, 0);
     {
@@ -784,8 +901,10 @@ int main(void)
     brushes();
     riding();
     ledge();
+    ledge_edges();
     ceilings();
     turning();
+    hooks();
     pushing();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);

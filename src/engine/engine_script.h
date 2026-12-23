@@ -6,6 +6,7 @@
  *   <frame> cmd <console command...>
  *   <frame> shot <path.ppm>        the presented frame
  *   <frame> state                  log the player's position, health and level
+ *   <frame> list [text]            log live actors whose class name contains text
  *   <frame> warp <x> <y> <z> [yaw degrees]
  */
 #ifndef TNP_ENGINE_SCRIPT_H

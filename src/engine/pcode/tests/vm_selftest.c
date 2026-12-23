@@ -1000,12 +1000,15 @@ static void test_bounds_and_decode(void)
     int i;
     int rc;
 
-    /* underflow: POP1 with nothing on the stack */
+    /* POP1 with nothing on the stack is not a fault in retail (it only moves the
+     * pointer) and a shipped script relies on it; the values after it still pair up. */
     asm_reset(&a);
     asm_b(&a, I_POP1);
+    asm_push_int(&a, 7);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, F_UNDER);
+    expect_clean(&vm, rc);
+    CHECKF(vm.sp == 1 && vm.stack[0].v.i == 7, "a push after an empty drop is kept");
 
     /* underflow through arithmetic */
     asm_reset(&a);
@@ -1037,7 +1040,8 @@ static void test_bounds_and_decode(void)
     asm_b(&a, 5);
     asm_ret(&a);
     rc = run(&vm, &a, 0);
-    expect_fault(&vm, rc, F_UNDER);
+    expect_clean(&vm, rc);          /* over-popping only empties the stack */
+    CHECKF(vm.sp == 0, "POPD past the bottom leaves an empty stack");
 
     /* overflow: more pushes than PC_STACK_MAX */
     asm_reset(&a);
@@ -3228,6 +3232,46 @@ static void test_member_deposit_underflow(void)
  * the dword 0, while storing the pointer's low 32 bits would leave a large
  * non-zero dword that names no string at all.
  */
+/* findActorNamed / findAllActorsNamed / countActorsNamed with a literal: the argument
+ * arrives as resolved text and must match the INDEX actors carry at +0x1c. */
+static void test_named_prims_take_literals(void)
+{
+    static uint8_t pool[4 * PC_ENTITY_SIZE_BYTES];
+    ObjBuf       b;
+    size_t       len = build_vm_object(&b);
+    PcodeObject *o = NULL;
+    PcodeVm      vm;
+    PcodeValue   arg, ret;
+    uint32_t     live = 0x80000000u, name = 0u, other = 9u;
+    int          i;
+
+    CHECKF(Object_Load(b.d, len, &o, NULL) == OBJECT_OK, "synthetic object must load");
+    if (o == NULL) return;
+    PcodePrims_Reset();
+    PcodePrims_Init();
+    memset(pool, 0, sizeof pool);
+    for (i = 0; i < 4; i++) {
+        memcpy(pool + (size_t)i * PC_ENTITY_SIZE_BYTES + 0x11c, &live, 4);
+        memcpy(pool + (size_t)i * PC_ENTITY_SIZE_BYTES + 0x1c, i >= 2 ? &name : &other, 4);
+    }
+    PcodeVm_Init(&vm);
+    PcodeVm_BindObject(&vm, o);
+    vm.entityPoolBase = pool; vm.selfPoolCount = 4; vm.selfIndex = 0;
+    memset(&arg, 0, sizeof arg);
+    arg.tag = PCV_STRING; arg.v.s = Object_String(o, 0);
+    CHECKF(PcodePrim_Call(PcodePrims_FindByName("findActorNamed"), &vm, &arg, 1, &ret) == 0 &&
+           ret.tag == PCV_ENTITY && ret.v.i == 2, "findActorNamed(literal) = %d, want 2", ret.v.i);
+    CHECKF(PcodePrim_Call(PcodePrims_FindByName("countActorsNamed"), &vm, &arg, 1, &ret) == 0 &&
+           ret.v.i == 2, "countActorsNamed(literal) = %d, want 2", ret.v.i);
+    vm.sp = 0;
+    CHECKF(PcodePrim_MultiCall(PcodePrims_FindByName("findAllActorsNamed"), &vm, &arg, 1) == 0 &&
+           vm.sp == 3 && vm.stack[2].v.i == 2, "findAllActorsNamed(literal) pushes 2 + count");
+    arg.v.s = "not in the table";
+    PcodePrim_Call(PcodePrims_FindByName("findActorNamed"), &vm, &arg, 1, &ret);
+    CHECKF(ret.v.i == -1, "text outside the table matches nobody");
+    Object_Free(o);
+}
+
 static void test_member_resolved_string_index(void)
 {
     ObjBuf       b;
@@ -3887,6 +3931,7 @@ int main(void)
     test_member_range_fault();
     test_member_deposit_underflow();
     test_member_resolved_string_index();
+    test_named_prims_take_literals();
     test_callas_prim_discards_self();
     test_var_string_typed_zero();
     test_self_index_pool();

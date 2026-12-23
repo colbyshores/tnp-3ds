@@ -52,6 +52,11 @@ ASSET_LIB := $(wildcard ../asset/libasset.a)
 $(BIN): $(OBJS) $(PAL_LIB) $(ASSET_LIB)
 	$(CC) $(CPPFLAGS) $(INCS) $(OBJS) $(PAL_LIB) $(ASSET_LIB) $(LDLIBS) -o $@
 
+# Everything but main(), for tests that need most of the engine: link this instead of
+# listing engine sources by hand, which goes stale.
+libengine.a: $(filter-out engine_main.o,$(OBJS))
+	rm -f $@ && $(AR) rcs $@ $^
+
 %.o: %.c
 	$(CC) $(CPPFLAGS) $(INCS) -c $< -o $@
 
@@ -74,4 +79,4 @@ boundary: $(OBJS)
 	 echo "PAL boundary OK"
 
 clean:
-	rm -f $(OBJS) $(OBJS:.o=.d) $(BIN)
+	rm -f $(OBJS) $(OBJS:.o=.d) $(BIN) libengine.a

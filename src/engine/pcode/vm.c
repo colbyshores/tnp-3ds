@@ -683,18 +683,18 @@ static int vm_peek_top(PcodeVm *vm, PcodeValue *out)
     return 0;
 }
 
-/* Pop `n` values and discard them. */
-static int vm_drop(PcodeVm *vm, int32_t n)
+/*
+ * Discard `n` values. Retail only subtracts from its stack pointer (0x457d90 family), and
+ * a shipped script depends on that: CallDamage (0x4c75) can fall off its end without a
+ * result, which DangerousGasSprayAI then drops, taking the pointer to -1 before it goes
+ * on to remove itself.
+ * PORT DECISION: stop at an empty stack instead of going below it. Later pushes and pops
+ * pair up exactly as in retail; only the unused depth differs.
+ */
+static void vm_drop(PcodeVm *vm, int32_t n)
 {
-    PcodeValue scratch;
-    int32_t    i;
-
-    for (i = 0; i < n; i++) {
-        if (vm_pop(vm, &scratch) != 0) {
-            return -1;
-        }
-    }
-    return 0;
+    if (n > 0)
+        vm->sp = (n < vm->sp) ? vm->sp - n : 0;
 }
 
 /*
@@ -1085,20 +1085,12 @@ static PcodeValue pc_from_raw32(uint32_t raw, uint8_t tag)
  */
 static int pc_string_index_of(const PcodeVm *vm, const char *s, uint32_t *outIndex)
 {
-    uint32_t n;
-    uint32_t i;
+    int32_t i = (vm->object != NULL) ? Object_StringIdentity(vm->object, s) : -1;
 
-    if (vm->object == NULL || s == NULL) {
+    if (i < 0)
         return 0;
-    }
-    n = Object_StringCount(vm->object) + Object_ServiceCount(vm->object);
-    for (i = 0; i < n; i++) {
-        if (Object_String(vm->object, (int32_t)i) == s) {
-            *outIndex = i;
-            return 1;
-        }
-    }
-    return 0;
+    *outIndex = (uint32_t)i;
+    return 1;
 }
 
 /*
@@ -1963,9 +1955,7 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
         /* ---- stack shufflers ------------------------------------------- */
         case PC_OP_POP1: case PC_OP_POP2: case PC_OP_POP3: case PC_OP_POP4:
         case PC_OP_POP5: case PC_OP_POP6: case PC_OP_POP7: case PC_OP_POP8:
-            if (vm_drop(vm, (int32_t)instr.opcode - PC_OP_POP1 + 1) != 0) {
-                goto finished;
-            }
+            vm_drop(vm, (int32_t)instr.opcode - PC_OP_POP1 + 1);
             pc = instr.nextPc;
             continue;
 
@@ -1981,17 +1971,13 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
             if (n.v.i < 0) {
                 PCVM_SET_FAULT(PCVM_STACK_UNDERFLOW);
             }
-            if (vm_drop(vm, n.v.i) != 0) {
-                goto finished;
-            }
+            vm_drop(vm, n.v.i);
             pc = instr.nextPc;
             continue;
         }
 
         case PC_OP_POPD:           /* PD-V5: count is the operand byte */
-            if (vm_drop(vm, (int32_t)code[pc + 1]) != 0) {
-                goto finished;
-            }
+            vm_drop(vm, (int32_t)code[pc + 1]);
             pc = instr.nextPc;
             continue;
 

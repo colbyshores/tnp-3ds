@@ -862,6 +862,34 @@ int32_t Object_StringIndex(const PcodeObject *o, const char *text)
     return 0;                              /* retail interner miss is 0 */
 }
 
+int32_t Object_StringIdentity(const PcodeObject *o, const char *s)
+{
+    uint32_t i, n;
+
+    if (o == NULL || s == NULL)
+        return -1;
+    /* The loader walks the heap once, so stringOffsets ascends. */
+    if (o->stringCount > 0 &&
+        (uintptr_t)s >= (uintptr_t)(o->blob + o->stringOffsets[0]) &&
+        (uintptr_t)s <= (uintptr_t)(o->blob + o->stringOffsets[o->stringCount - 1])) {
+        uint32_t off = (uint32_t)((uintptr_t)s - (uintptr_t)o->blob);
+        uint32_t lo = 0, hi = o->stringCount - 1;
+
+        while (lo < hi) {
+            uint32_t mid = lo + (hi - lo) / 2;
+            if (o->stringOffsets[mid] < off) lo = mid + 1;
+            else hi = mid;
+        }
+        if (o->stringOffsets[lo] == off)
+            return (int32_t)lo;
+    }
+    n = o->stringCount + o->serviceCount;
+    for (i = o->stringCount; i < n; i++)
+        if (Object_String(o, (int32_t)i) == s)
+            return (int32_t)i;
+    return -1;
+}
+
 const char *Object_String(const PcodeObject *o, int32_t index)
 {
     uint32_t i;

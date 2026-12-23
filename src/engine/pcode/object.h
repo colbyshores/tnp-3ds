@@ -423,6 +423,12 @@ const char *Object_String(const PcodeObject *o, int32_t index);
 int32_t Object_StringIndex(const PcodeObject *o, const char *text);
 
 /*
+ * The index whose Object_String() is exactly the pointer `s`, or -1. For a string the
+ * interpreter pushed itself: identity, not a text search, so duplicates stay distinct.
+ */
+int32_t Object_StringIdentity(const PcodeObject *o, const char *s);
+
+/*
  * The source script file a Services/Routines record was compiled from, i.e. the
  * resolved meaning of ObjectEntry::field2. The retail reader treats the index as
  * a SIGNED short, and so does this. NULL when it does not resolve (also NULL for

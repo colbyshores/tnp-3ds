@@ -296,10 +296,9 @@ struct World;
 #include "world_msg.h"
 typedef void (*WorldMotionFn)(struct World *world, Entity *e, int slot, float dt);
 
-/* Optional pre-motion hook (engine player-intent application). Called after a
- * mover's velocity is read (script tick done) and before the PD-W7 gate/physics;
- * the hook may rewrite the entity's velocity so engine input wins over a
- * script-written velocity at the motion boundary. */
+/* Optional pre-motion hook (engine player-intent application). Called for each actor after
+ * all scripts and before its velocity is read; it may rewrite the velocity so that engine
+ * input wins over the script's. If it destroys the actor, the slot is not moved. */
 typedef void (*WorldPreMotionFn)(struct World *world, Entity *e, int slot);
 
 typedef struct World {
@@ -313,7 +312,7 @@ typedef struct World {
     uint32_t            budget;       /* per-tick run cap, 0 = unlimited (PD-W2) */
     WorldStats          stats;
 
-    /* --- mover motion (C11). Off until World_SetMotion (PD-W7..PD-W10). ----- */
+    /* --- mover motion (C11). Off until World_SetMotion (world_motion.c). ------ */
     WorldMotionFn       motionFn;       /* NULL = no motion applied in a tick    */
     WorldPreMotionFn    preMotion;      /* NULL = no pre-motion intent override  */
     const Map          *map;            /* collision source, borrowed            */
@@ -497,42 +496,22 @@ void World_ResetStats(World *world);
 /* Mover motion (C11)                                                  */
 /* ------------------------------------------------------------------ */
 /*
- * After the per-entity script step, World_Tick applies motion to live MOVER
- * entities through the physics core. The integration is:
+ * After every script of the frame has run, World_Tick calls the motion hook once per live
+ * slot, in slot order. world_motion.c installs the retail actor driver (0x462920); its
+ * header describes the rules and world_collide.h the mover. In short:
  *
- *   1. read the entity velocity from entity +0x74/+0x78/+0x7c (PINNED — audit
- *      row 31: move-block +0x10 velocity comes from entity +0x74..7c; the move
- *      block's own +0x10 is the COPY, not the entity field);
- *   2. gravity: velocity.z -= g*dt (g = a_gravity 2400 or a_lowgravity 1200).
- *      Because delta is then built as velocity*dt, this reproduces the pinned
- *      "gravity enters delta.z as g·dt²" (audit §8 item 1) while letting free
- *      fall accumulate in the persisted velocity (PD-W8);
- *   3. friction: Phys_ApplyFriction on velocity.xy (the Quake PM_Friction law,
- *      note §8 / audit #100);
- *   4. build a PhysMoveBlock from the entity origin (+0x68/6c/70), collider
- *      radius/height (+0xdc/+0xe0), spawner (+0x24), flag words (+0x11c/+0x120)
- *      and delta = velocity*dt (PINNED — audit row 32: delta is velocity*frametime,
- *      NOT entity +0x80), sweepMask = faces|actors|polyobjs (the entity-builder
- *      default 7, audit #37);
- *   5. Phys_SlideMove against the map collision grids (built with
- *      Phys_BuildGrids if this World has not built them yet);
- *   6. write the resulting origin back to +0x68/6c/70 and the velocity back to
- *      +0x74/78/7c. On a blocked move the velocity component along the hit
- *      normal is removed (the slide model's horizontal-contour result: the
- *      normal component is what the surface stops).
+ *   - polyobjs and subactors are skipped: world_effects.c moves them;
+ *   - an actor at rest on world floor sleeps; one with +0x11c bit 3 falls until it rests;
+ *     any other actor moves only while it has speed (own, or +0x80 for one frame);
+ *   - gravity acts inside the move, on the step and, when nothing is underfoot, on the
+ *     velocity (a_gravity, or a_lowgravity with +0x11c 0x800000);
+ *   - walls stop or deflect the step but leave the velocity alone: the script hears about
+ *     them through messages;
+ *   - friction comes last, and only with +0x11c bit 1 on the ground (0x800).
  *
- * THE GATE (PD-W7). entity.h pins no dedicated "is a mover" flag, and the
- * vertical floor sweep that would set an on-ground flag (PH_SweepVertical) is not
- * in this lane. So motion is gated on: the slot is live (ENTITY_FLAG_IN_USE) AND
- * its velocity is non-zero (|v|² > WORLD_MOTION_MIN_SPEED_SQ). A static prop has
- * zero velocity and is therefore never moved; a mover whose velocity is killed by
- * a wall stops being driven. The airborne/grounded split that retail uses to pick
- * gravity-vs-friction is unpinned (PD-W8): the port applies gravity and friction
- * to movers and lets the floor hold a grounded mover (the slide blocks downward
- * motion and the normal-kill zeroes the accumulated z velocity). Both are
- * individually switchable for tests via World_SetMotionGravity /
- * World_SetMotionFriction.
+ * World_SetMotionGravity / World_SetMotionFriction are test switches.
  */
+/* Unused since the retail driver replaced the port's own velocity gate. */
 #define WORLD_MOTION_MIN_SPEED_SQ 1e-6f
 
 /*

@@ -20,9 +20,9 @@
  *
  * PORT DECISIONS
  *   PD-WM1 Order. Retail runs every actor's script, then moves every brush, then every
- *          actor. World_Tick calls this hook right after each actor's own script, and
- *          brushes move at the end of the frame, i.e. before the next frame's actors.
- *          An actor therefore moves before the scripts of later slots have run.
+ *          actor. World_Tick likewise runs all scripts, then calls this hook for every
+ *          actor, but brushes move after that, in WorldEffects_Tick. Within a frame an
+ *          actor thus meets the brushes where the previous frame left them.
  *   PD-WM2 The gravity and friction switches of world.h are test aids and have no retail
  *          counterpart; both are on in the game.
  *   PD-WM3 Gravity and friction constants come from World.params, not from the live
@@ -90,8 +90,17 @@ static void beam_collider(const World *w, Entity *e)
     setf(e, ENTITY_O_HEIGHT, fabsf(getf(e, ENTITY_O_YAW) - near[2]));
 }
 
+static void arrive(World *w, Entity *e, int slot, unsigned angle, unsigned step, int msg)
+{
+    setf(e, angle, getf(e, O_TURN_DEST + step));
+    setf(e, O_TURN_SPEED + step, 0.0f);
+    if ((Entity_GetRaw(e, ENTITY_O_PCSAV_FLAG / 4u) & WC_F1_TURN_MSG) != 0u)
+        (void)World_PostMessage(w, slot, msg, 0.0f, 0.0f, -1.0f, -1.0f);
+}
+
 /* 0x46f1b0: each axis turns at its own speed and stops on the target; with +0x120 bit
- * 0x10 the arrival is announced (0x39 pitch, 0x3a roll, 0x38 yaw). */
+ * 0x10 the arrival is announced (0x39 pitch, 0x3a roll, 0x38 yaw). Axes already within
+ * 0.01 of the target all arrive before any axis turns, which decides message order. */
 static void turn(World *w, Entity *e, int slot, float dt)
 {
     static const unsigned angle[3] = { ENTITY_O_PITCH, ENTITY_O_ROLL, ENTITY_O_YAW };
@@ -100,22 +109,22 @@ static void turn(World *w, Entity *e, int slot, float dt)
 
     for (i = 0; i < 3; i++) {
         unsigned step = 4u * (unsigned)i;
+        if (fabsf(getf(e, O_TURN_SPEED + step)) > 0.001f &&
+            fabsf(getf(e, O_TURN_DEST + step) - getf(e, angle[i])) < 0.01f)
+            arrive(w, e, slot, angle[i], step, msg[i]);
+    }
+    for (i = 0; i < 3; i++) {
+        unsigned step = 4u * (unsigned)i;
         float    speed = getf(e, O_TURN_SPEED + step), dest = getf(e, O_TURN_DEST + step);
         float    now = getf(e, angle[i]), dir = (now <= dest) ? 1.0f : -1.0f;
 
         if (!(fabsf(speed) > 0.001f))
             continue;
-        if (!(fabsf(dest - now) < 0.01f)) {
-            now += dir * dt * speed;
-            if (((now <= dest) ? 1.0f : -1.0f) == dir) {
-                setf(e, angle[i], now);
-                continue;
-            }
-        }
-        setf(e, angle[i], dest);
-        setf(e, O_TURN_SPEED + step, 0.0f);
-        if ((Entity_GetRaw(e, ENTITY_O_PCSAV_FLAG / 4u) & WC_F1_TURN_MSG) != 0u)
-            (void)World_PostMessage(w, slot, msg[i], 0.0f, 0.0f, -1.0f, -1.0f);
+        now += dir * dt * speed;
+        if (((now <= dest) ? 1.0f : -1.0f) == dir)
+            setf(e, angle[i], now);
+        else
+            arrive(w, e, slot, angle[i], step, msg[i]);
     }
 }
 
@@ -245,8 +254,14 @@ static void world_motion_apply(World *world, Entity *e, int slot, float dt)
     beam_collider(world, e);
     if (Entity_HasFlag(e, WC_F_SUBACTOR))
         return;
-    if (world->preMotion != NULL)
+    if (world->preMotion != NULL) {
         world->preMotion(world, e, slot);
+        /* Port hook, arbitrary code: the slot may now be empty or hold something else.
+         * Everything below reads the entity afresh, so a new ordinary actor is fine. */
+        if (!Entity_IsLive(world->pool, slot) ||
+            Entity_HasFlag(e, ENTITY_FLAG_POLYOBJ | WC_F_SUBACTOR))
+            return;
+    }
     Entity_GetVelocity(e, v);
     if (!(fabsf(v[0]) <= MAX_SPEED && fabsf(v[1]) <= MAX_SPEED && fabsf(v[2]) <= MAX_SPEED)) {
         Entity_SetVelocity(e, 0.0f, 0.0f, 0.0f);        /* also catches a NaN */

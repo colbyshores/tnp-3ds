@@ -29,10 +29,14 @@ MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS    := $(ASSET)/libasset.a $(PAL)/libpal.a $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
 SELF := prims_realtest
-SRCS  = prims_realtest.c $(WORLD)/world.c $(ENT)/entity.c \
-        $(PCODE)/vm.c $(PCODE)/opcodes.c $(PCODE)/values.c \
-        $(PCODE)/object.c $(PCODE)/prims.c \
-        $(MAP)/map.c $(ENGINE)/resource/resource.c $(ENGINE)/zone/zone.c
+SRCS  = prims_realtest.c
+
+.DEFAULT_GOAL := all
+LIBENGINE := $(ENGINE)/libengine.a
+.PHONY: engine-lib
+engine-lib:
+	@$(MAKE) -s -C $(ENGINE) libengine.a
+$(LIBENGINE): engine-lib
 
 MAPS    ?= ../../../../TC/MAPS.VPK
 TNP     ?= ../../../../TC/TNP.VPK
@@ -42,8 +46,8 @@ MAPNAME ?= MAPS\\COMPANY.VBM
 
 all: $(SELF)
 
-$(SELF): $(SRCS)
-	$(CC) $(CPPFLAGS) $(SRCS) -o $@ $(LDLIBS)
+$(SELF): $(SRCS) $(LIBENGINE)
+	$(CC) $(CPPFLAGS) $(SRCS) $(LIBENGINE) -o $@ $(LDLIBS)
 
 run: $(SELF)
 	./$(SELF) "$(MAPS)" "$(TNP)" "$(MAPNAME)"

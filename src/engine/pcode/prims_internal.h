@@ -36,6 +36,10 @@ static inline int primi_int(const PcodeValue *a)
     return a->v.i;
 }
 
+/* Actor/class NAME argument as its string-table index (prims.c). Use this, not
+ * primi_int, wherever a script may pass a literal: that arrives as text. */
+int primi_name_id(const PcodeVm *vm, const PcodeValue *a);
+
 /* Float argument: a non-float tag is CONVERTED (retail `fild`, checked in the machine
  * code of thrust 0x452460, jump 0x451cf0 and spawnXYZ 0x44e410; the decompiler prints
  * both branches alike). */

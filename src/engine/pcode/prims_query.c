@@ -648,7 +648,7 @@ static int prim_count_actors_named(PcodeVm *vm, const PcodeValue *args, int argc
     primi_ret_void(ret);
     if (argc != 1)
         return PCODE_PRIM_ERR_ARG;
-    name = primi_int(&args[0]);
+    name = primi_name_id(vm, &args[0]);
     for (i = 0; vm != NULL && i < vm->selfPoolCount; i++) {
         const uint8_t *e = primi_ent(vm, i);
 

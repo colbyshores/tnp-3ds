@@ -923,6 +923,21 @@ static int prim_asin(PcodeVm *vm, const PcodeValue *args, int argc,
     return PCODE_PRIM_OK;
 }
 
+/* acos(x) — PINNED (PC_Prim_acos @ 0x45bf80): the C library arc cosine of the float. */
+static int prim_acos(PcodeVm *vm, const PcodeValue *args, int argc, PcodeValue *ret)
+{
+    float x;
+
+    (void)vm;
+    ret_void(ret);
+    if (argc != 1 || arg_as_float(&args[0], &x) != 0) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    ret->tag = PCV_FLOAT;
+    ret->v.f = acosf(x);
+    return PCODE_PRIM_OK;
+}
+
 /*
  * atan2(y, x) — PINNED name+arity+semantics (PC_Prim_atan2 @ 0x45c040): the body
  * is fpatan(arg0, arg1) = atan(arg0/arg1) with quadrant handling, i.e. atan2 with
@@ -2106,10 +2121,13 @@ static int prim_many_key_strings_for(PcodeVm *vm, const PcodeValue *args, int ar
 
 /* findActorNamed(nameId) — 0x44f0c0: scan the pool for a live entity other than
  * self whose +0x1c name id equals arg0; push its index as PCV_ENTITY, or -1. */
-/* Retail reads an int argument as its raw dword unless it is typed float. */
-static int arg_raw_int(const PcodeValue *a)
+/* A name argument as the string-table index actors carry at +0x1c. Retail compares the
+ * raw dword, which for a string IS that index; here a literal arrives as resolved text. */
+int primi_name_id(const PcodeVm *vm, const PcodeValue *a)
 {
     int out = -1;
+    if (a->tag == (uint8_t)PCV_STRING)
+        return (vm != NULL) ? (int)Object_StringIdentity(vm->object, a->v.s) : -1;
     if (a->tag == (uint8_t)PCV_FLOAT) {
         (void)arg_as_index(a, &out);     /* fistp @ 0x43e510: round to nearest */
         return out;
@@ -2126,7 +2144,7 @@ static int prim_find_actor_named(PcodeVm *vm, const PcodeValue *args, int argc,
     ret_void(ret);
     if (argc != 1)
         return PCODE_PRIM_ERR_ARG;
-    name = arg_raw_int(&args[0]);
+    name = primi_name_id(vm, &args[0]);
     if (vm != NULL && vm->entityPoolBase != NULL) {
         base = (uint8_t *)vm->entityPoolBase;
         for (i = 0; i < vm->selfPoolCount; i++) {
@@ -2154,7 +2172,7 @@ static int prim_find_all_actors_named(PcodeVm *vm, const PcodeValue *args, int a
 
     if (argc != 1)
         return PCODE_PRIM_ERR_ARG;
-    name = arg_raw_int(&args[0]);
+    name = primi_name_id(vm, &args[0]);
     if (vm != NULL && vm->entityPoolBase != NULL) {
         base = (uint8_t *)vm->entityPoolBase;
         for (i = 0; i < vm->selfPoolCount; i++) {
@@ -2432,6 +2450,34 @@ static int prim_dot_product(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /*
+ * normalize(x,y,z) — PINNED (PC_Prim_normalize @ 0x45bee0). MULTI-VALUE: divides by the
+ * length and pushes z, then y, then x. Retail has no zero guard, so a zero vector gives
+ * NaN there and here.
+ */
+static int prim_normalize(PcodeVm *vm, const PcodeValue *args, int argc)
+{
+    float      a[3], len;
+    int        i;
+    PcodeValue v;
+
+    if (vm == NULL || argc != 3) {
+        return PCODE_PRIM_ERR_ARG;
+    }
+    for (i = 0; i < 3; i++) {
+        if (arg_as_float(&args[i], &a[i]) != 0) {
+            return PCODE_PRIM_ERR_ARG;
+        }
+    }
+    len = sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+    v.tag = (uint8_t)PCV_FLOAT;
+    for (i = 2; i >= 0; i--) {
+        v.v.f = a[i] / len;
+        if (PcodeVm_Push(vm, v) != 0) { return PCODE_PRIM_ERR_STATE; }
+    }
+    return PCODE_PRIM_OK;
+}
+
+/*
  * crossProduct(ax,ay,az,bx,by,bz) — PINNED name+arity+semantics
  * (PC_Prim_crossProduct @ 0x45c110). MULTI-VALUE: six float arguments (as for
  * dotProduct), pushes THREE floats — the cross product of the two 3-vectors. The
@@ -2628,6 +2674,7 @@ static const struct {
     { "fabs",                1, prim_fabs                 },
     { "sqrt",                1, prim_sqrt                 },
     { "asin",                1, prim_asin                 },
+    { "acos",                1, prim_acos                 },
     { "atan2",               2, prim_atan2                },
     { "normalizeAngle",      1, prim_normalize_angle      },
     { "addNormalizedAngles", 2, prim_add_normalized_angles},
@@ -2682,6 +2729,7 @@ static const struct {
     { "manyKeyStringsFor", 2, prim_many_key_strings_for},
     { "findAllActorsNamed", 1, prim_find_all_actors_named},
     { "crossProduct",      6, prim_cross_product       },
+    { "normalize",         3, prim_normalize           },
     { "findActor",         2, prim_find_actor          },
 };
 

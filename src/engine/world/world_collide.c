@@ -934,7 +934,9 @@ static void slope_slide(World *w, WorldMove *m, const float n[3], float dt)
 }
 
 /* The direction message 0x10 gives for a ledge (0x4615e0): square to the edge of the
- * floor that the walk crosses first, or straight back when there is none. */
+ * floor that the walk crosses first, or straight back when there is none. The edges are
+ * the ones pushed out by the probe's hull: 0x46168b adds plane +0x0c, which 0x465080
+ * (0x4652c1) writes and the probe has just set; the bare distance is +0x10 (0x46da19). */
 static float ledge_angle(const WorldMove *probe, const float from[3], const float d[3])
 {
     double   n[3], mid[3], m[3], a[3], u[3], best = 1e30, l;
@@ -955,8 +957,10 @@ static float ledge_angle(const WorldMove *probe, const float from[3], const floa
         if (!edge_plane(probe->floor.face, i, n, mid, m, a))
             continue;
         vd = dot(m, u);
+        if (!(fabs(vd) > 0.0001))
+            continue;
         t = -((dot(m, at) - dot(m, a) - reach(&k, m)) / vd);
-        if (fabs(vd) > 0.0001 && t > 0.0 && t < best) {
+        if (t > 0.0 && t < best) {
             best = t;
             angle = atan2f((float)m[1], (float)m[0]) + PI_F;
         }
@@ -1215,7 +1219,7 @@ void WorldCollide_Finish(World *w, const WorldMove *m, float dt)            /* 0
     Entity_SetVelocity(e, m->velocity[0], m->velocity[1], m->velocity[2]);
     Entity_SetFlags(e, m->flags0);
     Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, m->flags1);
-    if (fabsf(moved[0]) <= 1e-6f && fabsf(moved[1]) <= 1e-6f) {
+    if ((fabsf(moved[0]) <= 1e-6f && fabsf(moved[1]) <= 1e-6f) || !(dt > 0.0f)) {
         setf(e, WC_O_HEADING, wrap_pi(getf(e, ENTITY_O_YAW)));
         setf(e, WC_O_SPEED, 0.0f);
     } else {
@@ -1417,7 +1421,8 @@ float WorldCollide_PushLinear(World *w, int slot, const float step[3], float dt)
         Entity_SetRaw(Entity_At(w->pool, s), ENTITY_O_PCSAV_FLAG / 4u,
                       flags1_of(Entity_ConstAt(w->pool, s)) & ~WC_F1_RESTING);
         if (held) {
-            /* other.delta has lost its z in the move, as retail's block has */
+            /* Not d: 0x468125-0x46814c read the pushed actor's own block +0x1c..+0x24
+             * (it starts at esp+0x120) after the mover ran, and that clears its z. */
             float room = (h.dist - 1.5f + (went[0] * other.delta[0] + went[1] * other.delta[1] +
                                            went[2] * other.delta[2]) / len3(d)) * 0.95f;
             if (room < take)

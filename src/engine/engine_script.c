@@ -9,6 +9,7 @@
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "input/input.h"
+#include "map/map.h"
 #include "pal.h"
 #include "tex/tex.h"
 #include "world/world.h"
@@ -103,6 +104,51 @@ static void log_state(int frame)
     }
 }
 
+/* Appends " key=value ..." of world actor `kv` to line; 1 if a value contains TEXT. */
+static int kv_append(const Map *m, int kv, const char *text, char *line, size_t cap)
+{
+    const MapWorldActor *a;
+    int i, hit = 0;
+
+    if (m == NULL || kv < 0 || (uint32_t)kv >= m->worldActorCount) return 0;
+    a = &m->worldActors[kv];
+    for (i = 0; i < a->kvCount; i++) {
+        int32_t x = a->kvIndices[i];
+        size_t  n = strlen(line);
+        if (x < 0 || (uint32_t)x >= m->kvCount) continue;
+        hit |= strstr(m->kvpairs[x].value, text) != NULL;
+        snprintf(line + n, cap - n, " %.31s=%.31s", m->kvpairs[x].key, m->kvpairs[x].value);
+    }
+    return hit;
+}
+
+/* `list TEXT`: every live actor whose class name or a map key value contains TEXT
+ * ("list" alone: all). */
+static void log_actors(const char *text)
+{
+    World *w = Engine_World();
+    int    i;
+
+    for (i = 0; w != NULL && i < WORLD_MAX_SCRIPTS; i++) {
+        const Entity *e;
+        const char   *name;
+        char          line[400];
+        int           kv;
+        float         o[3];
+
+        if (!Entity_IsLive(w->pool, i)) continue;
+        e = Entity_ConstAt(w->pool, i);
+        name = w->object ? Object_String(w->object, (int32_t)Entity_GetRaw(e, ENTITY_O_STRING_INDEX / 4u)) : NULL;
+        if (name == NULL) name = "?";
+        kv = (int)Entity_GetRaw(e, ENTITY_O_KV_INDEX / 4u);
+        Entity_GetOrigin(e, o);
+        snprintf(line, sizeof line, "ACTOR %d %.40s pos=%.0f,%.0f,%.0f hp=%d kv=%d:", i, name,
+                 (double)o[0], (double)o[1], (double)o[2], (int)Entity_Health(e), kv);
+        if (!kv_append(Engine_Map(), kv, text, line, sizeof line) && strstr(name, text) == NULL) continue;
+        PAL_Log(line);
+    }
+}
+
 void EngineScript_Input(int frame)
 {
     int i;
@@ -134,6 +180,7 @@ void EngineScript_Present(int frame)
     for (i = 0; i < g_count; i++) {
         if (g_line[i].frame != frame) continue;
         if (strcmp(g_line[i].op, "state") == 0) log_state(frame);
+        else if (strcmp(g_line[i].op, "list") == 0) log_actors(g_line[i].arg);
         else if (strcmp(g_line[i].op, "shot") == 0) {
             uint8_t *px; int stride, h, x, y; pal_file f; char hdr[32];
             static uint8_t pal[768];
