@@ -863,6 +863,7 @@ static int scene_cached_surface(const Map *map, const MapFace *face, int mip,
 {
     scene_munge_entry *e = scene_cached_entry(map, face, mip);
 
+    g_over.hit = 0;                         /* a surface baked now is nobody else's */
     if (e == NULL)
         return 0;
     g_over.hit = e->stamp - g_over.from - 1u < g_over.to - g_over.from;
