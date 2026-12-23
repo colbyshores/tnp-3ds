@@ -1866,8 +1866,12 @@ static float shove(World *w, int brush, int slot, const float d[3], float dt, Wo
             went[i] = m->origin[i] - old[i];
         Entity_SetOrigin(e, m->origin[0], m->origin[1], m->origin[2]);
         lists_moved(w, slot);
-        if (!Entity_HasFlag(e, WC_F_NO_GRID))
-            Entity_Linked(w->pool, slot);                               /* line 92577 */
+        Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);                   /* lines 92568, 92577 */
+        if (!Entity_HasFlag(e, WC_F_NO_GRID) &&
+            Phys_CellIndex(&w->grids->faces, m->origin[0], m->origin[1]) >= 0) {
+            Entity_OrFlags(e, ENTITY_FLAG_GRID_LINKED);
+            Entity_Linked(w->pool, slot);
+        }
         Entity_SetRaw(e, ENTITY_O_PCSAV_FLAG / 4u, flags1_of(e) & ~WC_F1_RESTING);
         far = len3(went);
     }

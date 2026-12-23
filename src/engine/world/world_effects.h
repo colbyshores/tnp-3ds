@@ -61,6 +61,10 @@ int  WorldEffects_InitPolyobj(int slot);
 /* A new actor is in the actor grid at once (0x401370). */
 void WorldEffects_OnSpawn(int slot);
 
+/* After an actor's members were copied over a slot: its flag 0x4000 says whether it is to be in
+ * the grid, and it is, if its place and flags allow it (0x473b00, 0x474b10). */
+void WorldEffects_Relink(int slot);
+
 /* Subactor follow and actor-grid upkeep. Polyobj motion and texture overrides are done by
  * World_Tick, between the scripts and the actors; here only when it did not run before this.
  * dt <= 0 moves nothing but still syncs geometry with the actors. */

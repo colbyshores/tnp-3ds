@@ -486,6 +486,7 @@ static int actor_recreate(World *w, EntityPool *pool, const CarriedActor *a,
         setf(e, O_TIMER, w->time);
     seti(e, O_MSGS, 0);
     seti(e, O_1B4, NO_ACTOR);
+    WorldEffects_Relink(slot);
     process_attach(w, e, slot, a);
     return slot;
 }
@@ -517,8 +518,11 @@ static void player_restore(EntityPool *pool, const SaveGame *g)
     player_adopt(pool, g->player);
     seti(Entity_At(pool, g->player), O_FLAGS, geti(&was[g->player], O_FLAGS));
     seti(Entity_At(pool, g->player), O_FLAGS2, geti(&was[g->player], O_FLAGS2));
-    if (g->camera >= 0 && EngineCamera_Slot() == g->camera)
+    WorldEffects_Relink(g->player);
+    if (g->camera >= 0 && EngineCamera_Slot() == g->camera) {
         *Entity_At(pool, g->camera) = was[g->camera];
+        WorldEffects_Relink(g->camera);
+    }
     pool->cursor = g->current->cursor;
 }
 

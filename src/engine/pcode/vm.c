@@ -2022,7 +2022,8 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
             /* PINNED (PC_Interpret cases 0x76, 0x77): the raw dword against 0, whatever its
              * type. crouch_ai (0xa087) asks an actor field that way. */
             if (a.tag == (uint8_t)PCV_STRING) {
-                isZero = (a.v.s == NULL);       /* the port's: retail has the id here */
+                uint32_t index;                 /* retail has the id here; 0 is "NULL" */
+                isZero = a.v.s == NULL || (pc_string_index_of(vm, a.v.s, &index) && index == 0u);
             } else if (a.tag != (uint8_t)PCV_VOID) {
                 isZero = (a.v.i == 0);
             } else {

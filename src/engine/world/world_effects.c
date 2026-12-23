@@ -228,6 +228,21 @@ void WorldEffects_OnSpawn(int slot)
     grid_note(slot, e);
 }
 
+/* 0x473b00 and 0x474b10: a copied actor that was linked is linked where it stands now, if it can
+ * be; one that was not stays out. */
+void WorldEffects_Relink(int slot)
+{
+    Entity *e = live(slot);
+
+    if (e == NULL || actor_grid() == NULL)
+        return;
+    if (Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED)) {
+        Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
+        grid_set(slot, 1);
+    }
+    grid_note(slot, e);
+}
+
 /* As in retail the flag is a state: set when an actor is created, linked or has moved, cleared by
  * unlinkActor and while it moves, and by nothing else, so ENTITY_FLAG_BLOCK_GRID counts from the
  * next move on. Here only what retail does each frame, or what it has no counterpart for:
@@ -251,6 +266,7 @@ static void grid_upkeep(void)
             Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
         else if (!S.wasLive[slot] ||
                  (Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED) &&
+                  !Entity_HasFlag(e, ENTITY_FLAG_BLOCK_GRID) &&
                   (getf(e, ENTITY_O_ORIGIN_X) != S.lastPos[slot][0] ||
                    getf(e, ENTITY_O_ORIGIN_Y) != S.lastPos[slot][1]))) {
             if (S.pool->linkedAt[slot] <= S.linkClock)
@@ -813,8 +829,8 @@ static void poly_move(int slot, Entity *e, float dt)
     } else {
         setf(e, O_HEADING, wrap_pi(getf(e, ENTITY_O_YAW)));
     }
-    if (!Entity_HasFlag(e, ENTITY_FLAG_BLOCK_GRID))
-        Entity_Linked(S.pool, slot);            /* 0x462920 links every mover again */
+    Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
+    grid_set(slot, 1);                          /* 0x462920 links every mover again */
 }
 
 /* ---- subactors ---------------------------------------------------------- */

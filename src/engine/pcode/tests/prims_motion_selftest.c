@@ -661,6 +661,17 @@ static void test_grid(int s)
     Entity_AndFlags(Entity_At(&pool, s), ~0x10000u);
     WorldEffects_Tick(0.0f);
     CHECK((ei(s, 0x11c) & 0x4000) == 0, "a link that was refused is not made up for");
+    /* a copied actor: in only if it was, and if its place and flags allow it */
+    WorldEffects_Relink(s);
+    CHECK((ei(s, 0x11c) & 0x4000) == 0, "copied, and it was out");
+    Entity_OrFlags(Entity_At(&pool, s), 0x14000u);
+    WorldEffects_Relink(s);
+    CHECK((ei(s, 0x11c) & 0x4000) == 0, "copied, and it is blocked");
+    Entity_AndFlags(Entity_At(&pool, s), ~0x10000u);
+    Entity_OrFlags(Entity_At(&pool, s), 0x4000u);
+    WorldEffects_Relink(s);
+    CHECK((ei(s, 0x11c) & 0x4000) != 0, "copied, and it was in");
+    call("unlinkActor", 1, E(s));
     call("linkActor", 1, E(s));
     call("unlinkActor", 1, E(s));
     Entity_OrFlags(Entity_At(&pool, s), 0x10000u);
