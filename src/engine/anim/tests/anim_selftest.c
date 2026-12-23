@@ -6,6 +6,8 @@
  *
  * This is a test harness, not engine code: it uses stdio for reporting. The code
  * under test (anim.c) does not.
+ *
+ * Provenance: original.
  */
 #include "anim.h"
 #include "seq/seq.h"

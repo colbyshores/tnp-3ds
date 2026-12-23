@@ -18,6 +18,8 @@
  *   R_FrustumRejectFace    0x48f460   per-face frustum reject (projection lane)
  *
  * No libc beyond sqrtf/fabsf, which are single instructions on the target FPUs.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world.h.
  */
 #include "world.h"
 

@@ -3,6 +3,8 @@
 A check never returns a bare bool: every result carries the population it measured
 (numerator/denominator) and an evidence string. This exists because Phase 2 found
 three lanes reporting rosier numbers than their own tables (PHASE2-FINDINGS.md §8.4).
+
+Provenance: original.
 """
 
 from __future__ import annotations

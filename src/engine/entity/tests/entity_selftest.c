@@ -36,6 +36,8 @@
  * This is a test harness, not engine code: it uses stdio and libc strtof, and it
  * links the zone/resource/map subsystems to build real maps. The module under
  * test does none of that.
+ *
+ * Provenance: original.
  */
 #include "entity.h"
 

@@ -14,6 +14,8 @@
  * slides the entity with collision. Speeds and sensitivities are documented
  * defaults, not reconstructed constants. Movement through the retail scripted
  * intent is a later fidelity pass.
+ *
+ * Provenance: original; numbers taken from retail are cited where used.
  */
 #ifndef TNP_ENGINE_INPUT_H
 #define TNP_ENGINE_INPUT_H

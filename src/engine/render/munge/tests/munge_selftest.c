@@ -15,6 +15,8 @@
  * The expected bytes are written as literals (or from an independent closed
  * form), not by calling the code under test, so a regression in Munge_Bake
  * cannot silently redefine its own expectation.
+ *
+ * Provenance: original.
  */
 #include "munge.h"
 

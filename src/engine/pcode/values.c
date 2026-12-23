@@ -123,6 +123,8 @@
  *   libm: fmodf (float MOD) and floorf (CVFI rounding) only — both are already on
  *   the engine's allowlisted platform surface. No libc string/memory calls, no
  *   I/O, no globals, no rounding-mode dependence.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from values.md.
  */
 
 #include "vm.h"

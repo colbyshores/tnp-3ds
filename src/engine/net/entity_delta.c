@@ -1,5 +1,7 @@
 /*
  * entity_delta.c — mask-driven entity delta writer/reader (netcode.md §6).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see entity_delta.h.
  */
 #include "net/entity_delta.h"
 

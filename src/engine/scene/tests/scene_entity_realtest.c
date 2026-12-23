@@ -44,6 +44,8 @@
  * Links the real libpal.a / libasset.a: Resource/Zone/Map need PAL file IO and
  * the VPK codec, and Tex_/Seq_/Sprite_ read real .LMP/.SEQ/.SFD data out of the
  * packs. Exits nonzero on the first failed assertion.
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

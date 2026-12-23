@@ -5,6 +5,8 @@
  * Every expected number is worked out from the retail routines the module cites, not read
  * back from the port. Build: see MCOLLIDE in Makefile.world (same link set as
  * world_motiontest).
+ *
+ * Provenance: original.
  */
 #include "../world.h"
 #include "../world_collide.h"

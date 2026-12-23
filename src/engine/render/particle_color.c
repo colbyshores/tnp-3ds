@@ -5,6 +5,8 @@
  *
  * The colour kind / index / palette-RGB / box-geometry entry points are pure computation
  * (no globals, no allocation). The fill pulls the span core (Ren_DrawSolidSpan).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see particle_color.h.
  */
 #include "particle_color.h"
 

@@ -11,6 +11,8 @@
 # ported RLE codec and rewriting the container must reproduce the original file
 # byte for byte. Any drift in the codec, the index layout or the 25 % gate shows
 # up as a cmp failure.
+#
+# Provenance: original.
 set -u
 
 TOOL=${TOOL:-build/vpktool}

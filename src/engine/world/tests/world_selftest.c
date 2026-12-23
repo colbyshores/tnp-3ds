@@ -24,6 +24,8 @@
  *      closed by analysis/pcode-dispatch.md), a zero-+0x60 entity is skipped, and
  *      an out-of-range +0x60 (or one with no object bound) faults cleanly and is
  *      isolated to its own slot.
+ *
+ * Provenance: original.
  */
 #include <stdint.h>
 #include <stdio.h>

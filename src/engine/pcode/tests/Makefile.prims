@@ -22,6 +22,8 @@
 # prims.c references only PAL_Log (the default sink) and libm (sinf/cosf/floorf),
 # so the harness links -lm and a stub PAL_Log from the test itself — it does not
 # pull src/pal/libpal.a.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

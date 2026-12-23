@@ -14,6 +14,8 @@
 # world.o compiles from ../world.c with the same flags src/engine uses
 # (-Wall -Wextra -Wno-unused-parameter), which also proves the module stays
 # libc-free: `make boundary` in src/engine whitelists no math or string symbols.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

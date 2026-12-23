@@ -13,6 +13,8 @@
 #
 # camera.c depends only on <math.h>; the test adds <stdio.h>. -lm supplies the
 # math symbols (sqrtf/atan2f/cosf/sinf).
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

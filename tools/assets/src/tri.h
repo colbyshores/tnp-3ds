@@ -1,5 +1,6 @@
 /* tri.h — the text format of the level tools, .ra1/.ra2/.ra3
- * (research/notes/formats/tri-ra.md). */
+ * (research/notes/formats/tri-ra.md).
+ * Provenance: spec-derived (tri-ra.md). */
 #ifndef TNP_TOOL_TRI_H
 #define TNP_TOOL_TRI_H
 

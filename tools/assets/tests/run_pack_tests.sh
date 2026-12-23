@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # tests/run_pack_tests.sh — `vpktool extract` and `pack` against names and links
 # that lead out of the directory. All content is made up.
+#
+# Provenance: original.
 set -u
 
 B=${BUILD:-build}

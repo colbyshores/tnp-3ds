@@ -4,7 +4,10 @@ of the second process must equal those of the first one after its save.
 
 usage: save_resume.py ENGINE TNP.VPK MAPS.VPK WORKDIR [MAP...]
 Each map is played for 150 frames, saved, and followed for 200 more with movement and
-fire. The second process boots on another level. Exit status 1 on any difference."""
+fire. The second process boots on another level. Exit status 1 on any difference.
+
+Provenance: original.
+"""
 import os
 import re
 import subprocess

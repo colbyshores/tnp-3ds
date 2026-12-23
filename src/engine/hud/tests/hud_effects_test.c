@@ -10,6 +10,8 @@
  *   channel 0 -> centerprint only; 1 -> centerprint + chat; 2 -> centerprint +
  *   alt seam; 4 -> chat only. centerprint 5 slots / 23-char cap, chat 50 slots /
  *   30-char cap, both drop-oldest. Transition / newlevel store the map (no load).
+ *
+ * Provenance: original.
  */
 #include "hud_effects.h"
 

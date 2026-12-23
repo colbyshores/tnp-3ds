@@ -1,0 +1,75 @@
+#!/bin/bash
+# run_tests.sh [-j N] [-k REGEX] [WORKDIR] : build and run every test suite on a copy of src/ and tools/.
+#
+# Provenance: original.
+# Nothing is written into the source tree. PACKS (default TC/) holds TNP.VPK, MAPS.VPK and
+# optionally DEMO1.DEM; without the packs the suites that need them are reported as "skip".
+# The run fails when a suite fails, when a suite that should test something reports
+# nothing, and when a tests/Makefile* exists that the list below does not name.
+R=$(cd "$(dirname "$0")/.." && pwd); J=4; K=.
+while getopts j:k: o; do case $o in j) J=$OPTARG;; k) K=$OPTARG;; *) exit 2;; esac; done
+shift $((OPTIND - 1))
+W=${1:-$(mktemp -d)}; mkdir -p "$W/log" "$W/save"; W=$(cd "$W" && pwd)
+P=$(cd "${PACKS:-$R/TC}" 2>/dev/null && pwd); T=$P/TNP.VPK; M=$P/MAPS.VPK; [ -f "$T" ] && [ -f "$M" ] || P=
+rsync -a --delete --exclude build --exclude '*.o' --exclude '*.d' --exclude '*.a' --exclude tnp_engine "$R/src" "$R/tools" "$W/" || exit 1
+CF='-std=c11 -Wall -Wextra -Wno-unused-parameter -O2 -g -MMD -MP -I. -I../pal'
+SDL=$(pkg-config --libs sdl2 SDL2_mixer 2>/dev/null)
+{ make -s -C "$W/src/pal" -j$J && make -s -C "$W/src/asset" -j$J && make -s -C "$W/src/engine" -j$J CPPFLAGS="$CF" all libengine.a &&
+  make -s -C "$W/tools/assets" -j$J; } > "$W/log/build.log" 2>&1 || { echo "BAD build"; grep -E "error|undefined" "$W/log/build.log" | head; exit 1; }
+RCC=$R/research/sources/rtsource/rcc-freeze; E=$W/src/engine; ENG="$W/src/engine/tnp_engine"
+LINK="cc $CF -I$E -I$W/src/pal -I$W/src/asset $(for d in render resource zone map tex render/view render/world render/project; do printf -- "-I$E/$d "; done)"; LIBS="$E/libengine.a $W/src/asset/libasset.a $W/src/pal/libpal.a $SDL -lm"
+# name | needs packs (p) | command, run in src/engine
+cat > "$W/list" <<L
+anim||make -s -C anim/tests check VPK=$T
+audio|p|make -s -C audio/tests test VPK=$T
+camera||make -s -C camera/tests check
+clactors||make -s -C clactors/tests test
+console||make -s -C console/tests test && make -s -C console/tests -f Makefile.ui test
+entity|p|make -s -C entity/tests check VPK=$M
+hud|p|make -s -C hud/tests check VPK=$T
+input||make -s -C input/tests test
+map|p|make -s -C map/tests check VPK=$M
+menu||make -s -C menu/tests test
+net||make -s -C net/tests test
+pcode-values||make -s -C pcode/tests check RCCDIR=$RCC
+pcode-object||make -s -C pcode/tests -f Makefile.object check RCCDIR=$RCC
+pcode-prims||make -s -C pcode/tests -f Makefile.prims check RCCDIR=$RCC
+pcode-vm||make -s -C pcode/tests -f Makefile.vm check RCCDIR=$RCC
+pcode-real|p|make -s -C pcode/tests -f Makefile.prims_realtest all && make -s -C pcode/tests -f Makefile.prims_probe all && cd pcode/tests && ./prims_realtest $M $T 'MAPS\\COMPANY.VBM'
+physics|p|make -s -C physics/tests check VPK=$M
+munge||make -s -C render/munge/tests check VPK=$T
+project||make -s -C render/project/tests check
+sprite|p|make -s -C render/sprite/tests check VPK=$T
+render||make -s -C render/tests check
+view||make -s -C render/view/tests check
+render-world|p|make -s -C render/world/tests check VPK=$M
+resource|p|make -s -C resource/tests check VPK=$T VPKTOOL=$W/tools/assets/build/vpktool
+scene|p|make -s -C scene/tests realtest animtest sinktest MAPS=$M TNP=$T
+scene-demo|d|make -s -C scene/tests demotest MAPS=$M TNP=$T DEMO=$P/DEMO1.DEM
+tex|p|make -s -C tex/tests check VPK=$T
+text|p|make -s -C text/tests test VPK=$T
+trace||make -s -C trace/tests run
+world||make -s -C world/tests -f Makefile.world check RCCDIR=$RCC
+zone||make -s -C zone test
+pal||make -s -C ../pal check
+asset||make -s -C ../asset test
+music|p|cc -std=c11 -O1 ../pal/tests/mds_selftest.c ../pal/common/mds_synth.c -o $W/mds && $W/mds
+levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && $W/level $T $M
+saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
+save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
+tools|p|make -s -C $W/tools/assets test
+boundary||make -s boundary CPPFLAGS="$CF"
+provenance||python3 -I $R/tools/provenance_check.py > /dev/null && echo "1 check passed"
+L
+mkdir -p "$W/save3"
+one() { IFS='|' read -r n need cmd <<<"$1"; l=$W/log/$n.log
+  if { [ "$need" = p ] && [ -z "$P" ]; } || { [ "$need" = d ] && [ ! -f "$P/DEMO1.DEM" ]; }; then echo "skip $n (no game data)"; return; fi
+  ( cd "$E" && export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy && eval "timeout 170 bash -c '${cmd//\'/\'\\\'\'}'" ) > "$l" 2>&1; rc=$?
+  s=$(grep -aE '[0-9]+ (checks|failure|passed|differ)|checks passed|PASS|FAIL|OK|[0-9]+/[0-9]+|untextured|^wrote|no unregistered' "$l" | tail -1 | cut -c1-90)
+  if [ $rc = 0 ] && { [ -z "$s" ] || grep -qaE '(^| )0/0 ' "$l"; }; then echo "BAD  $n: passed without testing anything"; else [ $rc = 0 ] && echo "ok   $n: $s" || echo "BAD  $n (rc=$rc): $s"; fi; }
+export -f one; export W E P R
+grep -E "^[^|]*($K)" "$W/list" | tr '\n' '\0' | xargs -0 -P $J -I{} bash -c 'one "$0"' {} | sort -k2 | tee "$W/result"
+# a suite nobody listed is a hole
+for m in $(cd "$E" && find . -path '*tests/Makefile*' | sed 's#^\./##'); do d=${m%/Makefile*}; grep -q -- "-C $d" "$W/list" || echo "BAD  $m is not in the list of run_tests.sh"; done | tee -a "$W/result"
+echo "$(grep -c '^ok' "$W/result") ok, $(grep -c '^BAD' "$W/result") bad, $(grep -c '^skip' "$W/result") skipped; logs in $W/log"
+! grep -q '^BAD' "$W/result"

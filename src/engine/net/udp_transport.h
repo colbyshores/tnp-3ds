@@ -30,6 +30,8 @@
  *
  * The driver is NOT wired into the engine frame loop. NetUdp_Init is the factory
  * the coordinator can call to obtain a live NetTransport.
+ *
+ * Provenance: original (port decision).
  */
 #ifndef TNP_UDP_TRANSPORT_H
 #define TNP_UDP_TRANSPORT_H

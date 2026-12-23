@@ -1,4 +1,5 @@
-/* sprclip.c — see sprclip.h. */
+/* sprclip.c — see sprclip.h.
+ * Provenance: spec-derived, see sprclip.h. */
 #include "sprclip.h"
 
 #include "formats.h"

@@ -11,6 +11,8 @@
  * clip rectangle.
  *
  *   make check        build and run (no arguments, no assets, headless)
+ *
+ * Provenance: original.
  */
 #include <math.h>
 #include <stdio.h>

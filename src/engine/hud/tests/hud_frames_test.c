@@ -12,6 +12,8 @@
  *   the resolved `.sfd` + frame index for weapon / item / armor keys, the missing
  *   -animation path, and the glyph-provider blit. These are the frames the retail
  *   engine draws; they are read from the shipped data, never invented here.
+ *
+ * Provenance: original.
  */
 #include "hud_frames.h"
 

@@ -1,5 +1,6 @@
 /* mipgen.h — .TEX writer: one indexed texture and its three smaller mips
- * (research/notes/formats/tex.md; behaviour specified by MIPGEN.POC). */
+ * (research/notes/formats/tex.md; behaviour specified by MIPGEN.POC).
+ * Provenance: spec-derived (tex.md; behaviour of MIPGEN.POC). */
 #ifndef TNP_TOOL_MIPGEN_H
 #define TNP_TOOL_MIPGEN_H
 

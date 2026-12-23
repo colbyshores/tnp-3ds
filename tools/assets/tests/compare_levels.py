@@ -3,7 +3,10 @@
 
 Compares the key/value and actor sections byte by byte, the texture names, and
 then takes one point inside every lit face of A, finds the face of B that covers
-it, and compares texture and light there. Standard library only."""
+it, and compares texture and light there. Standard library only.
+
+Provenance: original.
+"""
 import random
 import struct
 import sys

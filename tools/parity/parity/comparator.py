@@ -16,6 +16,8 @@ Policy authority: DESIGN.md §4 of this directory. The short version:
   The comparator's job is to *catch* divergence, not to explain it away. Every
   tolerated drift is counted and reported, and a run that tolerates more than
   `max_tolerable` fields fails.
+
+Provenance: original.
 """
 
 from __future__ import annotations

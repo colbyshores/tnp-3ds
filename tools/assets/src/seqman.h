@@ -1,7 +1,8 @@
 /* seqman.h — .SEQ registry <-> text (research/notes/formats/seq.md).
  *
  * The original SeqMan was an editor over its own database, which does not
- * survive; the text form here is this project's own. README.md describes it. */
+ * survive; the text form here is this project's own. README.md describes it.
+ * Provenance: spec-derived for .SEQ (seq.md); the text form is original. */
 #ifndef TNP_TOOL_SEQMAN_H
 #define TNP_TOOL_SEQMAN_H
 

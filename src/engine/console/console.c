@@ -1,5 +1,7 @@
 /*
  * console.c — see console.h. No PAL, no game assets: output is a callback.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see console.h.
  */
 #include "console.h"
 

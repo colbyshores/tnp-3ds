@@ -1,4 +1,5 @@
-/* text_selftest.c — synthetic + real .sfd text fonts. */
+/* text_selftest.c — synthetic + real .sfd text fonts.
+ * Provenance: original. */
 #include "text/text.h"
 #include "resource.h"
 

@@ -7,6 +7,8 @@
  * Resource stub serves ANIMS.SEQ from a data directory the test sets (so Seq_Init
  * can load the real registry); with no directory set every load fails, which is
  * how the guard tests exercise the "SEQ unavailable" path.
+ *
+ * Provenance: original.
  */
 #include <stddef.h>
 #include <stdint.h>

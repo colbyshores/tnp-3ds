@@ -6,6 +6,8 @@
  * Everything with an audience (HUD, console, PDD, level loader, audio) is a
  * callback. Any callback may be NULL; the first dropped request of each kind is
  * logged, so a missing consumer is visible rather than silent.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_PCODE_PRIMS_PLAYER_H
 #define TNP_PCODE_PRIMS_PLAYER_H

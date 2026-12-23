@@ -6,6 +6,8 @@
 #
 # The engine core and src/asset compile UNMODIFIED: only src/pal/n3ds is specific.
 # Put your own TNP.VPK and MAPS.VPK in sdmc:/3ds/tnp/ — nothing is bundled.
+#
+# Provenance: original.
 ifeq ($(strip $(DEVKITARM)),)
 $(error DEVKITARM is not set)
 endif

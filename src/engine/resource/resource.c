@@ -25,6 +25,8 @@
  * Every byte of I/O goes through PAL_FS_* and every buffer through PAL_Mem_*.
  * The container and codec calls go to libasset (src/asset), which is portable
  * pure computation and holds no platform handle of its own.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see resource.h.
  */
 #include "resource.h"
 

@@ -11,6 +11,8 @@
  *   consumer rule       :134383/:134560       (force_off<=0.5 -> force_on>0.5)
  *   re-seed on open     :58331-:58340         (0x444820)
  *   Screen Size table   :59100-:59134         (scale + nudge + 0x41d8c0(1)/(0))
+ *
+ * Provenance: original.
  */
 #include "scene/scene.h"
 

@@ -1,4 +1,5 @@
-/* transport_test.c — loopback netdriver seam: round-trip, bounds, ordering. */
+/* transport_test.c — loopback netdriver seam: round-trip, bounds, ordering.
+ * Provenance: original. */
 #include "net/transport.h"
 
 #include <stdio.h>

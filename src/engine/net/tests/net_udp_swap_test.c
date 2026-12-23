@@ -18,6 +18,8 @@
  *
  * Skips cleanly (exit 0) if a UDP socket cannot be created, so it is inert in a
  * sandbox with no socket permission.
+ *
+ * Provenance: original.
  */
 #include "net/net_live.h"
 #include "net/udp_transport.h"

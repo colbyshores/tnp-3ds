@@ -25,6 +25,8 @@
  *
  * Test harness: stdio for reporting only. The subsystems it links (map/resource/
  * zone) are the engine's own, unchanged.
+ *
+ * Provenance: original.
  */
 #include "map.h"
 #include "resource.h"

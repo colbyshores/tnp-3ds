@@ -1,7 +1,8 @@
 /* net_effects_test.c — the §7 effect consumer seam: per-event field decoding,
  * drain ordering, empty drain, ring overflow, NULL/partial providers, the ctx
  * passed to every callback, the sound-only slot layout the default audio
- * provider (audio/net_effects_audio.c) installs, and verbatim TEXT channels. */
+ * provider (audio/net_effects_audio.c) installs, and verbatim TEXT channels.
+ * Provenance: original. */
 #include "net/net_effects.h"
 
 #include <stdio.h>

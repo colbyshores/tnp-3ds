@@ -9,6 +9,8 @@
  * the look bit as a number, and the camera height. It hands back the new flags
  * (Parm1) and height (Parm4). The script moves the actor: ceilings, camera spots,
  * look-ahead and death views all live there.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see engine_camera.h.
  */
 #include "engine_camera.h"
 

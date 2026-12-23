@@ -9,6 +9,8 @@
  * compositor never links the sprite lane.
  *
  * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative.
+ *
+ * Provenance: original glue between hud_frames.h and the sprite reader.
  */
 #ifndef TNP_HUD_GLYPHS_H
 #define TNP_HUD_GLYPHS_H

@@ -87,6 +87,8 @@
  * nothing to `make boundary` beyond the Entity_ prefix already allowlisted for
  * world.o), plus the float math intrinsics (cosf/atan2f) that `make boundary`
  * whitelists and render/view/view.c already uses. No other libc.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see scene.h.
  */
 #include "scene.h"
 #include "anim/anim.h"

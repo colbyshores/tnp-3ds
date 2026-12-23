@@ -13,6 +13,8 @@
  *           other port lanes move entities without unlinking them first.
  *   PD-WE5  SEQ calls on a polyobj are a Sys_Error in retail; here they are ignored
  *           (+0x08 holds the polyobj index, a frame number would corrupt it).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world_effects.h.
  */
 #include "world_effects.h"
 

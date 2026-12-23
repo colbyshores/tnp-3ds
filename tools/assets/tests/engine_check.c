@@ -5,7 +5,8 @@
  *
  * The second pack is mounted after the first, for files that need the shared
  * ones. Only the PAL calls those readers make are provided here, over stdio,
- * so the check needs neither SDL nor a display. */
+ * so the check needs neither SDL nor a display.
+ * Provenance: original. */
 #include "map.h"
 #include "pal.h"
 #include "render/sprite/sprite.h"

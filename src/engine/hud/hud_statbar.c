@@ -1,4 +1,5 @@
-/* hud_statbar.c — see hud_statbar.h. */
+/* hud_statbar.c — see hud_statbar.h.
+ * Provenance: spec-derived (GPL v2 posture), see hud_statbar.h. */
 #include "hud_statbar.h"
 
 #include "hud_icons.h"

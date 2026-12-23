@@ -20,6 +20,8 @@
  *    and the class-2 ack live in net/net_recv.h + net/net_live.c, and the sender
  *    retires entries via Net_Ack below. That ack/clear walk is a disclosed port
  *    decision, not a recovered §5 behaviour.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_RELIABLE_H
 #define TNP_RELIABLE_H

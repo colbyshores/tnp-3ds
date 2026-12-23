@@ -7,6 +7,8 @@
  * float expressions (see sprite/README.md "exactness").
  *
  *   make check        (no arguments, no assets, headless)
+ *
+ * Provenance: original.
  */
 #include <math.h>
 #include <stdio.h>

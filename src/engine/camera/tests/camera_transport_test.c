@@ -23,6 +23,8 @@
  *
  * The angle SOURCE is synthesized (the pcode CameraUpdatePosition is not
  * executable); this test pins the transport, not the source's branch semantics.
+ *
+ * Provenance: original.
  */
 #include "camera/camera.h"
 #include "clactors/clactors.h"

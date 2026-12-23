@@ -8,6 +8,8 @@
  *   ./rpc_dis SCRIPTS.RPC -all                            every service and routine
  *
  * Reads a user-supplied object; prints natural, prim, routine and string names.
+ *
+ * Provenance: original tool.
  */
 #include <stdio.h>
 #include <stdlib.h>

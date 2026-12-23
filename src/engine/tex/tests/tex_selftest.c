@@ -31,6 +31,8 @@
  * This is a test harness, not engine code: it uses stdio for reporting and reads
  * the pack index with stdio. The subsystem under test (src/engine/tex/tex.c) does
  * not — see `make boundary` in src/engine.
+ *
+ * Provenance: original.
  */
 #include "tex.h"
 #include "resource.h"

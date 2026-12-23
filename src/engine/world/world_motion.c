@@ -27,6 +27,8 @@
  *          counterpart; both are on in the game.
  *   PD-WM3 Gravity and friction constants come from World.params, not from the live
  *          a_* console variables, which this lane does not see.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #include "world.h"
 

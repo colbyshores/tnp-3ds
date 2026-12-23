@@ -26,6 +26,8 @@ Usage:
   prims_called.py --csv OUT.csv RPC...    # also write a machine-readable CSV
   prims_called.py --top N RPC...          # show top N (default 30)
   prims_called.py --impl LIST RPC...      # mark which names are already implemented
+
+Provenance: original tool.
 """
 
 import argparse

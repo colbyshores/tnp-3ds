@@ -1,4 +1,5 @@
-/* facify.c — see facify.h. */
+/* facify.c — see facify.h.
+ * Provenance: spec-derived, see facify.h. */
 #include "facify.h"
 
 #include "bsp.h"

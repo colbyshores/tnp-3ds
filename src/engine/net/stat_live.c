@@ -1,6 +1,8 @@
 /*
  * stat_live.c — see stat_live.h for the pinned entity->stat mapping
  * (FUN_0047b850 @ 0x47b850, key->index map FUN_0043e500 @ 0x43e500).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see stat_live.h.
  */
 #include "net/stat_live.h"
 

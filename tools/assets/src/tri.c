@@ -1,4 +1,5 @@
-/* tri.c — see tri.h. */
+/* tri.c — see tri.h.
+ * Provenance: spec-derived, see tri.h. */
 #include "tri.h"
 
 #include <errno.h>

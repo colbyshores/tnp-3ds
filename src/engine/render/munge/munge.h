@@ -39,6 +39,8 @@
  *
  * Platform surface: none. Pure integer arithmetic over caller memory, portable
  * C11, no libc. The caller owns every buffer.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from renderer.md and vbm.md.
  */
 #ifndef TNP_RENDER_MUNGE_H
 #define TNP_RENDER_MUNGE_H

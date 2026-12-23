@@ -5,6 +5,8 @@
  *
  * Pure computation over caller-owned memory: byte-wise little-endian access only,
  * no PAL, no zone, no resource, no libc beyond <string.h> (memset).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see clactors.h.
  */
 #include "clactors.h"
 

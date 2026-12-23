@@ -12,6 +12,8 @@
  *
  * Every assertion is pinned to the decomp cited in the two headers; nothing here
  * asserts an invented visual.
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <string.h>

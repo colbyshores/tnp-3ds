@@ -3,6 +3,9 @@
  * codec. See vpk.h for the spec and provenance citations.
  *
  * No file I/O, no allocation, no PAL: <string.h> is the only external surface.
+ *
+ * Provenance: source-derived for the RLE codec (VPACK.CPP, no licence stated); the rest
+ * is spec-derived. See vpk.h.
  */
 #include "vpk.h"
 
@@ -67,7 +70,7 @@ void vpk_normalize_name(const char *in, char *out, size_t outsz)
     out[i] = '\0';
 }
 
-/* --- sentinel RLE codec (GPL-derived: VPACK.CPP:736-912, see vpk.h) -------- */
+/* --- sentinel RLE codec (ported from VPACK.CPP:736-912, see vpk.h) ---------- */
 
 int vpk_rle_choose_sentinel(const uint8_t *in, size_t inlen)
 {

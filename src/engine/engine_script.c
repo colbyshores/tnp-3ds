@@ -1,4 +1,5 @@
-/* engine_script.c — see engine_script.h. */
+/* engine_script.c — see engine_script.h.
+ * Provenance: original. */
 #include "engine_script.h"
 
 #include <stdio.h>
@@ -14,9 +15,13 @@
 #include "tex/tex.h"
 #include "world/world.h"
 
-#define MAX_LINES 512
-static struct { int frame; char op[8]; char arg[96]; } g_line[MAX_LINES];
-static int g_count;
+typedef struct Line { int frame; char op[8]; char arg[96]; } Line;
+static Line *g_line;                        /* as many as the file has */
+static int   g_count, g_active;
+static void (*g_driver)(int frame);
+
+void EngineScript_SetDriver(void (*driver)(int frame)) { g_driver = driver; }
+int  EngineScript_Active(void) { return g_active; }
 
 static pal_key key_named(const char *k)
 {
@@ -49,13 +54,19 @@ static int parse_int(const char **s)
 int EngineScript_Load(const char *path)
 {
     void       *buf = NULL;
-    size_t      len = 0, i = 0;
+    size_t      len = 0, i = 0, lines;
     const char *p;
 
     g_count = 0;
     if (PAL_FS_LoadFile(path, &buf, &len) != PAL_OK) return 0;
     p = (const char *)buf;
-    while (i < len && g_count < MAX_LINES) {
+    g_active = 1;
+    PAL_Mem_Free(g_line);
+    for (lines = 1; i < len; i++) lines += p[i] == '\n';
+    g_line = PAL_Mem_Alloc(lines * sizeof *g_line);
+    if (g_line == NULL) len = 0;
+    i = 0;
+    while (i < len) {
         char        line[128];
         size_t      n = 0;
         const char *q = line;
@@ -154,9 +165,12 @@ static void log_actors(const char *text)
 void EngineScript_Input(int frame)
 {
     int i;
+    if (g_driver != NULL) g_driver(frame);
     for (i = 0; i < g_count; i++) {
-        pal_key     k = key_named(g_line[i].arg);
         const char *op = g_line[i].op;
+        pal_key     k;
+        if (g_line[i].frame != frame && g_line[i].frame + 2 != frame) continue;
+        k = key_named(g_line[i].arg);
         if (strcmp(op, "tap") == 0) {
             if (g_line[i].frame == frame) Engine_HandleKey(k, 1);
             if (g_line[i].frame + 2 == frame) Engine_HandleKey(k, 0);

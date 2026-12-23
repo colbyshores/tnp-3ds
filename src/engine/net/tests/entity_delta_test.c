@@ -1,4 +1,5 @@
-/* entity_delta_test.c — mask selection, wire encodings, remove and asymmetry. */
+/* entity_delta_test.c — mask selection, wire encodings, remove and asymmetry.
+ * Provenance: original. */
 #include "net/entity_delta.h"
 
 #include <math.h>

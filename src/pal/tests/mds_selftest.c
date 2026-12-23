@@ -1,4 +1,5 @@
-/* mds_selftest.c — .MDS parser + synth. With file arguments: scan and render each. */
+/* mds_selftest.c — .MDS parser + synth. With file arguments: scan and render each.
+ * Provenance: original. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,3 +1,4 @@
+# Provenance: original.
 CC       ?= cc
 PKGCONFIG ?= pkg-config
 CSTD     := -std=c11

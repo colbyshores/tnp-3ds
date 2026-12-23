@@ -1,4 +1,5 @@
-/* common.c — see common.h. */
+/* common.c — see common.h.
+ * Provenance: original. */
 #include "common.h"
 
 #include <errno.h>

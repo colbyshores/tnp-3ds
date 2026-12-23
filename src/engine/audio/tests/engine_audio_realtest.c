@@ -20,6 +20,8 @@
  *   - EngineAudio_NetEffectsProvider: real 0x28 / 0x29 messages pushed through
  *     NetDispatch and drained by NetEffects_Drain, checked by their effect on the
  *     mixer (start, dedup, negative index, stop, stop-all, dead emitter).
+ *
+ * Provenance: original.
  */
 #include "audio/engine_audio.h"
 #include "audio/audio.h"

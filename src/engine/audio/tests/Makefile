@@ -15,6 +15,8 @@
 #   make clean
 #
 # Nothing is bundled: the pack path is a required argument for the VPK driver.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

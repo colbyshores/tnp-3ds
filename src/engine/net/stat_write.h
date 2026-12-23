@@ -61,6 +61,8 @@
  * No allocation: the body is appended to the caller's SizeBuf and `prev` is
  * updated in place. If the full body does not fit, nothing is written and the
  * buffer is untouched.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_STAT_WRITE_H
 #define TNP_STAT_WRITE_H

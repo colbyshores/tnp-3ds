@@ -1,4 +1,5 @@
-/* image.c — see image.h. */
+/* image.c — see image.h.
+ * Provenance: original, from the public format descriptions. */
 #include "image.h"
 
 #include <stdlib.h>

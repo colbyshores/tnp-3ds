@@ -29,6 +29,8 @@
  *
  *   make -f Makefile.prims_probe run
  *   make -f Makefile.prims_probe run MAP="MAPS\\COMPANY.VBM"
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

@@ -1,6 +1,8 @@
 /*
  * transport.c — loopback netdriver (netcode.md §4). See transport.h for the
  * disclosed port choices.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see transport.h.
  */
 #include "transport.h"
 

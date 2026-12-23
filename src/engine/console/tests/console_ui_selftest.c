@@ -1,4 +1,5 @@
-/* console_ui_selftest.c — ring/wrap/input/history/draw (synthetic font). */
+/* console_ui_selftest.c — ring/wrap/input/history/draw (synthetic font).
+ * Provenance: original. */
 #include "console/ui.h"
 #include "text/text.h"
 

@@ -23,6 +23,8 @@
 # and prims.c needs PAL_Log; linking libpal.a would drag in SDL for those three
 # functions, so the harness supplies stubs, exactly as pcode/tests/vm_selftest.c
 # does.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

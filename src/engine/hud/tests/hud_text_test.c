@@ -11,6 +11,8 @@
  *
  * Links hud_text.c + hud_effects.c + text.c; text.c's Resource_* references are
  * stubbed below (the test never calls Text_FontLoad).
+ *
+ * Provenance: original.
  */
 #include "hud_text.h"
 

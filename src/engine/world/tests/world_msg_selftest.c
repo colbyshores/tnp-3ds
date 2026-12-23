@@ -1,6 +1,8 @@
 /*
  * world_msg_selftest.c — message pump, naturals, delay/suspend/rand, services.
  * Asset-free: bytecode is assembled by hand into a synthetic PcodeObject.
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

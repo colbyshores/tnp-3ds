@@ -68,6 +68,8 @@
  *   entity yaw is transported into the record but not re-derived into the view;
  *   (c) the port has no live player-pitch source (input writes yaw only), so the
  *   +7/-10 tilt delta is dormant and the view pitch holds at -65.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see engine_frame.h.
  */
 #include "engine_frame.h"
 #include "engine_camera.h"

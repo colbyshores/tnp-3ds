@@ -18,6 +18,8 @@
  *
  * Platform surface: PAL only (PAL_Video_GetFramebuffer). Portable C11, no libc
  * beyond <stdint.h>/<stddef.h>.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from renderer.md.
  */
 #ifndef TNP_RENDER_FB_H
 #define TNP_RENDER_FB_H

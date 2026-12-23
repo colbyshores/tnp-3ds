@@ -1,6 +1,9 @@
 /*
  * huffman.c — see huffman.h. NET_HuffBuild 0x445d90, NET_HuffAssign 0x445d30,
  * NET_Encode 0x445f80, NET_Decode 0x445ee0 (netcode.md §3).
+ *
+ * Provenance: spec-derived (GPL v2 posture); the 256 frequencies are data read out of tnp.exe,
+ * without which no packet of the game can be decoded.
  */
 #include "huffman.h"
 

@@ -2,6 +2,8 @@
  * ui.c — see ui.h. The ring is 256 rows x 64 columns (63-char wrap); control
  * bytes <= 0x1f are dropped. Output/input text is C-string terminated in each
  * row; unused cells are spaces.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see ui.h.
  */
 #include "ui.h"
 

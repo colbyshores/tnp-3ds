@@ -16,6 +16,8 @@
  * for writing the extracted blobs. The subsystem under test
  * (src/engine/resource/resource.c) does not — see `make boundary` in
  * src/engine and src/asset/tests/check_engine_boundary.sh.
+ *
+ * Provenance: original.
  */
 #include "resource.h"
 

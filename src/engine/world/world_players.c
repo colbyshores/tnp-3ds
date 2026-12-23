@@ -1,6 +1,8 @@
 /*
  * world_players.c — player table and level-name table. See world_players.h for the
  * retail layout and the host contract.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world_players.h.
  */
 #include "world_players.h"
 

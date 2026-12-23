@@ -1,7 +1,8 @@
 /* safepath.h — pack entry names as paths below a directory.
  *
  * Names in a pack are data. They are used as file names only after
- * entry_name_check, and files are only written through write_below. */
+ * entry_name_check, and files are only written through write_below.
+ * Provenance: original. */
 #ifndef TNP_TOOL_SAFEPATH_H
 #define TNP_TOOL_SAFEPATH_H
 

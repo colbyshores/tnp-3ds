@@ -4,6 +4,8 @@
  * Pure integer arithmetic over caller memory: no libc beyond <stdint.h>, no
  * memcpy/memset, so this object contributes no non-PAL undefined symbols to
  * the engine boundary check.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see span.h.
  */
 #include "span.h"
 

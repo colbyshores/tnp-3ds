@@ -10,6 +10,8 @@
  * WITHOUT A PROVIDER there is no level: nothing obstructs a trace, every position
  * is free, and the whole pool counts as one grid cell. (Retail behaves the same
  * way for a trace that starts outside the grid: 0x464420 returns "no hit".)
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_PCODE_PRIMS_QUERY_H
 #define TNP_PCODE_PRIMS_QUERY_H

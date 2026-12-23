@@ -21,6 +21,8 @@
  * This is a test harness, not engine code: it may use stdio for reporting and
  * for writing the synthetic packs. The subsystem under test
  * (src/engine/resource/resource.c) does not — see `make boundary` in src/engine.
+ *
+ * Provenance: original.
  */
 #include "resource.h"
 

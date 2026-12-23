@@ -8,6 +8,8 @@
  * prints the mean palette luminance of each row (row[p] indexes the shared
  * VAMPIRE.PAL) so the claim "row 0 is the bright end, row 63 the dark end" is
  * measured, not assumed. The bake direction depends on it.
+ *
+ * Provenance: original.
  */
 #include "tex.h"
 #include "resource.h"

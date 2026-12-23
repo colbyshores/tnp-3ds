@@ -46,6 +46,8 @@
  * No allocation: all state is fixed-size and caller-owned. The sequence space is
  * the full uint32 range and comparisons are wrap-safe, so a sender counter that
  * eventually reaches 0 is handled as an ordinary sequence (no reserved value).
+ *
+ * Provenance: original policy (port decision) on the spec-derived frame layout of netcode.md.
  */
 #ifndef TNP_NET_RECV_H
 #define TNP_NET_RECV_H

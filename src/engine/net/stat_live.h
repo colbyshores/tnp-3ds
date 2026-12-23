@@ -21,6 +21,8 @@
  * highest set bit, which for a single-bit inventory key is the key's bit
  * position. The ordered lists and current indices are rebuilt with
  * NetStat_Rebuild, shared with the wire reader.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_STAT_LIVE_H
 #define TNP_STAT_LIVE_H

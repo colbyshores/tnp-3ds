@@ -12,12 +12,15 @@
  * headless no-op path when PAL_Audio_Init fails.
  *
  * No bundled assets: every clip is a synthetic PCM buffer.
+ *
+ * Provenance: original.
  */
 #include "audio.h"
 #include "pal.h"
 #include "resource.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
@@ -39,6 +42,10 @@ static int last_vol_slot, last_vol_inst, last_vol_cb;
 static int last_pan_slot, last_pan_inst, last_pan;
 static int last_master_cb;
 static int log_calls;
+static uint8_t last_pcm[64];          /* head and length of the last clip loaded */
+static size_t  last_len;
+static uint8_t fake_file[256];        /* what Resource_LoadFile serves; 0 = nothing */
+static size_t  fake_file_len;
 
 static void fake_reset(void)
 {
@@ -72,6 +79,8 @@ pal_result PAL_Audio_LoadSound(int slot, const uint8_t *pcm, size_t len, int ins
     if (instances > FMAX_INST) return PAL_ERROR;
     fslot[slot].loaded = 1;
     fslot[slot].instances = instances;
+    last_len = len;
+    memcpy(last_pcm, pcm, len < sizeof(last_pcm) ? len : sizeof(last_pcm));
     memset(finst[slot], 0, sizeof(finst[slot]));
     n_load++;
     return PAL_OK;
@@ -131,13 +140,17 @@ void PAL_Audio_SetMasterVolume(float scalar)
 }
 void PAL_Log(const char *msg) { (void)msg; log_calls++; }
 
-/* Resource stubs: this test never loads from a pack. */
+/* Resource stubs: no pack; the one file is fake_file. */
 resource_result Resource_LoadFile(const char *name, void **out, size_t *len)
 {
-    (void)name; (void)out; (void)len;
-    return RESOURCE_ERR_NOTFOUND;
+    (void)name;
+    if (fake_file_len == 0) return RESOURCE_ERR_NOTFOUND;
+    *out = malloc(fake_file_len);          /* exact size, so ASan sees an overrun */
+    memcpy(*out, fake_file, fake_file_len);
+    *len = fake_file_len;
+    return RESOURCE_OK;
 }
-void Resource_Free(void *buf) { (void)buf; }
+void Resource_Free(void *buf) { free(buf); }
 
 /* ------------------------------------------------------------------ */
 /* Test scaffolding                                                    */
@@ -324,6 +337,70 @@ static void test_stop_sound(void)
     CHECK(Audio_ActiveVoices() == 0, "StopSound freed both");
 }
 
+/* A canonical 44-byte header (the layout of all 427 shipped clips) plus `n` bytes. */
+static void make_wav(int bits, const uint8_t *data, size_t n)
+{
+    static const uint8_t head[44] = {
+        'R','I','F','F', 0,0,0,0, 'W','A','V','E', 'f','m','t',' ', 16,0,0,0,
+        1,0, 1,0, 0x11,0x2b,0,0, 0x11,0x2b,0,0, 1,0, 8,0, 'd','a','t','a', 0,0,0,0 };
+
+    memcpy(fake_file, head, sizeof(head));
+    fake_file[34] = (uint8_t)bits;
+    fake_file[40] = (uint8_t)n;
+    memcpy(fake_file + 44, data, n);
+    fake_file_len = 44 + n;
+}
+
+/* snd_wav16 (PROJECT-SPEC 3.2.5): 1 reads 16-bit clips, 0 is retail's 8-bit loader. */
+static void test_wav16(void)
+{
+    /* 0, -1, 127, 128, -32768, 32767, 0x1234, -128 */
+    static const uint8_t s16[] = { 0,0, 0xff,0xff, 0x7f,0, 0x80,0, 0,0x80, 0xff,0x7f,
+                                   0x34,0x12, 0x80,0xff };
+    static const uint8_t want[] = { 128, 128, 128, 129, 0, 255, 146, 128 };
+    int s, v;
+
+    printf("test_wav16\n");
+    fake_reset();
+    CHECK(Audio_Wav16() == 1, "corrected reading is the default");
+    Audio_Init(11025, 31);
+    make_wav(16, s16, sizeof(s16));
+    s = Audio_LoadSoundEx("sounds\\rocks.wav", 2);
+    CHECK(s >= 0 && last_len == 8, "one byte per 16-bit sample: right length and speed");
+    CHECK(memcmp(last_pcm, want, 8) == 0, "samples rounded to unsigned 8 bit");
+    CHECK(Audio_SoundFormatMismatch(s) == 1, "the file is still reported as not 8-bit");
+    v = Audio_Play(s, 0, 0, 0);
+    CHECK(v >= 1, "plays");
+
+    Audio_SetWav16(1);
+    CHECK(Audio_IsVoiceActive(v), "setting the same value changes nothing");
+    Audio_SetWav16(0);
+    CHECK(!Audio_IsVoiceActive(v) && Audio_FindSound("sounds\\rocks.wav") < 0,
+          "a change drops the clip that was read the other way");
+    s = Audio_LoadSoundEx("sounds\\rocks.wav", 2);
+    CHECK(s >= 0 && last_len == sizeof(s16) && memcmp(last_pcm, s16, sizeof(s16)) == 0,
+          "retail: the raw bytes, two per sample");
+    Audio_Shutdown();
+    Audio_Init(11025, 31);
+    CHECK(Audio_Wav16() == 0, "the setting survives a restart of the mixer");
+
+    /* 8-bit clips are the same bytes under both settings, and stay loaded. */
+    make_wav(8, want, sizeof(want));
+    s = Audio_LoadSoundEx("a", 1);
+    CHECK(last_len == 8 && memcmp(last_pcm, want, 8) == 0, "8-bit clip, retail setting");
+    Audio_SetWav16(1);
+    CHECK(Audio_FindSound("a") == s, "8-bit clip is not dropped by a change");
+    s = Audio_LoadSoundEx("b", 1);
+    CHECK(last_len == 8 && memcmp(last_pcm, want, 8) == 0, "8-bit clip, corrected setting");
+
+    /* Damaged: an odd byte count loses its last byte; a single byte is no sample. */
+    make_wav(16, s16, 5);
+    CHECK(Audio_LoadSoundEx("odd", 1) >= 0 && last_len == 2, "odd length");
+    make_wav(16, s16, 1);
+    CHECK(Audio_LoadSoundEx("one", 1) >= 0 && last_len == 1, "one byte: passed through");
+    fake_file_len = 0;
+}
+
 int main(void)
 {
     printf("== audio_fake_test ==\n");
@@ -334,6 +411,7 @@ int main(void)
     test_reap();
     test_headless();
     test_stop_sound();
+    test_wav16();
     printf("\n%d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

@@ -1,5 +1,7 @@
 /*
  * hud_player.c — see hud_player.h for the pinned entity->stat mapping.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see hud_player.h.
  */
 #include "hud/hud_player.h"
 

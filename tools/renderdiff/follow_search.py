@@ -30,6 +30,8 @@ Usage
       --out-dir /tmp/kilo/follow_grid
 
 Python 3 + numpy + Pillow only (reuses renderdiff.py).
+
+Provenance: original.
 """
 
 import argparse

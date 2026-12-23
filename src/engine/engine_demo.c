@@ -6,6 +6,8 @@
  * record of the actor that carries the camera flag (0x414ff0). With the shipped cvars
  * (cl_SmoothCorrection 0, cl_DeadReckon 0) an actor is drawn exactly where the last delta
  * put it, so there is nothing to interpolate (0x416600).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see engine_demo.h.
  */
 #include "engine_demo.h"
 

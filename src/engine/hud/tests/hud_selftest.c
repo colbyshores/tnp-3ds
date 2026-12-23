@@ -19,6 +19,8 @@
  *
  * This is a test harness, not engine code: it uses stdio for reporting. The
  * subsystem under test (src/engine/hud/hud.c) does not.
+ *
+ * Provenance: original.
  */
 #include "hud.h"
 #include "hud_effects.h"

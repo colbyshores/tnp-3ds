@@ -1,6 +1,8 @@
 /* facify.h — .ra2 (triangles in a tree) to a level with merged faces, light
  * maps and vertex colours. Behaviour specified by the recovered FACIFY.EXE
- * source; README.md lists where the lighting is simpler. */
+ * source; README.md lists where the lighting is simpler.
+ * Provenance: spec-derived; the recovered FACIFY source (no licence stated) was read as
+ * documentation. */
 #ifndef TNP_TOOL_FACIFY_H
 #define TNP_TOOL_FACIFY_H
 

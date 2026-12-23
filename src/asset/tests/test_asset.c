@@ -9,6 +9,8 @@
  *
  * The test harness itself may use stdio and malloc; the library under test may
  * not (see `make check-core`).
+ *
+ * Provenance: original.
  */
 #include "vpk.h"
 

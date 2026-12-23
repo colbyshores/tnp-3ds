@@ -15,6 +15,8 @@
  * The message queue, the AMsg argument naturals, `delay` think timing and suspended
  * processes live in world_msg.c (World_EnableMessagePump). They were once recorded
  * here as OPEN; world_msg.h documents how the argument mapping was pinned.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world.h.
  */
 #include "world.h"
 

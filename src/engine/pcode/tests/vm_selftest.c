@@ -28,6 +28,8 @@
  *
  * Dependency: the loop delegates value semantics to values.c, so this harness
  * links it (see Makefile.vm). Nothing is bundled and no game data is read.
+ *
+ * Provenance: original.
  */
 
 #include <stdint.h>

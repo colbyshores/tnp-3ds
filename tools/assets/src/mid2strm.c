@@ -1,5 +1,6 @@
 /* mid2strm.c — see mid2strm.h. The stream layout is in
- * research/notes/formats/authoring-tools.md section 4. */
+ * research/notes/formats/authoring-tools.md section 4.
+ * Provenance: spec-derived, see mid2strm.h. */
 #include "mid2strm.h"
 
 #include <stdlib.h>

@@ -35,6 +35,8 @@
  * `make boundary` sees no new external symbol class from this object.
  *
  * Portable C11. Licensing: GPL v2 derivative posture (PROJECT-SPEC §3.1.1).
+ *
+ * Provenance: original.
  */
 #ifndef TNP_ENGINE_CONFIG_H
 #define TNP_ENGINE_CONFIG_H

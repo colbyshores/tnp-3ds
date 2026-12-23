@@ -6,6 +6,8 @@
  * portable key codes and dispatched to the engine's registered handlers during
  * PAL_Input_Pump. The engine maps PAL_KEY_* to its own Quake-derived key enum
  * (menu-ui.md console/chat key grab).
+ *
+ * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
 

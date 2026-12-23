@@ -13,6 +13,8 @@
  * `FUN_0043e720` / `FUN_00484640` precede `FUN_0047e360`'s effect on the draw
  * passes), so plain IEEE-754 float here is correct and no chop semantics are
  * needed.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see view.h.
  */
 #include <math.h>
 

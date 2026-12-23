@@ -26,6 +26,8 @@ scored too so the best S_grad is reported against the null ceiling, not as a
 bare number.
 
 Python 3 + numpy + Pillow only (reuses renderdiff.py).
+
+Provenance: original.
 """
 
 import argparse

@@ -11,6 +11,8 @@
 # trace_writer.o is compiled from ../trace_writer.c with the same flags the
 # engine uses (-Wall -Wextra), so this also proves the writer core compiles
 # standalone.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

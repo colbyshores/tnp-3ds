@@ -17,6 +17,8 @@
  * engine's input pump, and drawing takes an indexed-8 framebuffer. The engine
  * toggles it with the retail backquote key (PAL_KEY_BACKQUOTE) and routes the
  * submitted line through Console_StuffCmd(..., from_user=1).
+ *
+ * Provenance: spec-derived (GPL v2 posture), from console-config.md.
  */
 #ifndef TNP_CONSOLE_UI_H
 #define TNP_CONSOLE_UI_H

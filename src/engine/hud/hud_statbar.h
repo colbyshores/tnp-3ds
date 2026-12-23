@@ -13,6 +13,8 @@
  * Each overlay blits its sheet's frame 0 and then calls its draw function. Every
  * field position below is a .data table entry (0x4ee6f8.., 0x4ef068.., 0x4ef0b8..)
  * and every width/colour comes from the disassembly of those functions.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_HUD_STATBAR_H
 #define TNP_HUD_STATBAR_H

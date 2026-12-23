@@ -1,11 +1,34 @@
 # Phase 3 tracker — portable engine reimplementation
 
-**Branch:** `reconstruction`. **Licensing:** GPL v2 derivative posture (`PROJECT-SPEC.md §3.1.1`).
+**Branch:** `phase3-gameplay` (earlier slices: `reconstruction`). **Licensing:** GPL v2 derivative posture (`PROJECT-SPEC.md §3.1.1`).
 **Started:** 2026-11-30. Read `PHASE2-FINDINGS.md` first — it is the specification this phase is written from.
 
 ---
 
-## Current status — 2026-12-04
+## Current status — 2026-12-23
+
+What matches retail, how that is known and what is missing: `docs/CONFORMANCE.md`. In short:
+
+| Area | State | Evidence |
+|---|---|---|
+| Assets, maps, textures, animation tables | done | shipped files load and rebuild; `tools/assets` `make verify` |
+| Scripts, message pump, level start | done; no script fault in 200 frames on any of the 23 maps | `message-pump.md`, `script-prims.md`, `script-names-stack.md` |
+| Actors, collision, motion | done; 404 of 407 compared actors equal to retail at level start | `actor-physics.md`, `PARITY-REPORT.md` |
+| Level changes, saved games, menus, PDD | done | `level-players-camera.md`, `save-menu-pdd.md` |
+| Playback of retail recordings | done; level change during playback open | `demo-parity.md` |
+| World renderer | opaque faces match retail in the one pose compared; **translucent faces are not drawn** | `render-surface-mapping.md`, `CONFORMANCE.md` |
+| Camera | retail's scripts run; **the default view is wrong** (patch exists) | `CONFORMANCE.md` |
+| Sound, music | work; volume option without effect; never compared with retail by ear | `audio-*.md`, `pal-n3ds-mds.md` |
+| Authoring tools | done except MnuGen and the 3ds Max exporter | `authoring-tools.md` |
+| Known original defects (3.2.5) | done, switchable; the lines in two engine files wait for a patch | `CONFORMANCE.md`, Maps and Sound effects |
+| Provenance per file (3.4) | 75 files wait for a patch; RLE codec has a licence question | `tools/provenance_check.py` |
+| 3DS | runs in the emulator; frame time above the target; no console run | `PORT-3DS.md` |
+| Finishing a level | not shown yet; a playthrough bot is in work | - |
+| Multiplayer, cutscenes, key remapping, video modes | missing | `CONFORMANCE.md` |
+
+---
+
+## Status of 2026-12-04 (history)
 
 | Area | State | Evidence / audit |
 |---|---|---|
@@ -297,11 +320,14 @@ Independent deepseek audits of the previously coordinator-only renderer work:
 
 ## Log
 
-
-
-
-
-
+- 2026-12-23 — **Conformance report and loose ends of 3.2 to 3.4.** `docs/CONFORMANCE.md` written, every
+  cheap test run again. Found on the way: the default camera view is wrong (retail starts with
+  `looktoggle` on), translucent faces are never drawn, nine menu options do nothing, and the RLE codec
+  was labelled GPL although its source states no licence. The two original defects of 3.2.5 are
+  switchable: `snd_wav16` (16-bit sounds) and `--no-map-check` (unused map header fields).
+  `tools/provenance_check.py` added; 252 files got their provenance line. Four notes corrected where
+  `formats/authoring-tools.md` had shown them wrong, and the dispatch stub in `pcode-messages.md` closed
+  from the bytes of the program.
 - 2026-12-01 — **Slice 2 complete: engine skeleton + netcode types.** Skeleton proves the PAL boundary (`make boundary` checks engine objects, `nm -u` shows only Engine_*/PAL_*, `__stack_chk_fail`) and runs `--frames N` headless; subsystem order is literal §2.2 with three documented deviations. Netcode types: 14 structs, 118 fields (98 proven / 3 reader-only / 17 open). Two reviews caught: a cross-lane yaw/roll race in the types file (fixed), a false Makefile boundary recipe (fixed), and a set of netcode items left OPEN rather than guessed.
 - 2026-12-01 — **Entity axis settled.** `{+0xa4=yaw, +0xa8=pitch, +0xac=roll}` from `PC_Prim_thrustPitch`'s forward vector `(cos a4·cos a8, sin a4·cos a8, sin a8)`; writer mask↔offset pairing corroborates. `netcode.md` had yaw/roll transposed (names only; masks unchanged) and is corrected; the parity ENTITY record now carries orientation (selftest 7/7).
 - 2026-11-30 — Slice 1 complete. PAL, parity harness, asset tooling drafted → audited (deepseek) → fixed →

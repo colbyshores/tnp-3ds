@@ -2,6 +2,8 @@
  * render.c — frame structure (see render.h for the evidence map).
  *
  * No libc; the clears are explicit loops (engine boundary rule).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see render.h.
  */
 #include "render.h"
 #include "video_sink.h"

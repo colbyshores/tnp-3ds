@@ -2,9 +2,9 @@
 
 **Project:** `tnp-3ds` — evidence-backed reconstruction of *Take No Prisoners* (Raven Software, 1997, Vampire Engine) with a long-term view toward a 3DS port.
 **Spec version:** 3 (v2 added the retrokit workflow and Phase 1 detail; v3 adds Phases 2–4).
-**Last updated:** 2026-11-30
+**Last updated:** 2026-12-23 (status lines only)
 **Location:** `docs/PROJECT-SPEC.md`
-**Phase plan:** **4 phases.** Phase 1 research and source recovery (**complete**), Phase 2 decompilation and structural reconstruction, Phase 3 portable engine reimplementation, Phase 4 Nintendo 3DS port. Phase 3 is gated on a licensing decision (§3.1); Phase 4 is gated on a renderer decision (§4.2).
+**Phase plan:** **4 phases.** Phase 1 research and source recovery (**complete**), Phase 2 decompilation and structural reconstruction (closed for the port's needs), Phase 3 portable engine reimplementation (**in progress**, `CONFORMANCE.md`), Phase 4 Nintendo 3DS port (**started**, `PORT-3DS.md`). The licensing decision (§3.1) was made on 2026-11-30, the renderer decision (§4.2) on 2026-12-22: software.
 
 ---
 
@@ -297,7 +297,7 @@ What this means, concretely:
 **Consequence accepted:** the port cannot later be relicensed permissively, and any distribution must
 carry GPL v2 source. This was weighed and accepted on 2026-11-30.
 
-**Gating note:** the decision is made, but **Phase 3 is still not started**. Phase 2 exit criteria are
+**Gating note (2026-11-30; Phase 3 started the same day):** the decision is made, but **Phase 3 is still not started**. Phase 2 exit criteria are
 unmet (see the tracker); the current sprint closes them first.
 
 ### 3.2 Work
@@ -374,6 +374,21 @@ Portable engine (desktop build), PAL with a second backend proving the abstracti
 
 ## Status
 
+### Phase 3 and 4 (2026-12-23)
+
+Work happens on `phase3-gameplay`. Details per subsystem: `docs/CONFORMANCE.md`.
+
+| Item | State |
+|---|---|
+| 3.2.1 platform layer | done for desktop and 3DS; AVI and CD are stubs |
+| 3.2.2 subsystems | all present; largest gaps: translucent faces, default camera view, multiplayer |
+| 3.2.3 differential tests | done against the three shipped recordings (`research/notes/PARITY-REPORT.md`); no golden traces from the running original |
+| 3.2.4 asset tools | done except the 3ds Max exporter and MnuGen (`tools/assets/README.md`) |
+| 3.2.5 known defects | done in `audio/` and `map/`, corrected by default; the console variable `snd_wav16` and the option `--no-map-check` still have to be connected in two engine files (patch) |
+| 3.3 conformance report | `docs/CONFORMANCE.md` |
+| 3.4 exit criteria | **not met**: no level has been shown to be finished; see the table at the end of the report |
+| 4.2 port | runs in the emulator, not yet on a console; frame time above the target (`docs/PORT-3DS.md`) |
+
 ### Completed
 - REA disabled in project Kilo config; retrokit selected and its workflow/docs reviewed.
 - VPK archives extracted and fully validated (`TNP` 2169, `MAPS` 23).
@@ -391,7 +406,7 @@ Final agent pass added:
 - **Loader validation** — `ParseVBMFile` `0x493f00` confirms the VBM layout and the face formula; resource chain `name → id → fseek/fread → CCompressor_Decompress` (in-memory index record is 76 B vs the 64 B on-disk record); zone allocator (40-byte header, `ZONEID 0x1d4a11`, first-fit, purge-on-OOM); **pcode interpreter found** — `PC_Interpret` `FUN_00455a40`, opcode order matches `RCCInstruction_t`, `PC_LoadObject` gates major 2 / minor 17, entity size 444. 14 names applied.
 - **Audio settled** — `.MDS` is a Microsoft `mid2strm` RIFF/MIDS stream container (`fmt` = {384 PPQ, 4096 block, flags}) and **is** loaded by the game via WinMM MIDI streaming. Three independent audio subsystems with no unified mixer; 3D audio is vestigial. Correction: 425/427 WAVs are 8-bit — `ROCKS.WAV` and `SURVDETH.WAV` are 16-bit. 12 names applied.
 
-### Queued (Phase 2)
+### Queued (Phase 2, as of 2026-11-29; done since)
 - Netcode (`MSG_R*`/`W*`) and the actor/entity schema — the two largest un-mapped subsystems.
 - Console/config and the `KV_`/`SC_`/`PC_` parser layer.
 
@@ -454,6 +469,9 @@ Final agent pass added:
 - Checked and **rejected**: `richard-evans/vampire-workshop` (VAMPIRE micromagnetics, name collision); Dark Sun/Shadow Wars (SSI, not Raven).
 
 ## Next Move
+
+**2026-12-23:** the next steps are the open items at the top of `docs/CONFORMANCE.md`, then a finished
+level (3.4) and the first run on a console (4.4). The list below is the plan of 2026-11-29.
 
 Phase 1 is complete (`research/notes/VAMPIRE-ENGINE-RESEARCH-REPORT.md`). Phase 2 begins on `retrokit`:
 

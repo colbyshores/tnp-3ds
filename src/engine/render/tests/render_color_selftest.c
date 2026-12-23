@@ -9,6 +9,8 @@
  * pinned to the decomp cited in particle_color.h; nothing asserts an invented colour.
  *
  *   make colorcheck   build and run (no arguments, no assets, headless)
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <string.h>

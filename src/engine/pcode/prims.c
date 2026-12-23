@@ -182,6 +182,8 @@
  * No libc string/memory calls and no sprintf: the integer and float formatters
  * below are hand-rolled (sprintf is not on the engine's PAL-boundary allowlist,
  * src/engine/Makefile:63). libm: sinf, cosf, floorf, plus isnan/isinf macros.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see prims.h.
  */
 
 #include "prims.h"

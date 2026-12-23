@@ -6,6 +6,8 @@
  * FUN_0047f7a0) — research/notes/analysis/renderer.md §2. This slice
  * reproduces its PHASE STRUCTURE with empty phase stubs and real PAL timing;
  * no phase has behaviour yet.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from renderer.md.
  */
 #ifndef TNP_ENGINE_FRAME_H
 #define TNP_ENGINE_FRAME_H

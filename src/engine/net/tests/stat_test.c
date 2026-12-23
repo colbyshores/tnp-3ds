@@ -1,4 +1,5 @@
-/* stat_test.c — STATINFO mask reader, clamps, lists and rejects. */
+/* stat_test.c — STATINFO mask reader, clamps, lists and rejects.
+ * Provenance: original. */
 #include "net/stat.h"
 
 #include <stdio.h>

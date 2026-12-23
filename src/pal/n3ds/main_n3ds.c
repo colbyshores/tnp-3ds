@@ -2,6 +2,8 @@
  * main_n3ds.c — 3DS entry point: hands the engine the command line a console lacks.
  * Extra arguments may be put in sdmc:/3ds/tnp/tnp.args (one line, space separated),
  * which is how tests select a map, a frame count or an input script.
+ *
+ * Provenance: original.
  */
 #include <3ds.h>
 #include <stdio.h>

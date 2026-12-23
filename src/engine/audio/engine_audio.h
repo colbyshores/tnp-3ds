@@ -83,6 +83,8 @@
  * The provider never reads `user`; the pool/listener/active state are
  * process-wide. EngineAudio_SoundProvider has the PcodePrimSoundFn signature
  * so engine_subsystems.c can install it with PcodePrims_SetSoundProvider.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from audio-subsystem.md.
  */
 #ifndef TNP_ENGINE_AUDIO_H
 #define TNP_ENGINE_AUDIO_H

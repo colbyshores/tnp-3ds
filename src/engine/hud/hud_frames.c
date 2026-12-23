@@ -5,6 +5,8 @@
  * This unit links the pcode object loader + interpreter and the SEQ reader; it is
  * deliberately NOT platform-free. It reaches the renderer only through the
  * injected Hud_IconGlyphProvider, so it never links the sprite/render lane.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see hud_frames.h.
  */
 #include "hud_frames.h"
 

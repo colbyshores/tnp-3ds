@@ -19,6 +19,8 @@
  * compositor, so it carries the number of set armor bits; armorMask is exposed
  * for the real icon path when it is wired. weaponIndex is the current weapon
  * entity's +0x58 key (the raw identifier), not a translated sprite index.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_HUD_PLAYER_H
 #define TNP_HUD_PLAYER_H

@@ -15,6 +15,8 @@
  *     loop period later, and the frame advances within a period.
  *   - a terminal animation holds its last frame once elapsed passes the chain end.
  *   - Anim_FrameAt returns a valid frame for every animation at several times.
+ *
+ * Provenance: original.
  */
 #include "anim.h"
 #include "seq/seq.h"

@@ -1,5 +1,7 @@
 /*
  * dispatch.c — the server->client dispatch subset (netcode.md §7.1).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see dispatch.h.
  */
 #include "net/dispatch.h"
 

@@ -18,6 +18,8 @@
 # compiles standalone. map.h is included for MapFace but no Map_ function is
 # called, so the harness needs no zone/resource objects. libpal.a must exist:
 # run `make -C ../../../../pal` first if not.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

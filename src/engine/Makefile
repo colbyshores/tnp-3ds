@@ -22,6 +22,8 @@
 #   make            # build tnp_engine
 #   make run        # build, then ./tnp_engine --frames 3
 #   make clean
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

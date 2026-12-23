@@ -1,3 +1,4 @@
+# Provenance: original.
 CC      ?= cc
 CSTD    := -std=c11
 WARN    := -Wall -Wextra -Wno-unused-parameter

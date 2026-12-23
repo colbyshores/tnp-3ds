@@ -12,6 +12,8 @@
  * inside the registered passes the control word must read 24-bit/chop
  * (PC|RC field == 0x0C00) and after the frame 64-bit/nearest (== 0x0300),
  * matching VID_BeginFrame 0x47e360 / VID_EndFrame 0x47e380 (renderer.md §3).
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <string.h>

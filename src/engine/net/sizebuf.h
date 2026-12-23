@@ -8,6 +8,8 @@
  * and set underread; a failed read poisons the rest, matching retail's
  * remaining-count=0). Angle readers return 0 on failure; angle16 applies the
  * formula to zero bytes, as retail does. Not yet wired to message dispatch.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_SIZEBUF_H
 #define TNP_SIZEBUF_H

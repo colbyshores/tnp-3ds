@@ -15,6 +15,8 @@
  *   PD-PD2 Tab opens and closes, [ and ] change the section. Retail's letters (W A I E M L
  *          N T) are movement keys here. The section keys while closed do nothing.
  *   PD-PD3 The Talk section is multiplayer chat: "Chat Not Available", as in retail.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_HUD_PDD_H
 #define TNP_HUD_PDD_H

@@ -59,6 +59,8 @@
  *         prints "PC_MAN: Unknown opcode in JmpTbl!" and advances 1 byte), so its
  *         record size is unpinned: Pcode_DecodeOne() reports
  *         PCODE_DECODE_UNPINNED_JUMP_TABLE rather than guessing a width.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from rcc-pcode.md.
  */
 
 #ifndef TNP_ENGINE_PCODE_OPCODES_H

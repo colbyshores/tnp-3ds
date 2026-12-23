@@ -15,6 +15,8 @@
  * Ordering note: UDP does not guarantee order in general; on loopback with a
  * single sender the kernel delivers in order, which is what the ordering checks
  * rely on. The loopback is exercised, not a claim about WAN behaviour.
+ *
+ * Provenance: original.
  */
 #include "net/udp_transport.h"
 

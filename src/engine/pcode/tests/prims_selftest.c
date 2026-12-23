@@ -20,6 +20,8 @@
  * The built-in prims' names/arities are pinned from names/scripting.csv; their
  * semantics are PORT DECISIONS (see prims.c), so the assertions below encode the
  * port's chosen behaviour, not a retail-pinned one.
+ *
+ * Provenance: original.
  */
 
 #include <math.h>

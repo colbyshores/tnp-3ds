@@ -1,4 +1,5 @@
-/* level.c — see level.h. */
+/* level.c — see level.h.
+ * Provenance: spec-derived, see level.h. */
 #include "level.h"
 
 #include "formats.h"

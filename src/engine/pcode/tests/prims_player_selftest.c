@@ -5,6 +5,8 @@
  * Usage: prims_player_selftest [path/to/SCRIPTS.RPC]
  * Links prims_player.c world_players.c prims.c vm.c values.c opcodes.c object.c;
  * PAL and world_msg.c are stubbed here.
+ *
+ * Provenance: original.
  */
 #include <stdarg.h>
 #include <stdio.h>

@@ -54,6 +54,8 @@
  *
  * This is a test harness, not engine code: it uses stdio and stdlib. The
  * subsystem under test (src/engine/physics/physics.c) does not.
+ *
+ * Provenance: original.
  */
 #include "physics.h"
 #include "map.h"

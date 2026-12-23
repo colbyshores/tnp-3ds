@@ -1,7 +1,8 @@
 /* net_live_test.c — NetLive transport plumbing over the loopback driver:
  * class-0 round-trips (STATINFO, ENTITY delta), class-1 app-reliable unwrap,
  * truncated / oversized / overlong class-1 frames, empty queue, max-size bounds,
- * and a bad class byte. */
+ * and a bad class byte.
+ * Provenance: original. */
 #include "net/net_live.h"
 
 #include <stdio.h>

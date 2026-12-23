@@ -7,6 +7,8 @@
 #
 # Same link set as world_realtest (world/entity/vm/opcodes/values/object/prims +
 # map/resource/zone + libpal/libasset + SDL). Needs the TC packs at run time.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

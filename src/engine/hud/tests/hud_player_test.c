@@ -1,4 +1,5 @@
-/* hud_player_test.c — entity->Hud_State mapping pinned by FUN_0047b850. */
+/* hud_player_test.c — entity->Hud_State mapping pinned by FUN_0047b850.
+ * Provenance: original. */
 #include "hud/hud_player.h"
 
 #include <stdio.h>

@@ -4,6 +4,9 @@
  * The game's music is .MDS, Microsoft's mid2strm stream container, which SDL_mixer
  * cannot load (the earlier version handed it to Mix_LoadMUS_RW, which always failed).
  * common/mds_synth.c sequences and renders it; this file only owns the device.
+ *
+ * Provenance: GPL-derived names of the CD entry points (hexen2, see src/pal/README.md);
+ * original code.
  */
 #include "pal.h"
 #include "../common/mds_synth.h"

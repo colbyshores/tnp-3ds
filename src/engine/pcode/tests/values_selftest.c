@@ -21,6 +21,8 @@
  *   - TEQ/TNE use |a-b| < 0.01 whenever a float is involved, so 1.0 == 1.005
  *     and, at the same time, 1.0 < 1.005. The ordering ops have no tolerance.
  *   - I_CVFI rounds to nearest (ties to even), it does not truncate: 2.7 -> 3.
+ *
+ * Provenance: original.
  */
 
 #include <float.h>

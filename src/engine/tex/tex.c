@@ -8,6 +8,8 @@
  *
  * No libc beyond <stdarg.h>/<stddef.h>/<stdint.h>. No renderer, no map loader,
  * no platform API beyond PAL_Log.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see tex.h.
  */
 #include "tex.h"
 

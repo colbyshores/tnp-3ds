@@ -7,6 +7,8 @@
  * original's "movies were not found" continue path (resource-layer.md §4.1).
  * On 3DS the substitution is a pre-converted frame sequence (PROJECT-SPEC §4.1).
  * The interface is real so a libavcodec-backed implementation can drop in.
+ *
+ * Provenance: original (a stub).
  */
 #include "pal.h"
 

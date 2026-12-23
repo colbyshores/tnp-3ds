@@ -1,4 +1,5 @@
-/* clactors_entity_test.c — spawn/destroy mirroring and the render-flags provider. */
+/* clactors_entity_test.c — spawn/destroy mirroring and the render-flags provider.
+ * Provenance: original. */
 #include "clactors/clactors_entity.h"
 
 #include <stdio.h>

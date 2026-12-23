@@ -6,6 +6,8 @@
  * NetStatState, and provides the draw seam (a real `.sfd` frame when supplied,
  * else a disclosed placeholder). See hud_icons.h for the full evidence record and
  * the pinned-vs-seam split. Self-contained: no libc, no NetStat_* call.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see hud_icons.h.
  */
 #include "hud_icons.h"
 

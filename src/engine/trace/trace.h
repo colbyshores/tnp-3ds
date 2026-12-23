@@ -20,6 +20,8 @@
  * non-Windows target" boundary (pal.h / engine.h).
  *
  * Licensing: GPL v2 derivative posture (PROJECT-SPEC §3.1.1).
+ *
+ * Provenance: original.
  */
 #ifndef TNP_TRACE_H
 #define TNP_TRACE_H

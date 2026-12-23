@@ -35,6 +35,8 @@
  * This is a test harness, not engine code: it uses stdio for reporting and reads
  * the pack index with stdio. The subsystem under test (src/engine/map/map.c)
  * does not — see `make boundary` in src/engine.
+ *
+ * Provenance: original.
  */
 #include "map.h"
 #include "resource.h"
@@ -887,6 +889,8 @@ int main(int argc, char **argv)
               && map->dimMapCount == (uint32_t) Map_Header(map)->dimMapCount,
               "section counts match the header", NULL);
         check(Map_Header(map)->collDataOffset == -1, "collDataOffset is the dead -1", NULL);
+        check(Map_HeaderMismatch(map) == 0u && map->lowestLightmap > 0,
+              "lightMapOffset is the first lightmap of the file", NULL);
         check(Map_Header(map)->minorVersion == MAP_VERSION_MINOR_WRITTEN,
               "minor version is the 5 BSPBIN writes", NULL);
 

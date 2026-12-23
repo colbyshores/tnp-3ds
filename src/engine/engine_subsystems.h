@@ -7,6 +7,8 @@
  * main zone); the other ten are still honest stubs — no behaviour, no assets.
  * The deliverable remains the ORDER and the mapping, both recorded in
  * engine_subsystems.c and src/engine/README.md.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_ENGINE_SUBSYSTEMS_H
 #define TNP_ENGINE_SUBSYSTEMS_H

@@ -1,6 +1,7 @@
 /* test_author.c — unit tests for the authoring tools. Synthetic input only.
  * Each parser is also fed every truncation of a good file and a few thousand
- * corrupted copies; built with `make asan`, that is the memory-safety check. */
+ * corrupted copies; built with `make asan`, that is the memory-safety check.
+ * Provenance: original. */
 #include "../src/bsp.h"
 #include "../src/facify.h"
 #include "../src/image.h"

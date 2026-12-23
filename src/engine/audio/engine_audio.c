@@ -1,6 +1,8 @@
 /*
  * engine_audio.c — entity-routed sound provider (pcode sound prims -> mixer).
  * See engine_audio.h for the contract and the SND_Play citations.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see engine_audio.h.
  */
 #include "engine_audio.h"
 

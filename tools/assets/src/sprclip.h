@@ -1,5 +1,6 @@
 /* sprclip.h — .SFD writer and reader (research/notes/formats/sfd.md; behaviour
- * specified by SPRCLIP.POC). */
+ * specified by SPRCLIP.POC).
+ * Provenance: spec-derived (sfd.md; behaviour of SPRCLIP.POC). */
 #ifndef TNP_TOOL_SPRCLIP_H
 #define TNP_TOOL_SPRCLIP_H
 

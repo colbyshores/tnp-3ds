@@ -186,6 +186,8 @@
  * the retail display order. Install
  * combined with the audio provider (engine_subsystems.c AUD_Init) and drain from
  * the frame loop via NetEffects_Drain.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_HUD_EFFECTS_H
 #define TNP_HUD_EFFECTS_H

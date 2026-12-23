@@ -10,6 +10,8 @@
  *          Retail (0x497fb0) sends him to the origin, inside solid space (see PD-EL8).
  *   PD-EP3 The synth is opened the first time MIDI_ACTIVE is on, not at boot, so a
  *          silent configuration never touches the audio device.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see engine_players.h.
  */
 #include "engine_players.h"
 #include "hud/hud_statbar.h"

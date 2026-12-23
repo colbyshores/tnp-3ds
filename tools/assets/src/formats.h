@@ -8,6 +8,8 @@
  * Spec sources (all under research/notes/formats/): tex.md, sfd.md, vbm.md,
  * seq.md, rcc-pcode.md, plus analysis/loader-validation.md for the VBM face
  * record and the RCC info-table grammar.
+ *
+ * Provenance: spec-derived (the format notes named above).
  */
 #ifndef TNP_FORMATS_H
 #define TNP_FORMATS_H

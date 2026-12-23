@@ -4,6 +4,8 @@
  * No libc beyond the headers included through fb.h; the clear is an explicit
  * byte loop so this object emits no memcpy/memset (engine boundary rule,
  * src/engine/Makefile `boundary`).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see fb.h.
  */
 #include "fb.h"
 

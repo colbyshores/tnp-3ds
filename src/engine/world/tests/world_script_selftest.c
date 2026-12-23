@@ -3,6 +3,8 @@
  * Drives the REAL prims through the REAL providers over a synthetic map: the
  * earlier version stubbed the prim layer, so it could not notice that the live
  * engine installed no key-value or random provider at all.
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

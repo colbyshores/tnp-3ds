@@ -10,6 +10,8 @@
  *
  * Validation is external: `python3 -m parity trace-info` on each file, plus a
  * TraceReader field dump (see the task report).
+ *
+ * Provenance: original.
  */
 #include "trace.h"
 

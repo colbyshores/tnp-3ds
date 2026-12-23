@@ -1,6 +1,8 @@
 /*
  * net_recv.c — receive-side application-reliable dedupe + ack policy.
  * See net_recv.h for the pinned-vs-port-decision breakdown (netcode.md §5).
+ *
+ * Provenance: original policy (port decision), see net_recv.h.
  */
 #include "net/net_recv.h"
 

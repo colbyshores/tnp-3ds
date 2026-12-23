@@ -1,5 +1,7 @@
 # makerom description for tnp.cia. Homebrew title: reads user-supplied packs from
 # sdmc:/3ds/tnp/. Nothing from the game is inside the package.
+#
+# Provenance: original.
 BasicInfo:
   Title                   : TNPVAMP
   ProductCode             : CTR-P-TNPV

@@ -36,6 +36,8 @@
  *
  * Links the real libpal.a / libasset.a (Resource/Zone/Map/Tex/Seq/Sprite read the
  * shipped packs). Exits nonzero on the first failed assertion.
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

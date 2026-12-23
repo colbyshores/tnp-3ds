@@ -1,5 +1,6 @@
 /* assettool.c — command line for the authoring tools. Every path is an
- * argument; `assettool` with no argument prints the list. */
+ * argument; `assettool` with no argument prints the list.
+ * Provenance: original. */
 #include "bsp.h"
 #include "common.h"
 #include "facify.h"

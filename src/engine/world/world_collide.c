@@ -29,6 +29,8 @@
  *          two matrices, one of the turn and one of the brush's other angles, which is
  *          the same thing unless the brush is tilted on a second axis. An actor whose
  *          origin is the pivot itself is not pushed.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world_collide.h.
  */
 #include "world_collide.h"
 

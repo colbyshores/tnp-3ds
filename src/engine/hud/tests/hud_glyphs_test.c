@@ -7,6 +7,8 @@
  * "sheet unavailable" path is exercised with no data directory set (every
  * Resource_LoadFile fails), which is exactly what the caller sees when a frame's
  * `.sfd` is missing — it must return nonzero so Hud_DrawIcon draws the placeholder.
+ *
+ * Provenance: original.
  */
 #include "hud_glyphs.h"
 

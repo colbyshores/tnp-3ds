@@ -5,6 +5,8 @@ Subcommands
   trace-info  Dump the header and record census of a `.tnptrace` golden trace.
   trace-diff  Compare a candidate trace against a golden trace.
   trace-selftest  Round-trip the trace reader/writer and exercise the comparator.
+
+Provenance: original.
 """
 
 from __future__ import annotations

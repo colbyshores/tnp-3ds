@@ -24,6 +24,8 @@
  * reported NET_DISPATCH_UNIMPLEMENTED; 0x43 is the real empty arm. Unknown types
  * are malformed. A handled message must consume the whole buffer (the retail
  * leftover-bytes error arm).
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_DISPATCH_H
 #define TNP_DISPATCH_H

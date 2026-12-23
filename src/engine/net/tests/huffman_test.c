@@ -1,4 +1,5 @@
-/* huffman_test.c — round-trip and wire-format checks for the retail coder. */
+/* huffman_test.c — round-trip and wire-format checks for the retail coder.
+ * Provenance: original. */
 #include "net/huffman.h"
 
 #include <stdio.h>

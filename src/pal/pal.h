@@ -26,6 +26,9 @@
  * nothing here is copied from the binary.
  *
  * Portable C11. No platform headers leak through this file.
+ *
+ * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); the behaviour is
+ * spec-derived from the notes cited per section.
  */
 #ifndef TNP_PAL_H
 #define TNP_PAL_H

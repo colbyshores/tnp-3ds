@@ -5,6 +5,8 @@
  * Freestanding: no libc beyond <stdint.h> plus fmodf (engine boundary whitelist).
  * All frame reads go through the Anim_FrameProvider seam, so the loaded Seq
  * registry and a synthetic test table drive the same code path.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see anim.h.
  */
 #include "anim.h"
 

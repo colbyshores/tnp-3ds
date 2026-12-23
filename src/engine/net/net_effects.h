@@ -111,6 +111,8 @@
  *      true is the coordinator's job: the CLACTORS lane must stay index-aligned
  *      with the entity pool, and the per-emitter render-flag seam
  *      (EngineAudio_SetRenderFlagsProvider) is still keyed on that same index.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md and audio-subsystem.md.
  */
 #ifndef TNP_NET_EFFECTS_H
 #define TNP_NET_EFFECTS_H

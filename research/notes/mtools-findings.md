@@ -122,7 +122,7 @@ Evidence: strings `maxexport`, `numpoly`, `xDelta`, `yDelta`, `zDelta`, `"world"
 - Options parsed at `facify.cpp:4557-4640`: `-i` interpolate face normals,
   `-c` "Casting shadows off back faces" (`facify.cpp:4619-4623`), `-l`/`-L`
   max light samples (near/far), `-s` smooth, `-o` overbright, `-m` meat,
-  `-x` light multiplier. Default `MAX_LIGHT_SAMPLES (1000)`
+  `-f` light multiplier (corrected 2026-12-23; `facify.cpp:4604`, this note said `-x`). Default `MAX_LIGHT_SAMPLES (1000)`
   (`facify/facify.h:13`).
 - Output tables: `textures`, `world_vertices`, `vertices`, `planes`,
   `texture_systems`, `BspNodes`, plus lightmap tables.
@@ -167,6 +167,9 @@ options; **probable** for the interpretation):
    reproduction that omits `-i`/`-c` or uses `MAX_LIGHT_SAMPLES` (1000) will not
    reproduce shipped lightmaps. Iteration builds used `-l768 -L768` (double the
    samples, no normal interpolation, shadows cast off back faces).
+   **Corrected 2026-12-23:** the 384 holds for `DEMO1.VBM`, not for this game. The largest light
+   map in the 23 shipped maps has 1000 samples, FACIFY's default
+   (`formats/authoring-tools.md` section 6.1).
 4. `FINAL.BAT` runs a `clean %1` step whose script is not in this tree — open
    question.
 5. Neither script invokes `VMDEXP.DLE` (it runs inside 3ds Max) nor `VPACK.EXE`.
@@ -377,7 +380,8 @@ INI content (verbatim head): `[Texture1]`, `NumFiles = 20`,
 
 1. **Reproduce the map chain, don't re-derive it.** `FASTNC.BAT`/`FINAL.BAT` give the
    exact shipping invocation. A `.VBM` writer must be checked against
-   `facify -i -c -l384 -L384` output, not defaults.
+   `facify -i -c -l384 -L384` output, not defaults. (Corrected 2026-12-23: true for `DEMO1`
+   only; the shipped maps use the default limit, see §2.4.)
 2. **`.ra1`/`.ra2`/`.ra3` are ASCII table files with a `!<binaryfilename>` sidecar
    mechanism** (`TR_WRITE.C:391-495`). Any editor tooling should reuse that grammar
    rather than invent one; `DEMO1.RA1` is the golden sample.

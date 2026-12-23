@@ -8,6 +8,8 @@
 #   make demo DEMO1=/dir     compile DEMO1.RA1 and compare with DEMO1.VBM
 #   make assets ASSETS=/path/to/asset/dir   run against user-supplied assets
 #   make clean
+#
+# Provenance: original.
 
 CC      ?= gcc
 CFLAGS  ?= -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Wshadow \

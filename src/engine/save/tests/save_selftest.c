@@ -5,6 +5,8 @@
  * -fsanitize=address,undefined.
  *
  * Usage: save_selftest TNP.VPK MAPS.VPK [rounds]
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

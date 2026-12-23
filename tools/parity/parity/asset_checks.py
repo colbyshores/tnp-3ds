@@ -6,6 +6,8 @@ regression in a reimplemented loader shows up as a FAIL rather than as a wrong p
 
 Oracle provenance for each check is cited in the docstring and in DESIGN.md §5.
 No check asserts anything about gameplay.
+
+Provenance: original.
 """
 
 from __future__ import annotations

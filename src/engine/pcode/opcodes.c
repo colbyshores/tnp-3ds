@@ -17,6 +17,9 @@
  * The two sources agree on 136 of 139 opcodes. The exceptions, and nothing else,
  * are called out inline below: I_EXSE (header token is missing its width),
  * I_JTAB (variable), I_CALLDAS (declared, never dispatched). See README.md.
+ *
+ * Provenance: spec-derived; opcode names, order and operand sizes are facts taken from the
+ * recovered rccobj.h (no licence stated) and checked against tnp.exe.
  */
 
 #include "opcodes.h"

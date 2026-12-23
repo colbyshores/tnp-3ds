@@ -8,6 +8,8 @@
 For every recording the port simulates the same map with the recording's own frame times
 while the player's actor is carried along the recorded path (engine option --demo-follow);
 no input is replayed. What is compared, and what cannot be: research/notes/PARITY-REPORT.md.
+
+Provenance: original.
 """
 from __future__ import annotations
 

@@ -6,6 +6,8 @@
  * The VPK container, codecs, name normalisation and DEFAULT.<ext> fallback are
  * engine asset-format logic (resource §4/§6), not platform, so they are absent
  * here. No game content is bundled (PROJECT-SPEC §0.3).
+ *
+ * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
 

@@ -19,6 +19,8 @@
  *   vm.c      — the fetch/decode/dispatch loop over the value stack.
  *
  * Types are shared; each module implements only its own functions.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from pcode-calling.md and entity-members.md.
  */
 #ifndef TNP_PCODE_VM_H
 #define TNP_PCODE_VM_H

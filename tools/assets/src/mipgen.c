@@ -1,4 +1,5 @@
-/* mipgen.c — see mipgen.h. */
+/* mipgen.c — see mipgen.h.
+ * Provenance: spec-derived, see mipgen.h. */
 #include "mipgen.h"
 
 #include "formats.h"

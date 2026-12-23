@@ -1,4 +1,5 @@
-/* seqman.c — see seqman.h. */
+/* seqman.c — see seqman.h.
+ * Provenance: spec-derived for .SEQ (seq.md); the text form is original. */
 #include "seqman.h"
 
 #include "formats.h"

@@ -23,6 +23,8 @@
  * collected-face scratch). No libc, no libm, no stdio. Portable C11.
  *
  * Licensing posture (docs/PROJECT-SPEC.md §3.1.1): GPL v2 derivative.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_SCENE_H
 #define TNP_SCENE_H

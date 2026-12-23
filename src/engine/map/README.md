@@ -51,7 +51,10 @@ only fatal header checks; `minorVersion` is not validated, `fileSize` is not
 referenced, and **both** `lightMapOffset` (+48) and `collDataOffset` (+104) are
 dead — lightmap bytes come from a per-face back-patched offset, and
 `collDataOffset` sits outside the 104 bytes the loader reads and is `-1` in every
-shipped map. `Map_Load` reads +104 only to report it.
+shipped map. Neither is used to find data. By default `Map_Load` compares them with
+the file and logs a line when one is wrong (`Map_SetHeaderCheck`; the command-line
+option `--no-map-check` turns it off, as in retail, which never looks). All 23 shipped maps pass:
+`lightMapOffset` is the offset of the first lightmap in each.
 
 Faces are the interesting record. The runtime stride is `0x88`, but the on-disk
 record is variable length, `42 + 5*nV + 3*nV*nD`, and the dimension count `nD` is

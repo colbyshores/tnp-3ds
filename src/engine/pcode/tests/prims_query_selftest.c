@@ -8,6 +8,8 @@
  *   -std=c11 -Wall -Wextra -I. -I../pal -Iresource -Izone -Imap -I../asset
  * and link it with every engine object except engine_main.o, ../asset/libasset.a,
  * ../pal/libpal.a, the SDL2 libraries and -lm.
+ *
+ * Provenance: original.
  */
 #include "../prims_internal.h"
 #include "../prims_query.h"

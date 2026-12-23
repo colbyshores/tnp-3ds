@@ -38,7 +38,7 @@ Evidence: `FUN_004754d0` field reads (`tnp_decompiled.c:98480-98580`), base poin
 | 0x04 | 4 | `int32` | `version` (engine expects **4**) | `!= 4` → `"MisMatched Sequence file versions!"` (`:98482-98483`); both = 4 |
 | 0x08 | 4 | `int32` | `sndOff` — sound name table offset | 52 / 52; `pcVar11 = base+[8]` (`:98487`) |
 | 0x0C | 4 | `int32` | `sndCount` — number of sounds | 198 / 397; loop bound `:98494,98518` |
-| 0x10 | 4 | `int32` | `sndSize` — sound name-string pool bytes (excl. the 3 param bytes) | 1523 / 4160; **not read by loader** (see §7) |
+| 0x10 | 4 | `int32` | `sndSize` — demo: name-string bytes without the 3 param bytes of each record; retail: the full table span (corrected 2026-12-23, §5 item 4) | 1523 / 4160; **not read by loader** (see §7) |
 | 0x14 | 4 | `int32` | `sfdOff` — sfd name table offset | 2169 / 4212; `pcVar10 = base+[0x14]` (`:98488`) |
 | 0x18 | 4 | `int32` | `sfdCount` — number of sprite sheets | 291 / 464; loop bound `:98522,98539` |
 | 0x1C | 4 | `int32` | `sfdSize` — sfd name-table byte span | 2180 / 3336; **not read by loader** |
@@ -189,5 +189,5 @@ pc[7]  sfd=0(Bodyarm) frame=1  next=8  dur=0.1
 1. **Sound param bytes — RESOLVED 2026-12-04.** The 3 bytes after each sound name (`05 05 02` in the demo) are the three variadic arguments to `SND_Register(index, resid, p0, p1, p2, name)` at the loader call site (decomp `tnp_decompiled.c:106894`). `SND_Register` stores them at `SoundRecord` `+0x04` (priority, 1–10), `+0x05` (instanceCount, forwarded to `DS_LoadSound`) and `+0x07` (flags; only bit0 is read, as `loop`) (decomp `tnp_decompiled.c:108095`). Retail distribution confirms the ranges: p0 1–10, p1 1–5, p2 ∈ {0,1,2,3} with bit0 distinguishing loop. The earlier "volume / attenuation / channel / flags" reading is superseded.
 2. **Render-flag bits in `+20` low word.** Values 0,2,4,16,64,66,80 and combined high/low (`0x90002`, `0xb0000`) map to sprite render modes; the blitter dispatch that consumes them is not traced. The 15-entry sprtype table (`0x00517fd0`) values `0x48..0x4e` are ASCII 'H'..'N' — likely render-mode enum tags.
 3. **`+8` vs `+12` interaction.** `+8` is a sound id and `+12` is the next-frame link; a frame can carry both. Whether `+8` can also encode a "loop back" or branch (distinct from `+12`) is untested.
-4. **Header size fields.** `sndSize` excludes the 3 param bytes (equals the name-string pool), while `animSize` includes the int32 ids (equals the full table span) — the producer's definition is inconsistent and the loader ignores them; a reader should use `off`+`count` and walk variable-length records instead.
+4. ~~**Header size fields.**~~ Resolved 2026-12-23 (`authoring-tools.md` section 3): in the shipped file `sndSize` is the full span of the table, parameter bytes included (4160 = `sfdOff` 4212 - `sndOff` 52), like `animSize`. Only the demo's file has the smaller figure. The loader ignores the fields; a reader should use offset and count.
 5. **SeqMan producer.** SeqMan's binary/source was not recovered; the `.h` ("anims.h") companion mentioned in `TOOLS.DOC` does not ship.

@@ -11,6 +11,8 @@
  * The DirectPlay session model does not map 1:1 onto UDP, so this driver gives
  * each player id a sockaddr and does plain datagram send/receive. It is a real,
  * linkable transport skeleton, not a faithful DirectPlay emulation.
+ *
+ * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
 

@@ -24,6 +24,8 @@
  * The mover's details are in world_collide_selftest.c.
  * Real COMPANY check (needs a pack): spawn the real actors, give one velocity,
  * tick, and assert its origin changes, stays finite and stays inside the map AABB.
+ *
+ * Provenance: original.
  */
 #include "world.h"
 

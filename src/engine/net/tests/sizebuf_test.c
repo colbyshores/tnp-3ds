@@ -1,4 +1,5 @@
-/* sizebuf_test.c — primitive serialization round-trips and error sinks. */
+/* sizebuf_test.c — primitive serialization round-trips and error sinks.
+ * Provenance: original. */
 #include "net/sizebuf.h"
 
 #include <math.h>

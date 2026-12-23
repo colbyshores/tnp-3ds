@@ -7,6 +7,8 @@
 # ASSETS must point at a user-supplied copy of the game data. Nothing is bundled.
 #   make check ASSETS=/path/to/TC                       retail .VPK archives
 #   make check ASSETS=/path/to/tnp_demo_iso/data32/tnp  loose, uncompressed demo
+#
+# Provenance: original.
 
 PYTHON ?= python3
 ASSETS ?=

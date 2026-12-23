@@ -27,6 +27,8 @@
  * Layout/record sizes are C-friendly, not the retail 0x14/0x24 byte records:
  * the port needs the semantics, not the 1997 ABI. Registry capacity is fixed
  * (no allocator) and documented in console.c.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from console-config.md and console-audit.md.
  */
 #ifndef TNP_CONSOLE_H
 #define TNP_CONSOLE_H

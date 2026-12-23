@@ -14,6 +14,8 @@
 #   make            # build libpal.a
 #   make check      # build libpal.a and link a tiny driver to prove linkability
 #   make clean
+#
+# Provenance: original.
 
 CC      ?= cc
 AR      ?= ar

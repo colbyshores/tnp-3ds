@@ -14,6 +14,8 @@
 # view.c compiles from ../ with the same flags src/engine uses
 # (-Wall -Wextra -Wno-unused-parameter), proving the module builds standalone:
 # it depends on nothing but <math.h> and r3d.h.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

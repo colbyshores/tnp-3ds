@@ -1,4 +1,5 @@
-/* mid2strm.h — Standard MIDI File <-> .MDS (RIFF 'MIDS' event stream). */
+/* mid2strm.h — Standard MIDI File <-> .MDS (RIFF 'MIDS' event stream).
+ * Provenance: spec-derived (authoring-tools.md section 4 and the public MIDI file format). */
 #ifndef TNP_TOOL_MID2STRM_H
 #define TNP_TOOL_MID2STRM_H
 

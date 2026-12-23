@@ -4,6 +4,8 @@
  *
  * Usage: engine_level_selftest TNP.VPK MAPS.VPK [tour]
  * `tour` also visits every level once and ticks it. Skips (exit 0) without packs.
+ *
+ * Provenance: original.
  */
 #include <math.h>
 #include <stdio.h>
@@ -182,9 +184,11 @@ static void test_exit_and_return(void)
     left = World_Time(W);
 
     run_exit("Exit_Company_Prison");
+    EnginePlayers_Pdd()->openSection = ENGINE_PDD_MAPS;           /* as `transition` does */
     (void)EngineLevel_MenuAction(INPUT_MENU_ACTIVATE);
     CHECK(EngineLevel_SameName(Engine_LevelName(), "COMPANY"));   /* not before Frame */
     EngineLevel_Frame();
+    CHECK(EnginePlayers_Pdd()->openSection == -1);                /* shut in the new level */
     p = Engine_FindPlayerSlot();
     CHECK(EngineLevel_SameName(Engine_LevelName(), "PRISON") && !EngineLevel_IsFrozen());
     CHECK(p >= 0 && players_live() == 1 && EnginePlayers_Table()->p[0].entity == p);

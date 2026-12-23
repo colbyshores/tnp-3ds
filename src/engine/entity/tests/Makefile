@@ -22,6 +22,8 @@
 # offsets are ILP32 and entity.h asserts the size and slot count with
 # _Static_assert; a clean -m32 build proves those asserts hold rather than that
 # they were written down.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

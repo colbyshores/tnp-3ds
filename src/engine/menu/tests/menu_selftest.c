@@ -1,7 +1,8 @@
 /* menu_selftest.c — menu state machine, pinned value sets, and drawing with a
  * synthetic font. The value-set checks encode the shipped record bytes and the
  * MNU_Responder step/clamp rules (research/notes/analysis/menu-values.md §2-§3);
- * they fail if a bound, a step, a retail default or a choice label is changed. */
+ * they fail if a bound, a step, a retail default or a choice label is changed.
+ * Provenance: original. */
 #include "menu/menu.h"
 #include "resource.h"
 

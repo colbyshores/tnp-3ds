@@ -16,6 +16,8 @@
 # resource.o is compiled from ../resource.c with the same flags src/engine uses
 # (-Wall -Wextra), so this target also proves the subsystem compiles standalone
 # even while another lane's directory in src/engine is mid-flight.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

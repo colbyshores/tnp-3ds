@@ -4,6 +4,8 @@
  * libasset's (src/asset/vpk.c); this file only moves bytes between a FILE * and
  * memory, and adds the checks that need file context (entry ranges against the
  * file size, the zero-padding rule).
+ *
+ * Provenance: original; format and codec come from src/asset/vpk.c.
  */
 #include "vpk.h"
 

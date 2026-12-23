@@ -31,6 +31,8 @@
  *          `fromlevel` begins with that name, else the map's `start` spot, else any.
  *          The first case is real: RIVER and TRANSIT say "cathedral", the map is
  *          CATHEDRA.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see engine_level.h.
  */
 #include "engine_level.h"
 #include "engine_camera.h"
@@ -742,6 +744,11 @@ static int swap_map(World *w, const char *name)
     return 0;
 }
 
+/* Every level starts with the PDD shut: loading the map sets the HUD up anew (0x416fa0 ->
+ * 0x41c1e0, which clears the open flag at line 25008). Without this the map section that an
+ * exit opens would stay up in the next level and keep the turn keys to itself. */
+static void pdd_shut(void) { EnginePlayers_Pdd()->openSection = -1; }
+
 /* Load a map and populate it, from `save` when there is one (0x472500). */
 static int enter_level(World *w, EntityPool *pool, const char *name, const char *from,
                        const SaveLevel *save)
@@ -756,6 +763,7 @@ static int enter_level(World *w, EntityPool *pool, const char *name, const char 
     }
     if (!swap_map(w, name))
         return 0;
+    pdd_shut();
     (void)World_SpawnLevelEx(w, Engine_Map(), pool, Engine_LevelName(), g_from,
                              save != NULL ? WORLD_SPAWN_NO_POST | WORLD_SPAWN_NO_ACTORS : 0u,
                              &stats);
@@ -873,6 +881,7 @@ static void do_reload(World *w, EntityPool *pool)
     }
     memcpy(w->vm.globals, r->globals, sizeof w->vm.globals);
     *EnginePlayers_Pdd() = r->pdd;
+    pdd_shut();
     note("reloaded ", Engine_LevelName());
 }
 
@@ -962,6 +971,7 @@ static int game_install(World *w, EntityPool *pool, SaveGame *g)
     player_restore(pool, g);
     memcpy(w->vm.globals, g->globals, sizeof w->vm.globals);
     *EnginePlayers_Pdd() = g->pdd;
+    pdd_shut();
     Hud_PddReset();
     p->powers = g->powers;
     p->flags = g->playerFlags;

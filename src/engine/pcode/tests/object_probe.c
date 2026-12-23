@@ -24,6 +24,8 @@
  * The census of the two shipped objects is also compared against the numbers
  * recorded from this build's retail pack, so a parser that silently drifts fails
  * loudly instead of printing different output every run.
+ *
+ * Provenance: original.
  */
 #include "object.h"
 

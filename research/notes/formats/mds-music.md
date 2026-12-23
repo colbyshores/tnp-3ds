@@ -117,6 +117,14 @@ away (setting `fmt[2]` bit0), which `tnp.exe` refuses to play. This matches the 
 
 ## 4. `data` chunk layout — the block-framed MIDI stream (confirmed)
 
+> **Corrected 2026-12-23** (`authoring-tools.md` section 4, measured on all 21 files). The first
+> word of a block is not a stream id. It is the time in ticks at which the block begins, and
+> equals the running tick count in every block. The payload is no longer open: 12-byte events
+> `{u32 delta, u32 stream id, u32 event}`, where the top byte of `event` is 0 for a MIDI message
+> and 1 for a tempo. The stream id lives in the event. So the "12-byte record" of an earlier pass
+> was right about the size and wrong only in starting at the block header. Read `streamId` below as
+> `start`.
+
 `data` is **not** a flat record array. Layout:
 
 ```
@@ -214,6 +222,6 @@ a DirectMusic/DMUS object (the `mtools-findings.md` §8 "resembles DMUS_IOID" hy
 
 | # | Question | Confidence now | What would raise it |
 |---|---|---|---|
-| 1 | Per-event delta/MIDI encoding inside a block payload (not byte-decoded) | probable | decode one payload's events against the SMF source `.mid` |
+| 1 | ~~Per-event encoding inside a block payload~~ | resolved 2026-12-23, see the note at the top of §4 | - |
 | 2 | Exact `MOM_DONE` requeue behaviour at callback `0x4a8f10` | probable | disassemble the callback (Ghidra has it as an unnamed region) |
 | 3 | Whether any `.MDS` ships with `fmt[2]&1` set (compressed) | confirmed none in the 21 shipped | none needed for shipped set |

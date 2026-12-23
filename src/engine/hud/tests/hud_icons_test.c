@@ -6,6 +6,8 @@
  * rebuild itself is owned/tested by net/tests/stat_test.c; this harness owns the
  * HUD-side selection and the draw seam. Self-contained: links hud_icons.c + hud.c
  * only (no NetStat_* call, no libc beyond stdio for reporting).
+ *
+ * Provenance: original.
  */
 #include "hud_icons.h"
 

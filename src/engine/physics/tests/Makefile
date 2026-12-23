@@ -13,6 +13,8 @@
 # physics.o is compiled from ../physics.c with the same flags src/engine uses
 # (-Wall -Wextra -Wno-unused-parameter), so this target also proves the subsystem
 # compiles standalone while the engine tree is mid-flight.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

@@ -6,6 +6,8 @@
  * Everything is borrowed. The collision grids are the World's own (World.grids),
  * read at call time, so WorldQuery_Install may run before or after World_SetMotion;
  * until the grids exist traces report "no hit" and nothing blocks.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_WORLD_QUERY_H
 #define TNP_WORLD_QUERY_H

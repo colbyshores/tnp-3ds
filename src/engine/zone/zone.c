@@ -14,6 +14,8 @@
  * PAL-only: PAL_Mem_Alloc / PAL_Mem_Free for storage, PAL_FatalError / PAL_Log
  * for the error seams. No libc header beyond the freestanding set, so the engine
  * object boundary check keeps passing with this file added.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see zone.h.
  */
 #include "zone.h"
 #include "pal.h"

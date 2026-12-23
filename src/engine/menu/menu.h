@@ -47,6 +47,8 @@
  * Menu_PendingCommand() so the engine's START/QUIT transitions route the exact
  * retail string through the console (the skill's gameplay effect is a later
  * slice).
+ *
+ * Provenance: spec-derived (GPL v2 posture), from menu-ui.md and menu-values.md.
  */
 #ifndef TNP_MENU_H
 #define TNP_MENU_H

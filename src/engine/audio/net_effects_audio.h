@@ -40,6 +40,8 @@
  * EngineAudio_Init is safe (the engine does this so text still works headless):
  * no drain runs before init completes, and the audio slots are readiness-guarded
  * with no mixer. Install the combined provider after the audio slots exist.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_NET_EFFECTS_AUDIO_H
 #define TNP_NET_EFFECTS_AUDIO_H

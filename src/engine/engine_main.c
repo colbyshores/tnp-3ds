@@ -27,6 +27,8 @@
  * config header pulls <stddef.h> for size_t, which is freestanding and adds no
  * link-time symbol — the same footing resource.h and zone.h already have, and
  * `make boundary` is the mechanical form of that claim.
+ *
+ * Provenance: original; the retail start order it follows is cited where used.
  */
 #include "engine.h"
 
@@ -486,6 +488,7 @@ static void eng_usage(const char *prog)
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --script <file>  scripted input at a fixed 30 Hz step (see engine_script.h)");
+    PAL_Log("  --no-map-check  do not check the two unused .VBM header fields (map.h)");
     PAL_Log("  --profile    log where the frame time goes, one line per 60 frames and one at exit");
     PAL_Log("  --playdemo <file.dem>     play a recording; needs --vpk, not --map");
     PAL_Log("  --demo-follow <file.dem>  simulate --map along a recording (see engine_demo.h)");
@@ -623,6 +626,8 @@ int Engine_Main(int argc, char **argv)
             want_hud = 1;
         } else if (eng_streq(argv[i], "--trace-player")) {
             trace_player = 1;
+        } else if (eng_streq(argv[i], "--no-map-check")) {
+            Map_SetHeaderCheck(0);
         } else if (eng_streq(argv[i], "--profile")) {
             profile = 1;
         } else if (eng_streq(argv[i], "--no-entities")) {
@@ -1137,7 +1142,7 @@ int Engine_Main(int argc, char **argv)
     for (f = 0; f < frames && !Engine_QuitRequested(); f++) {
         double start = PAL_Time_Seconds();
         Engine_Frame();
-        {
+        if (!EngineScript_Active() || Config_Get()->show_window) {   /* nobody watches a test */
             long ms = (long)((ENGINE_TARGET_FRAME_SEC - (PAL_Time_Seconds() - start)) * 1000.0);
             if (ms > 0)
                 PAL_Time_Sleep((unsigned int)ms);

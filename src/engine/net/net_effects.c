@@ -4,6 +4,8 @@
  * Pure decoder/router: no engine calls, no allocation, no state beyond the
  * provider pointer held in the caller's NetEffects. See net_effects.h for the
  * provider contract and the per-event field provenance.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see net_effects.h.
  */
 #include "net/net_effects.h"
 

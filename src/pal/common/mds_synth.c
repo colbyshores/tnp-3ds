@@ -2,6 +2,8 @@
  * mds_synth.c — see mds_synth.h. The timbres are deliberately simple (a waveform and
  * an envelope per General MIDI family, noise and pitch-drop percussion): the original
  * sound depended on whatever synth the PC had, so there is no reference to match.
+ *
+ * Provenance: original, see mds_synth.h.
  */
 #include "mds_synth.h"
 

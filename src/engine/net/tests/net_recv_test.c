@@ -1,6 +1,7 @@
 /* net_recv_test.c — receive-side reliable dedupe + ack policy (net_recv.h).
  * Covers first-contact baseline, in-order delivery, duplicate, gap, stale,
- * out-of-window, forward-window dedupe, ack pending/take, and uint32 wrap. */
+ * out-of-window, forward-window dedupe, ack pending/take, and uint32 wrap.
+ * Provenance: original. */
 #include "net/net_recv.h"
 
 #include <stdio.h>

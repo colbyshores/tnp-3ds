@@ -1,5 +1,7 @@
 /*
  * demo.c — see demo.h.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see demo.h.
  */
 #include "net/demo.h"
 

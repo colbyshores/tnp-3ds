@@ -1,7 +1,7 @@
 # Authoring tools: what the writers must do
 
 Companion to `tools/assets/README.md`. This note holds only what the format notes
-did not already say, or said wrongly. "Shipped" means `TC/TNP.VPK` and
+did not already say, or said wrongly. (The passages named below as wrong were corrected on 2026-12-23.) "Shipped" means `TC/TNP.VPK` and
 `TC/MAPS.VPK`. Checked 2026-12-22 with `make verify`.
 
 ## 1. MIPGEN

@@ -3,6 +3,8 @@
 Written from the retail client handlers (CL_HandleMsgs 0x419f80, CL_ReadEntityDelta
 0x41b8d0, CL_StatInfo 0x41b220) and independent of the C decoder in src/engine/net, so the
 two can be checked against each other. Format: research/notes/formats/dem.md.
+
+Provenance: original, written from dem.md and netcode.md.
 """
 from __future__ import annotations
 

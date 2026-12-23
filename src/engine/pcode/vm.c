@@ -267,6 +267,8 @@
  *          subtract a one of the slot's own type (int -> +/-1, float -> +/-1.0f);
  *          an unwritten slot is treated as int 0 first. A non-numeric slot faults
  *          PCVM_TYPE.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see vm.h.
  */
 
 #include <stddef.h>

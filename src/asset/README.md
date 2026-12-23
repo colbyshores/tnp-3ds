@@ -85,5 +85,5 @@ archives as arguments:
 
 The sentinel-RLE codec is a C port of `CCompressor::ChooseSentinel / Compress /
 Decompress` in the recovered `VPACK.CPP` (Raven Software, "(c) 1997 Raven
-Software Corp."), marked GPL-derived in `PROJECT-SPEC.md` §3.1.1. Everything
+Software Corp."), which states no licence, so it is not GPL (`docs/CONFORMANCE.md`, open questions). Everything
 else is derived from the Phase 1/2 written specs.

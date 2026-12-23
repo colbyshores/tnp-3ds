@@ -15,6 +15,8 @@
  * has two 0x1fa0-byte queues and its internal framing is not pinned. Zero-length
  * sends are rejected because they would be indistinguishable from an empty
  * queue.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_TRANSPORT_H
 #define TNP_TRANSPORT_H

@@ -6,6 +6,8 @@
 #   make clean
 #
 # Same link set as prims_realtest. Needs the TC packs at run time.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

@@ -1,4 +1,5 @@
-/* bsp.c — see bsp.h. */
+/* bsp.c — see bsp.h.
+ * Provenance: spec-derived, see bsp.h. */
 #include "bsp.h"
 
 #include "geom.h"

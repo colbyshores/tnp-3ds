@@ -6,6 +6,8 @@
  * exercise either, so they are stubbed here rather than dragging in resource.c /
  * span.c (and their zone/vpk dependencies). PAL + Resource_LoadFile/Free come
  * from frames_stubs.c.
+ *
+ * Provenance: original.
  */
 #include "resource.h"   /* resource_result */
 #include "span.h"       /* Ren_Texture     */

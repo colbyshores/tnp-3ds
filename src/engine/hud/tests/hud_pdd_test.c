@@ -5,6 +5,8 @@
  *
  * Every sheet frame is one pixel that names it, so a pixel's value says which art was put
  * there. A guard band behind the buffer catches writes outside it.
+ *
+ * Provenance: original.
  */
 #include "hud_pdd.h"
 

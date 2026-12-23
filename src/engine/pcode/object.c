@@ -10,6 +10,8 @@
  *
  * No libc beyond <stddef.h>/<stdint.h>: the case-insensitive compare, the length
  * scan and the summary formatter are local (see object.h "Platform surface").
+ *
+ * Provenance: spec-derived (GPL v2 posture), see object.h.
  */
 #include "object.h"
 

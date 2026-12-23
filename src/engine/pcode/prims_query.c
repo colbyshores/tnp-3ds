@@ -29,6 +29,8 @@
  *          uninitialised elsewhere. The start point is inside the looker's own
  *          cylinder, which the retail cylinder test never reports, so the answer
  *          only differs for a zero-size looker.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see prims_query.h.
  */
 #include "prims_internal.h"
 #include "prims_query.h"

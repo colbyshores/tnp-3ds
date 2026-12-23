@@ -1,6 +1,8 @@
 """Asset sources: a user-supplied directory of loose files, raw `.VPK` archives, or both.
 
 Nothing here bundles game content. Every path is supplied by the caller.
+
+Provenance: original.
 """
 
 from __future__ import annotations

@@ -9,6 +9,8 @@
  *           from it, then those dwords
  *   value   u8 tag, then 4 bytes; a string is its id, or -1 and the text itself
  * Nothing in the file is an address of this process.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see save.h.
  */
 #include "save.h"
 

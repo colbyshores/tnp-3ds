@@ -13,6 +13,8 @@
 # anim.o/seq.o/resource.o compile from their own directories with the same flags
 # src/engine uses, proving the lane compiles standalone. libpal.a and libasset.a
 # must exist: run `make -C ../../../pal` and `make -C ../../../asset` first.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

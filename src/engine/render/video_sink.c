@@ -8,6 +8,8 @@
  * the decompile does not expose the exact x87 rounding mode; nearest is
  * the port's documented choice (see video_sink.h GAP). It is not the chop used
  * at span start (Ren_FixedFromWorld), which is a different, pinned conversion.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see video_sink.h.
  */
 #include "video_sink.h"
 

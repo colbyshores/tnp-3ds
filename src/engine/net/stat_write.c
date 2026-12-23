@@ -3,6 +3,8 @@
  * pinned writer FUN_0047b850 @ 0x47b850 (decomp 107886-107944); the entity ->
  * field mapping is reused from net/stat_live.c (NetStat_SnapshotFromPlayer)
  * rather than duplicated here.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see stat_write.h.
  */
 #include "net/stat_write.h"
 

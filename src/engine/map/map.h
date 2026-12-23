@@ -44,9 +44,8 @@
  *
  * DEAD HEADER FIELDS (map-geometry.md §0.3, §10; loader-validation.md §1.1):
  * `lightMapOffset` (+48) and `collDataOffset` (+104) are written by BSPBIN and
- * never read by the engine. They are parsed into `MapHeader` for diagnostics
- * only, are never used to locate data, and `Map_Load` warns when
- * `collDataOffset` is not the `-1` the writer emits. Lightmaps are reached only
+ * never read by the engine. They are parsed into `MapHeader` for the check of
+ * `Map_SetHeaderCheck` only and are never used to locate data. Lightmaps are reached only
  * through the per-face back-patched `lightmapFileOffset`, dim lightmaps only
  * through the per-dimMap `lightMapOffset` (loader-validation.md §1.4).
  *
@@ -621,6 +620,8 @@ struct Map {
     MapBlockList  scratch;         /* transients, released before Map_Load returns */
     size_t        bytesAllocated;
     map_result    status;
+    int32_t       lowestLightmap;  /* file offset of the first lightmap, -1 none   */
+    unsigned      headerMismatch;  /* MAP_HEADER_*, see Map_SetHeaderCheck         */
 };
 
 /* ------------------------------------------------------------------ */
@@ -644,6 +645,27 @@ struct Map {
  * instead so a validation harness can enumerate a whole pack (README PD-5).
  */
 Map *Map_Load(const char *name);
+
+/*
+ * Map_SetHeaderCheck — a check of the two header fields retail never looks at
+ * (PROJECT-SPEC §3.2.5): `lightMapOffset`, which it reads with the header and
+ * ignores, and `collDataOffset`, which lies behind the 104 bytes it reads
+ * (ParseVBMFile 0x493f00).
+ *
+ * 1 (default): Map_Load compares both with the file, logs a line for each that is
+ * wrong and records it for Map_HeaderMismatch. `lightMapOffset` must be the offset of
+ * the first lightmap, `collDataOffset` -1; this holds for all 23 shipped maps.
+ * 0 (command line `--no-map-check`; a console variable would come after the first
+ * map is loaded): as in retail, nobody looks. A player cannot tell the two apart: the
+ * loaded map is the same, only the report differs. It is meant for people who make
+ * maps.
+ */
+void     Map_SetHeaderCheck(int on);
+int      Map_HeaderCheck(void);
+
+#define MAP_HEADER_LIGHTMAP 0x1u   /* lightMapOffset is not the first lightmap */
+#define MAP_HEADER_COLLDATA 0x2u   /* collDataOffset is not -1                 */
+unsigned Map_HeaderMismatch(const Map *map);
 
 /*
  * Map_Free — release every block this Map allocated and release the handle.

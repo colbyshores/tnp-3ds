@@ -5,6 +5,8 @@ reader `VPK_LookupFile` FUN_00470370 and `CCompressor_Decompress` FUN_0046fcb0).
 
 The 64-byte on-disk index record is NOT the 76-byte in-memory record the engine
 builds at mount time; only the on-disk form appears in a file.
+
+Provenance: original, written from vpk.md.
 """
 
 from __future__ import annotations

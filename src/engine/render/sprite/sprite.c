@@ -17,6 +17,8 @@
  *
  * No libc beyond <stdint.h>/<stddef.h> plus sqrtf/floorf/ceilf (engine
  * boundary whitelist). PAL_Mem_* only, for the loader handle.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see sprite.h.
  */
 #include <stddef.h>
 #include <stdint.h>

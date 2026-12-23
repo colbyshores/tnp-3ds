@@ -10,6 +10,8 @@
  * 24-bit/chop (renderer.md §3, §13.1), where a rounding-mode-dependent
  * conversion such as lrintf() would silently change behaviour between a
  * headless test and a live frame.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see project.h.
  */
 #include "project.h"
 

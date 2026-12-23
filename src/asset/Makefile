@@ -14,6 +14,8 @@
 #   make test       # build and run the asset-less unit tests
 #   make check-core # mechanical proof of "no stdio / no file I/O in the core"
 #   make clean
+#
+# Provenance: original.
 
 CC      ?= cc
 AR      ?= ar

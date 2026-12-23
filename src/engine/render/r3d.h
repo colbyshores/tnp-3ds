@@ -10,6 +10,8 @@
  *
  * These are shared *types and primitives*, not renderer policy. The view setup,
  * frustum, traversal and projection live in their own modules.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from entity-axis.md.
  */
 #ifndef TNP_RENDER_R3D_H
 #define TNP_RENDER_R3D_H

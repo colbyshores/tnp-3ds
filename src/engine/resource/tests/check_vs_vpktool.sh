@@ -12,6 +12,8 @@
 #
 # The default name set covers both branches of the reader: stored entries and
 # RLE entries, a .SEQ, a .RPC, a .TEX and a .SFD. Override with NAMES="...".
+#
+# Provenance: original.
 set -u
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

@@ -36,6 +36,8 @@
  *          probe that follows. Retail lets that probe start a slope slide when the
  *          mover ends over a steep floor, and the slide's own sweep then replaces the
  *          result being tested. A polyobj mover (mode 2) is treated as a plain hull.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world_query.h.
  */
 #include "world_query.h"
 

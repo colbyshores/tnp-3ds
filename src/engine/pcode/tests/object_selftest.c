@@ -11,6 +11,8 @@
  * closure arithmetic is proven on a small image whose numbers can be checked by
  * hand. The builder records the offset of every field a case patches, so no case
  * hardcodes a hand-counted record size.
+ *
+ * Provenance: original.
  */
 #include "object.h"
 

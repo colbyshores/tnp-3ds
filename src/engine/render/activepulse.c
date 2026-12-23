@@ -4,6 +4,8 @@
  *
  * Pure computation over a caller-owned ClactorsArray: byte-wise little-endian
  * access only, no PAL, no libc beyond <string.h> (memset/memcpy).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see activepulse.h.
  */
 #include "activepulse.h"
 

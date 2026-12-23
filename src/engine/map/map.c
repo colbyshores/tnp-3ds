@@ -9,6 +9,8 @@
  *
  * No libc beyond <stdarg.h>/<stddef.h>/<stdint.h>. No renderer, no entity
  * subsystem, no platform API beyond PAL_Log.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see map.h.
  */
 #include "map.h"
 
@@ -211,6 +213,8 @@ static void map_err(Map *map, map_result code, const char *fmt, ...)
         map->status = code;
     }
 }
+
+static int g_headerCheck = 1;    /* Map_SetHeaderCheck */
 
 static void map_warn(const char *fmt, ...)
 {
@@ -1164,7 +1168,7 @@ static int parse_header(Map *map, MapReader *r)
     hdr->dimMapCount         = rd_i32(h + 96);
     hdr->dimMapOffset        = rd_i32(h + 100);
     /* +104 lies past the 104 bytes the engine reads (loader-validation.md
-     * §1.1). Read it only to report it: BSPBIN writes -1 and a vbmcoll
+     * §1.1). Read only for check_dead_fields: BSPBIN writes -1 and a vbmcoll
      * 10.5->11 conversion would fill it in, and the engine ignores the result
      * either way (map-geometry.md §0.3). */
     hdr->collDataOffset      = rd_i32(h + 104);
@@ -1219,18 +1223,54 @@ static int parse_header(Map *map, MapReader *r)
      * allocated from the same header field) makes that the intended bound. */
     map->dimMapCount = (uint32_t) hdr->dimMapCount;
 
-    if (hdr->collDataOffset != -1) {
-        map_warn("map '%s': collDataOffset is %d, not -1; the engine never reads "
-                 "this field and no collision blob is loaded from it",
-                 map->name, hdr->collDataOffset);
-    }
-    if (hdr->lightMapOffset >= 0) {
-        /* Reported once per map, then ignored: lightmaps are reached through the
-         * per-face back-patched offset only (loader-validation.md §1.4). */
-        map_warn("map '%s': header lightMapOffset %d is dead in the engine and is "
-                 "not used to locate lightmaps", map->name, hdr->lightMapOffset);
-    }
     return 1;
+}
+
+/* Remember the lowest lightmap of the file, for check_dead_fields. */
+static void note_lightmap(Map *map, int32_t offset)
+{
+    if (offset >= 0 && (map->lowestLightmap < 0 || offset < map->lowestLightmap)) {
+        map->lowestLightmap = offset;
+    }
+}
+
+/*
+ * The two header fields nothing reads (map.h, Map_SetHeaderCheck): do they agree
+ * with the file they stand in? A report only; the map is the same either way.
+ */
+static void check_dead_fields(Map *map)
+{
+    const MapHeader *hdr = &map->header;
+
+    if (!g_headerCheck) {
+        return;
+    }
+    if (hdr->collDataOffset != -1) {
+        map->headerMismatch |= MAP_HEADER_COLLDATA;
+        map_warn("map '%s': collDataOffset is %d, not -1; the engine has no use for "
+                 "collision data and ignores it", map->name, (int) hdr->collDataOffset);
+    }
+    if (map->lowestLightmap >= 0 && hdr->lightMapOffset != map->lowestLightmap) {
+        map->headerMismatch |= MAP_HEADER_LIGHTMAP;
+        map_warn("map '%s': lightMapOffset is %d, but the first lightmap is at %d; the "
+                 "faces' own offsets are used", map->name, (int) hdr->lightMapOffset,
+                 (int) map->lowestLightmap);
+    }
+}
+
+void Map_SetHeaderCheck(int on)
+{
+    g_headerCheck = on ? 1 : 0;
+}
+
+int Map_HeaderCheck(void)
+{
+    return g_headerCheck;
+}
+
+unsigned Map_HeaderMismatch(const Map *map)
+{
+    return map != NULL ? map->headerMismatch : 0u;
 }
 
 static int section_range(Map *map, MapReader *r, int32_t offset, int32_t count,
@@ -1778,6 +1818,9 @@ static int parse_faces(Map *map, MapReader *r, MapArena *aVerts, MapArena *aColo
             }
         }
 
+        if (su != 0u && sv != 0u) {
+            note_lightmap(map, lmFileOffset);
+        }
         /* Lightmap: reached only through the per-face back-patched offset
          * (loader-validation.md §1.4). Skipped when samplesU*samplesV == 0 or
          * flags & 0x0e != 0, which is when the loader sets FF_NOLIGHTMAP. */
@@ -2143,6 +2186,7 @@ static int parse_dimmaps(Map *map, MapReader *r, MapArena *aDimMaps)
         if (lmOffset < 0 || face->lightWidth == 0u || face->lightHeight == 0u) {
             continue;
         }
+        note_lightmap(map, lmOffset);
         texels = (size_t) face->lightWidth * (size_t) face->lightHeight;
         saved = r->pos;
         if (!map_seek(r, lmOffset)) {
@@ -2319,6 +2363,7 @@ Map *Map_Load(const char *name)
     map_zero(map, sizeof *map);
     map->zone = zone;
     map->status = MAP_OK;
+    map->lowestLightmap = -1;
     {
         size_t i = 0;
 
@@ -2393,6 +2438,9 @@ Map *Map_Load(const char *name)
     }
     if (ok) {
         ok = parse_dimmaps(map, &reader, &aDimMaps);
+    }
+    if (ok) {
+        check_dead_fields(map);
     }
 
     /* BuildFaceCellGrid runs after the world actors are spawned in the engine

@@ -5,6 +5,8 @@
  * 512-slot indexing, zero-init, the slot<-entity Link/Unlink back-pointer, the
  * +0x24 model handle, and the +0x28 render-flag accessors (including the pinned
  * present bit and the audio 6-channel cap bit).
+ *
+ * Provenance: original.
  */
 #include "clactors/clactors.h"
 

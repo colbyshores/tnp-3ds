@@ -7,6 +7,7 @@
 #
 #   make                                    build the selftest
 #   make check VPK=/path/to/TC/MAPS.VPK     run it over every map in that pack
+#   make header                             the dead header fields; no pack needed
 #   make layout                             prove the ILP32 record strides
 #   make clean
 #
@@ -18,6 +19,8 @@
 # offsets in map.h are the retail ILP32 offsets, and map.h asserts them with
 # _Static_assert; a clean -m32 build is what proves those asserts hold rather
 # than that they were written down.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11
@@ -37,9 +40,16 @@ CPPFLAGS := $(CSTD) $(WARN) -I$(MAPDIR) -I$(ENGINE) -I$(ENGINE)/resource -I$(ENG
 
 SELF := map_selftest
 
-.PHONY: all check layout clean
+.PHONY: all check header layout clean
 
-all: $(SELF)
+all: $(SELF) map_header_test
+
+# The dead header fields, on a map made in the test: no pack needed.
+map_header_test: map_header_test.c $(MAPDIR)/map.c $(MAPDIR)/map.h $(ENGINE)/zone/zone.c
+	$(CC) $(CPPFLAGS) map_header_test.c $(MAPDIR)/map.c $(ENGINE)/zone/zone.c -lm -o $@
+
+header: map_header_test
+	./map_header_test
 
 map.o: $(MAPDIR)/map.c $(MAPDIR)/map.h
 	$(CC) $(CPPFLAGS) -c $(MAPDIR)/map.c -o map.o
@@ -56,7 +66,7 @@ $(SELF): map_selftest.c map.o zone.o resource.o $(ASSET)/libasset.a $(PAL)/libpa
 	$(CC) $(CPPFLAGS) map_selftest.c map.o zone.o resource.o \
 		$(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
-check: $(SELF)
+check: $(SELF) header
 	@test -n "$(VPK)" || { echo "usage: make check VPK=/path/to/TC/MAPS.VPK"; exit 2; }
 	./$(SELF) "$(VPK)"
 
@@ -66,4 +76,4 @@ layout:
 	@echo "map.h record offsets hold for a 32-bit target"
 
 clean:
-	rm -f $(SELF) map.o zone.o resource.o
+	rm -f $(SELF) map_header_test map.o zone.o resource.o

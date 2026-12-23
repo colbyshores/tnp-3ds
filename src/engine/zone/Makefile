@@ -12,6 +12,8 @@
 #   make test     # build and run the test driver
 #   make layout32 # compile zone.c with -m32 to prove the pinned ILP32 layout
 #   make clean
+#
+# Provenance: original.
 
 CC      ?= cc
 AR      ?= ar

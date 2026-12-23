@@ -53,6 +53,8 @@
  *
  * No allocation, no blocking: every buffer is caller-owned storage inside the
  * struct, and Pump only drains what the transport already has queued.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_NET_LIVE_H
 #define TNP_NET_LIVE_H

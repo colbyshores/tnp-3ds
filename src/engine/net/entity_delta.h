@@ -20,6 +20,8 @@
  *    short, +0x08 a short read back into the whole word.
  *  - frame source: the caller selects actor +0x130 vs wall-clock (the
  *    DAT_006c18cc cvar check lives outside this codec).
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_ENTITY_DELTA_H
 #define TNP_ENTITY_DELTA_H

@@ -14,6 +14,8 @@
  *
  * No bundled assets. With no VPK supplied the test prints SKIP and exits 0 so a
  * checkout without retail data stays green.
+ *
+ * Provenance: original.
  */
 #include "audio.h"
 #include "pal.h"
@@ -99,6 +101,14 @@ int main(int argc, char **argv)
                (unsigned long)f.dataLen);
         CHECK(f.bitsPerSample == 16, "ROCKS.WAV is 16-bit (audio §5 defect)");
         CHECK(Audio_SoundFormatMismatch(s16) == 1, "16-bit clip flagged as mismatch");
+        /* snd_wav16: the clip is read again under the other setting. */
+        Audio_SetWav16(0);
+        CHECK(Audio_FindSound(name16) < 0, "changing snd_wav16 drops the clip");
+        CHECK(Audio_LoadSound(name16) >= 0, "retail reading loads through the real PAL");
+        Audio_SetWav16(1);
+        CHECK(Audio_LoadSound(name16) >= 0, "corrected reading loads through the real PAL");
+        s16 = Audio_LoadSound("SOUNDS\\SURVDETH.WAV");
+        CHECK(s16 >= 0 && Audio_SoundFormatMismatch(s16) == 1, "the other shipped 16-bit clip");
     } else {
         printf("  note: %s not present (set SNDNAME2=...)\n", name16);
     }

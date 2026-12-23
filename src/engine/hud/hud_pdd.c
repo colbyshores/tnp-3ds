@@ -5,6 +5,8 @@
  * 0x4202a0, maps 0x420480, notes 0x420970, message log 0x420b50, wrapped text 0x41f830,
  * keys 0x41dad0. Tables below are .data: 0x4ee768 weapons, 0x4ee908 armour, 0x4ee9c8 items,
  * 0x4eed88 enemies, 0x4ef170 tabs, 0x4ef1b0 markers, 0x4ef220 maps, 0x518400 levels.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see hud_pdd.h.
  */
 #include "hud_pdd.h"
 

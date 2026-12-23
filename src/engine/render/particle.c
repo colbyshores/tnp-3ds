@@ -4,6 +4,8 @@
  *
  * Pure computation over caller-owned memory: byte-wise little-endian access only,
  * no PAL, no zone, no libc beyond <string.h> (memset/memcpy).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see particle.h.
  */
 #include "particle.h"
 

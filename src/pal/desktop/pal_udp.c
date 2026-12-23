@@ -10,6 +10,8 @@
  *
  * POSIX/Linux only. No global socket: every handle is the caller's, so several
  * endpoints coexist in one process (the two-endpoint localhost test).
+ *
+ * Provenance: original.
  */
 #include "pal.h"
 

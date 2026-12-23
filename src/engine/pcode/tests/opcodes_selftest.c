@@ -21,6 +21,8 @@
  * with no width; PC_Interpret advances 1) and I_JTAB (variable, see
  * PCODE_OPERAND_VARIABLE). I_CALLDAS keeps its header size of 4 but is flagged
  * unimplemented by Pcode_IsImplemented().
+ *
+ * Provenance: original.
  */
 
 #include <stdint.h>

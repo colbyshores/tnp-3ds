@@ -1,5 +1,7 @@
 /*
  * sizebuf.c — see sizebuf.h. netcode.md §2 formulas, little-endian, no padding.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see sizebuf.h.
  */
 #include "sizebuf.h"
 

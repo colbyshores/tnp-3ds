@@ -1,5 +1,7 @@
 /*
  * text.c — see text.h. Zero-copy .sfd text fonts.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see text.h.
  */
 #include "text.h"
 

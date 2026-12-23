@@ -83,6 +83,8 @@
  *   platform effects: it calls PAL_Log for its boot lines. That is still the
  *   whole platform surface — `make boundary` passes on these objects, which is
  *   the mechanical form of PROJECT-SPEC §3.4.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see engine_subsystems.h.
  */
 #include "engine_camera.h"
 #include "engine_players.h"
@@ -1473,6 +1475,13 @@ static void con_cb_snd_pow(ConsoleCvar *v, void *user)
     EngineAudio_SetSoundPower(Console_CvarValue(v));
 }
 
+/* 1 (default) reads 16-bit WAVs as such, 0 as retail's 8-bit loader (audio.h). */
+static void con_cb_snd_wav16(ConsoleCvar *v, void *user)
+{
+    (void)user;
+    Audio_SetWav16(Console_CvarValue(v) != 0.0f);
+}
+
 static void con_apply_speeds(void)
 {
     Input_SetMoveSpeeds(cv_forwardspeed != NULL ? Console_CvarValue(cv_forwardspeed) : 200.0f,
@@ -1819,6 +1828,8 @@ int CON_Init(void)
     (void)Console_AddVariable("snd_pow", AUDIO_SND_POW_DEFAULT,
                               ENGINE_AUDIO_SND_POW_MIN, ENGINE_AUDIO_SND_POW_MAX,
                               CON_FLAG_CLAMP, con_cb_snd_pow, NULL);
+    (void)Console_AddVariable("snd_wav16", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP,
+                              con_cb_snd_wav16, NULL);
     cv_forwardspeed = Console_AddVariable("cl_forwardspeed", 200.0f, 0.0f,
                                           2000.0f, CON_FLAG_CLAMP,
                                           con_cb_forward, NULL);

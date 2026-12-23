@@ -1,6 +1,7 @@
 /* level.h — a compiled level in memory, and the three files that hold one:
  * .VBM (what the game reads) and .ra3 + .rb3 (what BSPBIN reads).
- * Layouts: research/notes/formats/vbm.md. */
+ * Layouts: research/notes/formats/vbm.md.
+ * Provenance: spec-derived (vbm.md, from the recovered BSPBIN source and the game's loader). */
 #ifndef TNP_TOOL_LEVEL_H
 #define TNP_TOOL_LEVEL_H
 

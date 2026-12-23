@@ -1,6 +1,8 @@
 /*
  * menu.c — see menu.h. Font loading is best-effort: a missing pack leaves the
  * menu navigable but undrawable, so headless tests need no assets.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see menu.h.
  */
 #include "menu.h"
 

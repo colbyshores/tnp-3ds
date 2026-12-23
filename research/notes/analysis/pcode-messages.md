@@ -38,17 +38,14 @@ not established. A guessed offset is never presented as fact.
    `DAT_0052b5d8`; the record is `{int32 type; int32 f1; int32 f2; int32 f3;
    int32 f4; int32 next}` and the per-entity list is a head/tail index pair into
    that pool. See §2.
-3. **The handler-entry resolution is OPEN.** With no suspended coroutine the pump
-   enters the interpreter at the engine-resident pcode stub `DAT_005154f8`
-   (`PC_Interpret(&DAT_005154f8, 0)`, decomp:82372). That stub reads the message
-   id and its four args from the pcode argument globals and resolves the handler
-   to run. **Its bytes live in the executable's `.data` section, not in the
-   read-only decomp export**, so the message-id → handler-entryPc mapping cannot
-   be recovered from the available evidence. See §4.
-4. **Consequence for the port:** the *queue* is pinned but the *dispatch* is not,
-   so the per-frame entry is still not derivable from data. The port runs a
-   caller-set per-entity entry (the pinned spawn-time `actortype` service) and
-   documents the pump as the open item — it does **not** fabricate a dispatch.
+3. **The handler is `entity+0x60`** (resolved; it was open when this note was first
+   written). With no suspended coroutine the pump enters the interpreter at the stub
+   `DAT_005154f8`, which holds `I_CALLD <dword at +1>; I_END`. The pump writes
+   `entity+0x60` into that dword first. So `+0x60` is the code address of the actor's
+   routine, every message goes to that one routine, and the routine itself tests the
+   message id. There is no table from message id to handler. See §4.
+4. **The port does the same** since 2026-12-22 (commit `3e7e29a`):
+   `src/engine/world/world_msg.{c,h}`. See §5.
 
 ---
 
@@ -183,65 +180,38 @@ and does not yet produce a `PCsav`.
 
 ---
 
-## 4. The OPEN hop — the dispatch stub `DAT_005154f8`
+## 4. The dispatch stub `DAT_005154f8` (resolved)
 
-**OPEN.** When an entity has no suspended coroutine, the pump runs the handler by
-entering the interpreter at `&DAT_005154f8` (decomp:82372), with the message id
-in `DAT_006d494c` and the four args in `DAT_006d49cc/98c/a4c/a0c`, plus
-`DAT_005154f9 = entity+0x60`. The stub is the thing that turns a message id into
-the code that actually runs.
+This was the open question of the first version. Read from the image
+(`research/bin/tnp_z_extract/tnp.exe`, file offset = VA - 0x4eb000 + 0xe9e00):
 
-What is established about it:
+```
+0x5154f8  7b 00 00 00 00   I_CALLD <operand>       operand at 0x5154f9
+0x5154fd  7e               I_END
+0x515500  20 00 00 00  ..  the static message: type 0x20, all four arguments 0
+```
 
-- It is **engine-resident pcode in `.data`**, not in `.text`. `memory_blocks.txt`
-  puts `0x005154f8` inside `.data` (`0x004eb000..0x006ea90b`); `.text` ends at
-  `0x004e39ff`. Ghidra decompiles code, so the stub's bytes are **not present in
-  the read-only decomp export** — `grep` of `tnp_decompiled.c` finds only the
-  three *references* (`&DAT_005154f8`, `_DAT_005154f9`, `&DAT_00515500`), never a
-  body.
-- The neighbouring symbols bound it tightly: `DAT_005154f4` is the loaded-object
-  resource handle (written by `PC_LoadObject`'s `RES_FindGame`, decomp:78238),
-  `DAT_005154f9` is the dword the pump fills with `entity+0x60` before each run,
-  and `DAT_00515500` is the alternate static message list head (used when
-  `entity+0x120 & 0x8000`). So the stub at `0x5154f8` is a handful of bytes —
-  most plausibly one opcode at `0x5154f8` whose operand is the dword at
-  `0x5154f9` — not a large routine.
+`0x7b` and `0x7e` are `I_CALLD` and `I_END` in the opcode table
+(`src/engine/pcode/opcodes.c`). Before each run the pump stores `entity+0x60` in the
+operand (decomp:82361) and starts the interpreter there (decomp:82372). `entity+0x60`
+is therefore the code address of the actor's routine. Scripts store it themselves, for
+example `Camera`: `I_PUSHC &CameraThink; I_DPSC 18` (member 0x18 = offset 0x60).
 
-**What is missing to pin it:** the raw `.data` bytes at VA `0x005154f8` (and the
-opcode handler in `PC_Interpret` they invoke). With those, the message-id →
-handler-entryPc map is recoverable the same way the `actortype` → service map was
-(`PC_CallScriptFunction`'s `__strcmpi` scan, `world.h`). Without them, the port
-knows **what** is dispatched (the five record fields) and **where** dispatch
-enters (the stub), but not **which handler** a given id selects.
+The message id and its four arguments reach the script as console variables:
+`DAT_006d494c/9cc/98c/a4c/a0c` are the value fields of `AMsg` and `AMsgParm1` to `4`,
+registered at decomp:71834-71838, and `SCRIPTS.RPC` declares naturals with these names.
 
-**Where to look next:** dump the executable's `.data` at `0x005154f8..0x00515500`
-and disassemble it as RCC pcode; cross-check the opcode against `PC_Interpret`'s
-dispatch table. This is a raw-image task, not a decomp-export task, and is out of
-this lane's read-only evidence set.
-
-**This does not block the port's frame wiring.** The frame loop can drive a
-caller-set per-entity entry (the pinned spawn-time `actortype` service) every
-frame; that is the documented port convention (`world.h`), and the pump remains
-the named open item.
+When `entity+0x120 & 0x8000` is set the static message at `0x515500` is handled first,
+before the actor's own queue.
 
 ---
 
 ## 5. What the port does now
 
-`src/engine/world/world.c` is the tick driver. It runs a **caller-set** per-entity
-entry (`World_SetScript`) or the **pinned spawn-time** `actortype` service
-(`World_BindActorType`, the `PC_CallScriptFunction` rule) once per live entity
-per `World_Tick`, with fault isolation. It does **not** implement the retail
-message queue or the dispatch stub, because the dispatch is unpinned (§4) —
-implementing the queue without the dispatch would be a fabricated handler map.
-
-The frame hookup (`engine_frame.c`, the `SV_Update` / entity-update phase, the
-same position as `Actor_TickEntities` in `VP_Frame`) calls `World_Tick(world, dt)`
-each frame against a `World` whose VM is bound to `SCRIPTS.RPC`. The World and
-its `EntityPool` are created by the engine's ENT subsystem and the object is
-bound by the PC subsystem (`engine_subsystems.c`); the map's world-actor entities
-are spawned and bound to their `actortype` services so a `--map … --frames N`
-run ticks them.
+`src/engine/world/world_msg.{c,h}` ports the queue, the pump with its think timing, the
+coroutines and the naturals; tests in `tests/world_msg_selftest.c`, audit in
+`verification/message-pump.md`. The first version of this section said that the port had no
+queue; that was true until 2026-12-22.
 
 ### PINNED vs OPEN summary
 
@@ -256,5 +226,5 @@ run ticks them.
 | `PCsav` resume record layout (`0x810`) | **PINNED** | decomp:82375-82390, 78556-78558 |
 | Auto-think message id `0x2e` carries the clock | **PINNED** | decomp:82318-82319 |
 | Dispatch stub `DAT_005154f8` is `.data` pcode | **PINNED** | memory_blocks.txt, decomp:82372 |
-| **message-id → handler entryPc (the stub's body)** | **OPEN** | bytes not in decomp export (§4) |
-| Exact role of `entity+0x60` (count vs script id) | **OPEN** | gate `0 < +0x60` (1394, 82747), copied to `DAT_005154f9` (82361), and tested `+0x60 < 0x14` (82415) — a small id, not a queue count (`PC_QueueEntityMessage` never increments it) |
+| Stub body `I_CALLD <entity+0x60>; I_END` | **PINNED** | bytes at 0x5154f8 (§4) |
+| `entity+0x60` = code address of the actor's routine | **PINNED** | operand of that `I_CALLD`; values below 0x14 are not routines (82415) |

@@ -3,6 +3,8 @@
  * Every sheet is a 1x1 frame whose pixel names it, so a pixel's value proves both
  * which art was drawn and where. The Translate* service is stubbed: a picture's key
  * comes back as its frame.
+ *
+ * Provenance: original.
  */
 #include "hud_statbar.h"
 

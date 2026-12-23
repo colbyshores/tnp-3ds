@@ -12,6 +12,8 @@
  *
  * Conventions (r3d.h): right-handed, Z up, angles in radians, yaw about +Z,
  * pitch about the right axis, roll about forward.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from renderer.md and projection.md.
  */
 #ifndef TNP_RENDER_VIEW_H
 #define TNP_RENDER_VIEW_H

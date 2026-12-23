@@ -9,6 +9,8 @@
  *
  * Time always belongs to exactly one phase: entering a nested phase stops the outer one,
  * so the phases of a frame add up to the frame.
+ *
+ * Provenance: original.
  */
 #ifndef TNP_ENGINE_PROF_H
 #define TNP_ENGINE_PROF_H

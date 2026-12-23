@@ -6,6 +6,8 @@
  * The fatal seam is replaced by a longjmp hook so the original's fatal tripwires
  * (double free, missing ZONEID, purgable-without-owner, OOM) are observable
  * instead of ending the process.
+ *
+ * Provenance: original.
  */
 #include "../zone.h"
 

@@ -60,6 +60,8 @@ Usage
       --mask name=x,y,w,h [--mask ...] --compare OUT.png [--best NAME]
 
 Python 3 + numpy + Pillow only.
+
+Provenance: original.
 """
 
 import argparse

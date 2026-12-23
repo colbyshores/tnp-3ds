@@ -3,6 +3,8 @@
  * contract and the evidence citations. This file is freestanding: no libc beyond
  * <stdint.h>/<stddef.h>; every byte of I/O is Resource_LoadFile and every buffer
  * is PAL_Mem_Alloc, so `make boundary` sees only Resource_/PAL_ here.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see seq.h.
  */
 #include "seq.h"
 

@@ -27,6 +27,8 @@
  *
  * Links the real libpal.a / libasset.a (like the map lane's selftest) because it
  * goes through Resource/Zone/Map, which need PAL file IO and the VPK codec.
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

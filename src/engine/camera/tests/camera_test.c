@@ -14,6 +14,8 @@
  * Tolerance: exact == where the recovered step is an assignment or an exactly
  * representable float sum (snaps, dt==0, integer-valued presets); a small float
  * epsilon (1e-3) only where atan2/cos/sin are involved. No invented slack.
+ *
+ * Provenance: original.
  */
 #include "camera.h"
 

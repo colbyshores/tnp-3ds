@@ -13,6 +13,8 @@
  * 6730 frames, frameCount 1..97, max dimension 625, 1955 frames with a
  * negative origin; the last frame ending at EOF is enforced by the loader,
  * so a parse success IS the tiling check).
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

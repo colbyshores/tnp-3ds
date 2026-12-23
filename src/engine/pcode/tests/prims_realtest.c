@@ -16,6 +16,8 @@
  *
  *   make -f Makefile.prims_realtest run
  *   make -f Makefile.prims_realtest run MAP="MAPS\\COMPANY.VBM"
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

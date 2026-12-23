@@ -12,6 +12,8 @@
  * yaw=90 basis plus pitch/roll handling; unit-length planes; and sphere culling
  * behind-near / inside / beyond-side / beyond-top / beyond-far / straddling,
  * with the frustum translated and rotated to prove it follows the camera.
+ *
+ * Provenance: original.
  */
 #include <math.h>
 #include <stdio.h>

@@ -1,5 +1,7 @@
 /*
  * reliable.c — NET_SendMsg and the network tick (netcode.md §5).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see reliable.h.
  */
 #include "net/reliable.h"
 

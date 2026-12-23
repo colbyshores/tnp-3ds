@@ -1,6 +1,7 @@
 # LIFT-MAP — retail anchor → port implementation
 
-Status: active · maintained with each lifted slice.
+Status: active · last brought up to date 2026-12-23. What is right, wrong or missing per subsystem:
+`CONFORMANCE.md`.
 Purpose: keep the semantic port code and the stripped-binary evidence connected without
 renaming retail functions on hope. This is a **provenance map**, not a Ghidra name apply.
 
@@ -49,7 +50,7 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_0047d9a0` | demo-time source | `stat8[0]` only when seeded in `prev` | `net/stat_write.c` | `net-stat-write.md` |
 | `FUN_0041aef0` / `FUN_0041afb0` | `CL_StartSound` / `CL_StopSound` | parse/store + default audio provider (PLAY/STOP; -1 all, negative restart) | `net/dispatch.c`, `audio/net_effects_audio.c` | `audio-net-effects.md` PASS |
 | `FUN_0045a330`…`FUN_0046b4d0` (ten) | camera-path prim set | copy/angle/dot/cross/findActor/spawn/visibility prims registered with pinned semantics; spawn/visibility host seams | `pcode/prims.c` | `camera-prims.md` PASS |
-| `FUN_00415330` | `CAM_UpdatePosition` | native camera service call/frame order; pcode CameraUpdatePosition not executable (ten unregistered prims + unpinned cameraCode) | `engine_frame.c` follow step | `camera-wiring.md`, `camera-pcode-service.md` |
+| `FUN_00415330` | `CAM_UpdatePosition` | runs the script service `CameraUpdatePosition` on the camera actor every frame (since `ac93461`); the arguments' command bit 28 is off by default where retail has it on | `engine_camera.c` `EngineCamera_Frame` | `camera-wiring.md`, `camera-pcode-service.md` |
 | `FUN_00414ff0` | `CL_UpdateConsolePlayerCamera` | COPY_ONLY view pitch/yaw; port spawns a camera entity and reads its dedicated present|camera CLACTORS record | `engine_frame.c` `phase_render` | `camera-actor-record.md` |
 | `FUN_0046f1b0` | entity angle slew | constant-rate camera-actor angle slew; source still synthesized | `camera/camera.c` `Camera_AngleSlewAxis` | `camera-angle-v2.md`, `camera-transport.md` |
 | `FUN_00480a10` | `VP_Frame` | actor tick → camera → view → render order | `engine_frame.c` frame loop | `camera-escalation.md` |
@@ -89,11 +90,31 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `FUN_004546c0` | `PC_LoadObject` | RCC object load/info tables | `pcode/object.c` | script-provider audits |
 | `FUN_00459d70` | script lookup | routine/name index resolution | `pcode/object.c`, `engine_subsystems.c` | script-spawn audit |
 | `FUN_00459280` | `PC_CallScriptFunction` | name → routine call | `world/world_script.c`, `pcode` | script-spawn audit |
-| `FUN_00451ea0` / `FUN_00451ef0` / `FUN_00451fc0` | playSound / forceSound / stopSound prims | prim names/arity/order; audio mapping still open | `pcode/prims.c` | prims audit |
+| `FUN_00451ea0` / `FUN_00451ef0` / `FUN_00451fc0` | playSound / forceSound / stopSound prims | prim names/arity/order; played through `EngineAudio_SoundProvider` | `pcode/prims.c` | prims audit |
 | `FUN_004542c0` | particle prim | particle fields; spawn not ported | `pcode/prims.c` | prims audit |
 | `FUN_0047f7a0` | `WinMain` | init → frame → shutdown lifecycle | `engine_main.c` | engine tests |
 | `FUN_004a47a0` | `VID_SwapBuffers` thunk | present/page flip | `engine_frame.c` | renderer notes |
 | `FUN_00449830` | demo step | demo/VCR phase | `engine_frame.c` | engine_frame notes |
+
+### Lifted since 2026-12-08
+
+| Anchor | Name / role | Port location | Evidence / audit |
+|---|---|---|---|
+| `0x459ba0`, `0x459b30`, `0x459510`, `0x459280` | message queue, pump, service call | `world/world_msg.c` | `message-pump.md` |
+| `0x5154f8` (data) | dispatch stub `I_CALLD <entity+0x60>; I_END` | `world/world_msg.c` | `analysis/pcode-messages.md` §4 |
+| `0x497ae0`, `0x497ea0`, `0x497fb0`, `0x47de10` | actor filter, start spot, native service query | `world/world_level.c` | `level-players-camera.md`, `PARITY-REPORT.md` F1 |
+| `0x461700`, `0x462920`, `0x467c20` | actor mover, per-actor motion, brush pushing | `world/world_collide.c`, `world_motion.c` | `actor-physics.md` |
+| `0x494aec`-`0x494c74` | collision outline without inward corners | `map/map.c` `Map_ConvexOutline` | `actor-physics.md` |
+| `0x464310`, `0x45fb00`, `0x46e9d0`, `0x46c290` | world queries of the scripts | `world/world_query.c` | `script-prims.md` |
+| `0x473fb0`/`0x474090`, `0x4815e0`, `0x473db0`, `0x44d790` | WARPTO, `map`, `reload`, player spawn | `engine_level.c` | `level-players-camera.md` |
+| `0x472c30`, `0x473670`, `0x47db10` | save, load, saved rules (content, not format) | `save/save.c` | `save-menu-pdd.md` |
+| `0x414e90` | `CAM_Init`, camera actor | `engine_camera.c` | `level-players-camera.md` |
+| `0x476d30`, `0x477120`, `0x477470` | recordings: format, playback (reading only) | `net/demo.c`, `engine_demo.c` | `demo-parity.md`, `formats/dem.md` |
+| `0x420ef0`, `0x420480` | PDD pages, exit map | `hud/hud_pdd.c`, `engine_players.c` | `save-menu-pdd.md` |
+| `0x41c1e0`, `0x41c940`, `0x44d030` | status bar overlays | `hud/hud_statbar.c` | retail capture, `CONFORMANCE.md` |
+| `0x482350` | palette through gamma, brightness, contrast | `tex/tex.c` | `render-surface-mapping.md` F6 |
+| `0x4a13f0`, `0x4a15dc`, `0x4a1750`, `0x4a188a`; mip choice in `0x48d890` | light blitters per mip, mip by depth | `render/munge/munge.c` | `render/munge/README.md` |
+| `0x4a67a0` | `DS_LoadSound`, fixed 8-bit format | `audio/audio.c`, `Audio_SetWav16` | `audio-audit.md`, `audio/tests` |
 
 ## Frontier — referenced but not lifted
 
@@ -106,8 +127,10 @@ next naming/lifting candidates; keep the row even if the name is still a `FUN_*`
 | `FUN_00401170` | `a_momentummax` registration | `engine_frame.c`, `camera.h` | referenced (value pinned) |
 | `FUN_00401310` | entity pool indexing | `entity/entity.h` | referenced |
 | `FUN_00401560` | `moveActor` origin write | `pcode/prims.c` | referenced |
+| `FUN_0043c7c0`, end of `IN_Init` | `looktoggle`, on at start | `input/input.c` `Input_LookHeld` | **not lifted**: default is off in the port |
+| `FUN_00493970` | `R_DrawTranslucentFaces` | none; `scene.c` skips these faces | **not lifted** |
 | `FUN_00402f10` / `FUN_00402fe0` | link / offset prims | `pcode/prims.h` | referenced |
-| `FUN_0043e510` | float truncation helper | `entity/entity.c` | referenced |
+| `FUN_0043e510` | float to int, rounds to nearest (an earlier row called it truncation) | `pcode/values.c` `Pcode_FloatToInt` | lifted (`a309f4d`) |
 | `FUN_0043e720` / `FUN_00484640` | view/frustum matrix | `render/view` | partial |
 | `FUN_0043fc70` | angle add with single wrap | `pcode/prims.c` | referenced |
 | `FUN_0044db30` / `FUN_0044db70` | player lookup prims | `pcode/prims.h` | referenced |

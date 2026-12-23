@@ -13,6 +13,8 @@
  *   key-values: the KV_* family over the loaded map; frand / I_RAND: CRT rand.
  *
  *   level clock: DAT_006bc64c, exposed here from World_Time().
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_WORLD_SCRIPT_H
 #define TNP_WORLD_SCRIPT_H

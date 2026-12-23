@@ -20,6 +20,8 @@
  * Polyobj actors use entity +0x08 as a poly index, not a sprite frame, so the
  * model-handle producer leaves those records at 0 until the polyobj render
  * mapping is pinned.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md and camera.md.
  */
 #ifndef TNP_CLACTORS_ENTITY_H
 #define TNP_CLACTORS_ENTITY_H

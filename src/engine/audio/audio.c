@@ -9,6 +9,8 @@
  * State is static (the original's mixer tables were .data/BSS, not zone memory —
  * audio §7), so no dynamic allocation is needed and the only platform calls are
  * PAL_Audio_*, Resource_LoadFile/Resource_Free, and PAL_Log.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see audio.h.
  */
 #include "audio.h"
 
@@ -52,6 +54,10 @@ static struct {
     audio_sound sounds[AUDIO_MAX_SOUNDS];
     audio_voice voices[AUDIO_MAX_VOICES + 1]; /* index 0 reserved, audio §2 */
 } aud;
+
+/* How 16-bit clips are read (audio.h, Audio_SetWav16). Outside `aud`, which
+ * Audio_Init clears: the setting outlives the device. */
+static int g_wav16 = 1;
 
 /* ------------------------------------------------------------------ */
 /* Small helpers (no libc formatting: PAL_Log takes a fixed string)    */
@@ -203,8 +209,6 @@ static int audio_register(const char *name, const uint8_t *pcm, size_t len,
     /* audio §5: the original forced every clip to 8-bit mono; a clip that is not
      * is the ROCKS.WAV defect. Flag it (do not hide it). */
     s->format_mismatch = (bits != 8 || channels != 1);
-    if (s->format_mismatch)
-        audio_log("Audio: WAV is not 8-bit mono; loaded as 8-bit mono (original defect, audio-subsystem.md §5)");
     (void)rate; /* rate is the PAL init rate; per-clip rate is not resampled (PD-resample) */
     return slot;
 }
@@ -220,6 +224,25 @@ int Audio_RegisterPcm(const char *name, const uint8_t *pcm, size_t len,
     f.bitsPerSample = bits;
     f.dataLen = len;
     return audio_register(name, pcm, len, rate, channels, bits, instances, 0, &f);
+}
+
+/* A clip the 1997 loader misread and this one can read: 16-bit mono PCM. */
+static int audio_is_pcm16(const audio_wavfmt *f)
+{
+    return f->format == 1 && f->channels == 1 && f->bitsPerSample == 16;
+}
+
+/* 16-bit signed little-endian samples to 8-bit unsigned, rounded, in place (the
+ * write never passes the read). Returns the new length in bytes. */
+static size_t audio_pcm16_to_8(uint8_t *p, size_t len)
+{
+    size_t i, n = len / 2u;
+
+    for (i = 0; i < n; i++) {
+        uint32_t u = ((uint32_t)rd16(p + 2u * i) ^ 0x8000u) + 0x80u;
+        p[i] = (uint8_t)(u > 0xffffu ? 0xffu : u >> 8);
+    }
+    return n;
 }
 
 int Audio_LoadSoundEx(const char *name, int instances)
@@ -244,10 +267,23 @@ int Audio_LoadSoundEx(const char *name, int instances)
         return AUDIO_ERR_FORMAT;
     }
 
-    /* Hand the raw `data` payload to the PAL unchanged (audio §5). */
-    slot = audio_register(name, (const uint8_t *)buf + f.dataOffset, f.dataLen,
-                          f.sampleRate, f.channels, f.bitsPerSample,
-                          instances, 1, &f);
+    /* Retail copies the `data` bytes into an 8-bit buffer whatever the header says
+     * (DS_LoadSound 0x4a67a0). The port does that too, except for 16-bit clips. */
+    {
+        uint8_t *pcm = (uint8_t *)buf + f.dataOffset;
+        size_t   n = f.dataLen;
+
+        if (audio_is_pcm16(&f)) {
+            if (g_wav16 && n >= 2u)
+                n = audio_pcm16_to_8(pcm, n);
+            else
+                audio_log("Audio: 16-bit WAV played as 8-bit (retail defect, snd_wav16 0)");
+        } else if (f.bitsPerSample != 8 || f.channels != 1) {
+            audio_log("Audio: WAV is neither 8-bit nor 16-bit mono; played as 8-bit mono");
+        }
+        slot = audio_register(name, pcm, n, f.sampleRate, f.channels,
+                              f.bitsPerSample, instances, 1, &f);
+    }
     Resource_Free(buf);
     return slot;
 }
@@ -273,6 +309,27 @@ void Audio_Unload(int sound)
         }
     PAL_Audio_FreeSound(sound);
     memset(&aud.sounds[sound], 0, sizeof(audio_sound));
+}
+
+void Audio_SetWav16(int on)
+{
+    int i;
+
+    on = on ? 1 : 0;
+    if (on == g_wav16)
+        return;
+    g_wav16 = on;
+    /* Clips already in memory were read the other way: drop them, the next play
+     * loads them again. */
+    for (i = 0; i < AUDIO_MAX_SOUNDS; i++)
+        if (aud.sounds[i].used && aud.sounds[i].from_wav &&
+            audio_is_pcm16(&aud.sounds[i].fmt))
+            Audio_Unload(i);
+}
+
+int Audio_Wav16(void)
+{
+    return g_wav16;
 }
 
 int Audio_FindSound(const char *name)

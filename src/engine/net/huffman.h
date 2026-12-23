@@ -11,6 +11,8 @@
  *
  * This is the codec only; it is not wired to a transport or the sizebuf layer
  * yet.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_HUFFMAN_H
 #define TNP_HUFFMAN_H

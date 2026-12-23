@@ -11,6 +11,8 @@
 # platform API — so the boundary claim is demonstrated, not asserted.
 #
 #   ./check_engine_boundary.sh [engine-dir]     (default ../../engine)
+#
+# Provenance: original.
 set -u
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

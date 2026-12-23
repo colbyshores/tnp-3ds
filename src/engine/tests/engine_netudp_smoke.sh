@@ -12,6 +12,8 @@
 #
 # The engine is headless-safe, so no display is needed. Build first (or let this
 # script build it). Exits non-zero on the first unexpected result.
+#
+# Provenance: original.
 set -u
 
 here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)

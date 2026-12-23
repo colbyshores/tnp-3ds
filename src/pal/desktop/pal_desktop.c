@@ -6,6 +6,8 @@
  * (PAL_HAVE_SDL2 undefined) every SDL-backed path degrades to a headless no-op
  * so the library still compiles and links as a static archive — the interface
  * stays real, only the platform effect is absent.
+ *
+ * Provenance: GPL-derived name of the clock (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
 

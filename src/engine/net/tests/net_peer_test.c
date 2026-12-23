@@ -1,7 +1,8 @@
 /* net_peer_test.c — two-endpoint peer harness over the loopback transport.
  * End-to-end: in-order class-1 + ack clears resend, duplicate suppression,
  * gap fill, stale, ack-loss/resend, uint32 window wrap, malformed/oversized,
- * empty queue, and the class-0 no-dedupe regression. */
+ * empty queue, and the class-0 no-dedupe regression.
+ * Provenance: original. */
 #include "net/net_peer.h"
 
 #include <stdio.h>

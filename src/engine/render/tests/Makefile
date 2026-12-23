@@ -15,6 +15,8 @@
 # render.o/span.o/fb.o compile from ../ with the same flags src/engine uses
 # (-Wall -Wextra -Wno-unused-parameter), proving the subsystem compiles
 # standalone. libpal.a must exist: run `make -C ../../../pal` first if not.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

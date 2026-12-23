@@ -10,6 +10,8 @@
  * (research/notes/analysis/menu-values.md §3). The console apply step itself is
  * not linked here — menu-values.md §7 covers "<cvar> <value>" -> Console_SetFloat
  * through the engine's apply path.
+ *
+ * Provenance: original.
  */
 #include "input/input.h"
 #include "entity/entity.h"

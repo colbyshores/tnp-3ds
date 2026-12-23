@@ -29,6 +29,8 @@
 # and prims.c needs PAL_Log; the real libpal.a would drag in SDL (PAL_Log lives in
 # the desktop backend), so vm_selftest.c supplies minimal PAL stubs instead — the
 # same approach prims_selftest.c uses. No game data and no SDL are needed.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

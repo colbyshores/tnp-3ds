@@ -5,6 +5,8 @@
  *
  * The engine object references only PAL_UDP_* (a PAL_ symbol) and libc
  * memcpy/memset — never a socket call — so `make boundary` stays clean.
+ *
+ * Provenance: original (port decision).
  */
 #include "net/udp_transport.h"
 

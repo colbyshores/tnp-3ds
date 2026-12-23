@@ -9,10 +9,15 @@
  *   <frame> state                  log the player's position, health and level
  *   <frame> list [text]            log live actors whose class name contains text
  *   <frame> warp <x> <y> <z> [yaw degrees]
+ *
+ * Provenance: original.
  */
 #ifndef TNP_ENGINE_SCRIPT_H
 #define TNP_ENGINE_SCRIPT_H
 int  EngineScript_Load(const char *path);   /* 1 = loaded */
 void EngineScript_Input(int frame);         /* before the input phase */
 void EngineScript_Present(int frame);       /* after the frame is presented */
+/* Called every frame where the script's keys go in (tools/playthrough's bot); NULL = none. */
+void EngineScript_SetDriver(void (*driver)(int frame));
+int  EngineScript_Active(void);             /* 1 once a script was loaded */
 #endif

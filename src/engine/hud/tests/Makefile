@@ -10,6 +10,8 @@
 # the two Resource stubs in text_stubs.c. hud_player_test is the exception: the
 # player-info lane does not touch the compositor, so it stays hud_player.c +
 # entity.c only.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

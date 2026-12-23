@@ -26,6 +26,8 @@
  * No allocation: every buffer (loopbacks, NetLive, NetReliable queue) is fixed
  * storage inside the caller-owned NetPeerHarness. The caller supplies the
  * EntityPool / baselines that NetLive needs, exactly as NetLive_Init does.
+ *
+ * Provenance: original (test harness).
  */
 #ifndef TNP_NET_PEER_H
 #define TNP_NET_PEER_H

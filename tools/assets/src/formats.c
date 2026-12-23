@@ -1,4 +1,5 @@
-/* formats.c — structural validators. See formats.h. */
+/* formats.c — structural validators. See formats.h.
+ * Provenance: spec-derived, see formats.h. */
 #include "formats.h"
 
 #include <stdio.h>

@@ -1,5 +1,7 @@
 /*
  * world_msg.c — see world_msg.h. Spec-derived; retail addresses per function.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world_msg.h.
  */
 #include "../engine_prof.h"
 #include "world_msg.h"

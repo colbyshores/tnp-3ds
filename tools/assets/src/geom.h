@@ -1,4 +1,5 @@
-/* geom.h — small vector helpers of the level tools. */
+/* geom.h — small vector helpers of the level tools.
+ * Provenance: original. */
 #ifndef TNP_TOOL_GEOM_H
 #define TNP_TOOL_GEOM_H
 

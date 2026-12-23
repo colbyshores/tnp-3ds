@@ -84,6 +84,8 @@
  *     scroll keys are never routed. The ALT caret (28730-28737) needs the
  *     console-edit overlay's edit column, the CRT blink rate, and the ALT panel-mode
  *     owner — none exist, so the caret is not drawn.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_HUD_TEXT_H
 #define TNP_HUD_TEXT_H

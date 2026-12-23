@@ -13,6 +13,8 @@ Design constraints that shaped the layout:
   count, the x87 FPU control word, and the collision-grid cell size.
 * The header is fixed-size and versioned so a reader can reject a mismatched trace
   before it misinterprets a field, rather than silently reading garbage.
+
+Provenance: original.
 """
 
 from __future__ import annotations

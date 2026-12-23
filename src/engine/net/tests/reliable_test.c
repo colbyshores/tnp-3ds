@@ -1,4 +1,5 @@
-/* reliable_test.c — NET_SendMsg paths and the 25-retry network tick. */
+/* reliable_test.c — NET_SendMsg paths and the 25-retry network tick.
+ * Provenance: original. */
 #include "net/reliable.h"
 
 #include <stdio.h>

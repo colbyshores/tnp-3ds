@@ -37,6 +37,8 @@
  * PNG output is an indexed (colour type 3) PNG whose PLTE is the shipped
  * VAMPIRE.PAL, so frames appear in the game's own palette. Deflate uses stored
  * blocks only: no zlib dependency, byte-reproducible output.
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <stdlib.h>

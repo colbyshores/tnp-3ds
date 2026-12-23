@@ -15,6 +15,8 @@
  * All multi-byte fields are serialised little-endian explicitly (no host-endian
  * assumption, no libc), so the writer is portable C11. I/O and memory are PAL
  * only; the only libc calls are ISO C getenv/atexit for enablement + flush.
+ *
+ * Provenance: original.
  */
 #include "trace.h"
 

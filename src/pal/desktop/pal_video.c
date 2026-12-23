@@ -8,6 +8,8 @@
  * applies the palette during the blit). When no display is available the backend
  * runs offscreen (SDL_CreateRGBSurfaceWithFormat needs no window), so the
  * rasteriser still has a real surface to write into in a headless build.
+ *
+ * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
 

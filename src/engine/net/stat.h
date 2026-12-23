@@ -19,6 +19,8 @@
  * The handler then rebuilds the weapon/item lists from the masks. Invalid
  * index bytes are rejected (the retail code would write out of bounds; the port
  * refuses to reproduce that).
+ *
+ * Provenance: spec-derived (GPL v2 posture), from netcode.md.
  */
 #ifndef TNP_STAT_H
 #define TNP_STAT_H

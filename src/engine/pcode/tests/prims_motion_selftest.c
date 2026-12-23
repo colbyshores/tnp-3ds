@@ -4,6 +4,8 @@
  * a hand-built map (one 64-unit brush, two walls, two BSP nodes), a five-frame sequence
  * table and a five-entry string table. Real code under test besides the two files:
  * entity.c, physics.c, zone.c, particle.c, object.c, prims.c, vm.c, render/world/world.c.
+ *
+ * Provenance: original.
  */
 #include <math.h>
 #include <stdarg.h>

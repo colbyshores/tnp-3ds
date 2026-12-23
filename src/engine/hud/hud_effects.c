@@ -11,6 +11,8 @@
  * Self-contained like the rest of the HUD lane: hand-rolled bounded copies, no
  * libc, no engine calls. The only cross-lane dependency is the net_effects.h
  * provider types (the seam this file plugs into).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see hud_effects.h.
  */
 #include "hud_effects.h"
 

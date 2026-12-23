@@ -27,6 +27,8 @@
  *
  * Platform surface: PAL only (PAL_FpuBeginRender / PAL_FpuEndRender, and
  * PAL_Video_GetFramebuffer through fb.h). Portable C11, no libc.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from renderer.md.
  */
 #ifndef TNP_RENDER_RENDER_H
 #define TNP_RENDER_RENDER_H

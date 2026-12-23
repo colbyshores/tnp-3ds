@@ -15,6 +15,8 @@
  * disk files read by the console layer (`exec` -> DISK_AllocLoad, userdef.cfg raw
  * fopen) and that belongs to CON_*, subsystem #11, not to boot (docs/
  * PHASE2-FINDINGS.md §4 "Console config").
+ *
+ * Provenance: original.
  */
 #include "config.h"
 

@@ -11,6 +11,8 @@
  * The mixer POLICY (priority preemption, dedup, per-emitter cap, Manhattan
  * attenuation, 10 Hz refresh — audio §3/§4/§6) is engine-side and drives these
  * primitives; it is deliberately not duplicated here.
+ *
+ * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
 

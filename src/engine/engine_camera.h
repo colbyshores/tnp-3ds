@@ -1,6 +1,8 @@
 /*
  * engine_camera.h — the retail camera: a scripted actor (services Camera,
  * CameraThink, CameraUpdatePosition), not a formula.
+ *
+ * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
 #ifndef TNP_ENGINE_CAMERA_H
 #define TNP_ENGINE_CAMERA_H

@@ -1,6 +1,8 @@
 /*
  * net_peer.c — two-endpoint peer harness over the loopback transport.
  * See net_peer.h for the wiring and the disclosed port decisions.
+ *
+ * Provenance: original (test harness).
  */
 #include "net/net_peer.h"
 

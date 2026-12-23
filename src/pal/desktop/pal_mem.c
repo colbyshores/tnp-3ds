@@ -1,4 +1,5 @@
-/* pal_mem.c — raw heap for the engine's zone allocator (see pal.h "Memory"). */
+/* pal_mem.c — raw heap for the engine's zone allocator (see pal.h "Memory").
+ * Provenance: original. */
 #include "../pal.h"
 #include <stdlib.h>
 

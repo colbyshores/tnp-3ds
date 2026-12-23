@@ -7,6 +7,9 @@ tools/*
 !tools/assets/
 !tools/renderdiff/
 !tools/pcode/
+!tools/provenance_check.py
+!tools/playthrough/
+!tools/run_tests.sh
 research/bin/
 research/artifacts/
 research/sources/

@@ -21,6 +21,9 @@ Subcommands
 Operand sizes are taken from the rccobj.h operand legend (i/u/f/s/c/e/a/v/m/d)
 and cross-checked against PC_Interpret (FUN_00455a40) case bodies for the
 opcodes the dispatch stub uses (I_CALLD=0x7b, I_END=0x7e) and the sampled head.
+
+Provenance: original tool; opcode names and operand sizes are read from the recovered
+rccobj.h (no licence stated).
 """
 
 import argparse

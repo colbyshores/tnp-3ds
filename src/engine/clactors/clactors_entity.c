@@ -1,6 +1,8 @@
 /*
  * clactors_entity.c — entity-pool <-> CLACTORS binding. See the header for the
  * pinned mapping and the unpinned cap-flag producer.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see clactors_entity.h.
  */
 #include "clactors_entity.h"
 

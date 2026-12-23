@@ -1,5 +1,6 @@
 /* dispatch_test.c — type dispatch, the §7.1 simple messages, STATINFO, ENTITY
- * and the failure arms (short read / leftover / truncation / reset). */
+ * and the failure arms (short read / leftover / truncation / reset).
+ * Provenance: original. */
 #include "net/dispatch.h"
 
 #include <stdio.h>

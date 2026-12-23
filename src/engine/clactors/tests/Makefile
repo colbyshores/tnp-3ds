@@ -8,6 +8,8 @@
 #   make            build the test
 #   make test       build and run it
 #   make clean
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

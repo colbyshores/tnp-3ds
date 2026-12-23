@@ -2,7 +2,8 @@
  * and the full stat loop over NetLive: entity -> delta -> transport -> dispatch
  * -> client NetStatState, including the retail one-count-per-message streaming,
  * the empty second delta, clamps, and the unmapped-field (flags/stat8/stat16)
- * paths via a seeded previous record. */
+ * paths via a seeded previous record.
+ * Provenance: original. */
 #include "net/stat_write.h"
 #include "net/stat_live.h"
 

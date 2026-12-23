@@ -8,6 +8,8 @@
  *
  * Platform surface: <math.h> only (sqrtf, atan2f, cosf, sinf). No PAL, no engine,
  * no allocation, no globals.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see camera.h.
  */
 #include "camera.h"
 

@@ -1,6 +1,8 @@
 /*
  * net_live.c — see net_live.h. Transport-to-dispatcher plumbing (netcode.md
  * §4/§5/§7). The class-1 frame layout matches net/reliable.c build_frame().
+ *
+ * Provenance: spec-derived (GPL v2 posture), see net_live.h.
  */
 #include "net/net_live.h"
 

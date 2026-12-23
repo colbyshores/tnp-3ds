@@ -5,6 +5,8 @@
  * point of this stage is that it runs once per face (lazily, when the face is
  * first drawn at a mip) so the span drawer downstream is a byte copy with no
  * per-pixel lighting (renderer.md §0.1, §8).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see munge.h.
  */
 #include "munge.h"
 

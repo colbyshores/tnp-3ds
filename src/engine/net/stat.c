@@ -1,5 +1,7 @@
 /*
  * stat.c — CL_StatInfo wire reader (netcode.md §7.1 type 0x27).
+ *
+ * Provenance: spec-derived (GPL v2 posture), see stat.h.
  */
 #include "net/stat.h"
 

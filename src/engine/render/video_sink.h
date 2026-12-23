@@ -63,6 +63,8 @@
  *
  * Platform surface: none (pure integer/float arithmetic over caller memory).
  * Portable C11; no libc beyond <stdint.h>/<stddef.h>.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from renderer.md.
  */
 #ifndef TNP_RENDER_VIDEO_SINK_H
 #define TNP_RENDER_VIDEO_SINK_H

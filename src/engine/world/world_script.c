@@ -1,5 +1,7 @@
 /*
  * world_script.c — see world_script.h.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world_script.h.
  */
 #include "world_script.h"
 

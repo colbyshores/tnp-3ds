@@ -2,6 +2,8 @@
 # tests/run_author_tests.sh — make new content with every tool, pack it, and
 # load the pack with the engine's own readers. All inputs are made up by
 # test_author --fixtures; no game file is read.
+#
+# Provenance: original.
 set -eu
 
 B=${BUILD:-build}

@@ -28,6 +28,8 @@
  *
  * This is a test harness, not engine code: it uses stdio, malloc and libm. The
  * subsystem under test (../world.c) does not.
+ *
+ * Provenance: original.
  */
 #include "world.h"
 #include "map.h"

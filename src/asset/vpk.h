@@ -40,6 +40,9 @@
  *     human is the caller's job, which keeps stdio out of the core.
  *
  * Portable C11, -Wall -Wextra -Wpedantic clean.
+ *
+ * Provenance: source-derived for the RLE codec (VPACK.CPP states no licence, so it is not
+ * GPL-derived whatever the posture; open question); the rest is spec-derived (vpk.md).
  */
 #ifndef TNP_ASSET_VPK_H
 #define TNP_ASSET_VPK_H
@@ -133,7 +136,7 @@ typedef struct {
  * ASCII path of M_StrUpper. */
 void vpk_normalize_name(const char *in, char *out, size_t outsz);
 
-/* --- sentinel-RLE codec (GPL-derived, see the header provenance note) ------ */
+/* --- sentinel-RLE codec (ported, see the provenance note above) ------------- */
 
 /* Least-populated 5-bit bucket index, 0..7 (VPACK.CPP:736-763). */
 int vpk_rle_choose_sentinel(const uint8_t *in, size_t inlen);

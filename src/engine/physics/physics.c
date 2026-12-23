@@ -9,6 +9,8 @@
  * layout (Map_*). It calls no Map_ function — it reads the loaded Map struct
  * directly — so it adds no link dependency beyond the zone. `make -C src/engine
  * boundary` therefore still sees only Zone_/sqrtf/fabsf in this object.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see physics.h.
  */
 #include "physics.h"
 

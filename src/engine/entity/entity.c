@@ -6,6 +6,8 @@
  * the grades and citations live in entity.h. No libc beyond <stdint.h>,
  * <stddef.h> and <string.h> (memcpy for float/bit punning only), no PAL, no
  * zone, no resource: the module is pure computation over caller-owned memory.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see entity.h.
  */
 #include "entity.h"
 

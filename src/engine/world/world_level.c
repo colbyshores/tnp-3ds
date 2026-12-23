@@ -1,5 +1,7 @@
 /*
  * world_level.c — see world_level.h. Spec-derived.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see world_level.h.
  */
 #include "world_level.h"
 

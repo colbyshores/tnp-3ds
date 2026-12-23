@@ -4,6 +4,8 @@
  * A two-callback trampoline onto EngineAudio_PlaySoundAt; see net_effects_audio.h
  * for the field mapping and why the other effect slots stay NULL. No state, no
  * allocation, no engine calls beyond the audio entry points.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see net_effects_audio.h.
  */
 #include "net_effects_audio.h"
 

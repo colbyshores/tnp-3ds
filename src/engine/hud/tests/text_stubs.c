@@ -7,6 +7,8 @@
  * every test binary. Deliberately NOT including resource/resource.h: the stubs only
  * have to satisfy the linker, and matching resource_result here would tie the HUD
  * test link to the resource lane's types.
+ *
+ * Provenance: original.
  */
 #include <stddef.h>
 

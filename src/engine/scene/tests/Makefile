@@ -20,6 +20,8 @@
 #   make -f Makefile realtest
 #   make -f Makefile realtest MAPS=../../../../TC/MAPS.VPK \
 #                             TNP=../../../../TC/TNP.VPK MAPNAME='MAPS\COMPANY.VBM'
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

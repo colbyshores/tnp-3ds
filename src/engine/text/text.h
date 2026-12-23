@@ -18,6 +18,8 @@
  *
  * TEXT_MAX_GLYPHS is 256: a sheet with more glyphs exposes only the first 256
  * (the headers of the retail text fonts are within this).
+ *
+ * Provenance: spec-derived (GPL v2 posture), from sfd.md.
  */
 #ifndef TNP_TEXT_H
 #define TNP_TEXT_H

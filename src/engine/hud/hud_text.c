@@ -10,6 +10,8 @@
  * the pinned overlay origins and is what Hud_Draw calls; Hud_DrawText is the
  * caller-origin variant. State is limited to the installed font/ink and the PDD
  * panel mode. See hud_text.h for the pinned-vs-seam record.
+ *
+ * Provenance: spec-derived (GPL v2 posture), see hud_text.h.
  */
 #include "hud_text.h"
 

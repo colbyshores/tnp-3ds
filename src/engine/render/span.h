@@ -54,6 +54,8 @@
  *
  * Platform surface: none (pure integer arithmetic over caller memory).
  * Portable C11; no libc beyond <stdint.h>/<stddef.h>, no memcpy/memset.
+ *
+ * Provenance: spec-derived (GPL v2 posture), from renderer.md.
  */
 #ifndef TNP_RENDER_SPAN_H
 #define TNP_RENDER_SPAN_H

@@ -1,4 +1,5 @@
-/* demo_test.c — .DEM container and a full decode of recordings named on the command line. */
+/* demo_test.c — .DEM container and a full decode of recordings named on the command line.
+ * Provenance: original. */
 #include "net/demo.h"
 
 #include <math.h>

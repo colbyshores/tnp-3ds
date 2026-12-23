@@ -10,6 +10,8 @@
  *   vpktool pack        <dir> <out.vpk> [--no-compress]
  *
  * No game asset path is compiled in: every asset path is an argument.
+ *
+ * Provenance: original.
  */
 #include "formats.h"
 #include "safepath.h"

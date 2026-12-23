@@ -12,6 +12,8 @@
 #
 # munge_selftest is asset-less: it feeds hand-built lightmap/texel arrays to the
 # bake and checks exact output bytes, so it runs with no pack mounted.
+#
+# Provenance: original.
 
 CC      ?= cc
 CSTD    := -std=c11

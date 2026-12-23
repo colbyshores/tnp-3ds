@@ -1,4 +1,5 @@
-/* console_selftest.c — synthetic validation of the console core (no PAL/assets). */
+/* console_selftest.c — synthetic validation of the console core (no PAL/assets).
+ * Provenance: original. */
 #include "console/console.h"
 
 #include <stdio.h>

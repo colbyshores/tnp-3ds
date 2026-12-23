@@ -1,6 +1,7 @@
 /* stat_live_test.c — live NetStatState from a static entity pool: clamps, the
  * four stats, armor, the weapon/item chains (mask/count/current), the dead and
- * current-not-in-chain cases, and cycle/bounds safety. */
+ * current-not-in-chain cases, and cycle/bounds safety.
+ * Provenance: original. */
 #include "net/stat_live.h"
 
 #include <stdio.h>

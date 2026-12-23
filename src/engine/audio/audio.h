@@ -22,12 +22,12 @@
  *     - Pan law: computed only beyond 48 world units (squared planar distance
  *       >= 2304), `cos(atan2(dy,dx) - yaw) * 1000`, centred (0) inside (§6).
  *     - Volume clamp at -10000 and pan clamp at +/-1000 (§5, §6).
- *     - WAV parse: RIFF/WAVE chunk walk to the `data` chunk; the original was a
- *       fixed 8-bit mono 11025 loader that ignored the real fmt fields, so a
- *       16-bit clip (retail ROCKS.WAV) was loaded as 8-bit and played corrupted
- *       (§5 audit finding). The port parses the real header, reports it, flags
- *       the mismatch, and still hands the raw `data` bytes to the PAL exactly as
- *       the original did — the defect is reproduced, not silently hidden.
+ *     - WAV parse: RIFF/WAVE chunk walk to the `data` chunk, whose bytes go to
+ *       the PAL as 8-bit mono 11025. Retail never looks at the header: it takes the
+ *       length at +0x28 and the samples from +0x2c, which is where all 427
+ *       shipped clips have them (DS_LoadSound 0x4a67a0).
+ *   CORRECTED, SWITCHABLE (PROJECT-SPEC §3.2.5)
+ *     - 16-bit clips are converted to 8 bits; see Audio_SetWav16.
  *   NOT IN THIS API (scope, see PD notes at the bottom of this header)
  *     - Priority preemption against priority-10 channels (§4): the original's
  *       SND_Play(actorIndex, soundIndex, origin) carries a per-sound priority
@@ -130,8 +130,8 @@ typedef enum audio_result {
 
 /*
  * The fields read from the RIFF `fmt ` chunk. The original ignored these and
- * assumed 8-bit mono 11025 (§5); the port reads them so callers and tests can
- * see the real format and detect the 16-bit mismatch defect (§5 audit finding).
+ * assumed 8-bit mono 11025 (§5); the port reads them to tell 16-bit clips apart.
+ * They describe the file, not what was handed to the PAL.
  */
 typedef struct audio_wavfmt {
     int format;          /* 1 = PCM                                       */
@@ -166,13 +166,28 @@ void         Audio_Shutdown(void);
  * Returns the sound handle (>= 0) or a negative audio_result. A repeat call with
  * the same name returns the cached handle without reloading.
  *
- * The raw `data` bytes are passed to the PAL unchanged (8-bit unsigned mono at
- * the init rate), reproducing the original's fixed-format loader: a clip whose
- * real format is not 8-bit mono is still loaded as 8-bit mono and will play
- * corrupted, exactly as retail ROCKS.WAV did (§5). Audio_SoundFormatMismatch
- * reports the mismatch so the port can log it.
+ * The `data` bytes are passed to the PAL unchanged (8-bit unsigned mono at the
+ * init rate), except for 16-bit mono clips (Audio_SetWav16). Any other format is
+ * still taken for 8-bit mono, as in retail; no shipped clip has one.
+ * Audio_SoundFormatMismatch reports what the file's header says.
  */
 int Audio_LoadSound(const char *name);
+
+/*
+ * Audio_SetWav16 — console variable `snd_wav16`. 1 (default): 16-bit mono clips are
+ * read as such and rounded to 8 bits. 0: as in retail, whose loader hardcodes 8 bits
+ * (DS_LoadSound 0x4a67a0 fills a fixed WAVEFORMATEX: mono, 11025 Hz, 8 bit), so each
+ * sample plays as two: noise at half speed and twice the length.
+ *
+ * Two of the 427 shipped clips are 16-bit. SOUNDS\ROCKS.WAV is sound 219 of
+ * ANIMS.SEQ, but no script plays that number directly and no shipped map names it;
+ * SOUNDS\SURVDETH.WAV is not in ANIMS.SEQ at all, so retail never loads it.
+ *
+ * A change drops the 16-bit clips already loaded (their voices stop); the next play
+ * reads them again. The setting survives Audio_Init and Audio_Shutdown.
+ */
+void Audio_SetWav16(int on);
+int  Audio_Wav16(void);
 
 /*
  * Audio_LoadSoundEx — Audio_LoadSound with an explicit playback-instance count

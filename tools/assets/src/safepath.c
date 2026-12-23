@@ -1,4 +1,5 @@
-/* safepath.c — see safepath.h. */
+/* safepath.c — see safepath.h.
+ * Provenance: original. */
 #include "safepath.h"
 
 #include <errno.h>

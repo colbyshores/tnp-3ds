@@ -14,6 +14,8 @@
  * Pure computation + the span core: links particle.c + particle_color.c + span.c
  * + view.c against the test only (no PAL link, no fb.o — the Ren_Framebuffer
  * struct is filled directly).
+ *
+ * Provenance: original.
  */
 #include <stdio.h>
 #include <string.h>

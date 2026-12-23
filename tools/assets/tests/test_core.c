@@ -3,6 +3,8 @@
  * `make test` works on a fresh checkout with no assets present.
  *
  * The asset-driven oracles (real .VPK counts) live in tests/run_asset_tests.sh.
+ *
+ * Provenance: original.
  */
 #include "../src/formats.h"
 #include "../src/vpk.h"
