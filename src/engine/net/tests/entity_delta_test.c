@@ -186,6 +186,35 @@ int main(void)
     check((Entity_Flags(&cur) & 0x08000000u) == 0 && (base.flags & 0x08000000u) == 0,
           "bit 27 cleared in actor and baseline after send");
 
+    /* Bit 27 also goes when only another flag byte was sent (0x47acd4). */
+    Entity_Init(&cur);
+    Entity_SetFlags(&cur, 0x88000001u);
+    NetBaseline_FromEntity(&base, &cur);
+    base.flags = 0x88000000u;
+    Msg_Init(&sb, buf, sizeof buf);
+    mask = NetEntityDelta_Write(&sb, 9, &cur, &base, 0, 1.0f, 0, 0.0f);
+    check(mask == 0x01000000u && Entity_Flags(&cur) == 0x80000001u && base.flags == 0x80000001u,
+          "bit 27 cleared after a change of flag byte 0");
+    Entity_SetFlags(&cur, 0x88000001u);
+    base.flags = 0x88000001u;
+    mask = NetEntityDelta_Write(&sb, 9, &cur, &base, 0, 1.0f, 0, 0.0f);
+    check(mask == 0 && Entity_Flags(&cur) == 0x88000001u, "but not while the flag word is unchanged");
+
+    /* Half steps of +0x18c go to the even neighbour, and the next delta is quiet. */
+    for (i = 0; i < 3; i++) {
+        static const float in[3] = { 2.5f, 3.5f, -2.5f }, want[3] = { 2.0f, 4.0f, -2.0f };
+        Entity_Init(&cur);
+        NetBaseline_FromEntity(&base, &cur);
+        pre = base;
+        set_f(&cur, 0x18c, in[i]);
+        Msg_Init(&sb, buf, sizeof buf);
+        NetEntityDelta_Write(&sb, 9, &cur, &base, 0, 1.0f, 0, 0.0f);
+        Entity_Init(&dst);
+        Msg_StartRead(&sb);
+        NetEntityDelta_Read(&sb, &idx, &dst, &pre);
+        check(F(&dst, 0x18c) == want[i], "+0x18c rounds half to even");
+    }
+
     /* Shorts at +0x18c and +0x1b8. */
     Entity_Init(&cur);
     NetBaseline_FromEntity(&base, &cur);
@@ -198,7 +227,7 @@ int main(void)
     Entity_Init(&dst);
     Msg_StartRead(&sb);
     NetEntityDelta_Read(&sb, &idx, &dst, &pre);
-    check(F(&dst, 0x18c) == 1234.0f, "+0x18c is a float sent as a truncated short");
+    check(F(&dst, 0x18c) == 1235.0f, "+0x18c is a float sent as the nearest short");
     check((int16_t)((uint32_t)I(&dst, 0x1b8) & 0xFFFF) == -7, "+0x1b8 round-trip");
 
     /* Ownership marker. */

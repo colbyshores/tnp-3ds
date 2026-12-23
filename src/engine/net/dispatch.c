@@ -433,6 +433,9 @@ static int handle_entity(NetDispatch *d, SizeBuf *sb)
     if (count < 0 || count > ENTITY_MAX_SLOTS)
         return NET_DISPATCH_MALFORMED;
     d->lastEntityCount = count;
+    /* Actor records take effect one by one, as in retail (0x41b750): when a later one is cut
+     * off or the message has bytes left over, those before it stay. NetDispatch_ServerToClient
+     * takes back only the fields and events of NetDispatch itself. */
     for (i = 0; i < count; i++) {
         const uint8_t *p = sb->base + sb->readPos;
         int idx, rc;
@@ -591,7 +594,9 @@ int NetDispatch_ServerToClient(NetDispatch *d, SizeBuf *sb)
     if (sb->underread)
         return NET_DISPATCH_SHORTREAD;
 
-    tmp = *d;                           /* commit only after the leftover check */
+    /* Fields and events are committed after the leftover check; actors are not in tmp, see
+     * handle_entity. */
+    tmp = *d;
     switch (type) {
     case 0x01: rc = handle_pname(&tmp, sb); break;
     case 0x02: rc = handle_hname(&tmp, sb); break;

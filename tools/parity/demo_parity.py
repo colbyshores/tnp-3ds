@@ -2,6 +2,7 @@
 """Compare the retail server, as recorded in the shipped .DEM files, with the port.
 
     demo_parity.py --engine src/engine/tnp_engine --assets TC [--demos TC] [--work DIR]
+    demo_parity.py --demo 2 ...                            one recording, about a minute
     demo_parity.py --reuse --work DIR --assets TC         tables again from existing runs
     demo_parity.py --verify ...                            C decoder against this one
 
@@ -536,7 +537,7 @@ def port_player(log):
 
 def verify(engine, assets, demos, work, out):
     """Every field of every slot, C decoder and CLACTORS image against this decoder."""
-    for i, path in enumerate(demos, 1):
+    for i, path in demos.items():
         state = os.path.join(work, f"play{i}.state")
         run(engine, assets, work, ["--playdemo", path, "--demo-state", state, "--frames", "20000"], f"play{i}.log")
         stream, done = ds.read_demo(path), False
@@ -567,31 +568,34 @@ def main():
     ap.add_argument("--work", default="demo_parity.work")
     ap.add_argument("--reuse", action="store_true", help="use the state files already in --work")
     ap.add_argument("--verify", action="store_true")
+    ap.add_argument("--demo", type=int, choices=(1, 2, 3), help="this recording only; runs "
+                    "with a --work of their own can go side by side")
     a = ap.parse_args()
     a.assets, a.work = os.path.abspath(a.assets), os.path.abspath(a.work)
     a.demos = os.path.abspath(a.demos or a.assets)
     os.makedirs(a.work, exist_ok=True)
-    demos = [os.path.join(a.demos, f"DEMO{i}.DEM") for i in (1, 2, 3)]
+    chosen = (a.demo,) if a.demo else (1, 2, 3)
+    demos = {i: os.path.join(a.demos, f"DEMO{i}.DEM") for i in (1, 2, 3)}
     out = lambda line="": print(line, flush=True)
     engine = os.path.abspath(a.engine) if a.engine else None
     if not engine and (a.verify or not a.reuse):
         ap.error("--engine is needed")
     if a.verify:
-        verify(engine, a.assets, demos, a.work, out)
+        verify(engine, a.assets, {i: demos[i] for i in chosen}, a.work, out)
         return
     anims = Anims(sources.discover(a.assets).named("ANIMS.SEQ")[0].read())
 
     walk_state = os.path.join(a.work, "walk.state")
     if not a.reuse:
         script = os.path.join(a.work, "walk.txt")
-        side, info = load_retail(demos[0])
+        side, info = load_retail(demos[1])
         open(script, "w").write(walk_script(side, info["player"]))
         run(engine, a.assets, a.work, ["--map", "MAPS\\MISSION.VBM", "--script", script, "--demo-state",
                                        walk_state, "--frames", "240"], "walk.log")
     walk = load_port(walk_state)
     hero = port_player(os.path.join(a.work, "walk.log"))
 
-    for i, path in enumerate(demos, 1):
+    for i, path in ((k, demos[k]) for k in chosen):
         retail, info = load_retail(path)
         state = os.path.join(a.work, f"follow{i}.state")
         if not a.reuse:

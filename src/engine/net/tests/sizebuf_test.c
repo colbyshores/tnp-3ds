@@ -50,6 +50,39 @@ int main(void)
     /* under-read is non-fatal and returns 0 */
     check(Msg_ReadByte(&sb) == 0 && sb.underread == 1, "under-read returns 0");
 
+    /* Golden bytes. Everything but the one-byte angle takes the floor before it is made an
+     * integer (0x4ad270 in 0x42ba00, 0x42baa0, 0x42baf0, 0x42bb40, 0x42b730). */
+    {
+        static const struct { char kind; float v, scale; uint8_t b[2]; int n; const char *what; } g[] = {
+            { 'i', 25.5f, 0, { 25 }, 1, "I8 25.5 -> 25, not 26" },
+            { 'i', 25.999f, 0, { 25 }, 1, "I8 just below 26 -> 25" },
+            { 'i', -3.5f, 0, { 0xfc }, 1, "I8 -3.5 -> -4, the floor" },
+            { 'f', 0.5f, 0, { 127 }, 1, "Frac8 127.5 -> 127" },
+            { 'f', 1.0f, 0, { 255 }, 1, "Frac8 1 -> 255" },
+            { 'r', 40.0f, 16.0f, { 2 }, 1, "Ratio8 2.5 -> 2" },
+            { 'r', 56.0f, 16.0f, { 3 }, 1, "Ratio8 3.5 -> 3, where nearest even would be 4" },
+            { 'x', 1.505859375f, 0, { 1, 129 }, 2, "F16 129.5/256 -> 129" },
+            { 'x', 1.998046875f, 0, { 1, 255 }, 2, "F16 511.5/256 keeps its whole part" },
+            { 'x', -1.25f, 0, { 0xfe, 192 }, 2, "F16 -1.25 is -2 and 192/256" },
+        };
+        size_t k;
+        for (k = 0; k < sizeof g / sizeof g[0]; k++) {
+            Msg_Init(&sb, buf, sizeof buf);
+            if (g[k].kind == 'i') Msg_WriteI8(&sb, g[k].v);
+            if (g[k].kind == 'f') Msg_WriteFrac8(&sb, g[k].v);
+            if (g[k].kind == 'r') Msg_WriteRatio8(&sb, g[k].v, g[k].scale);
+            if (g[k].kind == 'x') Msg_WriteF16(&sb, g[k].v);
+            check(sb.len == g[k].n && memcmp(buf, g[k].b, (size_t)g[k].n) == 0, g[k].what);
+        }
+        /* The one-byte angle rounds (0x42b709), the two-byte one does not: 200.75 steps. */
+        Msg_Init(&sb, buf, sizeof buf);
+        Msg_WriteAngle(&sb, 200.75f / 40.58451f - 3.1415927f);
+        Msg_WriteAngle(&sb, 200.25f / 40.58451f - 3.1415927f);
+        Msg_WriteAngle16(&sb, 200.75f / 40.58451f - 3.1415927f);
+        check(buf[0] == 201 && buf[1] == 200, "angle rounds to the nearest step");
+        check(buf[2] == 200 && buf[3] >= 191 && buf[3] <= 192, "angle16 splits floor and fraction");
+    }
+
     /* angle/fixed-point helpers */
     Msg_Init(&sb, buf, sizeof buf);
     Msg_WriteAngle(&sb, 0.0f);
@@ -65,7 +98,7 @@ int main(void)
     check(Msg_ReadI8(&sb) == 253.0f, "I8 reads zero-extended (retail)");
     check(nearf(Msg_ReadFrac8(&sb), 0.5f, 0.01f), "frac8 round-trip");
     check(nearf(Msg_ReadRatio8(&sb, 0.5f), 2.0f, 0.01f), "ratio8 round-trip");
-    check(nearf(Msg_ReadF16(&sb), 255.5f, 0.005f), "f16 reads zero-extended (retail)");
+    check(nearf(Msg_ReadF16(&sb), 254.5f, 0.005f), "f16 reads zero-extended (retail)");
 
     /* angle normalization and under-read */
     Msg_Init(&sb, buf, sizeof buf);

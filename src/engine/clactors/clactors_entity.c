@@ -101,6 +101,10 @@ void Clactors_FromWire(ClactorsArray *a, int slot, const Entity *wire)
     if (a == NULL || wire == NULL || slot < 0 || slot >= CLACTORS_MAX_SLOTS)
         return;
     r = a->slots[slot].bytes;
+    /* 0x41b8d0 clears all 0xb0 bytes of an actor that goes; nothing of the last one may show
+     * in the next. +0x20 is this module's back-pointer, not retail's field. */
+    memset(r, 0, CLACTORS_O_ENTITY_INDEX);
+    memset(r + CLACTORS_O_ENTITY_INDEX + 4, 0, CLACTORS_STRIDE_BYTES - CLACTORS_O_ENTITY_INDEX - 4);
     for (i = 0; i < WIRE_N; i++)
         memcpy(r + WIRE[i].record, wire->bytes + WIRE[i].actor, 4);
     r[0x2c] = wire->bytes[ENTITY_O_ANGLE_DIRTY];

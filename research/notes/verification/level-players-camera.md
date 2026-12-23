@@ -132,3 +132,10 @@ What I could confirm against retail/decomp:
 
 Missed by this audit, found by comparing with a retail recording: `World_QueryService` read `AMsgParm1`
 where retail reads `AMsg` (0x47de48), so single-player levels spawned multiplayer-only actors.
+
+### Resolution, continued (Claude Opus 5.6, 2026-12-23)
+
+| Finding | Outcome |
+|---|---|
+| F9 | Fixed: the head of `engine_frame.c` describes the scripted camera. It also says that the old formula does not take over when the camera service faults |
+| F11 | Fixed: a directive that is too long or unknown, or a line that is too long, is reported and left out whole; `shot` needs a framebuffer with a positive size. Tested in `engine_frame_selftest.c` |

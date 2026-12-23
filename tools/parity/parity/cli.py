@@ -5,6 +5,7 @@ Subcommands
   trace-info  Dump the header and record census of a `.tnptrace` golden trace.
   trace-diff  Compare a candidate trace against a golden trace.
   trace-selftest  Round-trip the trace reader/writer and exercise the comparator.
+  demo-selftest  Recordings the decoder must take and must refuse (no game data).
 
 Provenance: original.
 """
@@ -252,7 +253,13 @@ def trace_selftest_fail(detail: str, report: Report | None = None):
     return bad("selftest", detail, extra)
 
 
+def _cmd_demo_selftest(argv: list[str]) -> int:
+    from . import demo_selftest
+    return demo_selftest.main()
+
+
 COMMANDS = {
+    "demo-selftest": _cmd_demo_selftest,
     "assets": _cmd_assets,
     "trace-info": _cmd_trace_info,
     "trace-diff": _cmd_trace_diff,

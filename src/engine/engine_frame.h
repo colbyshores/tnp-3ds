@@ -18,16 +18,18 @@
  * effects (PAL_Time_Seconds, PAL_Input_Pump, PAL_Video_Update, PAL_Log). */
 void Engine_Frame(void);
 
-/* Frame clocks, mirroring the original globals:
- * DAT_006bc684 = frametime, DAT_006bc64c = total time (renderer.md §2). */
+/* Seconds this frame, within 0.001 .. 0.1 (retail 0x6bc684). */
 double Engine_FrameTime(void);
 
 /* Simulate a fixed `seconds` per frame instead of wall time; 0 restores wall time. */
 void   Engine_SetFixedStep(double seconds);
+
+/* Real seconds since the program started (retail 0x6c0e6c): it runs on in the menu, at an
+ * exit and while loading. For what blinks, not for the game: game time is World_Time(). */
 double Engine_TotalTime(void);
 
 /* A level has just been spawned: its first two simulated frames last 0.1 s whatever the
- * clock says, see engine_frame.c. */
+ * clock says. A port decision, see engine_frame.c. */
 void   Engine_LevelStarted(void);
 
 /* Skill selected in the single-player menu (0 Recruit .. 3 Legionnaire), -1

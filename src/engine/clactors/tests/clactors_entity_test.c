@@ -163,6 +163,11 @@ int main(void)
         Entity_SetInt(&in, 0x04 / 4u, 1);        /* the drawable marker */
         Entity_SetKVIndex(&in, -1);
         check(memcmp(&in, &out, sizeof in) == 0, "wire record converts back to an actor");
+        memset(arr.slots[9].bytes, 0xee, sizeof arr.slots[9].bytes);
+        Clactors_FromWire(&arr, 9, &in);
+        check(r[0x18] == 0 && r[0x1f] == 0 && r[0x2e] == 0 && r[0x64] == 0 && r[0x7c] == 0 &&
+              r[0xaf] == 0 && Clactors_GetEntity(&arr, 9) == (int)0xeeeeeeeeu,
+              "nothing of the slot's last actor stays but the back-pointer");
         Entity_OrFlags(&in, ENTITY_FLAG_POLYOBJ);
         Clactors_FromWire(&arr, 9, &in);
         Clactors_ToEntity(&arr, 9, &out);

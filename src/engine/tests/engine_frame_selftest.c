@@ -1,0 +1,193 @@
+/*
+ * engine_frame_selftest.c — the clocks of the frame loop, the rule variables of a new game
+ * and the --script reader, with the real packs and the whole engine except engine_main.c.
+ * PAL_Time_Seconds, PAL_Video_GetFramebuffer and Scene_SetAnimTime are wrapped (-Wl,--wrap=).
+ *
+ * Usage: engine_frame_selftest TNP.VPK MAPS.VPK      writes FRAME.TMP, FRAME.PPM here
+ *
+ * Provenance: original.
+ */
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "config/config.h"
+#include "console/console.h"
+#include "engine_frame.h"
+#include "engine_level.h"
+#include "engine_players.h"
+#include "engine_script.h"
+#include "engine_subsystems.h"
+#include "menu/menu.h"
+#include "pal.h"
+#include "world/world.h"
+
+static int g_checks, g_fails;
+#define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; \
+    printf("FAIL line %d  %s\n", __LINE__, #c); } } while (0)
+
+static double g_now, g_anim = -1.0;
+static int    g_stride;                     /* not 0: what the framebuffer claims */
+double     __wrap_PAL_Time_Seconds(void) { return g_now; }
+void       __real_Scene_SetAnimTime(float t);
+void       __wrap_Scene_SetAnimTime(float t) { g_anim = (double)t; __real_Scene_SetAnimTime(t); }
+pal_result __real_PAL_Video_GetFramebuffer(uint8_t **p, int *stride, int *h);
+pal_result __wrap_PAL_Video_GetFramebuffer(uint8_t **p, int *stride, int *h)
+{
+    pal_result r = __real_PAL_Video_GetFramebuffer(p, stride, h);
+    if (g_stride == 1) *stride = 0;
+    if (g_stride == 2) *stride = -320;
+    if (g_stride == 3) *h = 0;
+    return r;
+}
+
+static double game(void) { return (double)World_Time(Engine_World()); }
+static void run(int n, double dt) { while (n-- > 0) { g_now += dt; Engine_Frame(); } }
+static int near(double a, double b) { return fabs(a - b) < 0.002; }
+
+static void test_clocks(void)
+{
+    double t, real;
+
+    /* The first two frames of a level: 0.1 s each however short they are, then the clock. */
+    g_now = 40.0;                           /* the packs took this long to open */
+    Engine_LevelStarted();
+    t = game();
+    run(1, 0.01); CHECK(near(game() - t, 0.1));
+    run(1, 0.01); CHECK(near(game() - t, 0.2));
+    run(1, 0.01); CHECK(near(game() - t, 0.21));
+    CHECK(near(Engine_TotalTime(), 40.03));
+
+    /* A hitch counts 0.1 s of game time, 5 s of real time; a frame without time 0.001. */
+    t = game(); real = Engine_TotalTime();
+    run(1, 5.0);
+    CHECK(near(game() - t, 0.1) && near(Engine_TotalTime() - real, 5.0));
+    t = game();
+    run(10, 0.0);
+    CHECK(near(game() - t, 0.01));
+    CHECK(near(g_anim, game()));            /* the view draws the game's time */
+
+    /* The menu: real time only. */
+    t = game(); real = Engine_TotalTime();
+    Menu_Open();
+    run(600, 0.05);
+    CHECK(game() == t && near(g_anim, t) && near(Engine_TotalTime() - real, 30.0));
+    Menu_Close();
+    run(1, 0.02);
+    CHECK(near(game() - t, 0.02) && near(g_anim - t, 0.02));
+
+    /* The same at an exit, where the marker on the map goes on blinking. */
+    t = game(); real = Engine_TotalTime();
+    EngineLevel_OfferGoto("PRISON");
+    run(200, 0.05);
+    CHECK(EngineLevel_IsFrozen() && game() == t && near(Engine_TotalTime() - real, 10.0));
+    EngineLevel_Cancel();
+    run(1, 0.02);
+    CHECK(near(game() - t, 0.02) && near(g_anim, game()));
+
+    /* A scripted run counts steps, not the clock. */
+    Engine_SetFixedStep(1.0 / 30.0);
+    t = game(); real = Engine_TotalTime();
+    run(30, 7.0);
+    CHECK(near(game() - t, 1.0) && near(Engine_TotalTime() - real, 1.0));
+    Engine_SetFixedStep(0.0);
+}
+
+/* 0x47d4e0 registers rule_skill 2 and rule_handicap 0; names have no case. */
+static void test_rules(void)
+{
+    ConsoleCvar *skill = Console_FindVariable("rule_skill"), *handicap = Console_FindVariable("rule_handicap");
+    float        v = -1.0f;
+
+    CHECK(skill != NULL && skill == Console_FindVariable("RULE_SKILL"));
+    CHECK(handicap != NULL && handicap == Console_FindVariable("RULE_HANDICAP"));
+    CHECK(Console_GetFloat("rule_skill", -1.0f) == 2.0f && Console_GetFloat("rule_handicap", -1.0f) == 0.0f);
+    CHECK(World_GetNatural(Engine_World(), "rule_skill", &v) && v == 2.0f);
+    Console_StuffCmd("rule_skill 1", 1);
+    run(2, 0.03);
+    CHECK(World_GetNatural(Engine_World(), "rule_skill", &v) && v == 1.0f);
+    (void)World_SetNatural(Engine_World(), "rule_skill", 3.0f);     /* and back from a script */
+    run(2, 0.03);
+    CHECK(Console_GetFloat("rule_skill", -1.0f) == 3.0f);
+}
+
+static int keys_only(const char *text)
+{
+    FILE *f = fopen("FRAME.TMP", "wb");
+    fputs(text, f);
+    fclose(f);
+    CHECK(EngineScript_Load("FRAME.TMP"));
+    return EngineScript_KeysOnly();
+}
+
+static void test_script(void)
+{
+    char long_line[400];
+
+    CHECK(!EngineScript_KeysOnly());                    /* nothing loaded */
+    CHECK(keys_only("# a route\r\n\r\n10 down up\r\n20 up up\r\n 30 down [ \n"));
+    CHECK(!keys_only("10 down up\n20 warp 0 0 0\n"));
+    CHECK(!keys_only("10 down up\n20 cmd map GENERATE\n"));
+    CHECK(!keys_only("10 down up\n20 shot x.ppm\n"));
+    CHECK(!keys_only("10 state\n"));
+    CHECK(!keys_only("10 tap e\n"));
+    CHECK(!keys_only("10 down\n"));
+    CHECK(!keys_only("10 down nosuchkey\n"));
+    CHECK(!keys_only("10 down up warp\n"));
+    CHECK(!keys_only("x 10 down up\n10 down up\n"));    /* skipped in a run, not in a proof */
+    CHECK(!keys_only("1x down up\n"));
+    CHECK(!keys_only("99999999999 down up\n"));
+    CHECK(!keys_only("# nothing\n"));
+    memset(long_line, ' ', sizeof long_line);
+    memcpy(long_line, "10 down up", 10);
+    memcpy(long_line + 380, "cmd quit\n", 10);
+    CHECK(!keys_only(long_line));
+
+    /* A directive longer than any is left out whole: its tail used to become the argument. */
+    (void)Console_AddVariable("frame_test", 0.0f, 0.0f, 9.0f, 0, NULL, NULL);
+    CHECK(!keys_only("5 cmdcmdcmd frame_test 7\n5 cmdframe_test 8\n6 cmd frame_test 5\n"));
+    EngineScript_Input(5);
+    run(1, 0.03);
+    CHECK(Console_GetFloat("frame_test", -1.0f) == 0.0f);
+    EngineScript_Input(6);
+    run(1, 0.03);
+    CHECK(Console_GetFloat("frame_test", -1.0f) == 5.0f);
+
+    /* A framebuffer without a size makes no picture. */
+    (void)keys_only("5 shot FRAME.PPM\n");
+    for (g_stride = 1; g_stride <= 3; g_stride++) {
+        (void)remove("FRAME.PPM");
+        EngineScript_Present(5);
+        CHECK(fopen("FRAME.PPM", "rb") == NULL);
+    }
+    g_stride = 0;
+    EngineScript_Present(5);
+    CHECK(remove("FRAME.PPM") == 0);
+}
+
+int main(int argc, char **argv)
+{
+    char *args[] = { "t", "--vpk", "", "--vpk", "", "--map", "MAPS\\COMPANY.VBM", NULL };
+
+    setvbuf(stdout, NULL, _IONBF, 0);
+    if (argc < 3) {
+        printf("SKIP: no packs given\n");
+        return 0;
+    }
+    args[2] = argv[1]; args[4] = argv[2];
+    if (Config_Load(7, args) != CONFIG_OK || PAL_Init() != PAL_OK || Engine_InitSubsystems() != ENGINE_OK)
+        return 2;
+    EngineLevel_Init();
+    EnginePlayers_Init();
+    CHECK(Engine_SpawnWorldEntities() > 0);
+    test_clocks();
+    test_rules();
+    test_script();
+    (void)remove("FRAME.TMP");
+    CHECK(World_FaultCount(Engine_World()) == 0u);
+    EnginePlayers_Shutdown();
+    EngineLevel_Shutdown();
+    Engine_ShutdownSubsystems();
+    printf("engine_frame_selftest: %d checks, %d failures\n", g_checks, g_fails);
+    return g_fails != 0;
+}

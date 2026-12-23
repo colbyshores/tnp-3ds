@@ -81,7 +81,9 @@ Payloads as in `0x419f80` and its sub-readers (`analysis/netcode.md` §7).
 * **Mask 0x8000** is a long between `+0x18c` (0x40000000) and `+0x1b8` (0x20000000) that the
   reader drops. No writer exists. It does not occur in the files.
 * **Field units.** `+0x14c` is an int in steps of 16; `+0x18c` is a float in the actor and a
-  truncated short on the wire; the 8-bit radius, height and fraction are read unsigned.
+  short on the wire, rounded to the nearest even (`0x47b304`). The one-byte angle rounds too
+  (`0x42b709`); every other byte made of a float is the floor (`0x4ad270` before `0x43e510`), as
+  all 6642 clock fractions in the recordings show; the 8-bit radius, height and fraction are read unsigned.
 * **0x08000000** in the flag word is sent once when an actor is placed; the server clears it
   after sending, the client keeps it.
 * **ACTIVEPULSE** (0x48 bytes, every 3 s): bit n, LSB first, is "slot n is in use on the server".

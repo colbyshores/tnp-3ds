@@ -117,34 +117,55 @@ void Msg_WriteBuf(SizeBuf *sb, const void *data, int len)
     sb->len += len;
 }
 
+/*
+ * How retail makes a byte of a float. 0x43e510 is `fistp`, which rounds to the nearest even
+ * integer. In front of it 0x42ba00, 0x42baa0, 0x42baf0, 0x42bb40 and 0x42b730 call 0x4ad270,
+ * the C library's floor(), so there the conversion is exact and the byte is the floor. Only
+ * the one-byte angle 0x42b6e0 has no floor and really rounds. The recordings agree: the
+ * fraction byte of 6642 entity messages is the floor each time, the nearest half the time.
+ */
+static int msg_floor(double v)
+{
+    int i;
+    if (!(v > -2147483647.0 && v < 2147483647.0))
+        return 0;                           /* what fistp leaves in the low dword of an overflow */
+    i = (int)v;
+    return i - (v < (double)i);
+}
+
+static int msg_nearest_even(double v)
+{
+    int    i = msg_floor(v);
+    double d = v - (double)i;
+    return i + (d > 0.5 || (d == 0.5 && (i & 1) != 0));
+}
+
 void Msg_WriteAngle(SizeBuf *sb, float radians)
 {
-    int v = (int)((msg_angle_norm(radians) + 3.14159265358979f) *
-                  (255.0f / 6.28318530717959f));
-    Msg_WriteByte(sb, v);
+    double v = ((double)msg_angle_norm(radians) + 3.1415927f) * 40.58451f;
+    Msg_WriteByte(sb, msg_nearest_even(v));   /* 0x42b709: the only one without the floor */
 }
 
 void Msg_WriteAngle16(SizeBuf *sb, float radians)
 {
-    float v = (msg_angle_norm(radians) + 3.14159265358979f) * 40.58451f;
-    int   whole = (int)v;
-    int   frac  = (int)((v - (float)whole) * 256.0f);
+    double v = ((double)msg_angle_norm(radians) + 3.1415927f) * 40.58451f;
+    int    whole = msg_floor(v);
+    int    frac  = msg_floor(((double)(float)v - whole) * 256.0);
     Msg_WriteByte(sb, whole);
     Msg_WriteByte(sb, frac);
 }
 
-void Msg_WriteI8(SizeBuf *sb, float f) { Msg_WriteByte(sb, (int)(int8_t)(int)f); }
-void Msg_WriteFrac8(SizeBuf *sb, float f) { Msg_WriteByte(sb, (int)(int8_t)(int)(f * 255.0f)); }
+void Msg_WriteI8(SizeBuf *sb, float f) { Msg_WriteByte(sb, msg_floor(f)); }
+void Msg_WriteFrac8(SizeBuf *sb, float f) { Msg_WriteByte(sb, msg_floor((double)f * 255.0)); }
 void Msg_WriteRatio8(SizeBuf *sb, float f, float scale)
 {
-    Msg_WriteByte(sb, (int)(int8_t)(int)(f / scale));
+    Msg_WriteByte(sb, msg_floor((double)f / scale));
 }
 void Msg_WriteF16(SizeBuf *sb, float f)
 {
-    int whole = (int)f;
-    int frac  = (int)((f - (float)whole) * 256.0f);
+    int whole = msg_floor(f);
     Msg_WriteByte(sb, whole);
-    Msg_WriteByte(sb, (int)(int8_t)frac);
+    Msg_WriteByte(sb, msg_floor(((double)f - whole) * 256.0));
 }
 
 int Msg_ReadByte(SizeBuf *sb)

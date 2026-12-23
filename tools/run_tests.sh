@@ -60,6 +60,8 @@ avi-ffmpeg|m|cc $CF ../pal/tests/avi_dump.c ../pal/common/avi.c -o $W/avi_dump &
 levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && $W/level $T $M
 flics|p|$LINK -Wl,--wrap=PAL_Video_SetPalette tests/engine_flic_selftest.c $LIBS -o $W/flics && mkdir -p $W/save5 && cd $W/save5 && set -o pipefail && $W/flics $T $M 2>&1 | grep -av 'INFO: frame'
 demo-loop|D|$LINK tests/engine_demo_selftest.c $LIBS -o $W/dloop && mkdir -p $W/save6 && cd $W/save6 && set -o pipefail && $W/dloop $T $M $P 2>&1 | grep -av 'INFO: frame'
+frame|p|$LINK -Wl,--wrap=PAL_Time_Seconds,--wrap=Scene_SetAnimTime,--wrap=PAL_Video_GetFramebuffer tests/engine_frame_selftest.c $LIBS -o $W/framet && mkdir -p $W/save7 && cd $W/save7 && set -o pipefail && $W/framet $T $M 2>&1 | grep -av 'INFO: frame'
+parity||make -s -C $W/tools/parity selftest
 saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
 settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && $W/settings $T $M
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON

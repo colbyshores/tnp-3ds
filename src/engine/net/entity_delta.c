@@ -23,7 +23,7 @@
 #define OFF_V150     0x150
 #define OFF_F178     0x178
 #define OFF_SUB      0x170
-#define OFF_V18C     0x18c    /* a FLOAT in the actor, truncated to a short on the wire */
+#define OFF_V18C     0x18c    /* a FLOAT in the actor, rounded to a short on the wire */
 #define OFF_V1B8     0x1b8
 
 #define M_REMOVE     0x00000001u
@@ -65,6 +65,13 @@ static void     set16(Entity *e, int off, int v)
 }
 static int      getsb(const Entity *e, int off) { return (int)((uint32_t)geti(e, off) & 0xFFu); }
 
+/* 0x47b304: 0x43e510 without a floor in front, so the nearest even integer. */
+static int16_t v18c_wire(const Entity *e)
+{
+    float v = getf(e, OFF_V18C);
+    return v > -2147483648.0f && v < 2147483648.0f ? (int16_t)lrintf(v) : 0;
+}
+
 void NetBaseline_FromEntity(NetEntityBaseline *b, const Entity *e)
 {
     if (b == NULL || e == NULL) return;
@@ -92,7 +99,7 @@ void NetBaseline_FromEntity(NetEntityBaseline *b, const Entity *e)
     b->v150 = geti(e, OFF_V150);
     for (int i = 0; i < 5; i++)
         b->f178[i] = getf(e, OFF_F178 + i * 4);
-    b->v18c = (int16_t)getf(e, OFF_V18C);
+    b->v18c = v18c_wire(e);
     b->v1b8 = (int16_t)get16(e, OFF_V1B8);
 }
 
@@ -128,7 +135,7 @@ static void baseline_apply(NetEntityBaseline *b, const Entity *e, uint32_t mask)
     for (i = 0; i < 5; i++)
         if (mask & (M_F5 << i))
             b->f178[i] = getf(e, OFF_F178 + 4 * i);
-    if (mask & M_V18C) b->v18c = (int16_t)getf(e, OFF_V18C);
+    if (mask & M_V18C) b->v18c = v18c_wire(e);
     if (mask & M_V1B8) b->v1b8 = (int16_t)get16(e, OFF_V1B8);
 }
 
@@ -152,7 +159,7 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
 {
     uint32_t mask = 0, flags;
     float    yaw, pitch, roll;
-    int      poly, i;
+    int      poly, i, flagsDiffer;
 
     if (sb == NULL || e == NULL || base == NULL)
         return 0;
@@ -169,6 +176,7 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
         return M_REMOVE;
     }
 
+    flagsDiffer = flags != base->flags;
     for (i = 0; i < 4; i++)
         if ((uint8_t)(flags >> (8 * i)) != (uint8_t)(base->flags >> (8 * i)))
             mask |= M_FLAG_BYTE << i;
@@ -205,7 +213,7 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
         mask |= M_SCALEXY;
 
     {
-        int frame = use_realtime_frame ? (int)realtime : geti(e, OFF_FRAME);
+        int frame = use_realtime_frame ? (int)lrintf(realtime) : geti(e, OFF_FRAME);
         int sub = getsb(e, OFF_SUB);
         if ((uint8_t)(frame & 7) != base->frame ||
             (uint8_t)(sub & 0x1F) != base->sub)
@@ -254,7 +262,7 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
         Msg_WriteF16(sb, getf(e, OFF_SCALE_Y));
     }
     if (mask & M_FRAME) {
-        int frame = use_realtime_frame ? (int)realtime : geti(e, OFF_FRAME);
+        int frame = use_realtime_frame ? (int)lrintf(realtime) : geti(e, OFF_FRAME);
         int sub = getsb(e, OFF_SUB);
         Msg_WriteByte(sb, ((sub & 0x1F) << 3) | (frame & 7));
     }
@@ -263,11 +271,12 @@ uint32_t NetEntityDelta_Write(SizeBuf *sb, int index, Entity *e,
     for (i = 0; i < 5; i++)
         if (mask & (M_F5 << i))
             Msg_WriteFloat(sb, getf(e, OFF_F178 + 4 * i));
-    if (mask & M_V18C) Msg_WriteShort(sb, (int)(int16_t)getf(e, OFF_V18C));
+    if (mask & M_V18C) Msg_WriteShort(sb, v18c_wire(e));
     if (mask & M_V1B8) Msg_WriteShort(sb, get16(e, OFF_V1B8));
 
     baseline_apply(base, e, mask);
-    if ((mask & M_FLAG27) && (flags & M_FLAG27)) {
+    /* 0x47acd4: whenever the flag word went out in part or whole, not only its last byte. */
+    if (flagsDiffer && (flags & M_FLAG27)) {
         seti(e, OFF_FLAGS, (int32_t)((uint32_t)geti(e, OFF_FLAGS) & ~M_FLAG27));
         base->flags &= ~M_FLAG27;
     }

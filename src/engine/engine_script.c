@@ -18,6 +18,7 @@
 typedef struct Line { int frame; char op[8]; char arg[96]; } Line;
 static Line *g_line;                        /* as many as the file has */
 static int   g_count, g_active;
+static int   g_other;                       /* line number of the first line that is no key, 0 = none */
 static void (*g_driver)(int frame);
 
 void EngineScript_SetDriver(void (*driver)(int frame)) { g_driver = driver; }
@@ -51,38 +52,118 @@ static int parse_int(const char **s)
     return neg ? -v : v;
 }
 
+/* The next word of *s into out, all of it skipped. 1 = there was one and it fits. */
+static int word(const char **s, char *out, size_t cap)
+{
+    size_t n = 0, len = 0;
+    while (**s == ' ' || **s == '\t') (*s)++;
+    for (; **s != '\0' && **s != ' ' && **s != '\t'; (*s)++, len++)
+        if (n + 1 < cap) out[n++] = **s;
+    out[n] = '\0';
+    while (**s == ' ' || **s == '\t') (*s)++;
+    return len > 0 && len < cap;
+}
+
+static int is_key_line(const Line *l)
+{
+    return (strcmp(l->op, "down") == 0 || strcmp(l->op, "up") == 0) && key_named(l->arg) != PAL_KEY_NONE;
+}
+
+static void warn(int number, const char *what)
+{
+    char line[120];
+    snprintf(line, sizeof line, "SCRIPT: line %d %s", number, what);
+    PAL_Log(line);
+}
+
+/* 1 = *out is a directive. Blank lines and # comments are nothing; any other line that is
+ * not one is reported and left out rather than run in part. */
+static int parse_line(const char *text, int number, Line *out)
+{
+    static const char *const ops[] = { "down", "up", "tap", "cmd", "warp", "shot", "state", "list" };
+    const char *q = text;
+    char        frame[10];                  /* nine digits: more frames than a year has */
+    const char *f = frame;
+    size_t      n;
+
+    while (*q == ' ' || *q == '\t') q++;
+    if (*q == '\0' || *q == '#') return 0;
+    if (g_other == 0) g_other = number;             /* taken back below for a key */
+    if (!word(&q, frame, sizeof frame) || (out->frame = parse_int(&f)) < 0 || *f != '\0') {
+        warn(number, "does not begin with a frame number, ignored");
+        return 0;
+    }
+    if (!word(&q, out->op, sizeof out->op)) {
+        warn(number, "has no directive this game knows, ignored");
+        return 0;
+    }
+    if (strlen(q) >= sizeof out->arg) {
+        warn(number, "is too long, ignored");
+        return 0;
+    }
+    strcpy(out->arg, q);
+    for (n = strlen(out->arg); n > 0 && (out->arg[n - 1] == ' ' || out->arg[n - 1] == '\t'); n--)
+        out->arg[n - 1] = '\0';
+    for (n = 0; n < sizeof ops / sizeof ops[0] && strcmp(ops[n], out->op) != 0; n++) ;
+    if (n == sizeof ops / sizeof ops[0]) {
+        warn(number, "has no directive this game knows, ignored");
+        return 0;
+    }
+    if (g_other == number && is_key_line(out)) g_other = 0;
+    return 1;
+}
+
+int EngineScript_KeysOnly(void)
+{
+    char line[120];
+
+    if (!g_active) {
+        PAL_Log("KEYS: --keys-only needs a --script");
+        return 0;
+    }
+    if (g_other != 0) {
+        warn(g_other, "is not \"<frame> down|up <key>\"");
+        return 0;
+    }
+    if (g_count == 0) {
+        PAL_Log("KEYS: the script holds no keys");
+        return 0;
+    }
+    snprintf(line, sizeof line, "KEYS: the script holds %d key events and nothing else", g_count);
+    PAL_Log(line);
+    return 1;
+}
+
 int EngineScript_Load(const char *path)
 {
     void       *buf = NULL;
     size_t      len = 0, i = 0, lines;
     const char *p;
 
-    g_count = 0;
+    g_count = g_other = 0;
     if (PAL_FS_LoadFile(path, &buf, &len) != PAL_OK) return 0;
     p = (const char *)buf;
     g_active = 1;
     PAL_Mem_Free(g_line);
     for (lines = 1; i < len; i++) lines += p[i] == '\n';
     g_line = PAL_Mem_Alloc(lines * sizeof *g_line);
-    if (g_line == NULL) len = 0;
+    if (g_line == NULL) { PAL_FS_FreeFile(buf); return 0; }
     i = 0;
+    lines = 0;
     while (i < len) {
-        char        line[128];
-        size_t      n = 0;
-        const char *q = line;
+        char   line[256];
+        size_t n = 0, start = i;
         for (; i < len && p[i] != '\n'; i++)
             if (n + 1 < sizeof line && p[i] != '\r') line[n++] = p[i];
         line[n] = '\0';
+        lines++;
+        if (i - start >= sizeof line && line[0] != '#') {
+            warn((int)lines, "is too long, ignored");
+            if (g_other == 0) g_other = (int)lines;
+        } else {
+            g_count += parse_line(line, (int)lines, &g_line[g_count]);
+        }
         i++;
-        if (line[0] < '0' || line[0] > '9') continue;
-        g_line[g_count].frame = parse_int(&q);
-        while (*q == ' ') q++;
-        for (n = 0; *q != '\0' && *q != ' ' && n + 1 < sizeof g_line[0].op; q++) g_line[g_count].op[n++] = *q;
-        g_line[g_count].op[n] = '\0';
-        while (*q == ' ') q++;
-        strncpy(g_line[g_count].arg, q, sizeof g_line[0].arg - 1);
-        g_line[g_count].arg[sizeof g_line[0].arg - 1] = '\0';
-        g_count++;
     }
     PAL_FS_FreeFile(buf);
     return 1;
@@ -201,7 +282,7 @@ void EngineScript_Present(int frame)
             uint8_t *px; int stride, h, x, y; pal_file f; char hdr[32];
             static uint8_t pal[768];
             static uint8_t row[3 * 1024];
-            if (!Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f), Console_GetFloat("CONTRAST", 0.5f), pal) || PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || stride > 1024 ||
+            if (!Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f), Console_GetFloat("CONTRAST", 0.5f), pal) || PAL_Video_GetFramebuffer(&px, &stride, &h) != PAL_OK || px == NULL || stride <= 0 || stride > 1024 || h <= 0 ||
                 PAL_FS_OpenMode(g_line[i].arg, &f, NULL, PAL_FS_WRITE) != PAL_OK) continue;
             snprintf(hdr, sizeof hdr, "P6\n%d %d\n255\n", stride, h);
             PAL_FS_Write(f, hdr, strlen(hdr));

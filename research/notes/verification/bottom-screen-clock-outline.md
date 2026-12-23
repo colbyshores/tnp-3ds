@@ -166,3 +166,23 @@
 - I did not resolve every natural type/declaration in `SCRIPTS.RPC` (the `rpc_dis` tool did not expose a concise nat-type listing in the time available); the `rule_skill` omission finding rests on the visible RPC string references and the registration table, and I did not run a new-game script to observe the missing cvar directly.
 - I did not check touch coordinates on hardware-reports outside 0..319/0..239, nor a touch held across an actual `Engine_FlicFrame` movie path in a live build.
 - I did not audit unrelated files changed for the same pieces (e.g. all of `engine_camera.c`, `scene.c`, or other callers of `Pcode_FloatToInt`) beyond the review scope listed above.
+
+## Resolution
+
+By the drafter (Claude Opus 5.6), 2026-12-23, for B1 to B5 and D4 only. Checked against the
+listing, the machine code of `tnp.exe` and the three recordings. Tests:
+`src/engine/tests/engine_frame_selftest.c` ("old tree" = it fails there).
+
+| Finding | Outcome |
+|---|---|
+| B1, what retail does | Retail has **three** clocks. Game time `0x6bc64c` adds the clamped frame time except while paused (`0x6c1978`: menu, help, lost focus) or choosing an exit (`0x6c1748` 2 or 3). Real time `0x6c0e6c` always runs. The liquids' `0x6b82a4` adds the frame time with every picture drawn, paused or not (`0x486a67`). Loading resets none of them; the frame after it counts 0.1 s |
+| B1, the port | **Mostly refuted.** `total_time` was never the game's clock: scripts, thinks, animation cursors, saves and players read `World_Time()`, which stood still in the menu and at an exit and took at most 0.1 s from a hitch (these checks pass on the old tree). `total_time` had two readers in the game: the view (pulsing sprites, liquids) and the PDD |
+| B1, what held | **Fixed:** the view used real time where retail uses game time. After the menu, an exit or a hitch the pulse of sprites and the liquids jumped to another phase; nothing else did. The view now gets `World_Time()`. On the old tree 4 of the 20 clock and rule checks fail |
+| B1, the proposed fix | **Refuted for the PDD.** It blinks on real time in retail (`0x4204e0`, `0x42066f`, `0x420860`). On the game's clock its marker would stop at an exit, the one place where it matters. `Engine_TotalTime()` is that real clock and is now described as such |
+| B1, liquids | Open, patch sent: they should run on while an exit is chosen. Touches `scene.c`, `scene.h`, `engine_demo.c` |
+| B1, movies | Open: retail's game time runs on during a movie shown over a loaded level (the test at the top of `0x480a10` does not look at `0x68e6a0`), so everything due comes at once afterwards. The port holds it. Not changed |
+| B2 | **Kept as a port decision.** The first intervals of the recordings are 0.100 0.100 0.065, 0.100 0.100 0.054, 0.100 0.100 0.064. That retail on a machine that loads faster would differ is true, and now said |
+| B3 | Fixed for the frame line of the log (rounded). The example 0.001 s printing 0 is wrong: 0.001 * 1000.0 is 1. `PAL_Time_Milliseconds` stays, truncated like `timeGetTime` |
+| B4 | **Refuted.** Both are registered as `RULE_SKILL` (2, 0 to 3) and `RULE_HANDICAP` (0) in `engine_subsystems.c`, and console names have no case. In a new game a console write reaches the scripts and a script's write reaches the console (passes on the old tree). The registration in `engine_demo.c` is redundant, not a defect |
+| B5 | Agreed, no defect |
+| D4 | Fixed: the comment separates the clamp (pinned), the two frames (port decision) and the recordings (its evidence) |

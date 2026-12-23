@@ -9,12 +9,28 @@
  *   <frame> state                  log the player's position, health and level
  *   <frame> list [text]            log live actors whose class name contains text
  *   <frame> warp <x> <y> <z> [yaw degrees]
+ * Blank lines and lines starting with # are skipped; any other line is reported in the log.
+ *
+ * `cmd` and `warp` change the game without a key: they are for tests. `--keys-only` beside
+ * --script refuses to start unless the file holds nothing but `down` and `up` lines with
+ * known keys and the command line has no +command and no recording either. The log then says
+ * "KEYS: the script holds N key events and nothing else".
+ *
+ * A SCRIPTED RUN IS NOT A PLAYER'S SESSION, with or without --keys-only:
+ *   - every frame is 1/30 s long (the first two of a level 0.1 s, as in any game), whatever
+ *     the clock says, so the same keys give the same game on the same build;
+ *   - movies are skipped, their queued commands run at once (engine_flic.h; --flics plays
+ *     them, and keys then go to the movie);
+ *   - the player's saved settings and key bindings are neither read nor written: the keys
+ *     mean what they mean in a fresh installation (TnpConfig.user_settings);
+ *   - a key goes down or up between two frames, and there is no key repeat.
  *
  * Provenance: original.
  */
 #ifndef TNP_ENGINE_SCRIPT_H
 #define TNP_ENGINE_SCRIPT_H
 int  EngineScript_Load(const char *path);   /* 1 = loaded */
+int  EngineScript_KeysOnly(void);           /* 1 = a script is loaded and it is only keys */
 void EngineScript_Input(int frame);         /* before the input phase */
 void EngineScript_Present(int frame);       /* after the frame is presented */
 /* Called every frame where the script's keys go in (tools/playthrough's bot); NULL = none. */

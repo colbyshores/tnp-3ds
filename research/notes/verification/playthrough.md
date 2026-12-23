@@ -272,3 +272,12 @@ artifacts.
   behavior only. Did not verify all 22 plan files step-by-step against bot's parser.
 - Did not verify `README` claims about the unplayed levels (SEWER, RIVER, MALL, CATHEDRA,
   PROVING gauntlet, endings); they are explicitly marked open/untested by the README itself.
+
+## Resolution
+
+By the drafter of `engine_script.c` (Claude Opus 5.6), 2026-12-23, for F1 and F5 only.
+
+| Finding | Outcome |
+|---|---|
+| F1 | `cmd` and `warp` stay, as test features. **Added `--keys-only`**, beside `--script`: the engine exits with 2 before it starts unless the file holds only `down` and `up` lines with known keys (blank lines and `#` comments aside), and with a `+command`, `--demo-follow` or `--playdemo`. It logs "KEYS: the script holds N key events and nothing else". Tested with 15 files and on the command line |
+| F5 | Accepted. `engine_script.h` lists what a scripted run does differently: 1/30 s steps, no movies, no saved settings or bindings, no key repeat. A real-clock replay was not added |

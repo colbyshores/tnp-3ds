@@ -16,7 +16,7 @@
  *    +0x24 owner-index resolution is not modelled.
  *  - The remove/default record is NetEntityDelta_Defaults. The retail writer resets
  *    only the client's mirror; the server's actor is left alone.
- *  - Units: +0x14c is an int in steps of 16 on the wire, +0x18c a float truncated to a
+ *  - Units: +0x14c is an int in steps of 16 on the wire, +0x18c a float rounded to a
  *    short, +0x08 a short read back into the whole word.
  *  - frame source: the caller selects actor +0x130 vs wall-clock (the
  *    DAT_006c18cc cvar check lives outside this codec).

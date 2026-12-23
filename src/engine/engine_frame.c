@@ -1,15 +1,13 @@
 /*
- * engine_frame.c — VP_Frame 0x480a10 translated to PAL calls, phases stubbed.
+ * engine_frame.c — one frame of the game, VP_Frame 0x480a10.
  *
  * Phase sequence and names are taken from the decompiled frame loop
  * reconstruction in research/notes/analysis/renderer.md §2 (profile markers
  * FUN_004493d0("...") reveal the intended phase names: "DemoCmds", "Input",
  * "CL_Update", "SV_Update", "Before Render", "Before Blit", "AfterBlit").
- * Every phase below is an empty stub except the time bookkeeping, the live
- * render world pass (phase_render), the two PAL seams the loop is required to
- * drive (input pump, present) and the per-frame stat line — the original prints
- * "%2.2f fps %u/%u/%u  S: %3u L: %3d" behind a display flag (_DAT_006914bc);
- * we log an equivalent line through PAL_Log.
+ * Phases that another module covers are empty here and say which. The original prints
+ * "%2.2f fps %u/%u/%u  S: %3u L: %3d" behind a display flag (_DAT_006914bc); the "frame"
+ * line in the log stands for it.
  *
  * Platform effects in this file go through pal.h ONLY: PAL_Time_Seconds,
  * PAL_Input_Pump, PAL_Video_GetFramebuffer, PAL_Video_Update, PAL_Log (and the
@@ -17,57 +15,24 @@
  * are init-guarded no-ops until their subsystems call PAL_Input_Init /
  * PAL_Video_Init, so the loop is headless-safe.
  *
- * CAMERA VIEW-ANGLE BRIDGE — what is wired and what is not.
- *   WIRED (VALUE + DEDICATED-RECORD TRANSPORT): the follow POSITION, the camera
- *   actor, its dedicated CLACTORS record, the record readback and the view PITCH.
- *   The view reads the CAMERA actor's own record, not the console player's.
- *   camera_follow_step() drives the recovered position subset of
- *   `CameraUpdatePosition` (camera-pcode.md §7) once per frame and feeds the eye
- *   ORIGIN to the renderer and the audio listener. camera_actor_step() then runs
- *   the camera actor: it produces the camera entity angles (look-down tilt §3 +
- *   the constant-rate entity-angle slew FUN_0046f1b0), writes them into the camera
- *   actor's OWN CLACTORS record (+0x10 pitch / +0x0c yaw, flagged present|camera),
- *   and the renderer reads that record back (COPY_ONLY, tilt-90) for the view
- *   pitch. FOV/projection and the rendered YAW are unchanged.
- *   TRANSPORT TRACED (verification/camera-escalation.md §B, re-read in snapshot_v2):
- *   the camera entity pitch +0xa8 / yaw +0xa4 reach the selected CLACTORS record
- *   through the shipping entity delta (SV_WriteEntityDelta 107387-107416 mask 0x40
- *   pitch / 0x80 yaw; CL_ReadEntityDelta 24761-24791 -> +0x10 / +0x0c), and
- *   CL_UpdateConsolePlayerCamera COPY_ONLY (0x414ff0 (snapshot 19135-19148), under cl_ClientSideCamera
- *   == 0) selects the view record by scanning CLACTORS +0x28 for present|camera
- *   (bit31|bit30) and copies that record's +0x10/+0x0c to the view pitch/yaw. The
- *   camera flag (bit30) is set on the camera entity's +0x11c by the `Camera` pcode
- *   (self[71] |= 0x40010060, camera-pcode.md §1) and mirrored to +0x28 by the delta,
- *   so the view reads the CAMERA entity's own record — CAM_Init (0x414e90) spawns
- *   the camera as a separate entity. The port models this: camera_actor_step writes
- *   the camera entity angles into a DEDICATED CLACTORS slot flagged present|camera
- *   (camera_entity_spawn — the port now spawns a real camera entity and uses
- *   its slot as the camera actor's record) and phase_render reads that record
- *   back via the COPY_ONLY tilt-90 mapping. The console player's record is no longer
- *   overwritten. The camera entity index is dynamic in retail (Actor_Create), not a
- *   pinned constant, so the port spawns a camera entity and tracks its slot.
- *   SYNTHESIZED (the one disclosed gap): the camera entity ANGLE SOURCE. The pcode
- *   service `CameraUpdatePosition` (which writes the slew destinations self[52]
- *   +0xd0 / self[54] +0xd8) cannot be executed in the port (attempt 2026-12-06):
- *   it faults on unregistered prims before writing those members (first
- *   copyFloatToInt FUN_0045a330 at 0x11617, or findNonThinkingVisible FUN_0046b4d0
- *   at 0x11582 on the default path); the service aborts before the angle state
- *   machine runs. Its load-bearing mode nat[16] cameraCode is unpinned — no
- *   writer exists anywhere, and its console default is inferred, not pinned. The VM dispatch itself is not the gap (Object_FindService +
- *   PcodeVm_SetSelf reproduce PC_CallService FUN_00459470). So the camera actor's
- *   entity angles are produced by the validated synthesized source (tilt §3 + the
- *   FUN_0046f1b0 constant-rate slew), not by running the service. The transport
- *   downstream of those angles is real.
- *   RESIDUAL (NOT wired, no invention): (a) the nat[2] mode bit (slot[-5] bit 28)
- *   that selects the tilted-look vs level branch, and the local3 hysteresis bits
- *   (128/256) that gate the destination/rate writes, are unpinned — the port
- *   models the tilted-look branch at CameraTilt=25, which yields the calibrated
- *   -65 default; (b) the rendered YAW stays Scene_FollowCamera's player yaw (the
- *   port's render convention), not the retail entity-yaw value (player yaw - pi/2)
- *   — the -pi/2 is a pre-existing convention offset (camera-angles.md §2), so the
- *   entity yaw is transported into the record but not re-derived into the view;
- *   (c) the port has no live player-pitch source (input writes yaw only), so the
- *   +7/-10 tilt delta is dormant and the view pitch holds at -65.
+ * CAMERA. With the game's scripts loaded the camera is their actor: engine_camera.c spawns
+ * it, runs `CameraUpdatePosition` on it every frame, and phase_render takes origin and
+ * angles from it (EngineCamera_View). The older formula in this file (camera_follow_step,
+ * camera_actor_step) stands in only while there is no camera actor, that is without
+ * SCRIPTS.RPC. It does not take over when the service faults: the camera then keeps its last
+ * pose, and the fault is in the SCRIPTS: line at exit.
+ *
+ * CLOCKS. Retail has three, and what reads which one matters while the game stands still:
+ *   0x6bc64c  game time: the clamped frame times added up at the top of 0x480a10, except
+ *             while the server is paused (0x6c1978: the menu, help, a lost focus) or an exit
+ *             is being chosen (0x6c1748 is 2 or 3). Scripts, thinks, animation cursors, the
+ *             pulse of sprites (0x491674). A save stores it (0x472500). Here: World_Time().
+ *   0x6c0e6c  real time since the program started. The PDD (0x4204e0, 0x42066f, 0x420860),
+ *             the menus and the centreprint, so their markers blink on while the game
+ *             stands still. Here: Engine_TotalTime().
+ *   0x6b82a4  clamped frame times added up in R_RenderFrame (0x486a67), paused or not: the
+ *             liquids. The port has no such clock; they follow game time.
+ * Loading resets none of them; the frame after it counts 0.1 s of game time.
  *
  * Provenance: spec-derived (GPL v2 posture), see engine_frame.h.
  */
@@ -111,7 +76,7 @@
 typedef struct {
     double last_time;   /* clock at previous Engine_Frame entry          */
     double frame_time;  /* DAT_006bc684 analogue: seconds this frame     */
-    double total_time;  /* DAT_006bc64c analogue: monotonic total clock  */
+    double total_time;  /* 0x6c0e6c: real time, not game time (CLOCKS above) */
     long   frame_count;
     /* Per-frame render counters, DAT_006b61cc (faces visited),
      * DAT_006b61d4 (faces drawn), DAT_006b73bc (spans drawn),
@@ -450,13 +415,17 @@ static void camera_actor_step(void)
 /* > 0: every frame simulates exactly this long (scripted, reproducible runs). */
 static double g_fixed_step;
 
-/* Retail holds every frame time to 0.001 .. 0.1 s (WinMain loop, lines 111304-111310). Loading a
- * level always takes longer, so the frame after it lasts 0.1; the first frame the player
- * sees does too: all three shipped recordings open with 0.1, 0.1 and then 0.05 to 0.06.
- * Actors rely on it. Props are placed up to a few dozen units above the floor, and one that
- * reaches it within its first frame lands with no speed yet and takes no landing damage;
- * at 1/30 s it gathers speed over several frames and breaks. The count of two is a PORT
- * DECISION: retail has no such counter, only slow loading. */
+/* PINNED: retail holds every frame time to 0.001 .. 0.1 s (WinMain loop, lines 111304-111310).
+ * That is its only rule; nothing in it counts frames after a level start.
+ *
+ * PORT DECISION: the first two simulated frames of a level last 0.1 s here, however fast it
+ * loaded. On the machines the game was made for the clamp had that effect: the frame after
+ * loading, and the next one because the first picture reads its textures. The three shipped
+ * recordings, the only measurements there are, begin 0.100 0.100 0.065, 0.100 0.100 0.054 and
+ * 0.100 0.100 0.064. The maps depend on it. Props are placed up to a few dozen units above
+ * the floor; one that reaches it within its first frame lands with no speed yet and takes
+ * no landing damage, while at 1/30 s it gathers speed over several frames and breaks. Retail
+ * on a machine that loads a level in less than 0.1 s would break them. */
 #define FRAME_LONGEST  0.1
 #define FRAME_SHORTEST 0.001
 static int g_start_frames;
@@ -771,7 +740,8 @@ static void phase_server_update(void)
         WorldEffects_Tick((float)fr.frame_time);
         Prof_Leave(was);
     }
-    Scene_SetAnimTime((float)fr.total_time);   /* drive entity animation (audit) */
+    if (w != NULL)
+        Scene_SetAnimTime(World_Time(w));
 }
 
 /* VID service pair VID_FlipFrame 0x47e630 / VID_ClearPaletteCache 0x4848e0
@@ -1168,9 +1138,9 @@ static void report_frame_stats(void)
     p = fmt_append(line, sizeof(line), p, "frame ");
     p = fmt_ulong(line, sizeof(line), p, (unsigned long)fr.frame_count);
     p = fmt_append(line, sizeof(line), p, " t_ms=");
-    p = fmt_ulong(line, sizeof(line), p, (unsigned long)(fr.total_time * 1000.0));
+    p = fmt_ulong(line, sizeof(line), p, (unsigned long)(fr.total_time * 1000.0 + 0.5));
     p = fmt_append(line, sizeof(line), p, " ft_ms=");
-    p = fmt_ulong(line, sizeof(line), p, (unsigned long)(fr.frame_time * 1000.0));
+    p = fmt_ulong(line, sizeof(line), p, (unsigned long)(fr.frame_time * 1000.0 + 0.5));
     p = fmt_append(line, sizeof(line), p, " faces ");
     p = fmt_ulong(line, sizeof(line), p, fr.faces_visited);
     p = fmt_append(line, sizeof(line), p, "/");
@@ -1344,8 +1314,8 @@ void Engine_Frame(void)
     double now = PAL_Time_Seconds();
     int    was;
 
-    /* demo/time bookkeeping (renderer.md §2 line 1): frametime DAT_006bc684,
-     * total time DAT_006bc64c. */
+    /* Frame time 0x6bc684. Game time is advanced by World_Tick, with the frame time
+     * alone and only in a frame that simulates: what 0x480a10 does with 0x6bc64c. */
     fr.frame_time = (fr.frame_count == 0) ? 0.0 : (now - fr.last_time);
     if (fr.frame_time > FRAME_LONGEST)
         fr.frame_time = FRAME_LONGEST;
@@ -1354,8 +1324,7 @@ void Engine_Frame(void)
     if (g_fixed_step > 0.0)
         fr.frame_time = g_fixed_step;
     fr.last_time  = now;
-    /* A scripted run advances the clock by its step too, so that everything keyed to
-     * total time (prop animation) repeats exactly from run to run. */
+    /* A scripted run counts its steps instead, so that what blinks repeats exactly. */
     fr.total_time = (g_fixed_step > 0.0) ? fr.total_time + g_fixed_step : now;
     fr.frame_count++;
     g_prof.mark = now;                  /* the main loop's sleep is nobody's time */

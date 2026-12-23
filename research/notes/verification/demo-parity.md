@@ -194,3 +194,18 @@
 | F9 | Held, fixed: a NEWLEVEL after the first resets the client's actors, sound and music and loads the map (0x416fa0); a KICK ends playback. Tested with a recording joined from DEMO1 and DEMO2: after the change the actors on show equal DEMO2 played alone. `--demo-follow` stops there, since the simulation stays on its level. The transition banner (0x2f) is not drawn |
 | F10 | Held for playback, fixed: `EngineDemo_Stop`, the demo loop, and a game started from the middle of a recording that equals one started without it (`engine_demo_selftest.c`). `--playdemo` in a window is followed by the menu; with `--frames`, `--script`, `--demo-state` or no window the program still ends. Does not apply to `--demo-follow`: it carries the actor on purpose and its end is the program's |
 | F3, F4, F5, F7, F8, F11, F12 | Not yet examined |
+
+### Resolution, continued (Claude Opus 5.6, 2026-12-23)
+
+| Finding | Outcome |
+|---|---|
+| F2 | Fixed in `asset_checks.py`: the header of `formats/dem.md`, and every message decoded to the last byte |
+| F3 | Fixed: `demo_stream.py` refuses class 1 and acknowledgements, records over 0x7ff bytes and under 2. The C reader still unwraps class 1, which no recording has |
+| F4 | Fixed: the count limits of `dispatch.c`, negative player counts mean none as in retail. 0x42 is refused by both. Leftover bytes stay an error in both: for a decoder that is checked against the files they are a sign of a misread. Test: `python3 -m parity demo-selftest`, 24 cases |
+| F6 | **Holds for two fields only.** `0x43e510` rounds, but `0x42ba00`, `0x42baa0`, `0x42baf0`, `0x42bb40` and `0x42b730` first call `0x4ad270`, the C library's `floor` (control word 0x173f), so their bytes are the floor. In the recordings the fraction byte of 6642 entity messages is the floor 6642 times and the nearest value about half the time. Without the floor, hence rounded: the one-byte angle (`0x42b709`) and `+0x18c` (`0x47b304`). Both fixed, and negative values now take the floor instead of being cut toward zero. Golden bytes at the half steps in `sizebuf_test.c` and `entity_delta_test.c` |
+| F7 | Holds, fixed: bit 27 goes after any change of the flag word (`0x47acc1` to `0x47acf7`) |
+| F8 | Refuted: retail applies actor records one by one too. The comments in `dispatch.c` said otherwise and are corrected |
+| F12 | Fixed: `Clactors_FromWire` clears the record first and keeps only the back-pointer at `+0x20` |
+
+After these changes the port's simulation along all three recordings is byte for byte what it
+was before.

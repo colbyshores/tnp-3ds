@@ -27,6 +27,7 @@ help:
 
 selftest:
 	@$(PARITY) trace-selftest
+	@$(PARITY) demo-selftest
 
 assets:
 	@test -n "$(ASSETS)" || { echo "ASSETS=<path to game data> is required"; exit 2; }

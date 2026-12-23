@@ -489,6 +489,7 @@ static void eng_usage(const char *prog)
     PAL_Log("  --trace-player  append the designated player origin/velocity/yaw to each frame line");
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --script <file>  scripted input at a fixed 30 Hz step (see engine_script.h)");
+    PAL_Log("  --keys-only      refuse a --script that is anything but key presses");
     PAL_Log("  --media <dir>    where AVIS/ (movies) and Music/ (CD tracks, TrackNN.ogg) are; default:");
     PAL_Log("                   beside the packs, or in TNP/ beside them");
     PAL_Log("  --no-intro       start with the menu, without the intro movies");
@@ -575,6 +576,7 @@ int Engine_Main(int argc, char **argv)
     int   netudp_peer_port = 0;
     char  netudp_peer_host[64];
     netudp_peer_host[0] = '\0';
+    int   keys_only = 0;
 
     /* Sys_InitCommandLine 0x4812c0 analogue: hand the command line to the
      * engine. The two inputs the subsystems need (--vpk, --zone-mb) are parsed
@@ -600,6 +602,8 @@ int Engine_Main(int argc, char **argv)
             }
             Engine_SetFixedStep(1.0 / 30.0);
             i++;
+        } else if (eng_streq(argv[i], "--keys-only")) {
+            keys_only = 1;
         } else if ((demo_option = EngineDemo_Option(argc, argv, &i)) != 0) {
             if (demo_option < 0) {
                 PAL_Log("--playdemo / --demo-follow / --demo-state: cannot use the file");
@@ -796,6 +800,16 @@ int Engine_Main(int argc, char **argv)
             eng_usage(argv[0]);
             return 2;
         }
+    }
+
+    if (keys_only) {
+        for (i = 1; i < argc; i++)
+            if (argv[i][0] == '+' || eng_streq(argv[i], "--demo-follow") || eng_streq(argv[i], "--playdemo")) {
+                PAL_Log("KEYS: --keys-only allows no +command and no recording");
+                return 2;
+            }
+        if (!EngineScript_KeysOnly())
+            return 2;
     }
 
     Engine_Frame_SetPlayerTrace(trace_player);

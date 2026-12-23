@@ -15,7 +15,7 @@ from __future__ import annotations
 import os
 import struct
 
-from . import vpk
+from . import demo_stream, vpk
 from .report import Report, Result, bad, ok, skip, warn
 from .sources import RLE_EXTENSIONS
 
@@ -683,13 +683,10 @@ DEM_MAGIC = b"VAMPDEMO"
 
 
 def check_dem(source) -> list[Result]:
-    """`.DEM` VCR recording: header only. Body framing is NOT pinned — see DESIGN.md §4.4.
+    """`.DEM` recording: header and every message to the last byte (formats/dem.md).
 
-    Observed on all three shipped recordings: `VAMPDEMO` @0, zero padding to 0x0c,
-    a float at 0x10, a value at 0x14 that reads as a plausible 1997 timestamp, and
-    a constant 0x0000003b at 0x48. The block framing of the recorded transport
-    stream is unresolved, so this check validates the header and reports the body
-    as unparseable-by-design rather than guessing.
+    0x44 bytes of header (magic, float 0.5 @0x0c, protocol 0x43 @0x10, server clock @0x14,
+    zeros), then records {float time, uint32 length, class byte, message}.
     """
     assets = source.by_extension("DEM")
     if not assets:
@@ -704,26 +701,22 @@ def check_dem(source) -> list[Result]:
         if data[0:8] != DEM_MAGIC:
             out.append(bad("dem", a.origin, f"magic {data[0:8]!r}, expected b'VAMPDEMO'"))
             continue
-        duration = struct.unpack_from("<f", data, 0x10)[0]
-        stamp = struct.unpack_from("<I", data, 0x14)[0]
-        tag = struct.unpack_from("<I", data, 0x48)[0]
-        notes = []
-        if not (0.0 < duration < 86400.0):
-            notes.append(f"float @0x10 = {duration} is not a plausible duration")
-        if tag != 0x3B:
-            notes.append(f"dword @0x48 = {tag:#x}, constant 0x3b on all shipped demos")
-        if notes:
-            out.append(warn("dem", a.origin, "; ".join(notes)))
-        else:
-            out.append(ok("dem", a.origin,
-                          f"VAMPDEMO header, duration {duration:.1f} s, "
-                          f"timestamp field {stamp}, tag 0x3b @0x48, body {len(data)-64} B"))
-        out.append(warn("dem", a.origin,
-                        "body framing unpinned: the VCR driver (vtable 0x515030, "
-                        "2048-byte buffer) records the Huffman-coded transport stream, "
-                        "and neither the block header nor the per-tick framing is "
-                        "documented in netcode.md. Replay from this file is "
-                        "designed-but-pending (DESIGN.md §4.4)."))
+        count, time, level = 0, 0.0, "?"
+        try:
+            for message, _ in demo_stream.parse_demo(data, a.origin):
+                if message.time < time:
+                    raise demo_stream.DemoError(f"time runs back at message {count + 1}")
+                count, time = count + 1, message.time
+                if message.type == 0x30 and level == "?":
+                    level = message.value[3]
+        except demo_stream.DemoError as exc:
+            out.append(bad("dem", a.origin, f"after {count} messages: {exc}"))
+            continue
+        if any(data[0x18:demo_stream.HEADER]):
+            out.append(warn("dem", a.origin, "header bytes 0x18..0x43 are not zero"))
+        clock = struct.unpack_from("<f", data, 0x14)[0]
+        out.append(ok("dem", a.origin, f"{level}, {count} messages in {time:.1f} s, server clock "
+                      f"{clock:.2f} at the start, decoded to the last byte", count=count))
     return out
 
 

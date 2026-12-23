@@ -15,6 +15,8 @@ from collections import namedtuple
 SLOTS = 512
 ANGLE = 0.024639944          # 2*pi/255, the constant in MSG_RA
 HEADER = 0x44
+LONGEST = 0x7FF              # a longer record is retail's fatal error (0x4772a0)
+MAX_PLAYERS = 33             # NET_DISPATCH_MAX_PLAYERS: the size of retail's player table
 
 EMPTY = dict(x=0.0, y=0.0, z=0.0, yaw=0.0, pitch=0.0, roll=0.0, model=0, flags=0,
              radius=2.0, height=2.0, e4=0.5, hscale=1.0, vscale=1.0, kind=0, tint=0,
@@ -130,6 +132,19 @@ def _fields(r, layout):
     return v[0] if len(v) == 1 else tuple(v)
 
 
+def _count(n, most, what):
+    """The limits of src/engine/net/dispatch.c."""
+    if not 0 <= n <= most:
+        raise DemoError(f"{n} {what}")
+    return n
+
+
+def _small_count(r, what):
+    """A count retail reads as a signed char: a negative one means none."""
+    n = r.u8()
+    return _count(0 if n > 127 else n, MAX_PLAYERS, what)
+
+
 def _players(r, n):
     return [(*_fields(r, "iiii"), r.text()) for _ in range(n)]
 
@@ -139,7 +154,7 @@ def read_message(r: Reader, kind: int, slots):
     if kind in (0x02, 0x21, 0x25, 0x2F): return r.text()
     if kind == 0x22:
         r.s32()
-        return _players(r, r.s32())
+        return _players(r, _count(r.s32(), MAX_PLAYERS, "players"))
     if kind == 0x24: return r.text(), r.s32()
     if kind == 0x26:
         effect, color = r.u8(), r.u8()
@@ -154,13 +169,14 @@ def read_message(r: Reader, kind: int, slots):
     if kind in (0x2B, 0x2C): return _fields(r, "ii")
     if kind == 0x2D:
         head, n, frac = r.u8(), r.s16(), r.frac()
+        _count(n, SLOTS, "actor records")
         return dict(clock=(head >> 2) + frac, records=[read_delta(r, slots) for _ in range(n)])
     if kind == 0x2E: return dict(seconds=r.f32(), color=r.u8(), channel=r.s32(), text=r.text())
     if kind == 0x30: return (*_fields(r, "iii"), r.text())
     if kind == 0x31:
-        players = _players(r, r.u8())
-        return players, [(r.u8(), r.s32(), r.text()) for _ in range(r.u8())]
-    if kind == 0x32: return r.s32(), [r.u8() for _ in range(r.u8())]
+        players = _players(r, _small_count(r, "players"))
+        return players, [(r.u8(), r.s32(), r.text()) for _ in range(_small_count(r, "teams"))]
+    if kind == 0x32: return r.s32(), [r.u8() for _ in range(_small_count(r, "destinations"))]
     if kind == 0x33: return r.u8()
     if kind in (0x35, 0x43): return None
     if kind == 0x36:
@@ -175,20 +191,32 @@ def read_message(r: Reader, kind: int, slots):
 
 def read_demo(path):
     """Yield (Message, slots). `slots` is live and changes with the next message."""
-    data = open(path, "rb").read()
-    if data[:9] != b"VAMPDEMO\0" or struct.unpack("<fi", data[12:20]) != (0.5, 0x43):
+    with open(path, "rb") as f:
+        yield from parse_demo(f.read(), path)
+
+
+def parse_demo(data, path="recording"):
+    if len(data) < HEADER or data[:9] != b"VAMPDEMO\0" or struct.unpack("<fi", data[12:20]) != (0.5, 0x43):
         raise DemoError(f"{path}: not a version 0.5 / protocol 0x43 recording")
     pos, slots = HEADER, [dict(EMPTY) for _ in range(SLOTS)]
     while pos < len(data):
         if pos + 8 > len(data):
             raise DemoError("cut record header")
         t, n = struct.unpack("<fI", data[pos:pos + 8])
+        if not 2 <= n <= LONGEST:
+            raise DemoError(f"record of {n} bytes")
         body = data[pos + 8:pos + 8 + n]
         if len(body) < n:
             raise DemoError("cut record")
         pos += 8 + n
         r = Reader(body)
-        cls, kind = r.u8(), r.u8()
+        cls = r.u8()
+        if cls & 3:
+            # 1 frames a reliable message, 2 acknowledges one. The recorder runs after both are
+            # taken off (0x477120 in 0x419f80), so no recording has them; the C reader unwraps
+            # the frame, here it means that the file is not what we take it for.
+            raise DemoError(f"record of class {cls}: a transport frame, not a message")
+        kind = r.u8()
         value = read_message(r, kind, slots)
         if r.left:
             raise DemoError(f"type {kind:#x} leaves {r.left} bytes")
