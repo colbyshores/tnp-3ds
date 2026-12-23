@@ -573,7 +573,11 @@ void Input_Frame(struct EntityPool *pool, int playerSlot, float dt)
     angles[0] += turn;
     speed = down[INPUT_SPEED] ? 2.0f : 1.0f;
 
-    if (fwd * fwd + strafe * strafe > 1.0f) {
+    /* PINNED 0x43d520 (bits 1, 2, 4, 8): forward and sideways are added one by one and never
+     * scaled down together. The scripts do the limiting: on the ground the accel routines cap
+     * the sum, a jump (PlayerJump 0x8b5c) caps the forward part only. The normalised diagonal
+     * is this module's own, for motion without the scripts. */
+    if (!g_script_driven && fwd * fwd + strafe * strafe > 1.0f) {
         float inv = 1.0f / sqrtf(fwd * fwd + strafe * strafe);
         fwd *= inv;
         strafe *= inv;

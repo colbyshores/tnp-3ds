@@ -166,6 +166,12 @@ static void test_script_mode(EntityPool *pool, int slot)
     check(f == 1.0f, "+forward typed at the console");
     Input_Latch(INPUT_FORWARD, 0);
 
+    /* 0x43d520 adds the two directions one by one; only the scripts limit the sum. */
+    Input_HandleKey(PAL_KEY_W, 1); Input_HandleKey(PAL_KEY_D, 1);
+    FRAME();
+    check(f == 1.0f && s == 1.0f, "a script-driven diagonal is full speed both ways");
+    Input_HandleKey(PAL_KEY_W, 0); Input_HandleKey(PAL_KEY_D, 0);
+
     Bind_Set(PAL_KEY_J, "+attack");
     Input_HandleKey(PAL_KEY_J, 1);
     FRAME();
