@@ -1,11 +1,14 @@
-# tools/assets — VPK reader, writer and format validators
+# tools/assets — VPK reader, writer, format validators and authoring tools
 
 Portable C11, no dependencies beyond libc, no bundled game content. Every asset
 path is a command-line argument; nothing in `src/` names a file on disk.
 
 ```
 make                      # build build/vpktool and build/test_core
-make test                 # 167 synthetic checks, no assets needed
+make test                 # synthetic checks, no assets needed
+make asan                 # the authoring tests under address + undefined sanitizers
+make author               # made-up inputs -> every tool -> a pack -> the engine's readers
+make verify PACK=x.vpk    # decode and re-encode a real pack, compare bytes
 make assets ASSETS=/dir   # oracles against user-supplied .VPK archives
 ```
 
@@ -19,11 +22,152 @@ vpktool get           <pack.vpk> <NAME> [-o OUT]
 vpktool validate      <pack.vpk> [-e EXT]... [-v]
 vpktool validate-dir  <dir> [-e EXT]... [-v]
 vpktool repack        <in.vpk> <out.vpk> [--keep-title] [--no-compress] [-v]
+vpktool pack          <dir> <out.vpk> [--no-compress]
 ```
+
+`pack` stores every file below a directory under its relative path, in name
+order; files and directories starting with `.` are left out. A pack made this
+way loads in the engine next to, or in front of, the shipped ones.
 
 `EXT` filters are bare extensions (`-e TEX -e SFD`). `validate` decompresses in
 memory, so it works on archives whose entries are still RLE-packed — unlike the
 extracted trees in `research/bin/`, which can hold still-compressed payloads.
+
+## Authoring tools (`assettool`)
+
+These replace the original tools of PROJECT-SPEC 3.2.4. `assettool` without
+arguments lists the commands. Pictures are BMP (1/4/8/24/32 bit, RLE8), PCX
+(8 bit, 3x8 bit) or TGA (mapped, grey, 16/24/32 bit, RLE). The originals were
+Animator Pro scripts working on the open `.flc`; FLC is not read, so export the
+frames first.
+
+A picture whose palette equals the game's keeps its indices. Any other picture
+is matched to the nearest palette colour, never to index 0, which is the
+transparent one: `-k RRGGBB` (or alpha below half in a 32-bit TGA) selects what
+becomes transparent. `--keep` takes the indices of a foreign palette as they are.
+
+| original | command | state |
+| --- | --- | --- |
+| MIPGEN | `mipgen IMAGE OUT.TEX`, back: `tex2img` | done |
+| SPRCLIP | `sprclip CLIP.TXT OUT.SFD`, back: `sfd2img` | done |
+| SeqMan | `txt2seq IN.TXT OUT.SEQ`, back: `seq2txt` | done; `anims.h` is not written |
+| MID2STRM | `mid2strm IN.MID OUT.MDS`, back: `strm2mid` | done; no `-c`, the game refuses such files |
+| BSPBIN | `bspbin IN.RA3 OUT.VBM`, back: `vbm2ra3` | done |
+| BSP | `bsp IN.RA1 OUT.RA2` | done |
+| FACIFY | `facify IN.RA2 OUT.RA3` | done, with simpler lighting (below) |
+| all three | `level IN.RA1 OUT.VBM` | the same bytes as the single steps |
+| VMDEXP | none | a 3ds Max plug-in; its output, `.ra1`, is the way in: `research/notes/formats/ra1.md` |
+| MnuGen | none | not built: neither the source nor the output format is known, and the game reads no `.mnu` (`research/notes/formats/authoring-tools.md` section 5) |
+
+Round trips over the shipped packs (`make verify`), and the same packs through
+the engine's readers:
+
+```
+TEX  container rebuilt from its four mips    1033/1033 identical
+TEX  rebuilt from mip 0 alone                213/1033 identical
+SFD  through sheet + clip description        650/650 identical
+SEQ  through text                            1/1 identical
+MDS  through a MIDI file                     21/21 identical
+VBM  through .ra3 + .rb3                     23/23 identical
+     recomputed mip texels equal: 3758160/3995397
+     frames already trimmed as SPRCLIP would: 6714/6730
+engine loads .TEX 1033/1033   .SFD 650/650   .SEQ 1/1   .MDS 21/21   .VBM 23/23
+```
+
+The 820 textures whose smaller mips differ do so in 5.9 % of all smaller-mip
+texels. The likely cause is that MIPGEN averaged with the palette of the
+artist's own picture, which is not in the file; no colour weighting tried came
+closer than the plain distance used here.
+
+### mipgen
+
+`assettool mipgen [-p PAL] [-k RRGGBB] [--mipN IMG] IMAGE OUT.TEX`. Sides are
+powers of two from 8 to 512. Without `-p` the picture's own palette is used for
+averaging, as the original did. `--mip1` to `--mip3` replace a computed level by
+a drawn one.
+
+### sprclip
+
+A clip description is a text file; `#` starts a comment:
+
+```
+image "ball.pcx"               # used by the lines below it
+frame 0 0 32 32 15 31          # x y width height, then the anchor inside it
+frame 32 0 32 32 15 31 notrim  # keep the transparent border
+marked                         # the original's way, see below
+```
+
+Transparent borders are cut and the anchor moved with them, so an anchor can
+become negative. `marked` finds the frame in the picture as SPRCLIP did: a
+one-pixel box in colour 255, one more such pixel directly below its lower edge
+(anchor x) and one directly right of its right edge (anchor y).
+
+### SeqMan text
+
+The original was an editor over a database that does not survive, so this form is
+this project's own:
+
+```
+seq 4
+sound "boing" 5 2 0            # priority, instances, flags (1 = loop)
+sheet "ball"                   # sprites\ball.sfd
+anim "bounce" loop             # or once
+  frame "ball" 0 0.1 sound "boing"
+  frame "ball" 1 0.1 flags 0x40 type 9
+```
+
+`frame` takes a sheet (or `default`), a frame number and seconds. Numbering
+follows file order. Where two records share a name, `@N` picks one by number.
+
+### mid2strm
+
+Reads format 0 and 1 files with ticks-per-quarter timing. SysEx is left out, as
+in the original, and counted.
+
+### Levels
+
+```
+assettool level -i yard.ra1 pack/maps/yard.vbm
+vpktool pack pack yard.vpk
+tnp_engine --vpk yard.vpk --vpk TNP.VPK --map maps/yard.vbm
+```
+
+Options: `-l N` and `-L N` limit the light samples of a face and of a floor
+(1000, which is also the largest found in the shipped maps), `-f X` sets the
+brightness (512), `-i` lights with blended corner normals, `--keep-down` keeps
+world faces that look down (dropped by default, since the camera is above),
+`-b` prefers an even tree. Texture names in the `.ra1` are file names without
+`.tex`. The game draws one texel per unit: of the texture coordinates only the
+direction and the offset survive, not the scale.
+
+Where the result differs from the original tools on purpose:
+
+- Polyentity faces stay out of the tree, so world planes do not cut them.
+- The light grid is fixed to the texture mapping and faces are cut on it before
+  they are lit, so faces that share a mapping read the same samples at a seam.
+- Vertex colours average the samples of the faces that meet at the vertex in one
+  plane. The original also takes the next ring of faces.
+- Oversampling (`-o`), smoothing (`-s`), MEAT mode (`-m`) and `-c` do not exist.
+  The two options of `FINAL.BAT` that matter are `-i` and the sample limits.
+- Texture vectors are written at unit length and marked `bad` in the `.ra3`, so
+  BSPBIN does not scale them again. The `.ra3` carries only what BSPBIN reads.
+
+The one level that survives in source form, MageSlayer's `DEMO1.RA1`, with its
+original compilation `DEMO1.VBM` (`make demo DEMO1=/dir/with/both`):
+
+```
+A: 6137 faces, 6053 lit, 754144 light samples, 2453 nodes, 39 polyentities
+B: 6643 faces, 6643 lit, 801677 light samples, 3237 nodes, 39 polyentities
+key/value section identical: True
+actor section identical:     True
+same texture names:          True
+points: 6053 on both, 6053 of them with the same texture, 0 only in A
+light (0-255): median difference 0.0, mean 3.1, within 2 at 91.4 %, within 8 at 94.0 %
+```
+
+A is this chain, B the original's. The unlit faces in A are those of `nodraw`
+objects; the version that made B did not know the key. `DEMO1.VBM` itself goes
+through `vbm2ra3` and `bspbin` unchanged.
 
 ## Verified against real archives
 
@@ -68,7 +212,7 @@ That byte-exactness is the load-bearing result: the ported codec, the sentinel
 choice, the 25 % gate and the index layout all have to be right simultaneously
 for it to hold.
 
-`make test` reports `167 checks, 0 failures`. Built with
+`test_core` reports `167 checks, 0 failures`. Built with
 `-fsanitize=address,undefined` the unit tests and all real-archive paths
 (validate, extract, repack) are leak-free and raise no undefined-behaviour
 reports.
@@ -153,6 +297,17 @@ the wrong one, only that a file cannot be parsed as its extension claims.
 src/vpk.h      src/vpk.c        container, RLE codec, reader, writer
 src/formats.h  src/formats.c    the five validators
 src/vpktool.c                  CLI
+src/assettool.c                CLI of the authoring tools
+src/common.*   src/image.*     buffers, text lines; BMP, PCX, TGA and palettes
+src/mipgen.*   src/sprclip.*   .TEX, .SFD
+src/seqman.*   src/mid2strm.*  .SEQ, .MDS
+src/tri.*      src/geom.h      the level text format; vectors
+src/bsp.*      src/facify.*    .ra1 to .ra2; merging and lighting
+src/level.*                    a compiled level: .ra3 + .rb3 and .VBM, both ways
 tests/test_core.c              synthetic unit tests (no assets)
+tests/test_author.c            the same for the authoring tools, with corrupted input
+tests/engine_check.c           loads a pack with the engine's own readers
+tests/run_author_tests.sh      new content end to end
+tests/compare_levels.py        two compilations of one level, side by side
 tests/run_asset_tests.sh       asset oracles: validate, byte-exact repack, extract
 ```

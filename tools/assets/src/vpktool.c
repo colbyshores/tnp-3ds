@@ -7,6 +7,7 @@
  *   vpktool validate    <pack.vpk> [-e EXT]... [-v]
  *   vpktool validate-dir <dir> [-e EXT]... [-v]
  *   vpktool repack      <in.vpk> <out.vpk> [--keep-title] [--no-compress]
+ *   vpktool pack        <dir> <out.vpk> [--no-compress]
  *
  * No game asset path is compiled in: every asset path is an argument.
  */
@@ -578,6 +579,120 @@ static int cmd_repack(const char *src, const char *dst, int keep_title,
     return failed ? 1 : 0;
 }
 
+/* --- pack ----------------------------------------------------------------- */
+
+#ifdef _WIN32
+static int cmd_pack(const char *dir, const char *dst, int allow_compress)
+{
+    (void)dir; (void)dst; (void)allow_compress;
+    fprintf(stderr, "pack uses <dirent.h> and is not built for Windows in this "
+                    "revision\n");
+    return 2;
+}
+#else
+typedef struct { char **v; size_t n, cap; } paths_t;
+
+/* Paths of the regular files below `root`, relative to it. Names starting with
+ * '.' are left out. */
+static int collect(const char *root, const char *rel, paths_t *out)
+{
+    char path[1400];
+    DIR *d;
+    struct dirent *de;
+    int rc = 0;
+
+    snprintf(path, sizeof(path), "%s%s%s", root, rel[0] ? "/" : "", rel);
+    d = opendir(path);
+    if (d == NULL) {
+        fprintf(stderr, "cannot open directory '%s': %s\n", path, strerror(errno));
+        return -1;
+    }
+    while (rc == 0 && (de = readdir(d)) != NULL) {
+        char sub[1024];
+        struct stat st;
+        if (de->d_name[0] == '.') continue;
+        if (snprintf(sub, sizeof(sub), "%s%s%s", rel, rel[0] ? "/" : "",
+                     de->d_name) >= (int)sizeof(sub) ||
+            snprintf(path, sizeof(path), "%s/%s", root, sub) >= (int)sizeof(path)) {
+            fprintf(stderr, "path too long below '%s'\n", root);
+            rc = -1;
+        } else if (stat(path, &st) != 0) {
+            fprintf(stderr, "cannot read '%s': %s\n", path, strerror(errno));
+            rc = -1;
+        } else if (S_ISDIR(st.st_mode)) {
+            rc = collect(root, sub, out);
+        } else if (S_ISREG(st.st_mode)) {
+            if (out->n == out->cap) {
+                size_t cap = out->cap ? out->cap * 2 : 64;
+                char **v = (char **)realloc(out->v, cap * sizeof(*v));
+                if (v == NULL) { rc = -1; break; }
+                out->v = v;
+                out->cap = cap;
+            }
+            out->v[out->n] = (char *)malloc(strlen(sub) + 1);
+            if (out->v[out->n] == NULL) { rc = -1; break; }
+            memcpy(out->v[out->n++], sub, strlen(sub) + 1);
+        }
+    }
+    closedir(d);
+    return rc;
+}
+
+static int by_name(const void *a, const void *b)
+{
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+static int cmd_pack(const char *dir, const char *dst, int allow_compress)
+{
+    paths_t list = { NULL, 0, 0 };
+    vpk_writer_t w;
+    vpk_err err;
+    size_t i;
+    int rc = 1, open = 0;
+
+    if (collect(dir, "", &list) != 0) goto done;
+    if (list.n == 0) {
+        fprintf(stderr, "'%s' holds no files\n", dir);
+        goto done;
+    }
+    qsort(list.v, list.n, sizeof(*list.v), by_name);
+    if (vpk_writer_begin(&w, dst, "Pack File", allow_compress, err) != 0) {
+        fprintf(stderr, "%s\n", err);
+        goto done;
+    }
+    open = 1;
+    for (i = 0; i < list.n; i++) {
+        char path[2500], why[2700];
+        uint8_t *data = NULL;
+        size_t len = 0;
+        snprintf(path, sizeof(path), "%s/%s", dir, list.v[i]);
+        if (read_whole_file(path, &data, &len, why, sizeof(why)) != 0) {
+            fprintf(stderr, "%s\n", why);
+            goto done;
+        }
+        if (vpk_writer_add(&w, list.v[i], data, len, allow_compress, err) != 0) {
+            fprintf(stderr, "%s: %s\n", list.v[i], err);
+            free(data);
+            goto done;
+        }
+        free(data);
+    }
+    open = 0;
+    if (vpk_writer_finish(&w, err) != 0) {
+        fprintf(stderr, "%s\n", err);
+        goto done;
+    }
+    printf("packed %lu file(s) from %s into %s\n", (unsigned long)list.n, dir, dst);
+    rc = 0;
+done:
+    if (open) vpk_writer_abort(&w);
+    for (i = 0; i < list.n; i++) free(list.v[i]);
+    free(list.v);
+    return rc;
+}
+#endif
+
 /* --- main ----------------------------------------------------------------- */
 
 static void usage(void)
@@ -591,6 +706,7 @@ static void usage(void)
         "  validate      <pack.vpk> [-e EXT]... [-v]\n"
         "  validate-dir  <dir> [-e EXT]... [-v]\n"
         "  repack        <in.vpk> <out.vpk> [--keep-title] [--no-compress] [-v]\n"
+        "  pack          <dir> <out.vpk> [--no-compress]\n"
         "\n"
         "EXT filters are bare extensions (TEX, SFD, VBM, SEQ, RPC, WAV, ...).\n"
         "Validators: TEX SFD VBM SEQ RPC. `validate` decompresses in memory.\n");
@@ -657,6 +773,14 @@ int main(int argc, char **argv)
             return 2;
         }
         return cmd_repack(pos[0], pos[1], keep_title, allow_compress, verbose);
+    }
+
+    if (strcmp(cmd, "pack") == 0) {
+        if (npos < 2) {
+            fprintf(stderr, "pack needs <dir> <out.vpk>\n");
+            return 2;
+        }
+        return cmd_pack(pos[0], pos[1], allow_compress);
     }
 
     if (npos < 1) { fprintf(stderr, "a .vpk argument is required\n"); usage(); return 2; }
