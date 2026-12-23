@@ -181,8 +181,11 @@ typedef struct {
     int      midX[2], midY[2];            /* only the rows of midY are drawn in full */
     int      blend;
     uint16_t z;
+    float    middle[2], size;             /* for a chip: its middle; half its size, see Ren_ParticleSize */
     uint8_t  ink[REN_PARTICLE_LINES];     /* last: only y[1] - y[0] of them count */
 } Ren_ParticleBox;
+/* Half a particle's size in the 3D mode, in pixels of a 640 x 480 screen, at a depth. */
+float Ren_ParticleSize(int effect, float depth);
 int  Ren_ParticleBoxes(Ren_ParticlePool *pool, const Ren_View *view, Ren_DrawState *ds,
                        void (*fn)(void *user, const Ren_ParticleBox *box), void *user);
 void Ren_ParticleDrawBox(Ren_DrawState *ds, const Ren_ParticleBox *box, const uint8_t *trans);

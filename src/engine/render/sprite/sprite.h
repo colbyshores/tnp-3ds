@@ -360,6 +360,11 @@ int Sprite_ActorQuad(const Ren_DrawState *ds, const SpriteFrame *frame, const Sp
                      const Ren_View *v, SpriteQuad *out);
 int Sprite_FillQuad(const Ren_DrawState *ds, const SpriteQuad *q);
 
+/* Its corners in the world, from the top left of the frame clockwise, for a renderer that does the
+ * rest itself. 0 = nothing to draw. With a->mirror the frame's right edge is on the left. */
+int Sprite_ActorCorners(const SpriteFrame *frame, const Sprite_Actor *a, const Ren_View *v,
+                        Ren_Vec3 corner[4]);
+
 #ifdef __cplusplus
 }
 #endif

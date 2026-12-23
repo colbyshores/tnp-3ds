@@ -9,6 +9,8 @@
  *   <frame> state                  log the player's position, health and level
  *   <frame> list [text]            log live actors whose class name contains text
  *   <frame> warp <x> <y> <z> [yaw degrees]
+ *   <frame> eye <x> <y> <z> <yaw> <pitch>   look from there from now on, whatever the camera does;
+ *                                  without numbers the camera is back
  * Blank lines and lines starting with # are skipped; any other line is reported in the log.
  *
  * `cmd` and `warp` change the game without a key: they are for tests. `--keys-only` beside
@@ -40,5 +42,7 @@ void EngineScript_Input(int frame);         /* before the input phase */
 void EngineScript_Present(int frame);       /* after the frame is presented */
 /* Called every frame where the script's keys go in (tools/playthrough's bot); NULL = none. */
 void EngineScript_SetDriver(void (*driver)(int frame));
+/* 1 = `eye` holds: where, and yaw and pitch in degrees. */
+int  EngineScript_Eye(float at[3], float *yaw, float *pitch);
 int  EngineScript_Active(void);             /* 1 once a script was loaded */
 #endif

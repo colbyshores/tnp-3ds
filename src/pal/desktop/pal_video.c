@@ -12,6 +12,7 @@
  * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
+#include "pal_video.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -146,6 +147,44 @@ static SDL_Rect picture_rect(int w, int h)
     return r;
 }
 
+struct SDL_Window *pal_video_window(void) { return vid.window; }
+
+void pal_video_picture_size(int *w, int *h)
+{
+    SDL_Rect r;
+
+    *w = 640;
+    *h = 480;
+    if (vid.window != NULL && (SDL_GetWindowFlags(vid.window) & SDL_WINDOW_OPENGL))
+        SDL_GL_GetDrawableSize(vid.window, w, h);
+    r = picture_rect(*w, *h);
+    *w = r.w;
+    *h = r.h;
+}
+
+struct SDL_Window *pal_video_window_for_gl(int gl)
+{
+    Uint32 flags;
+    int    x, y, w, h;
+
+    if (vid.window == NULL)
+        return NULL;
+    flags = SDL_GetWindowFlags(vid.window);
+    if (!(flags & SDL_WINDOW_OPENGL) == !gl)
+        return vid.window;
+    SDL_GetWindowPosition(vid.window, &x, &y);
+    SDL_GetWindowSize(vid.window, &w, &h);
+    SDL_DestroyWindow(vid.window);
+    vid.window = SDL_CreateWindow("Take No Prisoners", x, y, w, h,
+                                  (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) |
+                                      SDL_WINDOW_RESIZABLE | (gl ? SDL_WINDOW_OPENGL : 0u));
+    if (vid.window == NULL && gl)                      /* no OpenGL here: as it was */
+        vid.window = SDL_CreateWindow("Take No Prisoners", x, y, w, h,
+                                      (flags & (SDL_WINDOW_HIDDEN | SDL_WINDOW_FULLSCREEN_DESKTOP)) |
+                                          SDL_WINDOW_RESIZABLE);
+    return vid.window;
+}
+
 void PAL_Desktop_ToggleFullscreen(void)
 {
     if (vid.window != NULL)
@@ -192,6 +231,7 @@ void PAL_Video_Shutdown(void)
     if (!vid.inited)
         return;
 #ifdef PAL_HAVE_SDL2
+    PAL_Gpu_Close();
     if (vid.surface) SDL_FreeSurface(vid.surface);
     if (vid.palette) SDL_FreePalette(vid.palette);
     if (vid.window)  SDL_DestroyWindow(vid.window);
@@ -367,6 +407,18 @@ void PAL_Video_Update(void)
      */
     (void)PAL_Present_GetBlitGate();
 #ifdef PAL_HAVE_SDL2
+    if (vid.surface && vid.palette) {
+        uint8_t rgb[768];
+        int     i;
+
+        for (i = 0; i < 256; i++) {
+            rgb[i * 3 + 0] = vid.palette->colors[i].r;
+            rgb[i * 3 + 1] = vid.palette->colors[i].g;
+            rgb[i * 3 + 2] = vid.palette->colors[i].b;
+        }
+        if (pal_gpu_show_plain(vid.pixels, vid.width, vid.height, vid.stride, rgb))
+            return;
+    }
     if (!vid.window || !vid.surface || (SDL_GetWindowFlags(vid.window) & SDL_WINDOW_HIDDEN))
         return; /* offscreen: nothing to present */
     {   /* asked for each time: a resize replaces the window's surface */

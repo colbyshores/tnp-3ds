@@ -1337,8 +1337,9 @@ static int merge_first(const Map *map, const MergePoly *a, const MergePoly *b,
     return a->slot > b->slot;
 }
 
-/* Visible faces of one brush, nearest first, written to `out` (room for `max`). */
-static int merge_poly(uint32_t pi, const float eye[3], WorldFace *out, int max)
+/* Faces of one brush that look at the eye, nearest first (`sorted`) or as they come, written to `out` (room
+ * for `max`). */
+static int merge_poly(uint32_t pi, const float eye[3], WorldFace *out, int max, int sorted)
 {
     const MapPolyobj *po = &S.map->polyobjs[pi];
     const Ren_Vec3    cam = { eye[0], eye[1], eye[2] };
@@ -1361,13 +1362,61 @@ static int merge_poly(uint32_t pi, const float eye[3], WorldFace *out, int max)
         memset(&w, 0, sizeof w);
         w.face = f;
         w.brush = 1u;
-        w.dist = World_FaceDistance(&cam, f);
+        w.dist = sorted ? World_FaceDistance(&cam, f) : 0.0f;
         w.translucent = (f->flags & WORLD_EMIT_TRANS_MASK) != 0u &&
                         (f->flags & WORLD_FF_FLATSHADE) == 0u;
-        for (k = n++; k > 0 && out[k - 1].dist > w.dist; k--)
+        for (k = n++; sorted && k > 0 && out[k - 1].dist > w.dist; k--)
             out[k] = out[k - 1];
         out[k] = w;
     }
+    return n;
+}
+
+/* Is the brush of this entity to be seen, and which is it? */
+static int merge_shown(const Map *map, const Entity *e, int slot, const Ren_Vec3 *cam, int *pi)
+{
+    const uint32_t fl = Entity_Flags(e);
+
+    return (fl & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) == (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) &&
+           ((fl & F_HIDDEN) == 0u || (fl & F_HIDDEN_BUT) != 0u) && poly_of(e, pi) != NULL &&
+           S.polys[*pi].owner == slot &&
+           World_BoxVisible(cam, &map->polyobjMins[*pi * 3], &map->polyobjMaxs[*pi * 3]);
+}
+
+int WorldEffects_PolyFaces(const Map *map, const float eye[3], void *worldFaces, int max)
+{
+    WorldFace       *out = (WorldFace *)worldFaces;
+    static MergePoly poly[ENTITY_MAX_SLOTS];
+    const Ren_Vec3   cam = { eye[0], eye[1], eye[2] };
+    int              slot, polys = 0, i, k, n = 0, pi;
+
+    if (map == NULL || map != S.map || S.polys == NULL || S.pool == NULL)
+        return 0;
+    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
+        MergePoly m;
+        int       more, clear = 0;
+
+        if (!merge_shown(map, Entity_ConstAt(S.pool, slot), slot, &cam, &pi))
+            continue;
+        more = merge_poly((uint32_t)pi, eye, out + n, max - n, 0);
+        for (i = 0; i < more; i++)
+            clear |= out[n + i].translucent;
+        if (!clear) {
+            n += more;
+            continue;
+        }
+        memset(&m, 0, sizeof m);
+        m.pi = (uint32_t)pi;
+        m.slot = slot;
+        m.back = merge_leaf(map, m.pi);
+        m.node = m.back / 2;
+        m.back &= 1;
+        for (k = polys++; k > 0 && merge_first(map, &m, &poly[k - 1], eye); k--)
+            poly[k] = poly[k - 1];
+        poly[k] = m;
+    }
+    for (i = 0; i < polys; i++)
+        n += merge_poly(poly[i].pi, eye, out + n, max - n, 1);
     return n;
 }
 
@@ -1387,16 +1436,11 @@ int WorldEffects_MergePolyFaces(const Map *map, const float eye[3], void *worldF
         return count;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         const Entity  *e = Entity_ConstAt(S.pool, slot);
-        const uint32_t fl = Entity_Flags(e);
         const Ren_Vec3 cam = { eye[0], eye[1], eye[2] };
         MergePoly      m;
         int            pi, lo, hi;
 
-        if ((fl & (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ)) !=
-                (ENTITY_FLAG_IN_USE | ENTITY_FLAG_POLYOBJ) ||
-            ((fl & F_HIDDEN) != 0u && (fl & F_HIDDEN_BUT) == 0u) ||
-            poly_of(e, &pi) == NULL || S.polys[pi].owner != slot ||
-            !World_BoxVisible(&cam, &map->polyobjMins[pi * 3], &map->polyobjMaxs[pi * 3]))
+        if (!merge_shown(map, e, slot, &cam, &pi))
             continue;
         m.pi = (uint32_t)pi;
         m.slot = slot;
@@ -1424,7 +1468,7 @@ int WorldEffects_MergePolyFaces(const Map *map, const float eye[3], void *worldF
     for (i = 0; i < polys; i++) {
         for (; in < poly[i].at && out < max; in++)
             S.faceScratch[out++] = faces[in];
-        out += merge_poly(poly[i].pi, eye, &S.faceScratch[out], max - out);
+        out += merge_poly(poly[i].pi, eye, &S.faceScratch[out], max - out, 1);
     }
     for (; in < count && out < max; in++)
         S.faceScratch[out++] = faces[in];

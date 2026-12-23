@@ -497,6 +497,9 @@ static void eng_usage(const char *prog)
     PAL_Log("  --no-intro       start with the menu, without the intro movies");
     PAL_Log("  --flics          play the movies also in a --script run or without a window");
     PAL_Log("  --no-map-check  do not check the two unused .VBM header fields (map.h)");
+    PAL_Log("  --renderer software|gpu   gpu: the graphics chip draws, with coloured light, if there is one");
+    PAL_Log("  --look original|combined  its static light: as in the 3D mode of 1998, or finer with the lightmaps");
+    PAL_Log("  --light N        and all its light in percent: 100 is as the 3D mode was, darker than the software picture");
     PAL_Log("  --profile    log where the frame time goes, one line per 60 frames and one at exit");
     PAL_Log("  --playdemo <file.dem>     play a recording; needs --vpk, not --map. With --window and");
     PAL_Log("                 without --frames the menu and the demo loop follow, else the program ends");
@@ -783,6 +786,7 @@ int Engine_Main(int argc, char **argv)
             i += 6;
         }
 	 else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
+                 eng_streq(argv[i], "--renderer") || eng_streq(argv[i], "--look") || eng_streq(argv[i], "--light") ||
                    eng_streq(argv[i], "--map")) {
             i++;                         /* consume the flag's value */
         } else if (eng_streq(argv[i], "--window") || eng_streq(argv[i], "--menu")) {

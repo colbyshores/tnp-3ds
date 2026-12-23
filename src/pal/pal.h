@@ -998,6 +998,102 @@ void PAL_Video_UpdateAfter(pal_job_fn fn, int n, void (*last)(void *ctx), void *
  */
 void PAL_Video_SetPace(int refreshes);
 
+/* ------------------------------------------------------------------ */
+/* 10. A 3D chip                                                       */
+/* ------------------------------------------------------------------ */
+
+/*
+ * What the GPU renderer (src/engine/gpu, docs/GPU-RENDERER.md) needs of a graphics chip: textures of
+ * 8 bit pictures, vertices, and one call for each picture that says everything about it. A machine
+ * without one, or a backend without support, answers 0 to PAL_Gpu_Open and is never asked again.
+ *
+ * While it is open, PAL_Video_Update shows the 8 bit framebuffer as before, only by way of the chip.
+ */
+
+/* A corner. (lu, lv): a place in the light texture, 32767 = its far edge. rgba: see pal_gpu_draw. */
+typedef struct pal_gpu_vertex {
+    float   x, y, z, u, v;
+    int16_t lu, lv;
+    uint8_t rgba[4];
+} pal_gpu_vertex;
+
+/* A light that shines equally in all directions: it adds rgb * (1 - d*d / (reach*reach)). */
+typedef struct pal_gpu_light {
+    float at[3], reach, rgb[3];           /* 1.0 = full */
+} pal_gpu_light;
+
+enum { PAL_GPU_SOLID,                     /* every pixel */
+       PAL_GPU_CUT,                       /* texels with alpha 0 are holes */
+       PAL_GPU_BLEND };                   /* and the others are mixed in by their alpha */
+enum { PAL_GPU_LIT,                       /* rgba is light: see below */
+       PAL_GPU_PLAIN };                   /* pixel = texel * rgba */
+
+/*
+ * A run of triangles in one state. For PAL_GPU_LIT the light of a pixel is, in 0..1,
+ *     L = rgba * (the light texture's grey, or 1 without one) + the lights of `lights`
+ *     pixel = texel * gamma(clamp(L, ambient, 1))
+ * where a backend without a table may put a straight line for gamma (pal_gpu_picture has both).
+ */
+typedef struct pal_gpu_draw {
+    int      texture, light;              /* 0 = white, none */
+    int      lasting;                     /* the corners are PAL_Gpu_Lasting's, not this picture's */
+    int      first, count;                /* indices of this picture */
+    uint8_t  blend, model;
+    uint16_t lights;                      /* bits: which of the picture's lights */
+    float    shift[2];                    /* added to (u, v) */
+} pal_gpu_draw;
+
+typedef struct pal_gpu_picture {
+    /* The eye and what it sees: x = right . d / w * scale[0] in -1..1, y upwards alike, w = forward . d */
+    float                eye[3], right[3], up[3], forward[3], scale[2], near, far;
+    const pal_gpu_light *light;
+    int                  lights;          /* 16 at most */
+    const uint8_t       *gamma;           /* 256 values */
+    float                line[2], ambient;    /* slope, and base in 0..1; the least light, 0..1 */
+    const pal_gpu_draw  *draw;            /* in this order; depth is tested (not farther) and written */
+    int                  draws;
+    int                  greenOnly;       /* night vision: only the green of the draws is seen */
+    const uint8_t       *over;            /* an 8 bit picture over all that, 0 = clear; or NULL */
+    int                  overWidth, overHeight;
+    const uint8_t       *overPalette;     /* 768 bytes */
+} pal_gpu_picture;
+
+typedef struct pal_gpu_info {
+    int width, height;                    /* of the picture; the desktop's changes with the window */
+    int lights;                           /* that one draw may have */
+    int bytes;                            /* room for textures, about */
+} pal_gpu_info;
+
+/* 1 = the chip shows the pictures from now on. To be called after PAL_Video_Init. */
+int  PAL_Gpu_Open(void);
+void PAL_Gpu_Close(void);
+int  PAL_Gpu_Info(pal_gpu_info *out);     /* 0 while it is not open */
+
+/* A texture of w x h, both powers of two from 8 to 1024, with that many mips; 0 = no room. It repeats
+ * unless told otherwise. PAL_Gpu_TextureLoad fills a mip; rgba says what the 256 values look like, and
+ * their alpha is 0 or 255. A texture that is freed may still be used by pictures shown before. */
+#define PAL_GPU_CLAMP_U 1u
+#define PAL_GPU_CLAMP_V 2u
+int  PAL_Gpu_Texture(int w, int h, int mips, unsigned flags);
+void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint8_t rgba[256][4]);
+void PAL_Gpu_TextureFree(int texture);
+/* The same for light: one byte a texel, no mips, no repeating, all of it at once. */
+int  PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey);
+
+/* Corners that stay for many pictures; replaces the last ones. At most 65536, 0 = no room. */
+int  PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n);
+/* Room for n corners or indices of the picture that is being made, and where they begin (indices count
+ * from 0 for this picture's corners). NULL = no room. */
+pal_gpu_vertex *PAL_Gpu_Vertices(int n, int *first);
+uint16_t       *PAL_Gpu_Indices(int n, int *first);
+
+/* Show it. Like PAL_Video_Update it may wait (PAL_Video_SetPace), and another processor may go on with it
+ * afterwards: what p points to has to stay as it is until PAL_Gpu_Wait. */
+void PAL_Gpu_Show(const pal_gpu_picture *p);
+void PAL_Gpu_Wait(void);
+/* The picture shown last, 3 bytes a pixel from the top left, into room for w * h of them; 0 = cannot. */
+int  PAL_Gpu_ReadPixels(uint8_t *rgb, int w, int h);
+
 #ifdef __cplusplus
 }
 #endif

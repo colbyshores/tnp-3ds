@@ -87,6 +87,9 @@ void WorldEffects_OnDestroy(int slot);
  * `World_Stats` and cannot be included together. */
 int  WorldEffects_MergePolyFaces(const struct Map *map, const float eye[3],
                                  void *faces, int count, int max);
+/* Those faces alone, for a renderer that has a depth buffer: brushes with see-through faces last and in that
+ * order, the others as they come. For the view of World_CullView. */
+int  WorldEffects_PolyFaces(const struct Map *map, const float eye[3], void *worldFaces, int max);
 
 const WorldEffectsStats *WorldEffects_Stats(void);
 

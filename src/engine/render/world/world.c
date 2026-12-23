@@ -198,6 +198,8 @@ static int world_box_outside(const World_Cull *c, const float *box, float slack,
     return 0;
 }
 
+void World_CullView(const Ren_View *v) { world_cull_setup(&g_cull, v); }
+
 int World_BoxVisible(const Ren_Vec3 *eye, const float mins[3], const float maxs[3])
 {
     const float box[6] = { mins[0], mins[1], mins[2], maxs[0], maxs[1], maxs[2] };

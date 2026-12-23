@@ -316,6 +316,59 @@ int Tex_LiquidImage(int entry, float seconds, LiquidImage *out)
     return 1;
 }
 
+int Tex_LiquidChip(int entry, float seconds, int *frame, float scroll[2], int *sequence)
+{
+    const Liquid  *q;
+    const uint8_t *src;
+    int            w, h;
+
+    if (entry < 0 || entry >= g_count)
+        return 0;
+    q = &g_liquid[entry];
+    if (!(seconds >= 0.0f && seconds < 1.0e6f))
+        seconds = 0.0f;
+    *sequence = q->sequence;
+    scroll[0] = scroll[1] = 0.0f;
+    if (q->sequence) {
+        *frame = liquid_steps(chop24((double)seconds / chop24(1.0 / (double)q->speed)), q->amplitude);
+        return 1;
+    }
+    /* 0x48628e: twice the software's phase, which is two turns in 128 steps: so eight pictures make one turn.
+     * PORT DECISION: retail takes the scroll modulo half a picture, and it jumps back each time; here it is
+     * modulo a whole one, at the same speed. */
+    *frame = (int)(llrint(2.0 * (double)q->speed * (double)seconds) & 127) >> 4;
+    src = liquid_pixels(&g_liquid[entry], 0, &w, &h);
+    if (src == NULL)
+        return 0;
+    scroll[0] = (float)fmod((double)q->uScroll * (double)seconds, (double)w) / (float)w;
+    scroll[1] = (float)fmod((double)q->vScroll * (double)seconds, (double)h) / (float)h;
+    return 1;
+}
+
+int Tex_LiquidChipImage(int entry, int frame, int *width, int *height, uint8_t *out)
+{
+    Liquid        *q;
+    const uint8_t *src;
+    int            x, y, sx, sy;
+
+    if (entry < 0 || entry >= g_count)
+        return 0;
+    q = &g_liquid[entry];
+    src = liquid_pixels(q, q->sequence ? frame : 0, width, height);
+    if (src == NULL)
+        return 0;
+    for (y = 0; out != NULL && y < *height; y++)
+        for (x = 0; x < *width; x++) {
+            sx = x;
+            sy = y;
+            if (!q->sequence)
+                Tex_LiquidWarpTexel(q->amplitude, frame * 8, 0, 0, *width, *height,
+                                    x, y, &sx, &sy);
+            out[y * *width + x] = src[sy * *width + sx];
+        }
+    return 1;
+}
+
 void Tex_LiquidFlush(void)
 {
     int i, n;

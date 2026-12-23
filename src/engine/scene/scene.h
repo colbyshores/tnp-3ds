@@ -216,6 +216,9 @@ void Scene_UseEntityCursors(int on);
 typedef int (*Scene_FaceMergeFn)(const struct Map *map, const float eye[3],
                                  void *faces /* WorldFace[] */, int count, int cap);
 void Scene_SetFaceMerge(Scene_FaceMergeFn fn);
+/* The same for the GPU renderer, without a list to put them into (WorldEffects_PolyFaces). */
+typedef int (*Scene_BrushFacesFn)(const struct Map *map, const float eye[3], void *worldFaces, int max);
+void Scene_SetBrushFaces(Scene_BrushFacesFn fn);
 
 /* Scene_SetAnimTime — drive sprite animation at `seconds` of elapsed level time
  * (>=0); <0 = static (the state's start frame). This is the caller-provided clock:

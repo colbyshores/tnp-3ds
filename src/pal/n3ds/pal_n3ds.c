@@ -32,6 +32,7 @@
 #include "../pal.h"
 #include "../common/jobs.h"
 #include "pal_n3ds_audio.h"
+#include "pal_n3ds_gpu.h"
 
 #define N3DS_ROOT "sdmc:/3ds/tnp/"
 #define TOP_W 400
@@ -686,12 +687,36 @@ pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
 static void system_turn(void)
 {
     jobs_wait();                         /* the system may take the screens away in aptMainLoop */
+    n3ds_gpu_idle();
     top_wait();
     if (!g_quit && !aptMainLoop()) {     /* HOME > close: the engine shuts down in order */
         PAL_Log("APT: exit requested");
         g_quit = 1;
     }
 }
+
+/* For pal_gpu_n3ds.c */
+void n3ds_top_turn(void) { system_turn(); }
+u16 *n3ds_top_buffer(int i) { return top.buffer[i]; }
+
+int n3ds_top_take(void)
+{
+    int i;
+
+    LightLock_Lock(&top.lock);
+    i = pace_take(&top.pace);
+    LightLock_Unlock(&top.lock);
+    return i;
+}
+
+void n3ds_top_ready(int i)
+{
+    LightLock_Lock(&top.lock);
+    pace_ready(&top.pace, i);
+    LightLock_Unlock(&top.lock);
+}
+
+void n3ds_top_refresh(void) { gspSetEventCallback(GSPGPU_EVENT_VBlank0, on_refresh, NULL, false); }
 
 void PAL_Video_Update(void)
 {

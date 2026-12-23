@@ -1,0 +1,21 @@
+/*
+ * pal_n3ds_gpu.h - between pal_n3ds.c, which has the top screen's buffers, and pal_gpu_n3ds.c.
+ *
+ * Provenance: original.
+ */
+#ifndef TNP_PAL_N3DS_GPU_H
+#define TNP_PAL_N3DS_GPU_H
+
+#include <3ds.h>
+
+/* pal_n3ds.c */
+void n3ds_top_turn(void);                 /* before a picture: HOME, and waiting while one is ready already */
+int  n3ds_top_take(void);                 /* a buffer for the next picture */
+u16 *n3ds_top_buffer(int i);
+void n3ds_top_ready(int i);               /* it holds one; from any thread */
+void n3ds_top_refresh(void);              /* put its handler for the screen's refresh in place again */
+
+/* pal_gpu_n3ds.c: wait until no picture is under way. Nothing when the chip is not in use. */
+void n3ds_gpu_idle(void);
+
+#endif /* TNP_PAL_N3DS_GPU_H */

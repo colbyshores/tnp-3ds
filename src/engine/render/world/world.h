@@ -254,6 +254,9 @@ const World_Stats *World_LastStats(void);
  */
 void World_SetFarLimit(float depth);
 
+/* World_BoxVisible answers for this view from now on, as after World_CollectFaces, without a walk. */
+void World_CullView(const Ren_View *v);
+
 /*
  * World_BoxVisible — 0 when the box lies wholly beyond a screen edge of the view the last
  * World_CollectFaces was given, else 1. Also 1 when that view had another eye, or none:

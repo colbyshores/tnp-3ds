@@ -92,6 +92,7 @@
  */
 #include "scene.h"
 #include "actor_fx.h"
+#include "gpu/gpu_scene.h"
 #include "anim/anim.h"
 #include "engine_prof.h"
 
@@ -676,6 +677,7 @@ void Scene_FlushMungeCache(void)
     Sprite_FlushCache();
     scene_depth_free();
     row_free();
+    Gpu_Forget();
     PAL_Mem_Free(g_faces);
     g_faces = NULL;
     g_faces_cap = 0u;
@@ -977,6 +979,31 @@ typedef struct {
 } SceneLight;
 static SceneLight g_light[SCENE_LIGHTS];
 static int        g_lights;
+
+/* The GPU renderer's list: with colour, those marked for it alone too, and a flicker of its own. */
+static int scene_lights_chip(const EntityPool *pool, GpuLight out[SCENE_LIGHTS])
+{
+    static uint32_t random = 1u;
+    int             slot, n = 0;
+
+    for (slot = 0; pool != NULL && slot < ENTITY_MAX_SLOTS && n < SCENE_LIGHTS; slot++) {
+        const Entity *e;
+        float         at[3], radius;
+        uint32_t      level;
+
+        if (!Entity_IsLive(pool, slot))
+            continue;
+        e = Entity_ConstAt(pool, slot);
+        radius = (float) (Entity_GetRaw(e, 0x14cu / 4u) & 0xff0u);
+        level = Entity_GetRaw(e, 0x150u / 4u);
+        if ((Entity_Flags(e) & SCENE_EF_LIGHT) == 0u || !(radius > 0.0f) || level == 0u)
+            continue;
+        Entity_GetOrigin(e, at);
+        random = random * 1664525u + 1013904223u;
+        GpuLight_Set(&out[n++], at, radius, level, random >> 16);
+    }
+    return n;
+}
 
 static void scene_lights_collect(const EntityPool *pool)
 {
@@ -1358,6 +1385,8 @@ void Scene_UseEntityCursors(int on) { g_entity_cursors = on ? 1 : 0; }
  * moved ones into the collected set, keeping its order. */
 static Scene_FaceMergeFn g_face_merge;
 void Scene_SetFaceMerge(Scene_FaceMergeFn fn) { g_face_merge = fn; }
+static Scene_BrushFacesFn g_brush_faces;
+void Scene_SetBrushFaces(Scene_BrushFacesFn fn) { g_brush_faces = fn; }
 
 void Scene_SetAnimTime(float seconds)
 {
@@ -2827,7 +2856,8 @@ static int scene_face_texels(const Map *map, SceneTex *cache, const MapFace *fac
 
 /* Draw one of them. FF_TRANSLUCENT together with FF_TRANSLUCENT2 flickers between the two
  * tables at random in retail; no shipped face has both, and here the first one wins. */
-static void scene_clear_draw(const Map *map, const Ren_View *view, const MapFace *face)
+static int g_chip;                        /* this picture is the GPU renderer's */
+static void scene_clear_draw(const Map *map, const Ren_View *view, const MapFace *face, int brush)
 {
     SceneTex      *cache = g_tex_cache;           /* the world pass has seen to it */
     const uint32_t blend = face->flags & SCENE_BLEND_MASK;
@@ -2840,6 +2870,10 @@ static void scene_clear_draw(const Map *map, const Ren_View *view, const MapFace
 
     if (cache == NULL || face->textureId >= map->textureCount)
         return;
+    if (g_chip) {                         /* 0x48db90: real alpha */
+        Gpu_Face(face, brush, blend == 0u ? 255 : (blend & WORLD_FF_TRANSLUCENT) != 0u ? 150 : 100);
+        return;
+    }
     n = Proj_Face(view, face, row.v, PROJ_MAX_SCREEN_VERTS);
     if (n < 3 || scene_offscreen(row.v, n) ||
         !scene_depth_under(view, face, row.v, n, &row.under))
@@ -2870,7 +2904,7 @@ static void scene_clear_cuts(const Map *map, const Ren_View *view)
     int i;
 
     for (i = 0; i < g_clear.cut.count; i++)
-        scene_clear_draw(map, view, g_clear.cut.face[i]);
+        scene_clear_draw(map, view, g_clear.cut.face[i], 1);
 }
 
 /* The others, from the back. Draws those that come before an actor whose list key is `key`
@@ -2903,7 +2937,7 @@ static void scene_clear_until(const Map *map, const Ren_View *view, const float 
     const MapFace *f;
 
     for (; (f = scene_clear_next(org, key)) != NULL; g_clearNext++)
-        scene_clear_draw(map, view, f);
+        scene_clear_draw(map, view, f, g_clearNext < g_clear.brush.count);
 }
 
 /* Is (x, y) inside the face seen from above? Convex, either winding, 0.1 slack. */
@@ -3671,6 +3705,35 @@ typedef struct {
     int          slot, tint;
 } SceneActor;
 
+/* The same for the GPU renderer (0x48e520): its light is the floor's colour and the moving lights'. */
+static int scene_chip_actor(const SceneActor *w, const SpriteFrame *sf, const Sprite_Actor *a,
+                            const Ren_View *view, const MapFace *floor, int shadow)
+{
+    Ren_Vec3    corner[4];
+    float       rgb[3] = { 0.0f, 0.0f, 0.0f };
+    int         k, final = 1, alpha = shadow ? 150 : 255;
+
+    if (!Sprite_ActorCorners(sf, a, view, corner))
+        return 0;
+    if (!shadow && a->blend != SPRITE_BLEND_NONE) {
+        alpha = a->blend == SPRITE_BLEND_OVER ? 150 : 100;
+        rgb[0] = rgb[1] = rgb[2] = 205.0f;
+    } else if (!shadow && (w->flags & SPRITE_AF_PULSE) != 0u) {
+        const float t = scene_anim_elapsed > 0.0f ? fmodf(scene_anim_elapsed, 2.0f) : 0.0f;
+
+        for (k = 0; k < 3; k++)
+            rgb[k] = 100.0f + 64.0f * sinf(t * SCENE_PI + (float) w->slot * 0.34906584f);
+    } else if (!shadow) {
+        const float at[3] = { a->pos.x, a->pos.y, a->pos.z + a->lift };
+
+        Gpu_SpriteLight(rgb, floor, at, (w->flags & SPRITE_AF_FULLBRIGHT) != 0u);
+        final = 0;
+    }
+    Gpu_Sprite(w->frame.sfdNameIndex, w->frame.sfdFrameIndex, sf, shadow ? NULL : a->tint,
+               shadow ? 0 : w->tint & 0xff, corner, a->mirror, rgb, final, alpha);
+    return 1;
+}
+
 /* Draw one, or its floor shadow. 1 = it is in the row (its pixels will be in g_row->count[count]),
  * 0 = nothing to draw, -1 = it has no picture. */
 static int scene_draw_actor(const SceneEntPass *ps, const SceneActor *w, int shadow, int *height,
@@ -3708,7 +3771,7 @@ static int scene_draw_actor(const SceneEntPass *ps, const SceneActor *w, int sha
     if (scene_out_of_view(ps->view, a.pos, reach) ||
         (!shadow && ps->ds->zbuf != NULL && scene_sphere_hidden(ps->view, a.pos, reach)))
         return 0;
-    if (shadow || (flags & (SPRITE_AF_PULSE | SPRITE_AF_FULLBRIGHT)) == 0u)
+    if (shadow || g_chip || (flags & (SPRITE_AF_PULSE | SPRITE_AF_FULLBRIGHT)) == 0u)
         floor = scene_floor_face(ps->map, w->org, &floorZ);
     if (shadow) {                         /* 0x493560 case 1: laid on the floor, offset */
         const float up = w->org[2] - floorZ;
@@ -3720,6 +3783,11 @@ static int scene_draw_actor(const SceneEntPass *ps, const SceneActor *w, int sha
         a.pos.z  = floorZ + 3.0f;
         a.lift   = 0.0f;
         a.type   = SPRITE_TYPE_FLOOR;
+    }
+    if (g_chip)
+        return scene_chip_actor(w, &sf, &a, ps->view, floor, shadow);
+    if (shadow) {
+        a.row = SPRITE_ROW_IDENTITY;
     } else if (flags & SPRITE_AF_PULSE) {                /* 0x491674: two-second swing */
         const float t = scene_anim_elapsed > 0.0f ? fmodf(scene_anim_elapsed, 2.0f) : 0.0f;
 
@@ -3874,6 +3942,10 @@ static void scene_effect_line(void *user, const float a[3], const float b[3], in
     RowLine             row;
     int                 i, k;
 
+    if (g_chip) {
+        Gpu_Line(a, b, (uint8_t) color);  /* 0x491fb0 does not look at the flags */
+        return;
+    }
     for (i = 0; i < 2; i++) {
         const Ren_Vec3 d = Ren_V3Sub(i == 0 ? Ren_V3(a[0], a[1], a[2]) : Ren_V3(b[0], b[1], b[2]),
                                      v->origin);
@@ -3912,6 +3984,11 @@ static void scene_particle_box(void *user, const Ren_ParticleBox *box)
     RowBox row;
 
     (void) user;
+    if (g_chip) {
+        Gpu_Particle(box->middle[0], box->middle[1], 1.0f / box->near, box->size,
+                     box->ink[(box->y[1] - box->y[0]) / 2], box->blend ? 128 : 255);
+        return;
+    }
     row.item.count = -1;
     row.box = *box;
     row_add(&row.item, ROW_BOX,
@@ -4031,7 +4108,7 @@ static void scene_draw_entities(SceneEntPass *ps)
                        Entity_GetFloat(e, SCENE_ENT_M_CENTRE);
         if (blended || ((flags & SPRITE_AF_SHADOW) != 0u &&
                         (there || (flags & SPRITE_AF_SHADOW_ANY) != 0u))) {
-            const int maybe = !blended && (flags & SPRITE_AF_SHADOW_ANY) == 0u;
+            const int maybe = !blended && (flags & SPRITE_AF_SHADOW_ANY) == 0u && !g_chip;
 
             early[earlies].slot = slot;
             early[earlies].shadow = blended ? 0 : 1 + maybe;
@@ -4444,6 +4521,67 @@ static void scene_preload(const Map *map, const EntityPool *pool)
     PAL_Log(msg);
 }
 
+static int scene_chip_late(const MapFace *face, void *unused)
+{
+    (void) unused;
+    return scene_faces_add(&g_clear.world, face);
+}
+
+/* The picture by way of the GPU renderer: the same things in the same order, without a pixel. Returns
+ * the number of faces, -1 on an error. */
+static int scene_render_chip(const Map *map, const Ren_View *view, const EntityPool *pool, uint8_t *fb,
+                             int *facesDrawn)
+{
+    GpuLight        light[SCENE_LIGHTS];
+    Ren_Framebuffer framebuf;
+    Ren_DrawState   ds;
+    SceneEntPass    ents;
+    SceneTex       *cache;
+    WorldFace      *collected = scene_face_list(map->faceCount);
+    int             n = 0, i, kept = 0, was;
+
+    if (collected == NULL)
+        return -1;
+    Gpu_Begin(map, s_munge_map_sig, view, light, scene_lights_chip(pool, light),
+              scene_liquid_elapsed >= 0.0f ? scene_liquid_elapsed : scene_anim_elapsed);
+    g_clear.world.count = g_clear.brush.count = g_clear.cut.count = 0;
+    g_clearNext = 0;
+    cache = scene_tex_cache_ensure(map);
+    if (cache == NULL)
+        return -1;
+    was = Prof_Enter(PROF_WALK);
+    World_CullView(view);
+    if (g_brush_faces != NULL) {
+        const float at[3] = { view->origin.x, view->origin.y, view->origin.z };
+
+        n = g_brush_faces(map, at, collected, (int) map->faceCount);
+    }
+    for (i = 0; i < n; i++)
+        if (collected[i].face != NULL && !scene_clear_note(map, cache, &collected[i]))
+            collected[kept++] = collected[i];
+    (void) Prof_Enter(PROF_FACES);
+    Gpu_Static(scene_chip_late, NULL, collected, kept);
+    (void) Prof_Enter(PROF_SPRITES);
+    Ren_FramebufferBind(&framebuf, fb, view->width, view->width, view->height);
+    Ren_DrawStateInit(&ds, &framebuf);
+    memset(&ents, 0, sizeof ents);
+    ents.map = map;
+    ents.ds = &ds;
+    ents.view = view;
+    ents.pool = pool;
+    g_chip = 1;
+    scene_clear_cuts(map, view);
+    if (pool != NULL)
+        scene_draw_entities(&ents);
+    scene_clear_until(map, view, NULL, 0.0f);
+    g_chip = 0;
+    Gpu_End();
+    Prof_Leave(was);
+    if (facesDrawn != NULL)
+        *facesDrawn = Gpu_Stats()->faces;
+    return Gpu_Stats()->faces;
+}
+
 static int scene_render_frame(const Map *map, int w, int h, uint8_t *fb,
                         int *facesDrawn, const Scene_Camera *override,
                         const Scene_ActorSprite *actors, int actorCount,
@@ -4540,6 +4678,15 @@ static int scene_render_frame(const Map *map, int w, int h, uint8_t *fb,
     /* Proj_Face reads the eye from view.origin (set above); set the projection
      * lane's per-frame origin too so the two cannot drift. */
     Proj_SetCameraOrigin(camPos);
+
+    if (Gpu_On() && stats == NULL && actorCount == 0) {
+        int drawn;
+
+        Gpu_FitView(&view);
+        drawn = scene_render_chip(map, &view, pool, fb, facesDrawn);
+        Prof_Leave(was);
+        return drawn;
+    }
 
     /* --- framebuffer + draw state over the caller's buffer --------------- */
     Ren_FramebufferBind(&framebuf, fb, w, w, h);

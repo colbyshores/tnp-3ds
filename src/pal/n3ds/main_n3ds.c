@@ -11,9 +11,9 @@
 
 int Engine_Main(int argc, char **argv);
 
-/* libctru splits memory between malloc and linear (GPU/DSP) space; the engine needs
- * nearly all of it in malloc. */
-u32 __ctru_linear_heap_size = 4u * 1024u * 1024u;
+/* libctru splits memory between malloc and linear (GPU/DSP) space; the engine needs most of it in malloc.
+ * The GPU renderer has its corners, sprites and what does not fit into video memory in the other. */
+u32 __ctru_linear_heap_size = 14u * 1024u * 1024u;
 u32 __stacksize__ = 256u * 1024u;
 
 int main(void)

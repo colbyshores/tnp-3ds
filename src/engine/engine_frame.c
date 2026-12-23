@@ -47,6 +47,7 @@
 #include "engine_subsystems.h"
 #include "world/world_effects.h"
 #include "world/world.h"
+#include "gpu/gpu_scene.h"
 #include "scene/scene.h"
 #include "entity/entity.h"
 #include "input/input.h"
@@ -793,6 +794,7 @@ typedef struct {
 } Unfinished;
 static Unfinished  g_unfinished[2];
 static Unfinished *g_later;               /* this frame's; NULL = there is none */
+static uint8_t    *g_over;                /* this frame's picture is the GPU renderer's, under this one */
 
 static void live_blit(uint8_t *dst, int stride, const uint8_t *fb)
 {
@@ -853,7 +855,7 @@ static void screen_scale_step(void)
 /* Can this frame's picture be left unfinished? The PDD's panel over it has black in it. */
 static int may_leave(void)
 {
-    return PAL_Jobs_Helper() && Engine_Map() != NULL && !Menu_IsOpen() && !ConsoleUI_IsOpen() &&
+    return !Gpu_On() && PAL_Jobs_Helper() && Engine_Map() != NULL && !Menu_IsOpen() && !ConsoleUI_IsOpen() &&
            (EnginePlayers_Pdd()->openSection < 0 || PAL_Video_SecondScreen(NULL, NULL));
 }
 
@@ -883,7 +885,8 @@ static void phase_render(void)
     screen_scale_step();
     Ren_ScreenSubRect(stride, height, Ren_ScreenScale(), &sub);
 
-    if (Menu_IsOpen()) {
+    g_over = NULL;
+    if (Menu_IsOpen() && !(Gpu_On() && map != NULL)) {
         (void)Menu_Draw(live_fb, LIVE_W, LIVE_H, Menu_Font(), 15);
         if (ConsoleUI_IsOpen())
             (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
@@ -964,6 +967,12 @@ static void phase_render(void)
             g_cam_origin_ready = 1;
             g_cam_view_pitch_applied = pitch;
         }
+        if (EngineScript_Eye(o, &yaw, &pitch)) {       /* a test looks from elsewhere */
+            memcpy(cam.origin, o, sizeof o);
+            cam.yawDeg = yaw;
+            cam.pitchDeg = pitch;
+            cam.rollDeg = 0.0f;
+        }
     }
 
     /* Rasterise the world at the centred sub-rect size (render_w x render_h,
@@ -978,15 +987,23 @@ static void phase_render(void)
         if (rw > LIVE_W) rw = LIVE_W;
         if (rh > LIVE_H) rh = LIVE_H;
 
-        const int full = rw == LIVE_W && rh == LIVE_H;      /* no border: draw it in place */
+        const int gpu = Gpu_On(), still = gpu && Menu_IsOpen();
+        const int full = gpu || (rw == LIVE_W && rh == LIVE_H);      /* no border: draw it in place */
         /* the PDD's panel over the picture has black in it */
         const int later = full && may_leave();
         uint8_t  *over;
         int y, was = Prof_Enter(PROF_SPRITES);
-        Scene_RunPictures((float)fr.frame_time);   /* 0x486a67: with every picture of the world */
+        if (gpu) {                        /* the chip fills the screen */
+            rw = LIVE_W;
+            rh = LIVE_H;
+            PAL_Gpu_Wait();               /* the last picture is shown from there */
+            memset(g_unfinished[0].over, 0, sizeof g_unfinished[0].over);
+            g_over = (uint8_t *)g_unfinished[0].over;
+        }
+        Scene_RunPictures(still ? 0.0f : (float)fr.frame_time);   /* 0x486a67: with every picture of the world */
         Engine_SyncClactors();
         /* 0x48bd30 runs just before the picture, with the client's time step (DAT_006bc684). */
-        (void)Ren_ParticleThink(Engine_Particles(),
+        (void)Ren_ParticleThink(Engine_Particles(), still ? 0.0f :
                                 fr.frame_time > 0.1 ? 0.1f
                                 : fr.frame_time >= 0.0 ? (float)fr.frame_time : 0.0f);
         Scene_SetParticles(Engine_Particles());
@@ -1004,7 +1021,7 @@ static void phase_render(void)
             g_later->fb = live_fb = live_fbs[i];
             memset(g_later->over, 0, sizeof g_later->over);
         }
-        over = later ? (uint8_t *)g_later->over : live_fb;
+        over = later ? (uint8_t *)g_later->over : gpu ? g_over : live_fb;
         PAL_FpuBeginRender();
         Scene_LeaveRow(later);
         (void)Scene_RenderMapToIndex8Entities(map, rw, rh, full ? live_fb : world_fb, &drawn,
@@ -1047,11 +1064,13 @@ static void phase_render(void)
             Prof_Leave(was);
         }
 
+        if (still)                        /* the world stays behind the menu */
+            (void)Menu_Draw(over, LIVE_W, LIVE_H, Menu_Font(), 15);
         if (ConsoleUI_IsOpen())
-            (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
+            (void)ConsoleUI_Draw(gpu ? over : live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
 
         fr.faces_drawn = (unsigned long)(drawn > 0 ? drawn : 0);
-        if (!later)
+        if (!later && !gpu)
             live_blit(dst, stride, live_fb);
         (void)height;
     }
@@ -1174,7 +1193,10 @@ static void phase_present(void)
 {
     Ren_Present_SyncBlitGate();   /* no-op until a Blit decision; then hand it to PAL */
     Engine_SecondScreen();
-    if (g_later != NULL) {
+    if (g_over != NULL) {
+        Gpu_Show(g_over, LIVE_W, LIVE_H);
+        g_over = NULL;
+    } else if (g_later != NULL) {
         const int bands = Scene_RowBands(&g_later->row);
 
         PAL_Video_UpdateAfter(live_band, bands, live_finish, g_later);

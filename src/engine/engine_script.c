@@ -23,6 +23,17 @@ static Line *g_line;                        /* as many as the file has */
 static int   g_count, g_active;
 static int   g_other;                       /* line number of the first line that is no key, 0 = none */
 static void (*g_driver)(int frame);
+static float g_eye[5];                      /* the view of `eye` */
+static int   g_eyeOn;
+
+int EngineScript_Eye(float at[3], float *yaw, float *pitch)
+{
+    if (!g_eyeOn) return 0;
+    memcpy(at, g_eye, 3 * sizeof at[0]);
+    *yaw = g_eye[3];
+    *pitch = g_eye[4];
+    return 1;
+}
 
 void EngineScript_SetDriver(void (*driver)(int frame)) { g_driver = driver; }
 int  EngineScript_Active(void) { return g_active; }
@@ -83,7 +94,7 @@ static void warn(int number, const char *what)
  * not one is reported and left out rather than run in part. */
 static int parse_line(const char *text, int number, Line *out)
 {
-    static const char *const ops[] = { "down", "up", "tap", "cmd", "warp", "shot", "state", "list" };
+    static const char *const ops[] = { "down", "up", "tap", "cmd", "warp", "shot", "state", "list", "eye" };
     const char *q = text;
     char        frame[10];                  /* nine digits: more frames than a year has */
     const char *f = frame;
@@ -120,7 +131,7 @@ int EngineScript_KeysOptions(int argc, char **argv)
 {
     static const struct { const char *name; int values; } ok[] = {
         { "--keys-only", 0 }, { "--script", 1 }, { "--vpk", 1 }, { "--map", 1 }, { "--zone-mb", 1 },
-        { "--media", 1 }, { "--no-intro", 0 }, { "--flics", 0 }, { "--menu", 0 }, { "--window", 0 },
+        { "--media", 1 }, { "--no-intro", 0 }, { "--flics", 0 }, { "--menu", 0 }, { "--window", 0 }, { "--renderer", 1 }, { "--look", 1 }, { "--light", 1 },
         { "--frames", 1 }
     };
     char   line[120];
@@ -293,6 +304,12 @@ void EngineScript_Input(int frame)
         if (strcmp(op, "down") == 0) Engine_HandleKey(k, 1);
         else if (strcmp(op, "up") == 0) Engine_HandleKey(k, 0);
         else if (strcmp(op, "cmd") == 0) Console_StuffCmd(g_line[i].arg, 0);
+        else if (strcmp(op, "eye") == 0) {
+            const char *q = g_line[i].arg;
+            int         n;
+            g_eyeOn = *q != '\0';
+            for (n = 0; n < 5; n++) g_eye[n] = (float)parse_int(&q);
+        }
         else if (strcmp(op, "warp") == 0 && Engine_FindPlayerSlot() >= 0) {
             const char *q = g_line[i].arg;
             Entity *e = Entity_At(Engine_EntityPool(), Engine_FindPlayerSlot());
@@ -314,7 +331,21 @@ void EngineScript_Present(int frame)
         else if (strcmp(g_line[i].op, "shot") == 0) {
             uint8_t *px; int stride, h, x, y; pal_file f; char hdr[32];
             static uint8_t pal[768];
+            pal_gpu_info gpu;
+            uint8_t *rgb;
             static uint8_t row[3 * 1024];
+            if (PAL_Gpu_Info(&gpu)) {                 /* what the chip has drawn */
+                rgb = PAL_Mem_Alloc((size_t)gpu.width * (size_t)gpu.height * 3u);
+                if (rgb != NULL && PAL_Gpu_ReadPixels(rgb, gpu.width, gpu.height) &&
+                    PAL_FS_OpenMode(g_line[i].arg, &f, NULL, PAL_FS_WRITE) == PAL_OK) {
+                    snprintf(hdr, sizeof hdr, "P6\n%d %d\n255\n", gpu.width, gpu.height);
+                    PAL_FS_Write(f, hdr, strlen(hdr));
+                    PAL_FS_Write(f, rgb, (size_t)gpu.width * (size_t)gpu.height * 3u);
+                    PAL_FS_Close(f);
+                }
+                PAL_Mem_Free(rgb);
+                continue;
+            }
             if (Engine_FlicPalette() != NULL)
                 memcpy(pal, Engine_FlicPalette(), sizeof pal);
             else if (!Tex_PresentPalette(Console_GetFloat("GAMMA", 0.8f), Console_GetFloat("BRIGHTNESS", 0.5f), Console_GetFloat("CONTRAST", 0.5f), pal))

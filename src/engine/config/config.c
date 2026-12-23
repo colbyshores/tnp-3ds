@@ -49,7 +49,7 @@ typedef struct {
  * Config_Load().
  */
 static config_state_t cfg = {
-    { { NULL }, 0, NULL, 0, 0, 0, CONFIG_ZONE_DEFAULT_BYTES },
+    { .light = 100, .zone_bytes = CONFIG_ZONE_DEFAULT_BYTES },
     { { 0 } },
     { 0 }
 };
@@ -188,6 +188,9 @@ config_result Config_Load(int argc, char **argv)
         cfg.pub.vpk_paths[i] = NULL;
     cfg.pub.map_name = NULL;
     cfg.pub.show_window = 0;
+    cfg.pub.gpu = 0;
+    cfg.pub.look = 0;
+    cfg.pub.light = 100;
     cfg.pub.start_menu = 0;
     cfg.pub.zone_bytes = CONFIG_ZONE_DEFAULT_BYTES;
     for (i = 0; i < CONFIG_MAX_PACKS; i++)
@@ -239,6 +242,19 @@ config_result Config_Load(int argc, char **argv)
             i++;
         } else if (cfg_streq(arg, "--window")) {
             cfg.pub.show_window = 1;
+        } else if (cfg_streq(arg, "--renderer") && i + 1 < argc) {
+            cfg.pub.gpu = cfg_streq(argv[++i], "gpu");
+        } else if (cfg_streq(arg, "--look") && i + 1 < argc) {
+            i++;
+            cfg.pub.look = cfg_streq(argv[i], "combined");
+        } else if (cfg_streq(arg, "--light") && i + 1 < argc) {
+            unsigned long percent = 0;
+
+            if (!cfg_parse_ulong(argv[++i], &percent) || percent < 10 || percent > 800) {
+                PAL_Log("CFG: --light takes a number from 10 to 800");
+                return CONFIG_ERROR;
+            }
+            cfg.pub.light = (int)percent;
         } else if (cfg_streq(arg, "--menu")) {
             cfg.pub.start_menu = 1;
         } else if (cfg_streq(arg, "--script") || cfg_streq(arg, "--demo-follow")) {

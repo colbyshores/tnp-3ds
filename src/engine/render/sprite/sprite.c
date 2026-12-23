@@ -1177,17 +1177,12 @@ int Sprite_LightRow(int stored)
     return (255 - light) >> 2;
 }
 
-int Sprite_ActorQuad(const Ren_DrawState *ds, const SpriteFrame *frame, const Sprite_Actor *a,
-                     const Ren_View *v, SpriteQuad *out)
+/* Where an actor's quad is: its axes, its extent along them, and its anchor. 0 = there is none. */
+static int spr_place(const SpriteFrame *frame, const Sprite_Actor *a, const Ren_View *v,
+                     SpriteBasis *b, SprExtent *e, Ren_Vec3 *pos)
 {
-    Ren_DrawState at;
-    SpriteBasis b;
-    SprExtent   e;
-    Ren_Vec3    pos;
-    float       lift;
+    float lift;
 
-    if (!ds || !frame || !a || !v || !ds->fb || !ds->fb->pixels)
-        return -1;
     if (!frame->pixels || frame->width <= 0 || frame->height <= 0 ||
         !(a->hscale > 0.0f) || !(a->vscale > 0.0f) || !spr_finite(a->hscale) ||
         !spr_finite(a->vscale) || !spr_finite(a->pos.x) || !spr_finite(a->pos.y) ||
@@ -1200,41 +1195,71 @@ int Sprite_ActorQuad(const Ren_DrawState *ds, const SpriteFrame *frame, const Sp
             return 0;
     }
     /* A vector sprite's supplied direction is the third row of the view matrix. */
-    if (!Sprite_OrientationBasis(a->type, a->angles, v->forward, v, a->pos, &b))
+    if (!Sprite_OrientationBasis(a->type, a->angles, v->forward, v, a->pos, b))
         return 0;
 
     if (a->mirror) {
-        e.left  = (float)(frame->originX - frame->width);
-        e.right = (float)frame->originX;
+        e->left  = (float)(frame->originX - frame->width);
+        e->right = (float)frame->originX;
     } else {
-        e.left  = (float)-frame->originX;
-        e.right = (float)(frame->width - frame->originX);
+        e->left  = (float)-frame->originX;
+        e->right = (float)(frame->width - frame->originX);
     }
-    e.left  *= a->hscale;
-    e.right *= a->hscale;
-    e.top    = a->vscale * (float)frame->originY;
-    e.bottom = a->vscale * (float)(frame->originY - frame->height);
-    e.mirror = a->mirror != 0;
+    e->left  *= a->hscale;
+    e->right *= a->hscale;
+    e->top    = a->vscale * (float)frame->originY;
+    e->bottom = a->vscale * (float)(frame->originY - frame->height);
+    e->mirror = a->mirror != 0;
 
     lift = a->lift;
     if (a->type == SPRITE_TYPE_VECTOR) {  /* raised until its lowest corner is clear */
-        const float w[2] = { e.left, e.right }, h[2] = { e.top, e.bottom };
+        const float w[2] = { e->left, e->right }, h[2] = { e->top, e->bottom };
         float far2 = 0.0f, clear;
         int   i;
         for (i = 0; i < 4; i++) {
-            float x = b.right.x * w[i & 1] + b.up.x * h[i >> 1];
-            float y = b.right.y * w[i & 1] + b.up.y * h[i >> 1];
+            float x = b->right.x * w[i & 1] + b->up.x * h[i >> 1];
+            float y = b->right.y * w[i & 1] + b->up.y * h[i >> 1];
             if (x * x + y * y > far2)
                 far2 = x * x + y * y;
         }
-        clear = (1.0f - b.normal.z * b.normal.z) * far2;
+        clear = (1.0f - b->normal.z * b->normal.z) * far2;
         clear = clear > 0.0f ? sqrtf(clear) : 0.0f;
         if (clear > lift)
             lift = clear;
     }
-    pos = a->pos;
-    pos.z += lift;
+    *pos = a->pos;
+    pos->z += lift;
+    return 1;
+}
 
+int Sprite_ActorCorners(const SpriteFrame *frame, const Sprite_Actor *a, const Ren_View *v,
+                        Ren_Vec3 corner[4])
+{
+    SpriteBasis b;
+    SprExtent   e;
+    Ren_Vec3    pos;
+    int         i;
+
+    if (!spr_place(frame, a, v, &b, &e, &pos))
+        return 0;
+    for (i = 0; i < 4; i++)
+        corner[i] = Ren_V3Add(Ren_V3Add(pos, Ren_V3Scale(b.right, i == 0 || i == 3 ? e.left : e.right)),
+                              Ren_V3Scale(b.up, i < 2 ? e.top : e.bottom));
+    return 1;
+}
+
+int Sprite_ActorQuad(const Ren_DrawState *ds, const SpriteFrame *frame, const Sprite_Actor *a,
+                     const Ren_View *v, SpriteQuad *out)
+{
+    Ren_DrawState at;
+    SpriteBasis b;
+    SprExtent   e;
+    Ren_Vec3    pos;
+
+    if (!ds || !frame || !a || !v || !ds->fb || !ds->fb->pixels)
+        return -1;
+    if (!spr_place(frame, a, v, &b, &e, &pos))
+        return 0;
     out->tint  = a->tint;
     out->trans = a->trans;
     out->colormap = g_colormap;

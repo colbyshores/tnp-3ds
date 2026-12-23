@@ -44,6 +44,14 @@ uint32_t Tex_LiquidFaceFlags(const char *texture, uint32_t flags);
 /* The picture of an entry at `seconds` of level time. 0 = not available. */
 int Tex_LiquidImage(int entry, float seconds, LiquidImage *out);
 
+/* The same for a chip (0x493b80): a warped liquid is one of LIQUID_GPU_FRAMES ready pictures, `frame`,
+ * and its scroll comes apart from it, to be added to (u, v). A sequence has its picture in `frame`, too.
+ * 0 = there is no such entry. */
+#define LIQUID_GPU_FRAMES 8
+int Tex_LiquidChip(int entry, float seconds, int *frame, float scroll[2], int *sequence);
+/* That picture: width * height bytes into `out`, or its size only (out NULL). 0 = not available. */
+int Tex_LiquidChipImage(int entry, int frame, int *width, int *height, uint8_t *out);
+
 /* Give back textures and buffers (a level ends); the list stays. */
 void Tex_LiquidFlush(void);
 

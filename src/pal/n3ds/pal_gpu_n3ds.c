@@ -1,0 +1,681 @@
+/*
+ * pal_gpu_n3ds.c - pal.h, 10, on the console's PICA200, by way of citro3d.
+ *
+ * Provenance: original.
+ *
+ * The chip draws the picture that is being shown next while the game goes on. It draws into video memory and then
+ * copies the result, turned to the panel's colours, into one of the top screen's three buffers; when that is done
+ * the picture is `ready` for pace.h, exactly as one that the software renderer has written.
+ *
+ * What differs from the desktop: 5 bits a channel in textures; at most 8 moving lights on a draw (the first
+ * ones of the game's list); and a straight line for the gamma curve, for the chip has no table behind the sum of
+ * all light.
+ *
+ * Moving light: rgb * (1 - d*d / R*R) for each pixel. The lighting unit's second colour is, without any of its
+ * tables, light colour x material x distance table, whatever way the surface looks; the table is that falloff
+ * over d / R.
+ */
+#include <3ds.h>
+#include <citro3d.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../common/gpu.h"
+#include "../common/jobs.h"
+#include "pal_n3ds_gpu.h"
+#include "texels.h"
+
+extern const u8  gpu_shbin[];
+extern const u32 gpu_shbin_size;
+
+#define W 400
+#define H 240
+#define LIGHTS 8
+#define OVER_W 512                        /* the picture over everything: its texture */
+#define OVER_H 256
+#define VRAM_SPARE (64u * 1024u)
+
+typedef struct { C3D_Tex tex; u8 used, light; } Texture;
+
+static struct {
+    int                up;
+    C3D_RenderTarget  *target;
+    DVLB_s            *dvlb;
+    shaderProgram_s    program;
+    int                uEye, uClip[4], uShift;
+    C3D_LightEnv       env;
+    C3D_Light          lamp[LIGHTS];
+    C3D_LightLutDA     falloff;
+    Texture            texture[PAL_GPU_TEXTURES];
+    C3D_Tex            old[256];          /* freed, but the chip may still be reading them */
+    int                olds;
+    pal_gpu_vertex    *lasting;
+    pal_gpu_vertex    *vertex[2];         /* one the game writes, one the chip reads; four more for the overlay */
+    u16               *index[2];
+    int                side, nvertex, nindex;
+    pal_gpu_picture    picture;
+    int                showing;           /* `draw` may be under way: PAL_Gpu_Wait before touching anything */
+    u8                *shown;             /* the picture that the overlay's texture holds */
+    u16                overColor[256];
+    int                overW, overH;
+    LightEvent         done;
+    volatile int       buffer;            /* the picture under way goes to this one, or -1 */
+    int                last;              /* the last one that was finished */
+    /* for the log */
+    u32                pictures;
+    float              draws, most;
+} *G;
+
+/* ---- the chip and the screen ------------------------------------------------------ */
+
+/* In libctru's event thread, when a copy is done: the picture's, if one is under way. */
+static void on_copied(void *unused)
+{
+    int i;
+
+    (void)unused;
+    if (G == NULL || (i = G->buffer) < 0)
+        return;
+    G->buffer = -1;
+    n3ds_top_ready(i);
+    LightEvent_Signal(&G->done);
+}
+
+void n3ds_gpu_idle(void)
+{
+    if (G == NULL || !G->up)
+        return;
+    while (G->buffer >= 0)                /* a chip that hangs does not hang the game */
+        if (LightEvent_WaitTimeout(&G->done, 1000000000LL) != 0) {
+            PAL_Log("GPU: no answer for a second, picture given up");
+            on_copied(NULL);
+        }
+}
+
+/* The chip reads nothing now: give back what was freed. */
+static void old_out(void)
+{
+    while (G->olds > 0)
+        C3D_TexDelete(&G->old[--G->olds]);
+}
+
+static void *linear(size_t n)
+{
+    void *p = linearAlloc(n);
+
+    if (p == NULL && G->olds > 0) {
+        n3ds_gpu_idle();
+        old_out();
+        p = linearAlloc(n);
+    }
+    return p;
+}
+
+/* ---- opening and closing ------------------------------------------------------------ */
+
+static float falloff(float d, float unused, float unused2) { (void)unused; (void)unused2; return 1.0f - d * d; }
+
+static int start(void)
+{
+    static const C3D_Material one = { { 0 }, { 0 }, { 1.0f, 1.0f, 1.0f }, { 0 }, { 0 } };
+    static const char *const  row[4] = { "clipx", "clipy", "clipz", "clipw" };
+    C3D_AttrInfo             *attr;
+    u8                        white[64];
+    int                       i;
+
+    G->target = C3D_RenderTargetCreate(H, W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    G->dvlb = DVLB_ParseFile((u32 *)(uintptr_t)gpu_shbin, gpu_shbin_size);
+    if (G->target == NULL || G->dvlb == NULL)
+        return 0;
+    shaderProgramInit(&G->program);
+    shaderProgramSetVsh(&G->program, &G->dvlb->DVLE[0]);
+    C3D_BindProgram(&G->program);
+    G->uEye = shaderInstanceGetUniformLocation(G->program.vertexShader, "eye");
+    G->uShift = shaderInstanceGetUniformLocation(G->program.vertexShader, "shift");
+    for (i = 0; i < 4; i++)
+        G->uClip[i] = shaderInstanceGetUniformLocation(G->program.vertexShader, row[i]);
+    attr = C3D_GetAttrInfo();
+    AttrInfo_Init(attr);
+    AttrInfo_AddLoader(attr, 0, GPU_FLOAT, 3);
+    AttrInfo_AddLoader(attr, 1, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(attr, 2, GPU_SHORT, 2);
+    AttrInfo_AddLoader(attr, 3, GPU_UNSIGNED_BYTE, 4);
+
+    C3D_LightEnvInit(&G->env);
+    C3D_LightEnvMaterial(&G->env, &one);
+    C3D_LightEnvClampHighlights(&G->env, false);          /* also on the side away from the light */
+    LightLutDA_Create(&G->falloff, falloff, 0.0f, 1.0f, 0.0f, 0.0f);
+    for (i = 0; i < LIGHTS; i++) {
+        C3D_LightInit(&G->lamp[i], &G->env);
+        C3D_LightAmbient(&G->lamp[i], 0.0f, 0.0f, 0.0f);
+        C3D_LightDiffuse(&G->lamp[i], 0.0f, 0.0f, 0.0f);
+        C3D_LightSpecular1(&G->lamp[i], 0.0f, 0.0f, 0.0f);
+        C3D_LightDistAttnEnable(&G->lamp[i], true);
+        C3D_LightDistAttn(&G->lamp[i], &G->falloff);
+        C3D_LightEnable(&G->lamp[i], false);
+    }
+    for (i = 0; i < 2; i++) {
+        G->vertex[i] = (pal_gpu_vertex *)linearAlloc((PAL_GPU_VERTICES + 4) * sizeof (pal_gpu_vertex));
+        G->index[i] = (u16 *)linearAlloc((PAL_GPU_INDICES + 6) * sizeof (u16));
+        if (G->vertex[i] == NULL || G->index[i] == NULL)
+            return 0;
+    }
+    if (!C3D_TexInit(&G->texture[0].tex, OVER_W, OVER_H, GPU_RGBA5551))       /* 0 is the overlay's here */
+        return 0;
+    G->texture[0].used = 1;
+    C3D_TexSetFilter(&G->texture[0].tex, GPU_NEAREST, GPU_NEAREST);
+    memset(G->texture[0].tex.data, 0, G->texture[0].tex.size);
+    /* and the last one is white, for draws without a texture */
+    if (!C3D_TexInit(&G->texture[PAL_GPU_TEXTURES - 1].tex, 8, 8, GPU_L8))
+        return 0;
+    G->texture[PAL_GPU_TEXTURES - 1].used = 1;
+    memset(white, 255, sizeof white);
+    memcpy(G->texture[PAL_GPU_TEXTURES - 1].tex.data, white, sizeof white);
+    G->shown = (u8 *)calloc(OVER_W, OVER_H);
+    return G->shown != NULL;
+}
+
+int PAL_Gpu_Open(void)
+{
+    char line[120];
+
+    if (G != NULL)
+        return 1;
+    G = calloc(1, sizeof *G);
+    if (G == NULL)
+        return 0;
+    G->buffer = -1;
+    G->last = -1;
+    LightEvent_Init(&G->done, RESET_ONESHOT);
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+        free(G);
+        G = NULL;
+        return 0;
+    }
+    G->up = 1;
+    n3ds_top_refresh();                  /* citro3d has taken the refresh for itself */
+    gspSetEventCallback(GSPGPU_EVENT_PPF, on_copied, NULL, false);
+    if (!start()) {
+        PAL_Log("GPU: cannot be used, not enough memory");
+        PAL_Gpu_Close();
+        return 0;
+    }
+    snprintf(line, sizeof line, "GPU: PICA200, %lu KB of video memory and %lu KB of linear memory free",
+             (u32)vramSpaceFree() / 1024u, (u32)linearSpaceFree() / 1024u);
+    PAL_Log(line);
+    return 1;
+}
+
+void PAL_Gpu_Close(void)
+{
+    char line[120];
+    int  i;
+
+    if (G == NULL)
+        return;
+    PAL_Gpu_Wait();
+    n3ds_gpu_idle();
+    if (G->pictures > 0u) {
+        snprintf(line, sizeof line, "GPU: %lu pictures, the chip took %.1f ms on average, %.1f at most", G->pictures,
+                 (double)(G->draws / (float)G->pictures), (double)G->most);
+        PAL_Log(line);
+    }
+    gspSetEventCallback(GSPGPU_EVENT_PPF, NULL, NULL, false);
+    G->up = 0;
+    old_out();
+    for (i = 0; i < PAL_GPU_TEXTURES; i++)
+        if (G->texture[i].used)
+            C3D_TexDelete(&G->texture[i].tex);
+    for (i = 0; i < 2; i++) {
+        linearFree(G->vertex[i]);
+        linearFree(G->index[i]);
+    }
+    linearFree(G->lasting);
+    if (G->dvlb != NULL) {
+        shaderProgramFree(&G->program);
+        DVLB_Free(G->dvlb);
+    }
+    if (G->target != NULL)
+        C3D_RenderTargetDelete(G->target);
+    C3D_Fini();
+    n3ds_top_refresh();
+    free(G->shown);
+    free(G);
+    G = NULL;
+}
+
+int PAL_Gpu_Info(pal_gpu_info *out)
+{
+    if (G == NULL)
+        return 0;
+    out->width = W;
+    out->height = H;
+    out->lights = LIGHTS;
+    out->bytes = (int)(vramSpaceFree() + linearSpaceFree());
+    return 1;
+}
+
+/* ---- textures ------------------------------------------------------------------------- */
+
+static int texture_new(int w, int h, int mips, GPU_TEXCOLOR format, int large)
+{
+    const C3D_TexInitParams p = { (u16)w, (u16)h, (u8)(mips - 1), format, GPU_TEX_2D, false };
+    C3D_TexInitParams       v = p;
+    int                     i, tries;
+
+    if (G == NULL)
+        return 0;
+    PAL_Gpu_Wait();
+    for (i = 1; i < PAL_GPU_TEXTURES - 1 && G->texture[i].used; i++) { }
+    if (i == PAL_GPU_TEXTURES - 1)
+        return 0;
+    v.onVram = true;                      /* faster for the chip; for what stays as long as the map */
+    for (tries = 0; tries < 2; tries++) {
+        if ((large && vramSpaceFree() > VRAM_SPARE && C3D_TexInitWithParams(&G->texture[i].tex, NULL, v)) ||
+            C3D_TexInitWithParams(&G->texture[i].tex, NULL, p)) {
+            G->texture[i].used = 1;
+            return i;
+        }
+        if (G->olds == 0)
+            break;
+        n3ds_gpu_idle();
+        old_out();
+    }
+    return 0;
+}
+
+int PAL_Gpu_Texture(int w, int h, int mips, unsigned flags)
+{
+    const int t = texture_new(w, h, mips, GPU_RGBA5551, mips > 1);
+
+    if (t != 0) {
+        C3D_Tex *tex = &G->texture[t].tex;
+
+        C3D_TexSetFilter(tex, GPU_LINEAR, GPU_LINEAR);
+        C3D_TexSetFilterMipmap(tex, mips > 1 ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetWrap(tex, flags & PAL_GPU_CLAMP_U ? GPU_CLAMP_TO_EDGE : GPU_REPEAT,
+                       flags & PAL_GPU_CLAMP_V ? GPU_CLAMP_TO_EDGE : GPU_REPEAT);
+    }
+    return t;
+}
+
+static int in_vram(const void *p)
+{
+    return (uintptr_t)p >= OS_VRAM_VADDR && (uintptr_t)p < OS_VRAM_VADDR + OS_VRAM_SIZE;
+}
+
+void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint8_t rgba[256][4])
+{
+    C3D_Tex *tex;
+    u32      size;
+    u16     *to, *mid;
+    u16      color[256];
+    int      i;
+
+    if (G == NULL || texture <= 0 || texture >= PAL_GPU_TEXTURES - 1 || !G->texture[texture].used)
+        return;
+    PAL_Gpu_Wait();
+    tex = &G->texture[texture].tex;
+    for (i = 0; i < 256; i++)
+        color[i] = texel_5551(rgba[i]);
+    to = (u16 *)C3D_Tex2DGetImagePtr(tex, mip, &size);
+    mid = in_vram(to) ? (u16 *)linear(size) : to;
+    if (mid == NULL)
+        return;
+    texels_5551(mid, pixels, tex->width >> mip, tex->height >> mip, color);
+    GSPGPU_FlushDataCache(mid, size);
+    if (mid != to) {
+        C3D_SyncTextureCopy((u32 *)mid, 0, (u32 *)to, 0, size, 8);
+        linearFree(mid);
+    }
+}
+
+void PAL_Gpu_TextureFree(int texture)
+{
+    if (G == NULL || texture <= 0 || texture >= PAL_GPU_TEXTURES - 1 || !G->texture[texture].used)
+        return;
+    PAL_Gpu_Wait();
+    if (G->olds == (int)(sizeof G->old / sizeof G->old[0])) {
+        n3ds_gpu_idle();
+        old_out();
+    }
+    G->old[G->olds++] = G->texture[texture].tex;
+    G->texture[texture].used = 0;
+}
+
+int PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey)
+{
+    const int t = texture_new(w, h, 1, GPU_L8, 1);
+    C3D_Tex  *tex = &G->texture[t].tex;
+    u8       *mid;
+
+    if (t == 0)
+        return 0;
+    C3D_TexSetFilter(tex, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    mid = in_vram(tex->data) ? (u8 *)linear(tex->size) : (u8 *)tex->data;
+    if (mid == NULL) {
+        PAL_Gpu_TextureFree(t);
+        return 0;
+    }
+    texels_8(mid, grey, w, h);
+    GSPGPU_FlushDataCache(mid, tex->size);
+    if (mid != tex->data) {
+        C3D_SyncTextureCopy((u32 *)mid, 0, (u32 *)tex->data, 0, tex->size, 8);
+        linearFree(mid);
+    }
+    return t;
+}
+
+/* ---- corners ---------------------------------------------------------------------------- */
+
+int PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n)
+{
+    if (G == NULL || n > 65536)
+        return 0;
+    PAL_Gpu_Wait();
+    n3ds_gpu_idle();
+    linearFree(G->lasting);
+    G->lasting = (pal_gpu_vertex *)linear((size_t)n * sizeof *v);
+    if (G->lasting == NULL)
+        return 0;
+    memcpy(G->lasting, v, (size_t)n * sizeof *v);
+    return 1;
+}
+
+pal_gpu_vertex *PAL_Gpu_Vertices(int n, int *first)
+{
+    if (G == NULL)
+        return NULL;
+    PAL_Gpu_Wait();
+    if (G->nvertex + n > PAL_GPU_VERTICES)
+        return NULL;
+    *first = G->nvertex;
+    G->nvertex += n;
+    return G->vertex[G->side] + *first;
+}
+
+uint16_t *PAL_Gpu_Indices(int n, int *first)
+{
+    if (G == NULL)
+        return NULL;
+    PAL_Gpu_Wait();
+    if (G->nindex + n > PAL_GPU_INDICES)
+        return NULL;
+    *first = G->nindex;
+    G->nindex += n;
+    return G->index[G->side] + *first;
+}
+
+/* ---- the picture -------------------------------------------------------------------------- */
+
+static u32 grey_alpha(float grey, float alpha)
+{
+    const u32 g = grey <= 0.0f ? 0u : grey >= 1.0f ? 255u : (u32)(grey * 255.0f + 0.5f);
+    const u32 a = alpha <= 0.0f ? 0u : alpha >= 1.0f ? 255u : (u32)(alpha * 255.0f + 0.5f);
+
+    return g | g << 8 | g << 16 | a << 24;
+}
+
+/*
+ * The combiner's stages; numbers are bytes, cut at 0 and 255 after each.
+ *   PLAIN   0: texel x corner
+ *   LIT     0: corner x light texture                  (or the corner's alone)
+ *           1: + the moving lights
+ *           2: - ambient
+ *           3: x slope + what gamma makes of ambient    = the line through gamma, not under ambient
+ *           4: x texel
+ * Alpha is texel x corner in the last one.
+ */
+static void stages(const pal_gpu_picture *p, const pal_gpu_draw *d, int lights)
+{
+    const float half = p->line[0] > 1.0f ? 0.5f : 1.0f;
+    C3D_TexEnv *e;
+    int         i, last = d->model == PAL_GPU_LIT ? 4 : 0;
+
+    for (i = 0; i < 6; i++)
+        C3D_TexEnvInit(C3D_GetTexEnv(i));                 /* passes on what it gets */
+    if (d->model == PAL_GPU_LIT) {
+        e = C3D_GetTexEnv(0);
+        C3D_TexEnvSrc(e, C3D_Both, GPU_PRIMARY_COLOR, GPU_TEXTURE1, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(e, C3D_RGB, d->light != 0 ? GPU_MODULATE : GPU_REPLACE);
+        if (lights) {
+            e = C3D_GetTexEnv(1);
+            C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_FRAGMENT_SECONDARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(e, C3D_RGB, GPU_ADD);
+        }
+        e = C3D_GetTexEnv(2);
+        C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(e, C3D_RGB, GPU_SUBTRACT);
+        C3D_TexEnvColor(e, grey_alpha(p->ambient, 1.0f));
+        e = C3D_GetTexEnv(3);
+        C3D_TexEnvSrc(e, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_CONSTANT);
+        C3D_TexEnvOpRgb(e, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_ALPHA);
+        C3D_TexEnvFunc(e, C3D_RGB, GPU_MULTIPLY_ADD);
+        C3D_TexEnvColor(e, grey_alpha(p->line[0] * half, (p->line[1] + p->line[0] * p->ambient) * half));
+        C3D_TexEnvScale(e, C3D_RGB, half < 1.0f ? GPU_TEVSCALE_2 : GPU_TEVSCALE_1);
+    }
+    e = C3D_GetTexEnv(last);
+    C3D_TexEnvSrc(e, C3D_RGB, last != 0 ? GPU_PREVIOUS : GPU_PRIMARY_COLOR, GPU_TEXTURE0, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(e, C3D_RGB, GPU_MODULATE);
+    C3D_TexEnvSrc(e, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_TEXTURE0, GPU_PRIMARY_COLOR);
+    C3D_TexEnvFunc(e, C3D_Alpha, GPU_MODULATE);
+}
+
+/* The lights of one draw. The unit counts from the eye. */
+static void lamps(const pal_gpu_picture *p, unsigned mask)
+{
+    int i, n = 0;
+
+    if (mask == 0u) {
+        C3D_LightEnvBind(NULL);
+        return;
+    }
+    for (i = 0; i < p->lights && n < LIGHTS; i++)
+        if (mask >> i & 1u) {
+            const pal_gpu_light *l = &p->light[i];
+            C3D_Light           *lamp = &G->lamp[n++];
+            C3D_FVec             at = FVec4_New(l->at[0] - p->eye[0], l->at[1] - p->eye[1], l->at[2] - p->eye[2], 1.0f);
+
+            C3D_LightPosition(lamp, &at);
+            C3D_LightSpecular0(lamp, l->rgb[0], l->rgb[1], l->rgb[2]);
+            lamp->conf.distAttnScale = f32tof20(1.0f / l->reach);
+            lamp->conf.distAttnBias = f32tof20(0.0f);
+            lamp->flags |= C3DF_Light_Dirty;
+            C3D_LightEnable(lamp, true);
+        }
+    for (; n < LIGHTS; n++)
+        C3D_LightEnable(&G->lamp[n], false);
+    C3D_LightEnvBind(&G->env);
+}
+
+static void row(int uniform, const float v[3], float times, float w)
+{
+    C3D_FVUnifSet(GPU_VERTEX_SHADER, uniform, v[0] * times, v[1] * times, v[2] * times, w);
+}
+
+static void corners(const void *from)
+{
+    C3D_BufInfo *b = C3D_GetBufInfo();
+
+    BufInfo_Init(b);
+    BufInfo_Add(b, from, sizeof (pal_gpu_vertex), 4, 0x3210);
+}
+
+static void state(int blend)
+{
+    C3D_AlphaTest(blend != PAL_GPU_SOLID, GPU_GREATER, blend == PAL_GPU_CUT ? 127 : 0);
+    if (blend == PAL_GPU_BLEND)
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_SRC_ALPHA,
+                       GPU_ONE_MINUS_SRC_ALPHA);
+    else
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+}
+
+/* The picture over everything, sideways like everything on this screen. */
+static void lay_over(const pal_gpu_picture *p)
+{
+    static const float   none[3] = { 0.0f, 0.0f, 0.0f };
+    static const float   axis[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
+    static const u16     quad[6] = { 0, 1, 2, 0, 2, 3 };
+    static const pal_gpu_draw plain = { .blend = PAL_GPU_CUT, .model = PAL_GPU_PLAIN };
+    pal_gpu_vertex      *v = G->vertex[G->side] + PAL_GPU_VERTICES;
+    u16                 *to = G->index[G->side] + PAL_GPU_INDICES;
+    const float          u = (float)p->overWidth / OVER_W, t = (float)p->overHeight / OVER_H;
+    u16                  color[256];
+    int                  i, k, all;
+
+    for (i = 0; i < 256; i++) {
+        const u8 c[4] = { p->overPalette[i * 3], p->overPalette[i * 3 + 1], p->overPalette[i * 3 + 2], i == 0 ? 0 : 255 };
+
+        color[i] = texel_5551(c);
+    }
+    all = memcmp(color, G->overColor, sizeof color) != 0 || G->overW != p->overWidth || G->overH != p->overHeight;
+    memcpy(G->overColor, color, sizeof color);
+    G->overW = p->overWidth;
+    G->overH = p->overHeight;
+    (void)texels_renew((u16 *)G->texture[0].tex.data, OVER_W, OVER_H, p->over, G->shown, p->overWidth, p->overHeight,
+                       color, all);
+    for (i = 0; i < 4; i++) {
+        const int right = i == 1 || i == 2, low = i >= 2;
+
+        memset(&v[i], 0, sizeof v[i]);
+        v[i].x = right ? 1.0f : -1.0f;
+        v[i].y = low ? 1.0f : -1.0f;
+        v[i].u = right ? u : 0.0f;
+        v[i].v = low ? t : 0.0f;
+        for (k = 0; k < 4; k++)
+            v[i].rgba[k] = 255;
+    }
+    memcpy(to, quad, sizeof quad);
+    row(G->uEye, none, 0.0f, 0.0f);
+    row(G->uClip[0], axis[1], 1.0f, 0.0f);                /* the panel's rows are our columns */
+    row(G->uClip[1], axis[0], -1.0f, 0.0f);
+    row(G->uClip[2], axis[2], 1.0f, -0.5f);
+    row(G->uClip[3], axis[2], 1.0f, 1.0f);
+    row(G->uShift, none, 0.0f, 0.0f);
+    C3D_LightEnvBind(NULL);
+    stages(p, &plain, 0);
+    state(PAL_GPU_CUT);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_TexBind(0, &G->texture[0].tex);
+    corners(v);
+    C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, to);
+}
+
+/* On the second core if there is one: everything from the end of the wait to the start of the chip. */
+static void draw(void *unused)
+{
+    const pal_gpu_picture *p = &G->picture;
+    const float a = p->near / (p->far - p->near), b = -p->near * p->far / (p->far - p->near);
+    int         i, buffer = -1, had = -1;
+    unsigned    lit = 0u;
+    float       ms;
+
+    (void)unused;
+    if (!C3D_FrameBegin(0))
+        return;
+    ms = C3D_GetDrawingTime();
+    if (G->pictures++ > 0u) {
+        G->draws += ms;
+        G->most = ms > G->most ? ms : G->most;
+    }
+    C3D_RenderTargetClear(G->target, C3D_CLEAR_ALL, 0x000000ff, 0);
+    C3D_FrameDrawOn(G->target);
+    C3D_BindProgram(&G->program);
+    C3D_CullFace(GPU_CULL_NONE);
+    C3D_DepthMap(true, -1.0f, 0.0f);
+    C3D_DepthTest(true, GPU_GEQUAL, p->greenOnly ? GPU_WRITE_GREEN | GPU_WRITE_DEPTH : GPU_WRITE_ALL);
+    C3D_LightEnvBind(NULL);
+    /* The near plane is -w, the far one 0. The panel lies on its side. */
+    row(G->uEye, p->eye, 1.0f, 0.0f);
+    row(G->uClip[0], p->up, p->scale[1], 0.0f);
+    row(G->uClip[1], p->right, -p->scale[0], 0.0f);
+    row(G->uClip[2], p->forward, a, b);
+    row(G->uClip[3], p->forward, 1.0f, 0.0f);
+    for (i = 0; i < p->draws; i++) {
+        const pal_gpu_draw *d = &p->draw[i], *was = i > 0 ? d - 1 : NULL;
+        const int           t = d->texture != 0 ? d->texture : PAL_GPU_TEXTURES - 1;
+
+        if (d->lasting && G->lasting == NULL)
+            continue;
+        if (buffer != d->lasting) {
+            buffer = d->lasting;
+            corners(d->lasting ? G->lasting : G->vertex[G->side]);
+        }
+        if (d->lights != lit) {
+            lit = d->lights;
+            lamps(p, lit);
+        }
+        if (was == NULL || was->model != d->model || !was->light != !d->light ||
+            !was->lights != !d->lights)
+            stages(p, d, lit != 0u);
+        if (was == NULL || was->blend != d->blend)
+            state(d->blend);
+        if (had != t)
+            C3D_TexBind(0, &G->texture[had = t].tex);
+        if (d->light != 0 && (was == NULL || was->light != d->light))
+            C3D_TexBind(1, &G->texture[d->light].tex);
+        if (was == NULL || was->shift[0] != d->shift[0] || was->shift[1] != d->shift[1])
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, G->uShift, d->shift[0], d->shift[1], 0.0f, 0.0f);
+        C3D_DrawElements(GPU_TRIANGLES, d->count, C3D_UNSIGNED_SHORT, G->index[G->side] + d->first);
+    }
+    if (p->over != NULL && p->overWidth <= OVER_W && p->overHeight <= OVER_H)
+        lay_over(p);
+    G->last = G->buffer = i = n3ds_top_take();
+    C3D_SyncDisplayTransfer((u32 *)G->target->frameBuf.colorBuf, GX_BUFFER_DIM(H, W), (u32 *)n3ds_top_buffer(i),
+                            GX_BUFFER_DIM(H, W),
+                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    C3D_FrameEnd(0);
+}
+
+void PAL_Gpu_Wait(void)
+{
+    if (G != NULL && G->showing) {
+        jobs_wait();
+        G->showing = 0;
+        G->side ^= 1;
+        G->nvertex = G->nindex = 0;
+    }
+}
+
+void PAL_Gpu_Show(const pal_gpu_picture *p)
+{
+    if (G == NULL)
+        return;
+    PAL_Gpu_Wait();
+    n3ds_top_turn();                      /* the last picture is finished; HOME; the wait for the right moment */
+    old_out();
+    G->picture = *p;
+    G->showing = 1;
+    jobs_later(draw, NULL);
+}
+
+int PAL_Gpu_ReadPixels(uint8_t *rgb, int w, int h)
+{
+    const u16 *from;
+    int        x, y;
+
+    if (G == NULL || w != W || h != H)
+        return 0;
+    PAL_Gpu_Wait();
+    if (G->last < 0)
+        return 0;
+    n3ds_gpu_idle();
+    from = n3ds_top_buffer(G->last);
+    GSPGPU_InvalidateDataCache(from, W * H * sizeof *from);
+    for (y = 0; y < H; y++)
+        for (x = 0; x < W; x++, rgb += 3) {
+            const u16 c = from[x * H + H - 1 - y];
+
+            rgb[0] = (u8)((c >> 11) * 255 / 31);
+            rgb[1] = (u8)((c >> 5 & 63) * 255 / 63);
+            rgb[2] = (u8)((c & 31) * 255 / 31);
+        }
+    return 1;
+}

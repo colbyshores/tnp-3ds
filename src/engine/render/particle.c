@@ -1073,6 +1073,25 @@ static uint8_t color(Ren_ParticlePool *p, int type, int sub, float life)
     return ramp(sub, (int) ((full - life) * 16.0f / full));
 }
 
+/* PINNED, 0x48ca50, for a screen of 640 x 480 (the last case is a quarter of its width). */
+float Ren_ParticleSize(int effect, float depth)
+{
+    float s = 160.0f;
+
+    switch (effect) {
+    case 0x06: case 0x07: case 0x0d: case 0x19: case 0x1c: case 0x1d: case 0x2d: case 0x2f: case 0x30: case 0x31:
+        s = 480.0f;
+        break;
+    case 0x04:
+        s = 320.0f;
+        break;
+    default:
+        break;
+    }
+    s = 1.5f * s / depth;
+    return s < 0.5f ? 0.5f : s > 4.0f ? 4.0f : s;
+}
+
 /* PINNED, 0x48d230: a box of half a pixel to four each way, without the corners when it is large
  * enough to have thirds; behind what is nearer, and like it in the Z buffer afterwards. */
 static int box(Ren_ParticlePool *p, int i, const Ren_View *view, Ren_DrawState *ds,
@@ -1132,6 +1151,9 @@ static int box(Ren_ParticlePool *p, int i, const Ren_View *view, Ren_DrawState *
         !ds->zNeed(ds, (int) x0, (int) y0, (int) x1, (int) y1, 1.0f / w, 1.0f / w))
         return 0;
     out->near = 1.0f / w;
+    out->middle[0] = x + 0.5f;            /* the 3D mode's corners lie on pixels' edges */
+    out->middle[1] = y + 0.5f;
+    out->size = Ren_ParticleSize(type, w);
     out->z    = Ren_Z16(out->near);
     out->blend = blend;
     out->x[0] = (int) x0;                 /* columns and rows, the last ones not drawn */

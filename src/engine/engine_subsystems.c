@@ -138,6 +138,7 @@
 #include "hud/hud_effects.h"
 #include "hud/hud_frames.h"
 #include "hud/hud_glyphs.h"
+#include "gpu/gpu_scene.h"
 #include "net/stat_live.h"
 
 #include "pal.h"
@@ -465,6 +466,7 @@ void Engine_ApplyPalette(int force)
     if (!force && now[0] == last[0] && now[1] == last[1] && now[2] == last[2])
         return;
     memcpy(last, now, sizeof last);
+    Gpu_SetGamma(now[0], now[1], now[2]);
     if (Tex_PresentPalette(now[0], now[1], now[2], rgb))
         (void)PAL_Video_SetPalette(rgb);
 }
@@ -483,6 +485,10 @@ int  R_Init(void)
         return ENGINE_OK;
     }
     g_video_up = 1;
+    if (c->gpu && Gpu_Start()) {
+        Gpu_SetLook(c->look);
+        Gpu_SetBrightness((float) c->light * 0.01f);
+    }
     if (c->show_window)
         PAL_Log("R: video 320x200 (window will be shown after the palette)");
     else
@@ -492,6 +498,7 @@ int  R_Init(void)
 void R_Shutdown(void)
 {
     if (g_video_up) {
+        Gpu_Stop();
         PAL_Video_Shutdown();
         g_video_up = 0;
     }
@@ -1212,6 +1219,7 @@ static void engine_hook_level(void)
         World_SetPolyClaim(WorldEffects_InitPolyobj);
         World_SetDestroyHook(WorldEffects_OnDestroy);
         Scene_SetFaceMerge(WorldEffects_MergePolyFaces);
+        Scene_SetBrushFaces(WorldEffects_PolyFaces);
         g_world.animate = WorldEffects_AdvanceAnimation;
         Scene_UseEntityCursors(1);
     } else {
@@ -1226,6 +1234,7 @@ static void engine_unhook_level(void)
     World_SetPolyClaim(NULL);
     World_SetDestroyHook(NULL);
     Scene_SetFaceMerge(NULL);
+    Scene_SetBrushFaces(NULL);
     g_world.animate = NULL;
     WorldEffects_Uninstall();          /* restores the map's own arrays: before Map_Free */
     World_InstallScriptSpawn(NULL, NULL, NULL);

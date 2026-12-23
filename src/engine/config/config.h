@@ -110,6 +110,11 @@ typedef struct TnpConfig {
      * window; the offscreen framebuffer still exists either way. */
     int show_window;
 
+    /* --renderer gpu: the graphics chip draws, if there is one (docs/GPU-RENDERER.md). --look N: how its
+     * static light is made, GPU_LOOK_*. --light N: all light in percent, 100 = as
+     * the original's 3D mode. */
+    int gpu, look, light;
+
     /* 1 when --menu was given: open the main menu over the loaded world (the
      * menu owns input/render until it closes). Off by default so the frame/dump
      * tools start in-level. */

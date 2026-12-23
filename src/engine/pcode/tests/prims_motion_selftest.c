@@ -673,9 +673,17 @@ static void test_draw(int d)
     n = World_CollectFaces(NULL, &cam, &map, list, FACES, -1, &stop);
     n = WorldEffects_MergePolyFaces(&map, eye, list, n, FACES);
     CHECK(n == 3 && order(list, n, &at) && at == 0, "door in front of both walls");
+    World_CullView(NULL);
+    CHECK(WorldEffects_PolyFaces(&map, eye, list, FACES) == 1 && list[0].face == &face[WALLS] && list[0].brush &&
+          !list[0].translucent, "the door alone, for the chip");
+    face[WALLS].flags |= WORLD_FF_TRANSLUCENT;
+    CHECK(WorldEffects_PolyFaces(&map, eye, list, FACES) == 1 && list[0].translucent, "a door of glass");
+    CHECK(WorldEffects_PolyFaces(&map, eye, list, 0) == 0, "no room");
+    face[WALLS].flags &= ~WORLD_FF_TRANSLUCENT;
     Entity_OrFlags(Entity_At(&pool, d), 0x20u);
     n = World_CollectFaces(NULL, &cam, &map, list, FACES, -1, &stop);
     CHECK(WorldEffects_MergePolyFaces(&map, eye, list, n, FACES) == 2, "hidden polyobj is not drawn");
+    CHECK(WorldEffects_PolyFaces(&map, eye, list, FACES) == 0, "nor by the chip");
     Entity_AndFlags(Entity_At(&pool, d), ~0x20u);
 }
 
