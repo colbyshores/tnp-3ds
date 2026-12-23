@@ -140,6 +140,9 @@ int Engine_SpawnWorldEntities(void);
  * once per simulated frame, before World_Tick (retail SV_RunServerThink). */
 void Engine_RunPlayerThink(float dt);
 
+/* After World_Tick: hand the natural variables that scripts wrote back to the console. */
+void Engine_ShareNaturals(void);
+
 /* Upload the palette through GAMMA/BRIGHTNESS/CONTRAST; without `force` only when one
  * of them changed. */
 void Engine_ApplyPalette(int force);

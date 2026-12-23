@@ -441,6 +441,19 @@ static void camera_actor_step(void)
 /* > 0: every frame simulates exactly this long (scripted, reproducible runs). */
 static double g_fixed_step;
 
+/* Retail holds every frame time to 0.001 .. 0.1 s (WinMain loop, lines 111304-111310). Loading a
+ * level always takes longer, so the frame after it lasts 0.1; the first frame the player
+ * sees does too: all three shipped recordings open with 0.1, 0.1 and then 0.05 to 0.06.
+ * Actors rely on it. Props are placed up to a few dozen units above the floor, and one that
+ * reaches it within its first frame lands with no speed yet and takes no landing damage;
+ * at 1/30 s it gathers speed over several frames and breaks. The count of two is a PORT
+ * DECISION: retail has no such counter, only slow loading. */
+#define FRAME_LONGEST  0.1
+#define FRAME_SHORTEST 0.001
+static int g_start_frames;
+
+void Engine_LevelStarted(void) { g_start_frames = 2; }
+
 /* --- VP_Frame phase stubs, in original order (renderer.md §2) ----------- */
 
 /* renderer.md §2 line 1: "demo/time bookkeeping" + demo record/playback.
@@ -731,12 +744,19 @@ static void phase_server_update(void)
     EngineLevel_Frame();              /* the safe point for a pending level change */
     if (Menu_IsOpen() || EngineLevel_IsFrozen())
         return;
+    if (g_start_frames > 0) {
+        g_start_frames--;
+        if (g_fixed_step > 0.0)
+            fr.total_time += FRAME_LONGEST - fr.frame_time;
+        fr.frame_time = FRAME_LONGEST;
+    }
     if (w != NULL) {
         int was = Prof_Enter(PROF_SCRIPTS);
         Engine_RunPlayerThink((float)fr.frame_time);
         Prof_Leave(was);
         was = Prof_Enter(PROF_MOTION);      /* scripts, queries and cursors mark themselves */
         World_Tick(w, (float)fr.frame_time);
+        Engine_ShareNaturals();             /* what the scripts wrote, before input writes */
         Prof_Leave(was);
         was = Prof_Enter(PROF_EFFECTS);
         WorldEffects_Tick((float)fr.frame_time);
@@ -1298,6 +1318,10 @@ void Engine_Frame(void)
     /* demo/time bookkeeping (renderer.md §2 line 1): frametime DAT_006bc684,
      * total time DAT_006bc64c. */
     fr.frame_time = (fr.frame_count == 0) ? 0.0 : (now - fr.last_time);
+    if (fr.frame_time > FRAME_LONGEST)
+        fr.frame_time = FRAME_LONGEST;
+    if (fr.frame_time < FRAME_SHORTEST)
+        fr.frame_time = FRAME_SHORTEST;
     if (g_fixed_step > 0.0)
         fr.frame_time = g_fixed_step;
     fr.last_time  = now;

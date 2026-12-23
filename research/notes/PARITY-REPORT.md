@@ -60,6 +60,20 @@ variations that are drawn at random (`psycho_*`) or a walk/stand difference.
 * **Four frame durations** outside one frame, each from 5 to 7 samples on the retail side.
 * **HUD:** ammunition -1 (unlimited) is drawn as `01`. What retail draws was not checked.
 
+## 3a. Follow-up (2026-12-22, later)
+
+* F1, F2 and the turn rate are fixed in the tree; F3 is with the renderer work.
+* **Running backward: fixed.** `PlayerControl` scales `p_CmdForward` by 0.75 in place; the port did not
+  hand the scripts' write back to the console, so an unchanged command was scaled twice. Now 222.8.
+* **Props breaking at level start: fixed.** Retail limits a frame to 0.1 s and every recording opens with
+  two such frames, so low props land without speed. PRISON: 57 chunks before, none now; 303 live.
+* **`master_*`, `beret_*`: the situation, not the mover.** Counting the same actors only while retail
+  shows them: `master_walk` 104.3 / 105.7, `beret_ready` 12.8 / 14.0, `beret_walk` 62.3 / 61.4.
+* **Ammunition -1 as `01`: matches retail** (`%03d` in a font without a minus sign).
+* The VM truncated floats stored in integer variables; retail rounds. Fixed.
+
+Sections 1 and 2 give the numbers as first measured; the tool has not been rerun as a whole.
+
 ## 4. What cannot be compared
 
 * **Anything the recorded player caused:** shots, gore, dropped items, deaths, and every actor

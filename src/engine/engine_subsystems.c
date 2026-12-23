@@ -1142,6 +1142,13 @@ static void engine_sync_naturals(void)
     }
 }
 
+/* To be called when the scripts of a frame have run. PlayerControl scales p_CmdForward in
+ * place (backward is 0.75 of forward: 0x79d8, I_DPNF 1d). Retail's scripts write the
+ * console variable itself, and 0x44d930 loads it afresh before every PlayerThink. Unless
+ * the write reaches the port's console here, the next frame's identical command looks
+ * unchanged, is not passed on, and gets scaled a second time. */
+void Engine_ShareNaturals(void) { engine_sync_naturals(); }
+
 /* Publish the player's command block and designate the actor whose PlayerThink the
  * next World_Tick runs (World_BeginFrame, retail SV_RunServerThink 0x44d930). */
 void Engine_RunPlayerThink(float dt)
@@ -1235,6 +1242,7 @@ int Engine_SpawnWorldEntities(void)
      * startspot player. */
     if (Engine_FindPlayerSlot() < 0)
         (void)Engine_SpawnPlayerEntity();
+    Engine_LevelStarted();
     return spawned;
 }
 

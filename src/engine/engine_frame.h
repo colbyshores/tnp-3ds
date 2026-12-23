@@ -24,6 +24,10 @@ double Engine_FrameTime(void);
 void   Engine_SetFixedStep(double seconds);
 double Engine_TotalTime(void);
 
+/* A level has just been spawned: its first two simulated frames last 0.1 s whatever the
+ * clock says, see engine_frame.c. */
+void   Engine_LevelStarted(void);
+
 /* Skill selected in the single-player menu (0 Recruit .. 3 Legionnaire), -1
  * before a selection. START closes the menu, un-gates the world tick, and
  * stuffs "RULE_SKILL n" (the retail menu command string); the gameplay effect
