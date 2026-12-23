@@ -72,7 +72,7 @@ int main(int argc, char **argv)
     int v, v2;
     int handle;
     char path[64], spath[7][64];
-    int  sk;
+    int  sk, one = -1, loud = -1, humming = -1, plain[40], quiet[3], np = 0, nq = 0;
 
     if (argc < 2) {
         printf("usage: engine_audio_realtest <pack.vpk>\n");
@@ -96,6 +96,19 @@ int main(int argc, char **argv)
     for (sk = 0; sk < 7; sk++)
         check(Seq_SoundPath(sk, spath[sk], sizeof(spath[sk])) == SEQ_OK,
               "sound path for the cap test");
+    for (sk = 0; sk < Seq_SoundCount(); sk++) {           /* sounds by priority, for full voices */
+        uint8_t p[3] = { 0, 0, 0 };
+
+        if (Seq_SoundPath(sk, path, sizeof(path)) != SEQ_OK || !Resource_Exists(path))
+            continue;
+        (void)Seq_SoundParams(sk, p);
+        if ((p[2] & 1u) != 0) { if (p[0] == 5) humming = sk; }
+        else if (p[0] == 5 && np < 40) plain[np++] = sk;
+        else if (p[0] == 10 && nq < 3) quiet[nq++] = sk;
+        else if (p[0] == 1) { loud = one; one = sk; }
+    }
+    check(np == 40 && nq == 3 && loud >= 0 && humming >= 0, "the pack has sounds of every kind");
+    (void)Seq_SoundPath(0, path, sizeof(path));
     Seq_Shutdown();
 
     if (EngineAudio_Init() != 0) {
@@ -630,6 +643,38 @@ int main(int argc, char **argv)
         NetDispatch_ServerToClient(&d, &sb);
         check(NetEffects_Drain(&fx, &d) == 1 && Audio_ActiveVoices() == 0,
               "a drained 0x29 still stops a dead emitter's channel");
+    }
+
+    /* --- all 31 voices busy ------------------------------------------- */
+    {
+        int e[36], k;
+
+        EntityPool_Init(&pool);
+        for (k = 0; k < 36; k++)
+            e[k] = Entity_Spawn(&pool, 60.0f, 80.0f, 0.0f, 0.0f, 0.0f, 0.0f);
+#define PLAY(who, what) EngineAudio_SoundProvider(NULL, e[who], what, PCODE_PRIM_SOUND_PLAY)
+        for (k = 1; k <= 31; k++)
+            check(PLAY(k, k == 7 ? quiet[0] : k == 20 ? quiet[1] : plain[k]) == k,
+                  "31 emitters, 31 voices");
+        check(PLAY(32, quiet[2]) == 0, "a background sound replaces nothing");
+        check(PLAY(32, plain[0]) == 7, "another one replaces the first background sound");
+        check(PLAY(33, plain[32]) == 20, "and the next");
+        check(PLAY(34, plain[33]) == 0 && Audio_ActiveVoices() == 31,
+              "but none as important as itself");
+        check(PLAY(34, one) == 31, "a more important one takes the last voice");
+        check(PLAY(35, loud) == 0, "and keeps it");
+        for (k = 0; k < 36; k++)
+            (void)EngineAudio_SoundProvider(NULL, e[k], -1, PCODE_PRIM_SOUND_STOP);
+        check(Audio_ActiveVoices() == 0, "all stopped");
+
+        /* 5656 units to the power of 1.04 is 7991, 5664 is 8003 */
+        Entity_SetOrigin(Entity_At(&pool, e[1]), 5000.0f, -600.0f, 56.0f);
+        Entity_SetOrigin(Entity_At(&pool, e[2]), 5000.0f, -600.0f, 64.0f);
+        check(PLAY(1, plain[1]) >= 1, "a sound just in reach");
+        check(PLAY(2, plain[1]) == 0, "one just out of reach");
+        check(PLAY(2, humming) >= 1, "a loop is started wherever it is");
+        (void)EngineAudio_SoundProvider(NULL, e[1], -1, PCODE_PRIM_SOUND_STOP);
+        (void)EngineAudio_SoundProvider(NULL, e[2], -1, PCODE_PRIM_SOUND_STOP);
     }
 
     /* --- invalid inputs --------------------------------------------- */

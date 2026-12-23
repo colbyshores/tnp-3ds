@@ -34,7 +34,6 @@
 #include "net/demo.h"
 #include "net/net_effects.h"
 #include "render/particle.h"
-#include "render/particle_color.h"
 #include "render/render.h"
 #include "render/view/view.h"
 #include "scene/scene.h"
@@ -222,48 +221,6 @@ static int recorded_player(void)
 
 /* ---- playback ------------------------------------------------------------- */
 
-typedef struct Dots { Ren_DrawState *ds; float cx, cy; } Dots;
-
-/* Same fill as the live frame's particle pass: solid boxes only, see engine_frame.c. */
-static void draw_dot(void *user, const Ren_ParticleDraw *p)
-{
-    Dots *c = (Dots *)user;
-    int   ink, y;
-
-    if (p->blend != 0xff)
-        return;
-    if (Ren_ParticleColorIndex(p->effect, p->sprite, &ink) != 1)
-        ink = 0x7e;
-    for (y = (int)(p->top + c->cy); y <= (int)(p->bottom + c->cy); y++)
-        Ren_DrawSolidSpan(c->ds, (int)(p->left + c->cx), (int)(p->right + c->cx), y, (uint8_t)ink);
-}
-
-static void draw_particles(uint8_t *fb, const Scene_Camera *cam, float dt)
-{
-    Ren_ParticlePool *pool = Engine_Particles();
-    Ren_Camera        rc;
-    Ren_View          view;
-    Ren_Framebuffer   target;
-    Ren_DrawState     ds;
-    Dots              dots;
-
-    if (pool == NULL)
-        return;
-    (void)Ren_ParticleThink(pool, dt);
-    rc.origin = Ren_V3(cam->origin[0], cam->origin[1], cam->origin[2]);
-    rc.yaw = cam->yawDeg / DEG;
-    rc.pitch = cam->pitchDeg / DEG;
-    rc.roll = cam->rollDeg / DEG;
-    View_Setup(&view, W, H);
-    View_SetCamera(&view, &rc, 2.0f * atanf(VIEW_DEFAULT_VP_FOV / (2.0f * VIEW_PIXEL_ASPECT_FIX)));
-    Ren_FramebufferBind(&target, fb, W, W, H);
-    Ren_DrawStateInit(&ds, &target);
-    dots.ds = &ds;
-    dots.cx = view.centreX;
-    dots.cy = view.centreY;
-    (void)Ren_ParticleDrawView(pool, &view, draw_dot, &dots);
-}
-
 static void draw_hud(uint8_t *fb)
 {
     const NetStatState *ss = &D.dispatch.stat;
@@ -305,6 +262,7 @@ static int play_step(uint8_t *fb, float dt, int log)
         write_state(D.clock);
     WorldEffects_Tick(0.0f);                  /* brushes follow their actors, nothing moves */
     Scene_SetAnimTime(D.clock);
+    Scene_SetLiquidTime(D.clock);
 
     slot = Clactors_FindCameraSlot(cl);
     if (slot >= 0) {
@@ -321,9 +279,10 @@ static int play_step(uint8_t *fb, float dt, int log)
     memset(&stats, 0, sizeof stats);
     if (slot >= 0) {
         PAL_FpuBeginRender();
+        (void)Ren_ParticleThink(Engine_Particles(), dt);
+        Scene_SetParticles(Engine_Particles());
         (void)Scene_RenderMapToIndex8Entities(Engine_Map(), W, H, fb, &faces, &cam, NULL, 0,
                                               view, &stats);
-        draw_particles(fb, &cam, dt);
         PAL_FpuEndRender();
     }
     draw_hud(fb);

@@ -584,6 +584,22 @@ static void test_clipping(void)
     CHECK(wrote > 0, "E just beyond it does");
     fb_setup(&fb);
 
+    /* One corner of a sprite on the floor is too near: five corners are left. (A sanitizer
+     * build is what sees the fifth land outside an array of four.) */
+    {
+        Ren_Camera aside;
+        Ren_View   w;
+
+        memset(&aside, 0, sizeof aside);
+        aside.yaw = 0.7853982f;
+        View_Setup(&w, FB_W, FB_H);
+        View_SetCamera(&w, &aside, 1.2f);
+        wrote = Sprite_DrawQuad(&ds, &tex, Ren_V3(42.4f, 42.4f, -20.0f), 64.0f,
+                                SPRITE_TYPE_FLOOR, 0, &w);
+        CHECK(wrote > 0 && guards_ok(), "E a corner cut off by the near plane");
+    }
+    fb_setup(&fb);
+
     /* Extreme magnification: depth 32, half-extent 64 -> the quad covers the
      * whole screen; every write must stay inside the clip rect. */
     fb_setup(&fb);

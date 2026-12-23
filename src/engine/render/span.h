@@ -79,6 +79,16 @@ extern "C" {
 #define REN_Z_SCALE  85943240704.0f
 #define REN_Z_OFFSET 2686504.25f
 
+/* 0x499c3b: that value for one 1/w, stored as its complement, so that smaller is nearer. */
+static inline uint16_t Ren_Z16(float invDepth)
+{
+    const float z = (invDepth * REN_Z_SCALE - REN_Z_OFFSET) / 65536.0f;
+
+    if (!(z > 0.0f))
+        return 0xFFFFu;
+    return z < 65535.0f ? (uint16_t) (65535 - (int) z) : 0;
+}
+
 /*
  * A baked surface-cache record: the byte buffer MungeTexture would have
  * produced (row-major palette indices, `stride` bytes per row). The clamp

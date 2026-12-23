@@ -169,6 +169,11 @@ void Scene_FlushMungeCache(void);
  */
 void Scene_SetBakeBudget(uint32_t texelsPerFrame);
 
+/* The particles to draw among the actors of Scene_RenderMapToIndex8Entities, NULL for none.
+ * Moving them (Ren_ParticleThink) is the caller's, once per frame and before the picture. */
+struct Ren_ParticlePool;
+void Scene_SetParticles(struct Ren_ParticlePool *pool);
+
 /* The "scene:" and "entities:" lines of every rendered frame: 1 unless SCENE_FRAME_LOG says
  * 0 at build time. */
 void Scene_SetFrameLog(int on);
@@ -221,6 +226,9 @@ void Scene_SetFaceMerge(Scene_FaceMergeFn fn);
  * through Anim_FrameAt / Anim_FrameAtFrame, so props and actors animate on one
  * clock. */
 void Scene_SetAnimTime(float seconds);
+/* Liquids have a clock of their own in retail (0x6b82a4): it also runs in the frames drawn
+ * while the game stands still. Negative (the default): they follow Scene_SetAnimTime. */
+void Scene_SetLiquidTime(float seconds);
 
 int Scene_RenderMapToIndex8Camera(const Map *map, int w, int h, uint8_t *fb,
                                   int *facesDrawn, const Scene_Camera *cam);

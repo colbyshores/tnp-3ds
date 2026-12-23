@@ -227,7 +227,7 @@ int Audio_FindSound(const char *name);
  * unit — the channel record stored "last computed volume (integer dB)", §2);
  * `pan` is -1000..1000. Both are clamped here before being handed to the PAL.
  * Returns the voice index (>= 1) or a negative audio_result:
- *   AUDIO_ERR_NOVOICE    — pool exhausted (no priority preemption in this API)
+ *   AUDIO_ERR_NOVOICE    — pool exhausted (engine_audio.c makes room by priority)
  *   AUDIO_ERR_NOINSTANCE — every instance of `sound` is busy (§5)
  */
 int Audio_Play(int sound, int volume, int pan, int loop);
@@ -336,9 +336,8 @@ const char *Audio_StatusText(audio_result r);
  *   rate limiter (§6). Audio_Update reaps on every call; a port that wants the
  *   exact 10 Hz cadence should call it at most every 0.1 s of game time.
  *
- * PD-priority: priority preemption (§4) is not modelled because Audio_Play carries
- *   no priority. A full pool returns AUDIO_ERR_NOVOICE rather than stealing a
- *   priority-10 voice.
+ * Priority preemption (§4) is the caller's, engine_audio.c: Audio_Play carries no priority,
+ *   and a full pool returns AUDIO_ERR_NOVOICE.
  *
  * PD-resample: the original never resampled — it forced every clip to the init
  *   rate (§5/§12.7). No resampling is done here; a clip whose sampleRate differs

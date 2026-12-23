@@ -627,11 +627,7 @@ static int              g_particles_up = 0;
 static void (*g_hud_particle_cb)(void *ctx, const NetParticleEvent *ev);
 
 /* The §7 PARTICLE -> Ren_ParticleSpawn seam. NetEffects_Drain invokes this once
- * per PARTICLE event (ring order) with the decoded fields. Ren_ParticleSpawn
- * reproduces the deterministic dispatcher cases (emit 0/0x1c/0x1d, thinker
- * 0xa/0xb/0xc/0xe/0x20/0x23/0x29/0x2a) and emits NOTHING for the RNG cases
- * (returns REN_PARTICLE_CASE_UNPINNED) — the RNG visuals are not ported, so no
- * RNG-only case ever creates a record. */
+ * per PARTICLE event (ring order) with the decoded fields. */
 static void engine_particle_event(void *ctx, const NetParticleEvent *ev)
 {
     if (g_hud_particle_cb != NULL)

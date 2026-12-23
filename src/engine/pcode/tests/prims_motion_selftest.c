@@ -490,8 +490,11 @@ static void test_particles(int s)
         CHECK(p[0] == 1 && p[1] == 2 && p[2] == 3 && v[0] == 4 && v[1] == 5 && v[2] == 6, "XYZVector vectors");
     }
     call("particleXYZ", 6, I(1), I(2), I(3), I(37), I(0), F(1.0f));
-    CHECK(st->particleRequests == 3 && st->particleSpawned == 2 && st->particleUnported == 1 &&
-          st->particleByType[37] == 1, "unported effect is counted, not faked");
+    CHECK(st->particleRequests == 3 && st->particleSpawned == 3 && st->particleByType[37] == 1,
+          "random effects spawn too");
+    call("particleXYZ", 6, I(1), I(2), I(3), I(16), I(0), F(1.0f));
+    CHECK(st->particleRequests == 4 && st->particleSpawned == 3 && st->particleUnported == 1,
+          "there is no effect 16");
 }
 
 static void test_door(int d)

@@ -50,7 +50,7 @@ LIBENGINE := $(ENGINE)/libengine.a
 .PHONY: engine-lib
 engine-lib:
 	@$(MAKE) -s -C $(ENGINE) libengine.a
-$(LIBENGINE): engine-lib
+$(LIBENGINE): engine-lib ;
 
 # The sanitizer builds compile the engine sources too: the library is not instrumented.
 ENGINE_SRCS := $(filter-out $(ENGINE)/engine_main.c,$(wildcard $(ENGINE)/*.c)) \
@@ -64,6 +64,7 @@ BIN := scene_entity_realtest
 ANIMBIN := scene_anim_realtest
 SINKBIN := scene_sink_selftest
 CLEARBIN := scene_clear_realtest
+LIGHTBIN := scene_light_realtest
 MEMBIN := scene_memory_test
 SEQBIN := seq_memory_test
 
@@ -93,14 +94,15 @@ $(MEMBIN): scene_memory_test.c $(ENGINE)/scene/scene.c $(HDRS) $(LIBENGINE)
 $(SEQBIN): seq_memory_test.c $(ENGINE)/seq/seq.c $(ENGINE)/seq/seq.h
 	$(CC) $(CPPFLAGS) seq_memory_test.c $(PAL)/libpal.a $(LDLIBS) -o $@
 
-realtest: $(BIN) $(CLEARBIN) $(MEMBIN) $(SEQBIN)
+realtest: $(BIN) $(CLEARBIN) $(LIGHTBIN) $(MEMBIN) $(SEQBIN)
 	./$(MEMBIN)
 	./$(SEQBIN)
 	./$(BIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
 	./$(CLEARBIN) "$(MAPS)" "$(TNP)"
+	./$(LIGHTBIN) "$(MAPS)" "$(TNP)"
 
-$(CLEARBIN): scene_clear_realtest.c $(HDRS) $(LIBENGINE)
-	$(CC) $(CPPFLAGS) scene_clear_realtest.c $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
+$(CLEARBIN) $(LIGHTBIN): %: %.c $(HDRS) $(LIBENGINE)
+	$(CC) $(CPPFLAGS) $< $(LIBENGINE) $(ASSET)/libasset.a $(PAL)/libpal.a $(LDLIBS) -o $@
 
 animtest: $(ANIMBIN)
 	./$(ANIMBIN) "$(MAPS)" "$(TNP)" "$(MAPNAME)"
@@ -138,4 +140,4 @@ demotest:
 	         exit !(n > 1000 && bad == 0) }'
 
 clean:
-	rm -f $(CLEARBIN) $(MEMBIN) $(SEQBIN) $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)
+	rm -f $(CLEARBIN) $(LIGHTBIN) $(MEMBIN) $(SEQBIN) $(BIN) $(BIN)-asan $(ANIMBIN) $(ANIMBIN)-asan $(SINKBIN)

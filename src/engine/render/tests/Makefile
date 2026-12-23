@@ -32,22 +32,13 @@ MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
 CPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(PAL)
-# The particle / activepulse selftest is pure computation (no PAL): it pulls
-# clactors.h for the render-record mirror type, so the engine root is on the path.
-FXCPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(ENGINE)
-# The colour / software-box selftest links the span core (span.h -> fb.h -> pal.h), so
-# PAL is on the include path, but it links no fb.o / libpal.a (the Ren_Framebuffer struct
-# is filled directly and span.c calls no PAL function).
-COLORCPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(ENGINE) -I$(PAL)
-
+FXCPPFLAGS := $(CSTD) $(WARN) -I$(RENDDIR) -I$(ENGINE) -I$(PAL)
 SELF := render_selftest
 FXSELF := render_fx_selftest
-COLORSELF := render_color_selftest
-SMOKE := particle_draw_smoke
 
-.PHONY: all check fxcheck colorcheck smokecheck clean
+.PHONY: all check fxcheck clean
 
-all: $(SELF) $(FXSELF) $(COLORSELF) $(SMOKE)
+all: $(SELF) $(FXSELF)
 
 fb.o: $(RENDDIR)/fb.c $(RENDDIR)/fb.h
 	$(CC) $(CPPFLAGS) -c $(RENDDIR)/fb.c -o fb.o
@@ -65,49 +56,19 @@ $(SELF): render_selftest.c render.o span.o fb.o video_sink.o $(PAL)/libpal.a
 	$(CC) $(CPPFLAGS) render_selftest.c render.o span.o fb.o video_sink.o \
 		$(PAL)/libpal.a $(LDLIBS) -o $@
 
-check: $(SELF) $(FXSELF) $(COLORSELF) $(SMOKE)
+check: $(SELF) $(FXSELF)
 	./$(SELF)
 	./$(FXSELF)
-	./$(COLORSELF)
-	./$(SMOKE)
 
-# The particle pool / emit / §7 spawn entry and the ACTIVEPULSE render-record
-# reset are pure byte computation: link particle.c + activepulse.c + clactors.c
-# against the test only (no PAL). clactors.c backs the render-record mirror the
-# test drives (Clactors_Init / SetFlags / GetFlags).
-$(FXSELF): render_fx_selftest.c $(RENDDIR)/particle.c $(RENDDIR)/particle.h \
-           $(RENDDIR)/activepulse.c $(RENDDIR)/activepulse.h \
-           $(ENGINE)/clactors/clactors.c $(ENGINE)/clactors/clactors.h
-	$(CC) $(FXCPPFLAGS) render_fx_selftest.c $(RENDDIR)/particle.c $(RENDDIR)/activepulse.c \
-		$(ENGINE)/clactors/clactors.c -o $@
+# The particles and the ACTIVEPULSE render-record reset are pure computation: no PAL.
+$(FXSELF): render_fx_selftest.c $(RENDDIR)/particle.c \
+           $(RENDDIR)/particle.h $(RENDDIR)/activepulse.c $(RENDDIR)/activepulse.h \
+           $(RENDDIR)/view/view.c $(ENGINE)/clactors/clactors.c $(ENGINE)/clactors/clactors.h
+	$(CC) $(FXCPPFLAGS) render_fx_selftest.c $(RENDDIR)/particle.c \
+		$(RENDDIR)/activepulse.c $(RENDDIR)/view/view.c $(ENGINE)/clactors/clactors.c -lm -o $@
 
 fxcheck: $(FXSELF)
 	./$(FXSELF)
 
-# The particle colour / software-box selftest is pure computation + the span core: it links
-# particle_color.c + particle.c + span.c against the test only (no PAL link, no fb.o).
-$(COLORSELF): render_color_selftest.c $(RENDDIR)/particle_color.c $(RENDDIR)/particle_color.h \
-              $(RENDDIR)/particle.c $(RENDDIR)/particle.h $(RENDDIR)/r3d.h \
-              $(RENDDIR)/span.c $(RENDDIR)/span.h $(RENDDIR)/fb.h
-	$(CC) $(COLORCPPFLAGS) render_color_selftest.c $(RENDDIR)/particle_color.c \
-		$(RENDDIR)/particle.c $(RENDDIR)/span.c -o $@
-
-colorcheck: $(COLORSELF)
-	./$(COLORSELF)
-
-# The phase_render particle draw smoke test: spawn -> think -> project -> span
-# fill into a sub-rect-clipped framebuffer. Pure computation + the span core + the
-# view builder: links particle.c + particle_color.c + span.c + view/view.c against
-# the test only (no PAL link, no fb.o — the Ren_Framebuffer struct is filled
-# directly).
-$(SMOKE): particle_draw_smoke.c $(RENDDIR)/particle.c $(RENDDIR)/particle_color.c \
-          $(RENDDIR)/span.c $(RENDDIR)/span.h $(RENDDIR)/fb.h \
-          $(RENDDIR)/view/view.c $(RENDDIR)/view/view.h $(RENDDIR)/r3d.h
-	$(CC) $(COLORCPPFLAGS) particle_draw_smoke.c $(RENDDIR)/particle.c \
-		$(RENDDIR)/particle_color.c $(RENDDIR)/span.c $(RENDDIR)/view/view.c -lm -o $@
-
-smokecheck: $(SMOKE)
-	./$(SMOKE)
-
 clean:
-	rm -f $(SELF) $(FXSELF) $(COLORSELF) $(SMOKE) render.o span.o fb.o video_sink.o
+	rm -f $(SELF) $(FXSELF) render.o span.o fb.o video_sink.o

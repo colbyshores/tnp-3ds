@@ -108,6 +108,7 @@
 #include "render/project/project.h"
 #include "render/munge/munge.h"
 #include "render/sprite/sprite.h"
+#include "render/particle.h"
 #include "tex/liquid.h"
 #include "tex/tex.h"
 #include "seq/seq.h"
@@ -307,6 +308,7 @@ typedef struct {
     uint32_t  stamp;
     uint32_t  bytes;
     uint16_t  textureId;       /* key: face's texture mapping */
+    uint16_t  lit;             /* baked with changing light: 1 + its place in g_lit */
 } scene_munge_entry;           /* [face * MUNGE_MIPS + mip] */
 
 static const Map     *s_munge_map;
@@ -319,13 +321,30 @@ static size_t         s_munge_bytes;
 static uint32_t       s_munge_stamp;
 static int            s_munge_atexit;
 
+/* The surfaces that have more than their stored light baked in just now, few at any time. */
+#define SCENE_LIT_MAX 512
+static struct { uint32_t sum; uint8_t *samples; } g_lit[SCENE_LIT_MAX];
+
+static void scene_lit_drop(uint16_t *lit)
+{
+    if (*lit != 0u) {
+        PAL_Mem_Free(g_lit[*lit - 1].samples);
+        g_lit[*lit - 1].samples = NULL;
+        g_lit[*lit - 1].sum = 0;
+    }
+    *lit = 0;
+}
+
 static void scene_munge_entry_clear(scene_munge_entry *e)
 {
+    scene_lit_drop(&e->lit);
     e->surface = NULL;
     e->bytes = 0;
     e->textureId = 0;
     e->stamp = 0;
 }
+
+static float scene_anim_elapsed = -1.0f;   /* <0 => static (start frame) */
 
 /* What scene_floor_face and scene_floor_row last answered for a place. Both depend on the
  * loaded map alone, and nearly every sprite stands where it stood a frame ago. */
@@ -341,8 +360,10 @@ static void scene_munge_cache_free(void)
     memset(g_light_memo, 0, sizeof g_light_memo);
     if (s_munge_entries != NULL) {
         for (i = 0; i < s_munge_count; i++)
-            if (s_munge_entries[i].surface != NULL)
+            if (s_munge_entries[i].surface != NULL) {
                 PAL_Mem_Free(s_munge_entries[i].surface);
+                scene_munge_entry_clear(&s_munge_entries[i]);
+            }
         PAL_Mem_Free(s_munge_entries);
     }
     s_munge_entries = NULL;
@@ -510,7 +531,6 @@ static uint32_t scene_cmap_signature(const uint8_t *colormap)
 
 static void scene_munge_cache_ensure(const Map *map, const uint8_t *colormap)
 {
-    uint32_t i;
     uint32_t msig = scene_map_signature(map);
     uint32_t csig = scene_cmap_signature(colormap);
 
@@ -527,8 +547,7 @@ static void scene_munge_cache_ensure(const Map *map, const uint8_t *colormap)
     if (s_munge_entries == NULL)
         return;                        /* keys stay NULL: a later call retries */
     s_munge_count = map->faceCount * MUNGE_MIPS;
-    for (i = 0; i < s_munge_count; i++)
-        scene_munge_entry_clear(&s_munge_entries[i]);
+    memset(s_munge_entries, 0, s_munge_count * sizeof *s_munge_entries);
     s_munge_map = map;
     s_munge_colormap = colormap;
     s_munge_map_sig = msig;
@@ -701,6 +720,245 @@ static int scene_mip_now(const Map *map, const MapFace *face, int mip)
     return mip < MUNGE_MIPS ? mip : MUNGE_MIPS - 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* Changing light                                                      */
+/* ------------------------------------------------------------------ */
+
+/*
+ * A surface is baked with the light the map stores. Two things come on top (0x4a05e0):
+ *
+ * DIMMERS: a face may have further lightmaps, each added at the strength of a named dimmer.
+ * Those called DIM_GLOW... swing between 0 and 1 (0x486430, rates from 0x484480). Shipped are
+ * two, both DIM_GLOW: 65 faces of COMPANY and 103 of GENERATE. Of the other names, DIM_FLASH...
+ * and DIM_FLICKER, there are none, so they are not ported.
+ *
+ * MOVING LIGHTS (0x486b90): up to 16 actors with flag 0x20000, such as a muzzle flash, light the
+ * world's faces and the sprites in reach. Brush faces are in no BSP leaf and so not in the grid
+ * this searches (0x496ad0, count from 0x49588e): retail leaves them dark. Flag 0x100000 marks a
+ * coloured light, for the D3D renderer alone.
+ *
+ * Retail bakes such a face again in every frame. Here a surface remembers what it was baked
+ * with, and only the cells whose colormap rows have changed are baked again, in place.
+ */
+#define SCENE_LIGHTS       16
+#define SCENE_EF_LIGHT     0x00020000u
+#define SCENE_EF_LIGHT_D3D 0x00100000u
+typedef struct {
+    float    at[3], radius;
+    uint32_t level;                       /* +0x150; faces take the low byte, sprites all of it */
+} SceneLight;
+static SceneLight g_light[SCENE_LIGHTS];
+static int        g_lights;
+
+static void scene_lights_collect(const EntityPool *pool)
+{
+    int slot;
+
+    g_lights = 0;
+    for (slot = 0; pool != NULL && slot < ENTITY_MAX_SLOTS && g_lights < SCENE_LIGHTS; slot++) {
+        const Entity *e;
+        SceneLight   *l = &g_light[g_lights];
+
+        if (!Entity_IsLive(pool, slot))
+            continue;
+        e = Entity_ConstAt(pool, slot);
+        if ((Entity_Flags(e) & (SCENE_EF_LIGHT | SCENE_EF_LIGHT_D3D)) != SCENE_EF_LIGHT)
+            continue;
+        /* the renderer has the radius from the network message: a byte, in steps of 16 */
+        l->radius = (float) (Entity_GetRaw(e, 0x14cu / 4u) & 0xff0u);
+        l->level  = Entity_GetRaw(e, 0x150u / 4u);
+        if (!(l->radius > 0.0f) || l->level == 0u)
+            continue;
+        Entity_GetOrigin(e, l->at);
+        g_lights++;
+    }
+}
+
+/* Let the glowing dimmers swing on. Without a clock, as in a still picture, they stay at 0. */
+static void scene_dimmers_run(const Map *map)
+{
+    static const struct { const char *name; float rate; } glow[] = {
+        { "DIM_GLOWVERYFAST", 2.0f }, { "DIM_GLOWFAST", 1.25f }, { "DIM_GLOW", 0.75f },
+        { "DIM_GLOWSLOW", 0.4f },     { "DIM_GLOWVERYSLOW", 0.2f }
+    };
+    static struct { float at, sign; } now[sizeof glow / sizeof glow[0]];
+    static float last;
+    float        dt = scene_anim_elapsed - last;
+    uint32_t     i, k;
+
+    if (map->dimmerCount == 0u || scene_anim_elapsed < 0.0f)
+        return;
+    last = scene_anim_elapsed;
+    dt = dt > 0.1f ? 0.1f : dt < 0.0f ? 0.0f : dt;
+    for (k = 0; k < sizeof glow / sizeof glow[0]; k++) {
+        if (now[k].sign == 0.0f)
+            now[k].sign = 1.0f;
+        now[k].at += now[k].sign * glow[k].rate * dt;
+        if (now[k].at > 1.0f || now[k].at < 0.0f) {
+            now[k].at = now[k].at > 1.0f ? 1.0f : 0.0f;
+            now[k].sign = -now[k].sign;
+        }
+        for (i = 0; i < map->dimmerCount; i++)
+            if (strcmp(map->dimmers[i].name, glow[k].name) == 0)
+                map->dimmers[i].intensity = now[k].at;
+    }
+}
+
+/* What a dimmer adds to a sample: a byte of the product (0x4a05e0). */
+static int scene_dim_light(const MapDimRef *d, int sample)
+{
+    return d->dimmer != NULL && d->staticMap != NULL
+         ? (int) ((float) d->staticMap[sample] * d->dimmer->intensity) & 0xff : 0;
+}
+
+/* The changing light on a face: 0 for none, or else a number that differs from that of any
+ * other light. It is added to `samples`, if there are any. */
+static uint32_t scene_face_light(const MapFace *f, uint8_t *samples)
+{
+    const int su = (int) f->lightWidth, sv = (int) f->lightHeight;
+    uint32_t  sum = 0;
+    int       i, k;
+
+    for (k = 0; k < (int) f->dimCount && f->dims != NULL; k++) {
+        const MapDimRef *d = &f->dims[k];
+
+        if (d->dimmer == NULL || !(d->dimmer->intensity > 0.0f))
+            continue;
+        sum = scene_hash_u32(scene_hash_u32(sum, (uint32_t) k + 1u),
+                             (uint32_t) (d->dimmer->intensity * 65536.0f)) | 1u;
+        for (i = 0; samples != NULL && i < su * sv; i++) {
+            const int v = samples[i] + scene_dim_light(d, i);
+
+            samples[i] = (uint8_t) (v < 255 ? v : 255);
+        }
+    }
+    if (f->plane == NULL || f->texSys == NULL || (f->flags & MAP_FF_POLYOBJ) != 0u)
+        return sum;
+    for (k = 0; k < g_lights; k++) {
+        const SceneLight *l = &g_light[k];
+        const float      *p = f->plane->normal, *t = f->texSys->uv, r = l->radius;
+        float             at[2], d[3], len;
+        uint32_t          bits[3];
+
+        if (!(f->mins[2] < l->at[2] + r && l->at[2] - r < f->maxs[2] &&
+              f->mins[0] <= l->at[0] + r && l->at[0] - r <= f->maxs[0] &&
+              f->mins[1] <= l->at[1] + r && l->at[1] - r <= f->maxs[1]))
+            continue;
+        d[0] = l->at[0] - f->uv[2];
+        d[1] = l->at[1] - f->uv[3];
+        d[2] = l->at[2] - f->f50;
+        for (i = 0; i < 2; i++, t += 3) {
+            len = sqrtf(t[0] * t[0] + t[1] * t[1] + t[2] * t[2]);
+            at[i] = len > 0.0f ? (d[0] * t[0] + d[1] * t[1] + d[2] * t[2]) / len : 0.0f;
+        }
+        if (!Munge_AddLight(samples, su, sv, at[0], at[1],
+                            fabsf(p[0] * l->at[0] + p[1] * l->at[1] + p[2] * l->at[2] -
+                                  f->plane->dist), r, (int) (l->level & 0xffu)))
+            continue;
+        memcpy(bits, l->at, sizeof bits);
+        for (i = 0; i < 3; i++)
+            sum = scene_hash_u32(sum, bits[i]);
+        sum = scene_hash_u32(scene_hash_u32(sum, (uint32_t) (int) r), l->level) | 1u;
+    }
+    return sum;
+}
+
+/* Has one of the four samples on the corners of a cell moved to another row? */
+static int scene_cell_moved(const uint8_t *upper, const uint8_t *lower, int i, int su)
+{
+    return upper[i] | lower[i] | (i + 1 < su ? upper[i + 1] | lower[i + 1] : 0);
+}
+
+/* Bring a finished surface up to date with the changing light. */
+static void scene_relight(const Map *map, SceneTex *slot, const MapFace *face, int mip)
+{
+    static uint32_t    next;
+    scene_munge_entry *e;
+    Ren_Texture        raw;
+    uint8_t           *now = map->buildSurface;   /* the map's own scratch: 8 bytes a sample */
+    uint8_t           *moved = now + map->maxLightmapArea, *was;
+    const int          su = (int) face->lightWidth, sv = (int) face->lightHeight;
+    const size_t       need = (size_t) su * (size_t) sv;
+    uint32_t           sum, i;
+    int                cells[4], w, h, k;
+
+    if (s_munge_entries == NULL || now == NULL || need > (size_t) map->maxLightmapArea ||
+        !Munge_SurfaceDims(su, sv, mip, &w, &h))
+        return;
+    e = &s_munge_entries[(size_t) (face - map->faces) * MUNGE_MIPS + (size_t) mip];
+    if (e->surface == NULL || (e->lit == 0u && face->dimCount == 0u && g_lights == 0))
+        return;
+    /* PORT DECISION, only with a bake budget: a glowing face follows its dimmer in every
+     * fourth frame, not all of them in the same one */
+    if (g_bake_budget != 0u && e->lit != 0u && face->dimCount != 0u && g_lights == 0 &&
+        ((uint32_t) (face - map->faces) + g_frameNo) % 4u != 0u)
+        return;
+    sum = scene_face_light(face, NULL);
+    if (sum == (e->lit != 0u ? g_lit[e->lit - 1].sum : 0u))
+        return;
+    if (!scene_mip(map, slot, face->textureId, mip, &raw) ||
+        Map_LightmapDecode(face, now, need) != (int) need)
+        return;
+    if (e->lit == 0u) {
+        for (i = 0; i < SCENE_LIT_MAX && g_lit[next].samples != NULL; i++)
+            next = (next + 1u) % SCENE_LIT_MAX;
+        if (i == SCENE_LIT_MAX || (was = (uint8_t *) PAL_Mem_Alloc(need)) == NULL)
+            return;
+        memcpy(was, now, need);
+        g_lit[next].samples = was;
+        e->lit = (uint16_t) (next + 1u);
+    }
+    was = g_lit[e->lit - 1].samples;
+    g_lit[e->lit - 1].sum = sum;
+    (void) scene_face_light(face, now);
+    for (k = 0; k < (int) need; k++) {
+        moved[k] = (uint8_t) (Munge_LightToRow(now[k]) != Munge_LightToRow(was[k]));
+        was[k] = now[k];
+    }
+    w /= MUNGE_SURFACE_SCALE >> mip;
+    h /= MUNGE_SURFACE_SCALE >> mip;
+    for (cells[1] = 0; cells[1] < h; cells[1]++) {
+        const uint8_t *upper = moved + cells[1] * su;
+        const uint8_t *lower = cells[1] + 1 < sv ? upper + su : upper;
+
+        cells[3] = cells[1] + 1;
+        for (cells[0] = 0; cells[0] < w; cells[0] = cells[2]) {
+            cells[2] = cells[0] + 1;
+            if (!scene_cell_moved(upper, lower, cells[0], su))
+                continue;
+            while (cells[2] < w && scene_cell_moved(upper, lower, cells[2], su))
+                cells[2]++;
+            (void) Munge_BakeCells(now, su, sv, raw.pixels, raw.width, raw.height,
+                                   scene_tex_offset(face->uv[0], raw.width),
+                                   scene_tex_offset(face->uv[1], raw.height),
+                                   Tex_Colormap(), mip, cells, e->surface);
+            g_baked += (uint32_t) (cells[2] - cells[0]) << (2 * (4 - mip));
+        }
+    }
+    g_prof.bakes++;
+    if (sum == 0u)
+        scene_lit_drop(&e->lit);
+}
+
+/* What the moving lights add to the light of a sprite at `at` (0x491851). PINNED: the sum is an
+ * int and takes a light's whole number, colour and all, so a coloured one either runs into the
+ * brightest row or, near its centre, over into the negative and the darkest. */
+static int scene_sprite_light(int light, const float at[3])
+{
+    int i;
+
+    for (i = 0; i < g_lights; i++) {
+        const SceneLight *l = &g_light[i];
+        const float       d[3] = { at[0] - l->at[0], at[1] - l->at[1], at[2] - l->at[2] };
+        const float       dist = sqrtf(d[0] * d[0] + d[1] * d[1] + d[2] * d[2]);
+
+        if (dist <= l->radius)
+            light = (int32_t) (uint32_t) (int64_t)
+                    ((l->radius - dist) * (float) l->level / l->radius + (float) light);
+    }
+    return light < 255 ? light : 255;
+}
+
 /* Retail's mip for the face just projected (0x48d890): by its nearest corner on the screen. */
 static int scene_face_mip(const MapFace *face)
 {
@@ -822,7 +1080,6 @@ static int scene_stricmp(const char *a, const char *b)
  * DECISIONS 1 and 2), so at the default speed 1.0 the frame-vs-time mapping is
  * unchanged and only crowd desynchronisation is omitted.
  */
-static float scene_anim_elapsed = -1.0f;   /* <0 => static (start frame) */
 
 /* The world tick advances every actor's own +0x08 cursor (retail's driver), so the
  * live engine draws that; the elapsed-clock guess remains for dumps and tools. */
@@ -838,6 +1095,9 @@ void Scene_SetAnimTime(float seconds)
 {
     scene_anim_elapsed = seconds;
 }
+
+static float scene_liquid_elapsed = -1.0f;
+void Scene_SetLiquidTime(float seconds) { scene_liquid_elapsed = seconds; }
 
 /* The state's start frame index. Anim_StartFrameForState finds it by comparing the
  * start record with the whole frame table (~3900 reads), so remember the answer. */
@@ -1763,7 +2023,8 @@ static int scene_face_texels(const Map *map, SceneTex *cache, const MapFace *fac
 
     *owned = NULL;
     if (liquid >= 0) {
-        if (!Tex_LiquidImage(liquid, scene_anim_elapsed, &image))
+        if (!Tex_LiquidImage(liquid, scene_liquid_elapsed >= 0.0f ? scene_liquid_elapsed
+                                                                  : scene_anim_elapsed, &image))
             return 0;
         Ren_TextureInit(tex, image.pixels, image.width, image.height, image.width);
         tex->wrap = 1;
@@ -1805,6 +2066,8 @@ static int scene_face_texels(const Map *map, SceneTex *cache, const MapFace *fac
         else if (scene_mip(map, slot, face->textureId, mip, tex))
             munged = scene_try_munge(map, face, tex, mip, &lit);
         if (munged) {
+            if (munged == 2)
+                scene_relight(map, slot, face, mip);
             (void) Munge_SurfaceDims((int) face->lightWidth, (int) face->lightHeight, mip, &w, &h);
             Ren_TextureInit(tex, lit, w, h, w);
             *owned = munged == 1 ? lit : NULL;         /* 2 = the cache's */
@@ -1994,7 +2257,7 @@ static int scene_floor_light(const Map *map, const MapFace *f, int sample)
 }
 
 /* Colormap row for a sprite standing on `f` (0x49173d): the floor's lightmap sample
- * under it plus its dimmers. PORT GAP: moving lights (0x6b82e0) are not added. */
+ * under it plus its dimmers and the moving lights. */
 static int scene_floor_row(const Map *map, const MapFace *f, const float at[3])
 {
     const int      w = f != NULL ? (int) f->lightWidth : 0;
@@ -2021,10 +2284,8 @@ static int scene_floor_row(const Map *map, const MapFace *f, const float at[3])
     if (light < 0)
         return SPRITE_ROW_IDENTITY;
     for (k = 0; k < (int) f->dimCount && f->dims != NULL; k++)
-        if (f->dims[k].dimmer != NULL && f->dims[k].staticMap != NULL)
-            light += (int) ((float) f->dims[k].staticMap[uv[1] * w + uv[0]] *
-                            f->dims[k].dimmer->intensity) & 0xff;
-    return Sprite_LightRow(light);
+        light += scene_dim_light(&f->dims[k], uv[1] * w + uv[0]);
+    return Sprite_LightRow(scene_sprite_light(light, at));
 }
 
 /* The remap an actor's tint number (entity +0x170) names, loaded once: 0x6b83e4.. */
@@ -2715,12 +2976,39 @@ static int scene_draw_entity(const SceneEntPass *ps, int slot, const SceneEntPic
     return wrote;
 }
 
+static Ren_ParticlePool *g_particles;
+
+/* Ren_ParticleImageFn: a frame of ANIMS.SEQ (0x475850). */
+static int scene_particle_image(int frame, Ren_ParticleImage *out)
+{
+    SeqFrame      fr;
+    SpriteFrame   sf;
+    const Sprite *sheet;
+
+    if (Seq_FrameAt(frame, &fr) != 1 || (sheet = scene_sheet(&fr)) == NULL ||
+        !Sprite_GetFrame(sheet, fr.sfdFrameIndex, &sf))
+        return 0;
+    out->width   = sf.width;
+    out->height  = sf.height;
+    out->originX = sf.originX;
+    out->originY = sf.originY;
+    out->pixels  = sf.pixels;
+    return 1;
+}
+
+void Scene_SetParticles(Ren_ParticlePool *pool)
+{
+    g_particles = pool;
+    Ren_ParticleSetImages(pool != NULL ? scene_particle_image : NULL);
+}
+
 /*
  * scene_draw_entities — the runtime entity pass: 0x486ac0's walk over the actors, then
  * 0x493970's blended actors and shadows from the highest down, with the see-through faces
  * behind each drawn before it (scene_render draws what is left). Returns the number of
- * entities that wrote pixels and fills `stats` (either may be NULL). Not drawn: the
- * particle and beam effects (flag 0x40000, table 0x4efc08) and spritetypes from 5 up.
+ * entities that wrote pixels and fills `stats` (either may be NULL). The particles come between
+ * the two (0x4864xx, FUN_0048ca50). Not drawn: the beam effects (flag 0x40000, table 0x4efc08)
+ * and spritetypes from 5 up.
  *
  * The `.SEQ` registry is process-owned by the engine SEQ subsystem (slot 6).
  * Seq_Init here is idempotent and the render passes never shut it down; a
@@ -2790,6 +3078,7 @@ static int scene_draw_entities(const Map *map, Ren_DrawState *ds,
             later[i].key    = key;
         }
     }
+    (void) Ren_ParticleDrawAll(g_particles, view, ds, Tex_TransTBL());
     for (i = 0; i < n; i++) {
         float org[3];
 
@@ -3165,6 +3454,8 @@ static int scene_render(const Map *map, int w, int h, uint8_t *fb,
     g_frameNo++;
     /* Reuse baked surfaces across live frames; flushed on map/colormap change. */
     scene_munge_cache_ensure(map, Tex_Colormap());
+    scene_lights_collect(pool);
+    scene_dimmers_run(map);
     if (SCENE_PRELOAD && pool != NULL)
         scene_preload(map, pool);
 

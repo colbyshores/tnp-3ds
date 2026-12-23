@@ -36,6 +36,9 @@
  *     not require the entity to still be alive.
  *   - Priority and instance count come from the SEQ SoundRecord (p0/p1); the
  *     loop flag is flags bit0 (p2 & 1).
+ *   - With all 31 voices busy a sound takes the place of a less important one
+ *     (SND_AllocChannel 0x476600), or is dropped.
+ *   - A sound too far away to be heard is not started (0x476190).
  *   - The attenuation exponent is the retail snd_pow analogue (audio §6/§11).
  *     It defaults to AUDIO_SND_POW_DEFAULT and is settable with
  *     EngineAudio_SetSoundPower; the provider uses the current value for both

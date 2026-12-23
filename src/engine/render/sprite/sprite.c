@@ -385,17 +385,7 @@ const uint8_t *Sprite_Colormap(void) { return g_colormap; }
 #define SPR_Z_SCALE  REN_Z_SCALE
 #define SPR_Z_OFFSET REN_Z_OFFSET
 
-/* 0x499c3b: z = invDepth * 85943240704 - 2686504.25 as 16.16, i.e. retail's Z16 is
- * about 1311390/depth - 41, larger when nearer and full at 20 units. Stored here as
- * its complement so that the port's "smaller is nearer" clear and tests hold. */
-uint16_t Sprite_Z16(float invDepth)
-{
-    float z = (invDepth * SPR_Z_SCALE - SPR_Z_OFFSET) / 65536.0f;
-
-    if (!(z > 0.0f))
-        return 0xFFFFu;
-    return z < 65535.0f ? (uint16_t)(65535 - (int)z) : 0;
-}
+uint16_t Sprite_Z16(float invDepth) { return Ren_Z16(invDepth); }
 
 static int spr_finite(float x)
 {
@@ -896,7 +886,7 @@ static int spr_render_axes(Ren_DrawState *ds, const Ren_Texture *frame,
                            const SprExtent *e, const SprPaint *paint,
                            const Ren_View *v)
 {
-    SprWVert wv[4];
+    SprWVert wv[SPR_MAX_CLIP];             /* the near plane can add a corner */
     SprSVert sv[SPR_MAX_CLIP];
     int n, i;
 

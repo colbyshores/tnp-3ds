@@ -169,6 +169,57 @@ int main(void)
         check_eq(out[8], 0xA5, "nothing behind the surface");
     }
 
+    /* --- 3b''. some cells of a finished surface -------------------------- */
+    {
+        uint8_t decoded[20], tex[12 * 10], was[64 * 48], now[64 * 48], want[64 * 48];
+        int     m, i, x, y;
+
+        for (i = 0; i < 20; i++) decoded[i] = (uint8_t) (i * 37 % 200);
+        for (i = 0; i < 120; i++) tex[i] = (uint8_t) i;
+        for (m = 0; m < 4; m++) {
+            const int cells[4] = { 1, 1, 3, 2 }, s = 16 >> m, w = 4 * s, h = 3 * s;
+            int       bad = 0;
+
+            for (i = 0; i < 64 * 48; i++) was[i] = now[i] = 0xEE;
+            check_eq(Munge_Bake(decoded, 5, 4, tex, 12, 10, 5, 7, cm, m, want), 1, "bake 5x4");
+            check_eq(Munge_BakeCells(decoded, 5, 4, tex, 12, 10, 5, 7, cm, m, cells, now), 1,
+                     "bake two cells");
+            for (y = 0; y < h; y++)
+                for (x = 0; x < w; x++) {
+                    const int in = x >= s && x < 3 * s && y >= s && y < 2 * s;
+
+                    bad += now[y * w + x] != (in ? want : was)[y * w + x];
+                }
+            check_eq(bad, 0, "those cells and no others");
+        }
+    }
+
+    /* --- 3e. a moving light ---------------------------------------------- */
+    {
+        uint8_t s[5 * 5] = { 0 };
+        int     i;
+
+        /* 48 away from the plane, radius 80: reach 64 on it, strength 100 * 32/80 = 40.
+         * Over sample (1, 1); each 16 texels take off 10. */
+        s[6] = 230;
+        check_eq(Munge_AddLight(s, 5, 5, 16.0f, 16.0f, 48.0f, 80.0f, 100), 1, "in reach");
+        check_eq(s[6], 255, "bounded to 255");
+        check_eq(s[7], 30, "one sample on");
+        check_eq(s[8], 20, "two");
+        check_eq(s[0], 25, "across: the longer leg and half the shorter");
+        check_eq(s[2 * 5 + 3], 15, "two and one");
+        check_eq(s[4], 0, "the last column is left out");
+        check_eq(s[4 * 5 + 1], 0, "and the last row");
+        for (i = 0; i < 25; i++) s[i] = 7;
+        check_eq(Munge_AddLight(s, 5, 5, 16.0f, 16.0f, 81.0f, 80.0f, 100), 0, "too far off");
+        check_eq(Munge_AddLight(s, 5, 5, -80.0f, 16.0f, 48.0f, 80.0f, 100), 0, "beside it");
+        check_eq(Munge_AddLight(s, 5, 5, 16.0f, 144.0f, 48.0f, 80.0f, 100), 0, "below it");
+        check_eq(Munge_AddLight(s, 5, 5, 16.0f, 1e30f, 48.0f, 80.0f, 100), 0, "nowhere");
+        for (i = 0; i < 25 && s[i] == 7; i++) {}
+        check_eq(i, 25, "nothing touched");
+        check_eq(Munge_AddLight(NULL, 5, 5, 16.0f, 16.0f, 48.0f, 80.0f, 100), 1, "only asking");
+    }
+
     /* --- 3d. the staging cap is H*(W+16) -------------------------------- */
     {
         static uint8_t big[256 * 512], o[16 * 16];

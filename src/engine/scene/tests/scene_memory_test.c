@@ -103,6 +103,38 @@ int main(void)
     scene_preload(&map, &pool);
     CHECK(fake_loads == 6, "and again after a flush");
 
+    /* --- moving lights on a sprite --- */
+    {
+        const float at[3] = { 10.0f, 20.0f, 30.0f };
+        Entity     *e = Entity_At(&pool, 3);
+
+        CHECK(scene_sprite_light(40, at) == 40, "no light, no change");
+        Entity_SetOrigin(e, 58.0f, 20.0f, 30.0f);                   /* 48 away */
+        Entity_SetRaw(e, 0x11cu / 4u, 0x80020000u);
+        Entity_SetRaw(e, 0x14cu / 4u, 100u);                        /* the renderer has 96 */
+        Entity_SetRaw(e, 0x150u / 4u, 0x50u);
+        scene_lights_collect(&pool);
+        CHECK(g_lights == 1 && scene_sprite_light(40, at) == 80, "half its level at half way");
+        Entity_SetRaw(e, 0x150u / 4u, 0xc8c8c850u);
+        scene_lights_collect(&pool);
+        CHECK(scene_sprite_light(40, at) == 255, "a coloured one: as bright as can be");
+        Entity_SetOrigin(e, 14.0f, 20.0f, 30.0f);
+        scene_lights_collect(&pool);
+        CHECK(scene_sprite_light(40, at) < 0, "close by, retail's sum wraps");
+        Entity_SetOrigin(e, 10.0f, 20.0f, 127.0f);
+        scene_lights_collect(&pool);
+        CHECK(scene_sprite_light(40, at) == 40, "out of reach");
+        for (i = 0; i < 40; i++) {
+            Entity_SetRaw(Entity_At(&pool, 100 + (int)i), 0x11cu / 4u, 0x80020000u);
+            Entity_SetRaw(Entity_At(&pool, 100 + (int)i), 0x14cu / 4u, 64u);
+            Entity_SetRaw(Entity_At(&pool, 100 + (int)i), 0x150u / 4u, 1u);
+        }
+        scene_lights_collect(&pool);
+        CHECK(g_lights == 16, "sixteen at most");
+        scene_lights_collect(NULL);
+        CHECK(g_lights == 0, "none without actors");
+    }
+
     /* --- more faces than retail has room for --- */
     cache = scene_tex_cache_ensure(&map);
     for (i = 0, n = 0; i < 5000; i++) {

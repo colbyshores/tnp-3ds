@@ -15,10 +15,12 @@
  *
  * Provenance: original.
  */
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "particle.h"
+#include "view/view.h"
 #include "activepulse.h"
 
 static int failures;
@@ -158,16 +160,6 @@ static void test_classifier(void)
     CHECK(Ren_ParticleClassify(0x30) == 2, "classify 0x30 -> 2");
 }
 
-static void test_case_mapping(void)
-{
-    CHECK(Ren_ParticleCaseIsPinned(0) == 1, "case 0 pinned");
-    CHECK(Ren_ParticleCaseIsPinned(1) == 0, "case 1 unpinned");
-    CHECK(Ren_ParticleCaseIsPinned(0x31) == 0, "case 0x31 unpinned");
-    CHECK(Ren_ParticleCaseInRange(0) == 1, "case 0 in range");
-    CHECK(Ren_ParticleCaseInRange(0x31) == 1, "case 0x31 in range");
-    CHECK(Ren_ParticleCaseInRange(0x32) == 0, "case 0x32 out of range");
-}
-
 static void test_spawn(void)
 {
     float pos[3] = {10.0f, 20.0f, 30.0f};
@@ -192,10 +184,10 @@ static void test_spawn(void)
     CHECK(Ren_ParticleGetSprite(&g_pool, head) == 0x77, "spawn case 0: sprite = type1");
     CHECK(Ren_ParticleGetEffect(&g_pool, head) == 0, "spawn case 0: effect byte = 0");
 
-    /* non-zero case -> no spawn, count unchanged. */
-    r = Ren_ParticleSpawn(&g_pool, 5, 0x01, pos, 0.0f, 2, extra);
-    CHECK(r == REN_PARTICLE_CASE_UNPINNED, "spawn case 5 -> UNPINNED");
-    CHECK(Ren_ParticleActiveCount(&g_pool) == 1, "spawn case 5: count unchanged");
+    /* 0x10 is what 0x18 throws, no effect of its own */
+    CHECK(Ren_ParticleSpawn(&g_pool, 0x10, 1, pos, 0.0f, 2, extra) == REN_PARTICLE_CASE_UNPINNED &&
+          Ren_ParticleSpawn(&g_pool, 0x32, 1, pos, 0.0f, 2, extra) == REN_PARTICLE_CASE_UNPINNED &&
+          Ren_ParticleActiveCount(&g_pool) == 1, "no effect of that number");
 
     /* NULL position -> error. */
     CHECK(Ren_ParticleSpawn(&g_pool, 0, 0, NULL, 0.0f, 1, extra) == REN_PARTICLE_ERR_ARG,
@@ -308,24 +300,6 @@ static void test_thinker_swirl(void)
           "think swirl 0x30: exact deterministic step");
 }
 
-static void test_thinker_rng_frozen(void)
-{
-    float pos[3] = {0.0f, 0.0f, 0.0f};
-    float vel[3] = {5.0f, 5.0f, 5.0f};
-    float out[3];
-    int idx;
-
-    Ren_ParticleInit(&g_pool);
-    /* effect 0x16 -> RNG movement: position frozen, but the record still ages. */
-    idx = Ren_ParticleEmit(&g_pool, 0x16, pos, vel, 0, 10.0f, 0.0f);
-    Ren_ParticleThink(&g_pool, 1.0f);
-    Ren_ParticleGetPos(&g_pool, idx, out);
-    CHECK(out[0] == 0.0f && out[1] == 0.0f && out[2] == 0.0f,
-          "think RNG 0x16: position frozen (movement unpinned)");
-    CHECK(nearly(Ren_ParticleGetScalar5(&g_pool, idx), 9.0f),
-          "think RNG 0x16: lifetime still aged by dt");
-}
-
 static void test_thinker_expiry(void)
 {
     float pos[3] = {0.0f, 0.0f, 0.0f};
@@ -377,36 +351,6 @@ static void test_thinker_null(void)
 
 /* ------------------------------------------------------------------ */
 /* Deterministic dispatcher cases (0x1c / 0x1d emits, thinker spawns)   */
-/* ------------------------------------------------------------------ */
-static void test_case_kind(void)
-{
-    CHECK(Ren_ParticleCaseKind(0) == REN_PARTICLE_KIND_EMIT, "kind 0 -> EMIT");
-    CHECK(Ren_ParticleCaseKind(0x1c) == REN_PARTICLE_KIND_EMIT, "kind 0x1c -> EMIT");
-    CHECK(Ren_ParticleCaseKind(0x1d) == REN_PARTICLE_KIND_EMIT, "kind 0x1d -> EMIT");
-    CHECK(Ren_ParticleCaseKind(0x0a) == REN_PARTICLE_KIND_THINKER, "kind 0xa -> THINKER");
-    CHECK(Ren_ParticleCaseKind(0x0b) == REN_PARTICLE_KIND_THINKER, "kind 0xb -> THINKER");
-    CHECK(Ren_ParticleCaseKind(0x0c) == REN_PARTICLE_KIND_THINKER, "kind 0xc -> THINKER");
-    CHECK(Ren_ParticleCaseKind(0x0e) == REN_PARTICLE_KIND_THINKER, "kind 0xe -> THINKER");
-    CHECK(Ren_ParticleCaseKind(0x20) == REN_PARTICLE_KIND_THINKER, "kind 0x20 -> THINKER");
-    CHECK(Ren_ParticleCaseKind(0x23) == REN_PARTICLE_KIND_THINKER, "kind 0x23 -> THINKER");
-    CHECK(Ren_ParticleCaseKind(0x29) == REN_PARTICLE_KIND_THINKER, "kind 0x29 -> THINKER");
-    CHECK(Ren_ParticleCaseKind(0x2a) == REN_PARTICLE_KIND_THINKER, "kind 0x2a -> THINKER");
-    /* sprite-draw cases (callee RNG) and RNG cases -> UNPINNED */
-    CHECK(Ren_ParticleCaseKind(0x12) == REN_PARTICLE_KIND_UNPINNED, "kind 0x12 -> UNPINNED");
-    CHECK(Ren_ParticleCaseKind(0x1f) == REN_PARTICLE_KIND_UNPINNED, "kind 0x1f -> UNPINNED");
-    CHECK(Ren_ParticleCaseKind(0x01) == REN_PARTICLE_KIND_UNPINNED, "kind 0x01 -> UNPINNED");
-    CHECK(Ren_ParticleCaseKind(0x32) == REN_PARTICLE_KIND_UNPINNED, "kind out-of-range -> UNPINNED");
-
-    CHECK(Ren_ParticleCaseIsPinned(0) == 1, "pinned 0");
-    CHECK(Ren_ParticleCaseIsPinned(0x1c) == 1, "pinned 0x1c");
-    CHECK(Ren_ParticleCaseIsPinned(0x1d) == 1, "pinned 0x1d");
-    CHECK(Ren_ParticleCaseIsPinned(0x0a) == 1, "pinned 0xa");
-    CHECK(Ren_ParticleCaseIsPinned(0x2a) == 1, "pinned 0x2a");
-    CHECK(Ren_ParticleCaseIsPinned(0x12) == 0, "unpinned 0x12");
-    CHECK(Ren_ParticleCaseIsPinned(0x1f) == 0, "unpinned 0x1f");
-    CHECK(Ren_ParticleCaseIsPinned(0x01) == 0, "unpinned 0x01");
-}
-
 static void test_spawn_emit_cases(void)
 {
     float pos[3] = {1.0f, 2.0f, 3.0f};
@@ -426,21 +370,13 @@ static void test_spawn_emit_cases(void)
     Ren_ParticleGetPos(&g_pool, head, out);
     CHECK(nearly(out[0], 1.0f) && nearly(out[1], 2.0f) && nearly(out[2], 3.0f), "spawn 0x1c: pos");
 
-    /* case 0x1d: emit, effect 0x1d, scalar6 = 0.3 (emitScale 1.0). */
+    /* case 0x1d: emit, effect 0x1d, scalar6 = 0.3 of a_gravity. */
     Ren_ParticleInit(&g_pool);
     r = Ren_ParticleSpawn(&g_pool, 0x1d, 0x01, pos, 1.0f, 2, extra);
     CHECK(r == REN_PARTICLE_SPAWNED, "spawn 0x1d -> SPAWNED");
     head = Ren_ParticleActiveHead(&g_pool);
     CHECK(Ren_ParticleGetEffect(&g_pool, head) == 0x1d, "spawn 0x1d: effect byte 0x1d");
-    CHECK(nearly(Ren_ParticleGetScalar6(&g_pool, head), 0.3f), "spawn 0x1d: scalar6 = 0.3");
-
-    /* 0x12 / 0x1f (sprite-draw, callee RNG) -> UNPINNED, no record. */
-    Ren_ParticleInit(&g_pool);
-    CHECK(Ren_ParticleSpawn(&g_pool, 0x12, 0, pos, 0.0f, 2, extra) == REN_PARTICLE_CASE_UNPINNED,
-          "spawn 0x12 -> UNPINNED");
-    CHECK(Ren_ParticleSpawn(&g_pool, 0x1f, 0, pos, 0.0f, 2, extra) == REN_PARTICLE_CASE_UNPINNED,
-          "spawn 0x1f -> UNPINNED");
-    CHECK(Ren_ParticleActiveCount(&g_pool) == 0, "spawn 0x12/0x1f: no pool record");
+    CHECK(nearly(Ren_ParticleGetScalar6(&g_pool, head), 0.3f * 2400.0f), "spawn 0x1d: scalar6 = 0.3 of the gravity");
 }
 
 static void test_spawn_thinker_cases(void)
@@ -516,327 +452,6 @@ static void test_thinker_array_exhaustion(void)
 
 /* ------------------------------------------------------------------ */
 /* Render consumer seam (FX_DrawParticles @ 0x48ca50)                   */
-/* ------------------------------------------------------------------ */
-static int g_draw_calls;
-static int g_draw_sprite_sum;
-static int g_draw_effect_sum;
-
-static void draw_probe(void *user, int idx, const float pos[3], int sprite, int effect)
-{
-    (void)user; (void)idx; (void)pos;
-    g_draw_calls++;
-    g_draw_sprite_sum += sprite;
-    g_draw_effect_sum += effect;
-}
-
-static void test_render_seam(void)
-{
-    float pos[3] = {0.0f, 0.0f, 0.0f};
-    int i, n;
-
-    Ren_ParticleInit(&g_pool);
-    for (i = 0; i < 5; i++)
-        Ren_ParticleEmit(&g_pool, 0, pos, NULL, i, 10.0f, 0.0f);
-
-    g_draw_calls = 0; g_draw_sprite_sum = 0; g_draw_effect_sum = 0;
-    n = Ren_ParticleRender(&g_pool, draw_probe, NULL);
-    CHECK(n == 5, "render seam: visits 5 active records");
-    CHECK(g_draw_calls == 5, "render seam: callback called per record");
-    CHECK(g_draw_sprite_sum == 0 + 1 + 2 + 3 + 4, "render seam: sprite byte handed to callback");
-    CHECK(g_draw_effect_sum == 0, "render seam: effect byte handed to callback");
-
-    /* NULL draw -> pure count, no crash. */
-    n = Ren_ParticleRender(&g_pool, NULL, NULL);
-    CHECK(n == 5, "render seam: NULL draw counts active");
-
-    /* Empty pool -> 0. */
-    Ren_ParticleInit(&g_pool);
-    CHECK(Ren_ParticleRender(&g_pool, draw_probe, NULL) == 0, "render seam: empty pool -> 0");
-
-    /* NULL pool -> ERR_ARG. */
-    CHECK(Ren_ParticleRender(NULL, draw_probe, NULL) == REN_PARTICLE_ERR_ARG,
-          "render seam: NULL pool -> ERR_ARG");
-}
-
-static void test_render_class(void)
-{
-    int blend;
-    CHECK(Ren_ParticleRenderClass(0x1c, &blend) == REN_PARTICLE_SIZE_480 && blend == 0x80,
-          "render class 0x1c -> 480/additive");
-    CHECK(Ren_ParticleRenderClass(0x1d, &blend) == REN_PARTICLE_SIZE_480 && blend == 0x80,
-          "render class 0x1d -> 480/additive");
-    CHECK(Ren_ParticleRenderClass(0x30, &blend) == REN_PARTICLE_SIZE_480 && blend == 0x80,
-          "render class 0x30 -> 480/additive");
-    CHECK(Ren_ParticleRenderClass(0x04, &blend) == REN_PARTICLE_SIZE_320 && blend == 0x80,
-          "render class 0x04 -> 320/additive");
-    CHECK(Ren_ParticleRenderClass(0x0a, &blend) == REN_PARTICLE_SIZE_SCREEN && blend == 0x80,
-          "render class 0x0a -> screen/additive");
-    CHECK(Ren_ParticleRenderClass(0x0d, &blend) == REN_PARTICLE_SIZE_480 && blend == 0xff,
-          "render class 0x0d -> 480/opaque");
-    CHECK(Ren_ParticleRenderClass(0x31, &blend) == REN_PARTICLE_SIZE_480 && blend == 0xff,
-          "render class 0x31 -> 480/opaque");
-    CHECK(Ren_ParticleRenderClass(0x00, &blend) == REN_PARTICLE_SIZE_SCREEN && blend == 0xff,
-          "render class 0x00 -> screen/opaque (default)");
-    /* NULL blend is safe. */
-    CHECK(Ren_ParticleRenderClass(0x1c, NULL) == REN_PARTICLE_SIZE_480, "render class NULL blend safe");
-}
-
-/* ------------------------------------------------------------------ */
-/* Pinned draw projection + rasterise seam (FX_DrawParticles @ 0x48ca50) */
-/* ------------------------------------------------------------------ */
-
-/* A hand-built view (the FX test links no view.c, so the basis is set directly).
- * width 640 / height 480 -> centreX 320, centreY 240; vpFov 1.5, aspect 1.0 so
- * fx = fy = 640/1.5 = 426.6667. Basis forward=+X, right=+Y, up=+Z (orthonormal;
- * the projection only uses dot products, so any orthonormal set is valid). */
-static void make_view(Ren_View *v)
-{
-    v->width = 640; v->height = 480;
-    v->centreX = 320.0f; v->centreY = 240.0f;
-    v->xScale = 320.0f; v->yScale = 240.0f;
-    v->aspect = 1.0f;
-    v->vpFov = 1.5f;
-    v->origin = Ren_V3(0.0f, 0.0f, 0.0f);
-    v->forward = Ren_V3(1.0f, 0.0f, 0.0f);
-    v->right   = Ren_V3(0.0f, 1.0f, 0.0f);
-    v->up      = Ren_V3(0.0f, 0.0f, 1.0f);
-}
-
-static void test_project_centre(void)
-{
-    Ren_View v;
-    Ren_ParticleDraw d;
-    float pos[3] = {100.0f, 0.0f, 0.0f};   /* straight ahead, w = 100 */
-
-    make_view(&v);
-    /* effect 0 -> SIZE_SCREEN (base 640*0.25 = 160), opaque. */
-    CHECK(Ren_ParticleProject(&v, pos, 0x00, &d) == 1 && d.visible == 1,
-          "project centre: visible");
-    CHECK(nearly(d.depth, 100.0f), "project centre: depth = w");
-    CHECK(nearly(d.invDepth, 0.01f), "project centre: invDepth = 1/w");
-    CHECK(nearly(d.cx, 0.5f) && nearly(d.cy, 0.5f),
-          "project centre: centred (0.5,0.5)");
-    /* rawHalf = 160*1.5/100 = 2.4 -> half 2.4 (>=2 -> quad). */
-    CHECK(nearly(d.half, 2.4f), "project centre: half = base*1.5/w");
-    CHECK(d.vertexCount == 6, "project centre: half>=2 -> 6 verts");
-    CHECK(d.sizeClass == REN_PARTICLE_SIZE_SCREEN && d.blend == 0xff,
-          "project centre: size/blend class");
-    CHECK(nearly(d.top, 0.5f - 2.4f) && nearly(d.bottom, 0.5f + 2.4f),
-          "project centre: box = centre +/- half");
-}
-
-static void test_project_offaxis(void)
-{
-    Ren_View v;
-    Ren_ParticleDraw d;
-    float pos[3] = {100.0f, 50.0f, 30.0f};  /* rx=50, ry=30, w=100 */
-    /* fx = fy = 640/1.5 = 426.6667. sx = 50*0.01*fx + 0.5; sy = 0.5 - 30*0.01*fy. */
-    make_view(&v);
-    CHECK(Ren_ParticleProject(&v, pos, 0x00, &d) == 1, "project offaxis: visible");
-    CHECK(nearly(d.cx, 50.0f * 0.01f * (640.0f / 1.5f) + 0.5f),
-          "project offaxis: sx = rx*invw*fx + 0.5");
-    CHECK(nearly(d.cy, 0.5f - 30.0f * 0.01f * (640.0f / 1.5f)),
-          "project offaxis: sy = 0.5 - ry*invw*fy");
-}
-
-static void test_project_depth_gate(void)
-{
-    Ren_View v;
-    Ren_ParticleDraw d;
-    float near[3] = {10.0f, 0.0f, 0.0f};    /* w = 10, not > 20 */
-    float edge[3] = {20.0f, 0.0f, 0.0f};    /* w = 20, not > 20 (strict) */
-    float past[3] = {20.0001f, 0.0f, 0.0f}; /* w just over 20 */
-
-    make_view(&v);
-    CHECK(Ren_ParticleProject(&v, near, 0x00, &d) == 0 && d.visible == 0,
-          "project gate: w=10 culled");
-    CHECK(Ren_ParticleProject(&v, edge, 0x00, &d) == 0 && d.visible == 0,
-          "project gate: w=20 culled (strict >)");
-    CHECK(Ren_ParticleProject(&v, past, 0x00, &d) == 1 && d.visible == 1,
-          "project gate: w just over 20 drawn");
-    /* behind the camera (negative w) is culled too. */
-    {
-        float back[3] = {-50.0f, 0.0f, 0.0f};
-        CHECK(Ren_ParticleProject(&v, back, 0x00, &d) == 0, "project gate: behind camera culled");
-    }
-}
-
-static void test_project_half_clamp(void)
-{
-    Ren_View v;
-    Ren_ParticleDraw d;
-    float far[3]  = {100000.0f, 0.0f, 0.0f}; /* rawHalf tiny -> floor 0.5 */
-    float close[3] = {20.0001f, 0.0f, 0.0f}; /* effect 0x1c base 480 -> rawHalf huge -> ceil 4 */
-
-    make_view(&v);
-    CHECK(Ren_ParticleProject(&v, far, 0x00, &d) == 1, "project clamp: far visible");
-    CHECK(nearly(d.half, 0.5f), "project clamp: half floors to 0.5");
-    CHECK(d.vertexCount == 3, "project clamp: half<2 -> 3 verts (triangle)");
-
-    CHECK(Ren_ParticleProject(&v, close, 0x1c, &d) == 1, "project clamp: close visible");
-    CHECK(nearly(d.half, 4.0f), "project clamp: half ceilings to 4");
-    CHECK(d.vertexCount == 6, "project clamp: half>=2 -> 6 verts");
-}
-
-static void test_project_size_classes(void)
-{
-    Ren_View v;
-    Ren_ParticleDraw d;
-    float pos[3] = {100.0f, 0.0f, 0.0f};
-
-    make_view(&v);
-    Ren_ParticleProject(&v, pos, 0x04, &d);   /* SIZE_320, additive */
-    CHECK(d.sizeClass == REN_PARTICLE_SIZE_320 && d.blend == 0x80,
-          "project class 0x04 -> 320/additive");
-    Ren_ParticleProject(&v, pos, 0x0a, &d);   /* SIZE_SCREEN, additive */
-    CHECK(d.sizeClass == REN_PARTICLE_SIZE_SCREEN && d.blend == 0x80,
-          "project class 0x0a -> screen/additive");
-    Ren_ParticleProject(&v, pos, 0x0d, &d);   /* SIZE_480, opaque */
-    CHECK(d.sizeClass == REN_PARTICLE_SIZE_480 && d.blend == 0xff,
-          "project class 0x0d -> 480/opaque");
-}
-
-static void test_project_reject(void)
-{
-    Ren_View v;
-    Ren_ParticleDraw d;
-    /* Far off to the side: sx is enormous, box entirely outside the centred bounds. */
-    float side[3] = {100.0f, 100000.0f, 0.0f};
-    /* Far above: sy is large negative, box outside the vertical bounds. */
-    float above[3] = {100.0f, 0.0f, 100000.0f};
-
-    make_view(&v);
-    CHECK(Ren_ParticleProject(&v, side, 0x00, &d) == 0 && d.visible == 0,
-          "project reject: far right off-screen culled");
-    CHECK(Ren_ParticleProject(&v, above, 0x00, &d) == 0 && d.visible == 0,
-          "project reject: far up off-screen culled");
-
-    /* Partially on-screen at the right edge: reject passes, clamp applies. */
-    {
-        float edge[3] = {100.0f, 75.0f, 0.0f};  /* sx ~= centreX, half 2.4 */
-        CHECK(Ren_ParticleProject(&v, edge, 0x00, &d) == 1 && d.visible == 1,
-              "project clamp: edge particle visible");
-        CHECK(nearly(d.right, v.centreX - 1.0f),
-              "project clamp: right clamped to centreX-1");
-    }
-
-    /* A zero focal is culled, not drawn at the centred origin. */
-    v.vpFov = 0.0f;
-    CHECK(Ren_ParticleProject(&v, side, 0x00, &d) == 0, "project: zero vpFov culled");
-}
-
-static void test_project_null(void)
-{
-    Ren_View v;
-    Ren_ParticleDraw d;
-    float pos[3] = {100.0f, 0.0f, 0.0f};
-    make_view(&v);
-    CHECK(Ren_ParticleProject(NULL, pos, 0, &d) == REN_PARTICLE_ERR_ARG, "project NULL view");
-    CHECK(Ren_ParticleProject(&v, NULL, 0, &d) == REN_PARTICLE_ERR_ARG, "project NULL pos");
-    CHECK(Ren_ParticleProject(&v, pos, 0, NULL) == REN_PARTICLE_ERR_ARG, "project NULL out");
-}
-
-/* Bounded rasterise sink: proves the callback count is bounded by the active count. */
-#define SINK_MAX 4096
-static int g_sink_idx[SINK_MAX];
-static int g_sink_count;
-
-static void raster_probe(void *user, const Ren_ParticleDraw *d)
-{
-    (void)user;
-    if (g_sink_count < SINK_MAX)
-        g_sink_idx[g_sink_count] = d->index;
-    g_sink_count++;
-}
-
-static void test_drawview_empty(void)
-{
-    Ren_View v;
-    make_view(&v);
-    Ren_ParticleInit(&g_pool);
-    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == 0,
-          "drawview empty: 0 visible");
-    CHECK(Ren_ParticleDrawView(NULL, &v, raster_probe, NULL) == REN_PARTICLE_ERR_ARG,
-          "drawview NULL pool -> ERR_ARG");
-    CHECK(Ren_ParticleDrawView(&g_pool, NULL, raster_probe, NULL) == REN_PARTICLE_ERR_ARG,
-          "drawview NULL view -> ERR_ARG");
-}
-
-static void test_drawview_order_and_bound(void)
-{
-    Ren_View v;
-    float pos[3] = {100.0f, 0.0f, 0.0f};
-    int i, walked, head;
-
-    make_view(&v);
-    Ren_ParticleInit(&g_pool);
-    for (i = 0; i < 5; i++)
-        Ren_ParticleEmit(&g_pool, 0, pos, NULL, i, 10.0f, 0.0f);
-
-    g_sink_count = 0;
-    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == 5,
-          "drawview: 5 visible");
-    CHECK(g_sink_count == 5, "drawview: callback per visible record");
-    CHECK(g_sink_count <= Ren_ParticleActiveCount(&g_pool),
-          "drawview: callback count bounded by active count");
-
-    /* The retail consumer draws in active-list order (no depth sort): the sink order
-     * must equal the active-list walk order. */
-    head = Ren_ParticleActiveHead(&g_pool);
-    walked = 0;
-    for (i = head; i >= 0; i = Ren_ParticleActiveNext(&g_pool, i)) {
-        CHECK(walked < g_sink_count && g_sink_idx[walked] == i,
-              "drawview: raster order == active-list order");
-        walked++;
-        if (walked > REN_PARTICLE_POOL_RECORDS + 1) break;
-    }
-    CHECK(walked == 5, "drawview: walk covers 5");
-
-    /* NULL raster -> pure count, no callback, still bounded. */
-    CHECK(Ren_ParticleDrawView(&g_pool, &v, NULL, NULL) == 5,
-          "drawview: NULL raster counts visible");
-}
-
-static void test_drawview_gating(void)
-{
-    Ren_View v;
-    float front[3] = {100.0f, 0.0f, 0.0f};
-    float behind[3] = {-50.0f, 0.0f, 0.0f};
-    float side[3]  = {100.0f, 100000.0f, 0.0f};
-
-    make_view(&v);
-    Ren_ParticleInit(&g_pool);
-    Ren_ParticleEmit(&g_pool, 0, front, NULL, 1, 10.0f, 0.0f);   /* visible */
-    Ren_ParticleEmit(&g_pool, 0, behind, NULL, 2, 10.0f, 0.0f);  /* behind -> culled */
-    Ren_ParticleEmit(&g_pool, 0, side, NULL, 3, 10.0f, 0.0f);    /* off-screen -> culled */
-
-    g_sink_count = 0;
-    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == 1,
-          "drawview: only the on-screen front particle drawn");
-    CHECK(g_sink_count == 1, "drawview: gated records not rasterised");
-}
-
-static void test_drawview_no_overflow(void)
-{
-    Ren_View v;
-    float pos[3] = {100.0f, 0.0f, 0.0f};
-    int i;
-
-    make_view(&v);
-    Ren_ParticleInit(&g_pool);
-    /* Fill the whole pool with visible particles; the sink must not be overrun. */
-    for (i = 0; i < REN_PARTICLE_POOL_RECORDS; i++)
-        Ren_ParticleEmit(&g_pool, 0, pos, NULL, i & 0xff, 100.0f, 0.0f);
-
-    g_sink_count = 0;
-    CHECK(Ren_ParticleDrawView(&g_pool, &v, raster_probe, NULL) == REN_PARTICLE_POOL_RECORDS,
-          "drawview overflow guard: all 2048 visible");
-    CHECK(g_sink_count == REN_PARTICLE_POOL_RECORDS,
-          "drawview overflow guard: callback count == active count (no overrun)");
-}
-
-/* ------------------------------------------------------------------ */
-/* Defensive both-lists-empty branch (F3)                               */
 /* ------------------------------------------------------------------ */
 static void test_emit_both_empty(void)
 {
@@ -961,6 +576,190 @@ static void test_activepulse_errors(void)
           "reset short block");
 }
 
+/* ------------------------------------------------------------------ */
+/* The effects and the picture                                         */
+/* ------------------------------------------------------------------ */
+
+/* Five pixels of a 3 by 2 sprite, held at (1, 1). */
+static int two_rows(int frame, Ren_ParticleImage *out)
+{
+    static const uint8_t px[6] = { 7, 0, 8, 9, 10, 11 };
+
+    out->width = 3; out->height = 2; out->originX = 1; out->originY = 1;
+    out->pixels = px;
+    return frame == 1238;
+}
+
+static int spawn(int type, int sub, float f, float x, float y, float z)
+{
+    const float pos[3] = { 100.0f, 200.0f, 300.0f }, v[3] = { x, y, z };
+
+    Ren_ParticleInit(&g_pool);
+    return Ren_ParticleSpawn(&g_pool, type, sub, pos, f, 2, v) == REN_PARTICLE_SPAWNED
+         ? Ren_ParticleActiveCount(&g_pool) : -1;
+}
+
+static void test_effects(void)
+{
+    /* how many, by the numbers in 0x4878f0; what depends on f is given 10 */
+    static const struct { int type, least, most; } want[] = {
+        { 0x00, 1, 1 }, { 0x01, 1, 1 }, { 0x02, 1, 1 }, { 0x03, 4, 11 }, { 0x04, 1, 1 },
+        { 0x05, 20, 27 }, { 0x06, 2, 5 }, { 0x07, 1, 4 }, { 0x08, 45, 60 }, { 0x09, 60, 91 },
+        { 0x0d, 2, 5 }, { 0x0f, 10, 10 }, { 0x11, 10, 10 }, { 0x17, 32, 32 }, { 0x19, 2, 5 },
+        { 0x1a, 75, 150 }, { 0x1b, 10, 10 }, { 0x1c, 1, 1 }, { 0x1d, 1, 1 }, { 0x1e, 10, 10 },
+        { 0x21, 50, 50 }, { 0x22, 10, 10 }, { 0x24, 60, 105 }, { 0x25, 500, 875 }, { 0x26, 90, 90 },
+        { 0x28, 5, 5 }, { 0x2b, 1, 1 }, { 0x2d, 10, 10 }, { 0x2e, 10, 10 }, { 0x2f, 94, 137 },
+        { 0x30, 100, 100 }, { 0x31, 16, 16 }
+    };
+    static const int apart[] = { 0x12, 0x13, 0x14, 0x15, 0x16, 0x1f, 0x27 };
+    float  p[3], v[3], far = 0.0f;
+    size_t i;
+    int    n, k;
+
+    Ren_ParticleInit(&g_pool);
+    CHECK(Ren_ParticleRand(&g_pool) == 41 && Ren_ParticleRand(&g_pool) == 18467 &&
+          Ren_ParticleRand(&g_pool) == 6334, "the generator is the C library's");
+    for (i = 0; i < sizeof want / sizeof want[0]; i++) {
+        n = spawn(want[i].type, 3, 10.0f, 50.0f, 10.0f, 5.0f);
+        if (n < want[i].least || n > want[i].most) {
+            failures++;
+            printf("FAIL: effect %02x throws %d\n", want[i].type, n);
+        }
+        checks++;
+    }
+
+    /* blood: from one point, 64 each way about the velocity, for half a second */
+    n = spawn(0x0f, 3, 200.0f, 50.0f, 60.0f, 70.0f);
+    for (k = Ren_ParticleActiveHead(&g_pool); k >= 0; k = Ren_ParticleActiveNext(&g_pool, k)) {
+        Ren_ParticleGetPos(&g_pool, k, p);
+        Ren_ParticleGetVel(&g_pool, k, v);
+        if (fabsf(v[0] - 50.0f) > far) far = fabsf(v[0] - 50.0f);
+        n -= p[0] == 100.0f && p[2] == 300.0f && fabsf(v[0] - 50.0f) <= 64.0f &&
+             fabsf(v[1] - 60.0f) <= 64.0f && fabsf(v[2] - 70.0f) <= 64.0f &&
+             nearly(Ren_ParticleGetScalar5(&g_pool, k), 0.5f) &&
+             nearly(Ren_ParticleGetScalar6(&g_pool, k), 0.2f * 2400.0f);
+    }
+    CHECK(n == 0 && far > 50.0f, "blood spreads as it should");
+
+    (void) spawn(0x17, 3, 40.0f, 0.0f, 0.0f, 0.0f);
+    for (n = 0, k = Ren_ParticleActiveHead(&g_pool); k >= 0; k = Ren_ParticleActiveNext(&g_pool, k)) {
+        Ren_ParticleGetPos(&g_pool, k, p);
+        n += fabsf(hypotf(p[0] - 100.0f, p[1] - 200.0f) - 40.0f) < 0.01f;
+    }
+    CHECK(n == 32, "the ring has the radius of f");
+
+    /* --- a sprite in pieces --- */
+    Ren_ParticleSetImages(NULL);
+    CHECK(spawn(0x14, 0, 1238.0f, 1.57f, 0.6f, 0.0f) == 0, "nothing without pictures");
+    Ren_ParticleSetImages(two_rows);
+    CHECK(spawn(0x14, 0, 5.0f, 1.57f, 0.6f, 0.0f) == 0, "nor for a frame that has none");
+    for (i = 0; i < sizeof apart / sizeof apart[0]; i++)
+        CHECK(spawn(apart[i], 0, 1238.0f, 1.5707964f, 0.6f, 0.0f) == 5, "one for each pixel");
+    /* turned by a quarter less a quarter: columns to +x, rows to -y; all home after 0.6 s */
+    (void) spawn(0x14, 0, 1238.0f, 1.5707964f, 0.0f, 0.0f);
+    for (n = 0, k = Ren_ParticleActiveHead(&g_pool); k >= 0; k = Ren_ParticleActiveNext(&g_pool, k)) {
+        const int c = Ren_ParticleGetSprite(&g_pool, k);      /* 1 more than the pixel */
+        const int at = c <= 9 ? c - 8 : c - 10 + 3;           /* 7 . 8 / 9 10 11 */
+
+        Ren_ParticleGetPos(&g_pool, k, p);
+        Ren_ParticleGetVel(&g_pool, k, v);
+        n += fabsf(p[0] + v[0] * 0.6f - (99.0f + (float)(c == 9 ? 2 : at % 3))) < 0.01f &&
+             fabsf(p[1] + v[1] * 0.6f - (201.0f - (float)(c == 9 ? 0 : at / 3))) < 0.01f;
+    }
+    CHECK(n == 5, "they come together where the sprite is");
+    Ren_ParticleSetImages(NULL);
+
+    /* --- movement at random --- */
+    (void) spawn(0x22, 3, 5.0f, 30.0f, 40.0f, 0.0f);       /* 40 of them, within 30 */
+    for (k = 0; k < 60; k++) (void) Ren_ParticleThink(&g_pool, 0.05f);
+    for (n = 0, far = 0.0f, k = Ren_ParticleActiveHead(&g_pool); k >= 0;
+         k = Ren_ParticleActiveNext(&g_pool, k)) {
+        Ren_ParticleGetPos(&g_pool, k, p);
+        far = fabsf(p[0] - 100.0f) > far ? fabsf(p[0] - 100.0f) : far;
+        n++;
+    }
+    CHECK(n == 40 && far > 10.0f && far <= 43.0f, "a swarm keeps together");
+    (void) spawn(0x21, 3, 80.0f, 400.0f, 500.0f, 300.0f);  /* drawn to a place in a second */
+    for (k = 0; k < 19; k++) (void) Ren_ParticleThink(&g_pool, 0.05f);
+    k = Ren_ParticleActiveHead(&g_pool);
+    Ren_ParticleGetPos(&g_pool, k, p);
+    CHECK(k >= 0 && fabsf(p[0] - 400.0f) < 60.0f && fabsf(p[1] - 500.0f) < 60.0f, "it gets there");
+
+    /* --- emitters: smoke for 7 s, 2 at a time, 20 times a second --- */
+    Ren_ParticleInit(&g_pool);
+    p[0] = p[1] = p[2] = 0.0f;
+    (void) Ren_ParticleSpawn(&g_pool, 0x0e, 6, p, 2.0f, 2, p);
+    CHECK(Ren_ParticleActiveCount(&g_pool) == 0, "an emitter has not thrown yet");
+    for (k = 0; k < 40; k++) (void) Ren_ParticleThink(&g_pool, 0.05f);
+    n = Ren_ParticleActiveCount(&g_pool);
+    CHECK(n > 30 * 4 && n < 31 * 10, "30 throws of 2 times 2 to 5 live for 1.5 s");
+    CHECK(Ren_ParticleGetEffect(&g_pool, Ren_ParticleActiveHead(&g_pool)) == 0x19, "of smoke");
+    for (k = 0; k < 100; k++) (void) Ren_ParticleThink(&g_pool, 0.05f);
+    CHECK(Ren_ParticleThinkerActiveCount(&g_pool) == 0, "it ends after 7 s");
+    for (k = 0; k < 32; k++) (void) Ren_ParticleThink(&g_pool, 0.05f);
+    CHECK(Ren_ParticleActiveCount(&g_pool) == 0, "and the smoke soon after");
+}
+
+static void test_picture(void)
+{
+    static uint8_t  px[320 * 200], trans[65536];
+    static uint16_t depth[320 * 200];
+    Ren_Framebuffer fb = { px, 320, 320, 200 };
+    Ren_DrawState   ds;
+    Ren_View        view;
+    Ren_Camera      cam;
+    const float     ahead[3] = { 400.0f, 0.0f, 0.0f }, near[3] = { 100.0f, 0.0f, 0.0f };
+    const float     behind[3] = { 10.0f, 0.0f, 0.0f };
+    int             i, n, x0, x1, y0, y1;
+
+    memset(&ds, 0, sizeof ds);
+    ds.fb = &fb; ds.clipX1 = 319; ds.clipY1 = 199;
+    ds.zbuf = depth; ds.zstride = 320; ds.zTest = ds.zWrite = 1;
+    memset(&cam, 0, sizeof cam);
+    View_Setup(&view, 320, 200);
+    View_SetCamera(&view, &cam, 1.0f);
+    for (i = 0; i < 65536; i++) trans[i] = (uint8_t)(i >> 8 ^ i ^ 0x55);
+
+    /* far away it is one pixel, in its own colour, and leaves its depth */
+    memset(px, 0x11, sizeof px); memset(depth, 0xff, sizeof depth);
+    Ren_ParticleInit(&g_pool);
+    (void) Ren_ParticleEmit(&g_pool, 0, ahead, NULL, 0x77, 1.0f, 0.0f);
+    CHECK(Ren_ParticleDrawAll(&g_pool, &view, &ds, trans) == 1, "drawn");
+    for (i = n = 0; i < 320 * 200; i++) n += px[i] == 0x77 && depth[i] == Ren_Z16(1.0f / 400.0f);
+    CHECK(n == 1, "as one pixel");
+    memset(px, 0x11, sizeof px);
+    (void) Ren_ParticleDrawAll(&g_pool, &view, &ds, trans);
+    for (i = n = 0; i < 320 * 200; i++) n += px[i] == 0x77;
+    CHECK(n == 0, "not where something is as near");
+
+    /* near and blended: 8 by 8 less the corners of 2 by 2, through the table */
+    memset(depth, 0xff, sizeof depth);
+    Ren_ParticleInit(&g_pool);
+    (void) Ren_ParticleEmit(&g_pool, 0x06, near, NULL, 8, 1.5f, 0.0f);      /* ramp 8 starts 0x20 */
+    (void) Ren_ParticleDrawAll(&g_pool, &view, &ds, trans);
+    for (i = n = 0, x0 = y0 = 999, x1 = y1 = -1; i < 320 * 200; i++)
+        if (px[i] != 0x11) {
+            n += px[i] == (uint8_t)(0x20 ^ 0x11 ^ 0x55);
+            if (i % 320 < x0) x0 = i % 320;
+            if (i % 320 > x1) x1 = i % 320;
+            if (i / 320 < y0) y0 = i / 320;
+            if (i / 320 > y1) y1 = i / 320;
+        }
+    CHECK(x1 - x0 == 7 && y1 - y0 == 7 && n == 64 - 16, "a box without its corners, blended");
+    CHECK(px[y0 * 320 + x0] == 0x11 && px[(y0 + 2) * 320 + x0] != 0x11, "the corners are the background");
+
+    /* the ramp goes on with the life: at 0.75 of 1.5 s its middle */
+    memset(depth, 0xff, sizeof depth); memset(px, 0, sizeof px);
+    Ren_ParticleInit(&g_pool);
+    (void) Ren_ParticleEmit(&g_pool, 0x06, near, NULL, 8, 0.75f, 0.0f);
+    (void) Ren_ParticleDrawAll(&g_pool, &view, &ds, NULL);
+    CHECK(px[100 * 320 + 160] == 0x28, "half its life, half the ramp");
+    Ren_ParticleInit(&g_pool);
+    (void) Ren_ParticleEmit(&g_pool, 0, behind, NULL, 1, 1.0f, 0.0f);
+    CHECK(Ren_ParticleDrawAll(&g_pool, &view, &ds, NULL) == 0, "nothing within 20 units");
+    CHECK(Ren_ParticleDrawAll(NULL, &view, &ds, NULL) == 0, "no pool");
+}
+
 int main(void)
 {
     test_pool_init();
@@ -968,35 +767,21 @@ int main(void)
     test_emit_null_vel();
     test_emit_switch();
     test_classifier();
-    test_case_mapping();
     test_spawn();
     test_exhaustion();
     test_thinker_linear();
     test_thinker_gravity();
     test_thinker_steering();
     test_thinker_swirl();
-    test_thinker_rng_frozen();
     test_thinker_expiry();
     test_thinker_free_reuse();
     test_thinker_null();
-    test_case_kind();
     test_spawn_emit_cases();
     test_spawn_thinker_cases();
     test_thinker_array_exhaustion();
-    test_render_seam();
-    test_render_class();
-    test_project_centre();
-    test_project_offaxis();
-    test_project_depth_gate();
-    test_project_half_clamp();
-    test_project_size_classes();
-    test_project_reject();
-    test_project_null();
-    test_drawview_empty();
-    test_drawview_order_and_bound();
-    test_drawview_gating();
-    test_drawview_no_overflow();
     test_emit_both_empty();
+    test_effects();
+    test_picture();
     test_activepulse_bit();
     test_activepulse_reset_all_clear();
     test_activepulse_reset_all_set();

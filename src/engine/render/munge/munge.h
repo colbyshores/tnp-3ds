@@ -37,8 +37,7 @@
  *     the caller falls back to raw mip0. The SURFACE has no texel limit of its own, only
  *     the sanity bound of 256 light samples per axis.
  *
- * Platform surface: none. Pure integer arithmetic over caller memory, portable
- * C11, no libc. The caller owns every buffer.
+ * Platform surface: none, only sqrtf, fabsf and ceilf. The caller owns every buffer.
  *
  * Provenance: spec-derived (GPL v2 posture), from renderer.md and vbm.md.
  */
@@ -111,6 +110,28 @@ int Munge_Bake(const uint8_t *decoded, int su, int sv,
                const uint8_t *tex, int texW, int texH,
                int offU, int offV,
                const uint8_t *colormap, int mip, uint8_t *out);
+
+/*
+ * The same for some cells of a surface that is there already: cells[0] <= column < cells[2],
+ * cells[1] <= row < cells[3], bounded to the surface. `out` is the whole surface.
+ */
+int Munge_BakeCells(const uint8_t *decoded, int su, int sv,
+                    const uint8_t *tex, int texW, int texH,
+                    int offU, int offV, const uint8_t *colormap, int mip,
+                    const int cells[4], uint8_t *out);
+
+/*
+ * Add a moving light to the light samples of a face (0x4a0d50): full strength where it is
+ * nearest, nothing where the sphere of `radius` around it leaves the plane.
+ *
+ *   s, t    the light's place on the surface, in mip 0 texels from the first sample
+ *   dist    its distance from the plane, not negative
+ *   level   what it adds with its centre on the plane, 0..255
+ *
+ * samples may be NULL to only ask. 0 = the light does not reach the face.
+ */
+int Munge_AddLight(uint8_t *samples, int su, int sv, float s, float t, float dist,
+                   float radius, int level);
 
 #ifdef __cplusplus
 }

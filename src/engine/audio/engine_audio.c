@@ -67,6 +67,9 @@ static int g_voice_handle[AUDIO_MAX_VOICES + 1];
 static double g_last_refresh = -1.0;
 static float  g_snd_pow = AUDIO_SND_POW_DEFAULT;
 
+#define ENGINE_AUDIO_BACKGROUND 10        /* the least important priority */
+#define ENGINE_AUDIO_REACH      8000.0f   /* 0x4e4e34 */
+
 static int copy_name(char *dst, size_t cap, const char *src)
 {
     size_t i = 0;
@@ -296,6 +299,23 @@ static void stop_all_for(int entity)
     }
 }
 
+/* A voice for a new sound when all are taken. PINNED (SND_AllocChannel 0x476600): the first
+ * channel with a priority 10 sound, or the last channel if there is none, and only when the new
+ * sound is more important, i.e. has the smaller number. */
+static void make_room(int priority)
+{
+    int v = 1;
+
+    if (Audio_ActiveVoices() < AUDIO_MAX_VOICES)
+        return;
+    while (v < AUDIO_MAX_VOICES && g_voice_priority[v] != ENGINE_AUDIO_BACKGROUND)
+        v++;
+    if (g_voice_priority[v] <= priority)
+        return;
+    Audio_Stop(v);
+    clear_voice_map(v);
+}
+
 /*
  * The shared body of both public entries. `pos` selects where the SPAWN
  * distance/pan come from: a non-NULL `pos` is a caller-supplied world origin,
@@ -376,6 +396,17 @@ static int sound_event(int entityIndex, int soundIndex, int mode, const float *p
     instances = (int)params[1];
     loop      = (int)(params[2] & 1u);
 
+    /* Manhattan (audio §6). PINNED (0x476190): the server sends a sound to nobody it would not
+     * reach; loops go out all the same, unless they are background. Retail measures from the
+     * player and not from the camera above him; at more than 5600 units that is no matter. */
+    dx = origin[0] - g_listener_x;
+    dy = origin[1] - g_listener_y;
+    dz = origin[2] - g_listener_z;
+    distance = fabsf(dx) + fabsf(dy) + fabsf(dz);
+    if ((!loop || priority == ENGINE_AUDIO_BACKGROUND) &&
+        powf(distance, g_snd_pow) > ENGINE_AUDIO_REACH)
+        return 0;
+
     {
         const char *nm = g_snd_name[soundIndex];
         size_t p = 0, i;
@@ -434,11 +465,7 @@ static int sound_event(int entityIndex, int soundIndex, int mode, const float *p
         }
     }
 
-    dx = origin[0] - g_listener_x;
-    dy = origin[1] - g_listener_y;
-    dz = origin[2] - g_listener_z;
-    distance = fabsf(dx) + fabsf(dy) + fabsf(dz);   /* Manhattan (audio §6) */
-
+    make_room(priority);
     voice = Audio_Play(handle,
                        Audio_AttenuationCentibels(distance, priority,
                                                   g_snd_pow),
