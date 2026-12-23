@@ -1,0 +1,15 @@
+# Provenance: original.
+# CAMPUS -> RIVER, arriving by truck: the boat dock is under the hall behind three barricades
+# (Campus_Block 0x40af5), whose switch is on their inner side. The Muscle Enhancers carry one over.
+# The boat runs once NUCLEAR's pump has cleared the tunnels (global 0x51, Exit_Campus_Boat 0x40997).
+goto 880 -288 0 20
+fight 0
+face 1200 -288
+item Muscle
+wait 5 1
+leap 1190 -288 25 2
+item Muscle
+fight 1
+drop 700
+use 2584 -520 -568 90
+exit RIVER

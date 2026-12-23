@@ -1,0 +1,14 @@
+# Provenance: original.
+# BAMC -> ZOO on the harder skills: as BAMC_ZOO, with grenades for the mech
+grenades 1
+goto -1024 63 -200 20       # the lift
+press -1024 63
+wait 95 1
+kill BOX82                  # the mech; pick up what he drops
+wait 30
+drop 300                    # back down onto the lift, which lands softly
+goto -1024 63 -200 60
+fight 0
+drop 700
+use 951 -1931 -700 70
+exit ZOO

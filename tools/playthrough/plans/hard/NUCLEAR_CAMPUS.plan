@@ -1,0 +1,10 @@
+# Provenance: original.
+# NUCLEAR -> CAMPUS on the harder skills: by the rejuvenation chamber
+grenades 1
+use 1156 1580 0 60
+wait 60 1
+goto 200 762 0 60
+hurry -784 -2300 0 30         # without dallying: the leaks here are radioactive
+ride MainElev -256
+use -313 -4505 -240 70
+exit CAMPUS

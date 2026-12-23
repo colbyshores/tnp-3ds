@@ -1,0 +1,23 @@
+# Provenance: original.
+# NUCLEAR -> CAMPUS after NUCLEAR_RODS, out of the cart at the last slot: reactor and both turbines.
+# That starts the pump which clears the river tunnels (Nuclear_Pump 0x404a0, global 0x51): the
+# boats to RIVER run then.
+loot 0
+fight 1
+hold e 2                    # out of the cart
+wait 20 1
+goto 2368 224 192 30
+ride YellowElev1 -16
+use -4128 -544 208 80       # the reactor's control, Nuclear_MainControl 0x40530
+wait 40 1
+use -2816 1328 0 80         # turbine 1
+wait 20
+use 1156 1580 0 60
+wait 60 1
+use 3108 1900 0 80          # turbine 2
+wait 20
+goto 200 762 0 60
+hurry -784 -2300 0 30
+ride MainElev -256
+use -313 -4505 -240 70
+exit CAMPUS

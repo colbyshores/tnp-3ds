@@ -1,0 +1,9 @@
+# Provenance: original.
+# MCC -> TRANSIT on the harder skills: run past everybody; the med station fills up
+fight 0
+loot 0
+use -770 956 0 60
+wait 70 1
+hurry 272 -224 -640 60
+use 266 -260 -576 100
+exit TRANSIT

@@ -1,0 +1,10 @@
+# Provenance: original.
+# RIVER -> MALL, arriving by boat. The way east is walled up: stepping on the plank tips a boulder
+# over, which breaks both walls (River_RockStart 0x41099).
+use -1118 -1096 -200 80     # a med station on the way
+wait 60 1
+goto 2216 -84 116 30        # the plank
+wait 400
+drop 400
+use 5118 -416 0 100         # the car
+exit MALL

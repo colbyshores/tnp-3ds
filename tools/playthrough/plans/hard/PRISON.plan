@@ -1,0 +1,26 @@
+# Provenance: original.
+# On the harder skills: once the cells are open nobody is fought but the one with the code.
+# PRISON -> MDEPOT, arriving in the yard by helicopter. The gate of the yard wants a code. An
+# inmate locked up in cell block two carries it; the code for that block's doors is on a
+# computer in the psychiatric ward. Teleporters join the four parts of the level.
+enter 579 2119 -328         # yard -> cell blocks
+enter 98 -69 -128           # -> psychiatric ward
+use 610 -2568 208           # the computer
+enter 805 -2561 208         # -> cell blocks
+goto 735 -360 -142          # the lift of cell block two; it comes down again after three seconds
+press 808 -373
+ride CellElev2 8
+hurry 850 -500 72 60
+use 1105 -737 80            # enter the code
+use 1191 -590 80            # open the cells
+fight 0
+wait 60 1
+kill MATE_ADMINPDD          # and pick up what he drops
+enter -98 -69 -128
+fight 1
+use 80 2423 -350 70         # the gate
+wait 60
+use -248 2487 -350 70       # the inner door
+wait 60
+use -445 3028 -352 90       # the truck
+exit MDEPOT

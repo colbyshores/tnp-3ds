@@ -30,6 +30,7 @@ typedef struct Nav {
     int         self;                    /* the player's slot                             */
     float       radius, height, step;
     float       drop;                    /* how far down it may jump                      */
+    int         square;                  /* not a player: its hull is not rounded at the ends of walls */
     int         low;                     /* the plan has it crouch: use the real height   */
     int         polySlot[2048];          /* slot that owns polyobj i now, or -1           */
     int       (*passable)(int slot);     /* may the way lead through this slot? (doors)   */

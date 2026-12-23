@@ -1,0 +1,192 @@
+# Provenance: original.
+# NUCLEAR, first part, arriving by boat after ZOO_CODE (which starts the utility carts). The second
+# part is NUCLEAR_PUMP. Offsets are into the scripts.
+# Four fuel rods, one of each colour, go from the racks in the basement to the slots over the hall.
+# A cart takes a rod within 100 (NuclearRodAI 0x37853), but in front of the rack the lowest rod is
+# still 104 away: each has to be pushed to the edge first, with the use key (11 units a time). The
+# cart's bumps cost a rod health, and one without explodes (900): so well over the edge.
+
+use 1156 1580 0 60          # the rejuvenation chamber; it recharges for two minutes
+wait 60 1
+# First a round past the coloured lifts: whoever stands on one keeps it up in the air.
+goto 300 -608 0 70
+goto -200 224 0 70
+goto -300 224 0 70
+goto -1480 224 0 70
+goto -2030 -608 0 70
+goto -3230 -608 0 70
+goto -1480 224 0 70
+goto 1410 -608 0 70
+goto 1980 224 0 70
+use 1156 1580 0 60
+wait 60 1
+goto 3140 224 0 70
+loot 0
+goto 1200 1480 0 60
+wait 1700 1
+use 1156 1580 0 60
+wait 60 1
+goto 200 762 0 60
+hurry -784 -2300 0 30
+ride MainElev -256
+# the guards of the basement
+goto -544 -2900 -240 60
+goto -700 -3500 -240 60
+goto -1700 -3500 -240 60
+goto -544 -3700 -240 60
+goto 640 -3290 -240 60
+fight 0
+goto -1184 -2864 -167 8       # behind the green rod
+wait 20 1
+straight -1230 -2852 5
+wait 5 1
+press -1252 -2876
+wait 14 1
+press -1260 -2884
+wait 14 1
+press -1268 -2892
+wait 14 1
+press -1276 -2900
+wait 14 1
+press -1284 -2908
+wait 14 1
+goto 96 -2864 -167 8       # behind the orange rod
+wait 20 1
+straight 50 -2852 5
+wait 5 1
+press 28 -2876
+wait 14 1
+press 20 -2884
+wait 14 1
+press 12 -2892
+wait 14 1
+press 4 -2900
+wait 14 1
+press -4 -2908
+wait 14 1
+goto 96 -3920 -167 8       # behind the red rod
+wait 20 1
+straight 50 -3932 5
+wait 5 1
+press 28 -3908
+wait 14 1
+press 20 -3900
+wait 14 1
+press 12 -3892
+wait 14 1
+press 4 -3884
+wait 14 1
+press -4 -3876
+wait 14 1
+goto -1184 -3920 -167 8       # behind the yellow rod
+wait 20 1
+straight -1230 -3932 5
+wait 5 1
+press -1252 -3908
+wait 14 1
+press -1260 -3900
+wait 14 1
+press -1268 -3892
+wait 14 1
+press -1276 -3884
+wait 14 1
+press -1284 -3876
+wait 14 1
+
+# round the leaks, where there is a way round
+avoid 80 272 0 380
+avoid 80 -912 0 380
+avoid -928 -1392 0 190
+avoid -1488 -1392 0 380
+avoid -1872 -80 0 190
+avoid 1808 -920 0 310
+avoid 1584 -24 0 190
+avoid 2998 -508 0 190
+avoid 2636 -1124 0 190
+mount UTILITY_CART
+wait 20 1
+
+# green
+drive -1275 -2960 -240 20 30
+wait 5 1
+drive -580 -2900 -240 16 25     # in line with the narrow way out
+drive -580 -2500 -240 40 40
+drive -700 -2208 -240 50
+drive -928 -2208 -240 40 30
+wait 120 1
+drive -976 -2000 0 40
+drive 448 -608 0 60
+wait 100 1
+drive 831 -470 192 40 40
+drive 831 -450 192 16 14
+wait 20 1
+
+# red
+drive 664 -608 192 12 15       # the field that calls the lift; not further, or the cart is in its way
+drive 448 -608 192 40 40
+wait 260 1
+drive -976 -2000 0 40
+drive -928 -2208 0 64 30
+wait 110 1
+drive 6 -3824 -240 20 30
+wait 5 1
+drive -580 -2900 -240 16 25     # in line with the narrow way out
+drive -580 -2500 -240 40 40
+drive -700 -2208 -240 50
+drive -928 -2208 -240 40 30
+wait 120 1
+drive -976 -2000 0 40
+drive -512 224 0 60
+wait 100 1
+drive -897 81 192 40 40
+drive -897 66 192 16 14
+wait 20 1
+
+# orange
+drive -728 224 192 12 15
+drive -512 224 192 40 40
+wait 260 1
+drive -976 -2000 0 40
+drive -928 -2208 0 64 30
+wait 110 1
+drive 8 -2960 -240 20 30
+wait 5 1
+drive -580 -2900 -240 16 25     # in line with the narrow way out
+drive -580 -2500 -240 40 40
+drive -700 -2208 -240 50
+drive -928 -2208 -240 40 30
+wait 120 1
+drive -976 -2000 0 40
+drive -2240 -608 0 60
+wait 100 1
+drive -2625 -470 192 40 40
+drive -2625 -455 192 16 14
+wait 20 1
+
+# yellow
+drive -2456 -608 192 12 15
+drive -2240 -608 192 40 40
+wait 260 1
+drive -976 -2000 0 40
+drive -928 -2208 0 64 30
+wait 110 1
+drive -1275 -3824 -240 20 30
+wait 5 1
+drive -580 -2900 -240 16 25     # in line with the narrow way out
+drive -580 -2500 -240 40 40
+drive -700 -2208 -240 50
+drive -928 -2208 -240 40 30
+wait 120 1
+drive -976 -2000 0 40
+drive 720 830 0 60          # heal on the way
+hold e 2
+wait 20 1
+use 1156 1580 0 60
+wait 60 1
+mount UTILITY_CART
+wait 20 1
+drive 2176 224 0 60
+wait 100 1
+drive 2559 81 192 40 40
+drive 2559 66 192 16 14
+wait 20 1

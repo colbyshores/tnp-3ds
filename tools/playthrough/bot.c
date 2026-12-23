@@ -43,7 +43,7 @@ int Engine_Main(int argc, char **argv);
 #define PI 3.14159265f
 #define TURN (160.0f / 30.0f * PI / 180.0f)      /* what an arrow key turns in a frame */
 
-typedef struct Step { char op[16]; float v[5]; int nv; char s[64]; int line; } Step;
+typedef struct Step { char op[16]; float v[6]; int nv; char s[64]; int line; } Step;
 
 static Step  g_step[1024];
 static int   g_steps, g_at, g_since;             /* current step, frames spent on it     */
@@ -176,9 +176,11 @@ static float face(float dir)                     /* turn towards; returns the er
     return fabsf(d);
 }
 
+static int g_yield;                              /* step back until then: a door squeezes us */
+
 static void go(float dir, int run)               /* move that way, whatever the facing */
 {
-    float d = ang(dir - g_yaw);
+    float d = ang((g_frame < g_yield ? dir + PI : dir) - g_yaw);
     int   o = (int)lrintf(d / (PI / 4.0f));
     if (o == 0 || o == 1 || o == -1) g_want[K_W] = 1;
     if (o >= 3 || o <= -3) g_want[K_S] = 1;
@@ -288,7 +290,15 @@ static int walk(const float to[3], float r, float zr)
         if (b >= 0 && hypotf(g_way[i].p[0] - g_me[0], g_way[i].p[1] - g_me[1]) < 90.0f) {
             float a = atan2f(g_way[i].p[1] - g_me[1], g_way[i].p[0] - g_me[0]);
             float e = face(a);
-            if (is_teleport(b) || opens(b)) { go(a, 1); return 0; }
+            if (is_teleport(b) || opens(b)) {
+                /* shut again: trigger fields notice who enters, not who stands in them */
+                static int since, last;
+                if (g_frame - last > 60) since = g_frame;
+                last = g_frame;
+                if (g_frame - since > 200) { since = g_frame; g_yield = g_frame + 25; say("steps out and in again"); }
+                go(a, 1);
+                return 0;
+            }
             if (is_door(b)) {
                 if (e < 0.6f && g_frame % 20 == 0) tap(K_E);
                 if (hypotf(g_way[i].p[0] - g_me[0], g_way[i].p[1] - g_me[1]) > 40.0f || kv(b, "touch")[0] == '1') go(a, 1);
@@ -376,12 +386,12 @@ static int weapon_key(uint32_t bit)
 static void arm_for(int hp, float d, int boss)
 {
     static const uint32_t strong[] = { 0x200, 0x100, 0x80, 0x40, 0x20, 0x4, 0x2, 0x10, 0x8, 0x1 };
-    static const uint32_t weak[]   = { 0x2, 0x4, 0x100, 0x20, 0x8, 0x1 };
+    static const uint32_t weak[]   = { 0x2, 0x4, 0x100, 0x20, 0x8, 0x10, 0x1 };
     static const uint32_t close[]  = { 0x10, 0x2, 0x4, 0x100, 0x20, 0x1 };   /* a flame does not miss */
-    static const uint32_t far[]    = { 0x4, 0x100, 0x20, 0x2, 0x8, 0x1 };
+    static const uint32_t far[]    = { 0x4, 0x100, 0x20, 0x2, 0x8, 0x10, 0x1 };
     const uint32_t *t = boss || hp > 400 ? strong + (d < 260.0f || hp < 700) :      /* no rockets at close quarters */
-                        d > 380.0f ? far : hp < 100 && d < 170.0f ? close : weak;
-    int n = boss || hp > 400 ? 9 : 6, i, w, k, guard, held = (int)mu(g_self, 0x144u);
+                        d > 380.0f ? far : hp < 200 && d < 230.0f ? close : weak;
+    int n = boss || hp > 400 ? 9 : t == close ? 6 : 7, i, w, k, guard, held = (int)mu(g_self, 0x144u);
     static int asked;
 
     if (g_frame - asked < 25) return;
@@ -396,6 +406,23 @@ static void arm_for(int hp, float d, int boss)
             return;
         }
     }
+}
+
+/* Grenades and molotovs from the bag, at a foe who is neither too near nor too far. */
+static int g_grenades;
+static void throw_one(float d, float e)
+{
+    static int last;
+    int i = (int)mu(g_self, ENTITY_O_ITEM_CHAIN), n, sel = (int)mu(g_self, ENTITY_O_13C), have = 0;
+    if (!g_grenades || d < 170.0f || d > 420.0f || g_frame % 6 != 0 || Entity_Health(ent(g_self)) < 450) return;
+    for (n = 0; i >= 0 && i < ENTITY_MAX_SLOTS && n < 32; i = (int)mu(i, ENTITY_O_ITEM_CHAIN), n++)
+        if ((strcasestr(name_of(i), "frag") != NULL || strcasecmp(name_of(i), "Molotov") == 0) && (int)mu(i, 0x2cu) > 0) {
+            have = 1;
+            if (i != sel) continue;
+            if (e < 0.1f && g_frame - last > 40) { last = g_frame; tap(K_ITEM); say("throws one"); }
+            return;
+        }
+    if (have) tap(K_NEXTITEM);
 }
 
 /* One frame of fighting; 1 = busy with it. */
@@ -436,6 +463,21 @@ static int fight(void)
     e = face(dir);
     arm_for(Entity_Health(ent(f)), d, f == g_must);
     if (e < 0.12f || (d < 90.0f && e < 0.4f)) g_want[K_CTRL] = 1;
+    throw_one(d, e);
+    {   /* losing health by the frame: somebody's flame; out of its reach, facing him */
+        static int was, till;
+        if (g_frame % 15 == 0) { int h = Entity_Health(ent(g_self)); if (was - h > 60) till = g_frame + 45; was = h; }
+        if (g_frame < till && d < 420.0f)
+            for (i = 0; i < 5; i++) {
+                static const float back[5] = { 3.1f, 2.6f, -2.6f, 2.0f, -2.0f };
+                float a = dir + back[i];
+                p[0] = g_me[0] + 56.0f * cosf(a); p[1] = g_me[1] + 56.0f * sinf(a); p[2] = g_me[2];
+                if (Nav_Straight(&g_nav, g_me, p)) { go(a, 1); way_drop(); return 1; }
+            }
+    }
+    i = (int)mu(g_self, 0x144u);                 /* flame and saber do not reach far: go there */
+    if (i >= 0 && i < ENTITY_MAX_SLOTS && ((mu(i, ENTITY_O_TYPEMASK_B) == 0x10u && d > 190.0f) || (mu(i, ENTITY_O_TYPEMASK_B) == 1u && d > 60.0f)) &&
+        (p[0] = g_me[0] + 48.0f * cosf(dir), p[1] = g_me[1] + 48.0f * sinf(dir), p[2] = g_me[2], Nav_Straight(&g_nav, g_me, p))) { go(dir, 1); way_drop(); return 1; }
     /* keep moving across the line of fire, changing sides; keep off when close */
     for (i = 0; i < 4; i++) {
         static const float off[4] = { 1.4f, -1.4f, 2.4f, -2.4f };
@@ -541,7 +583,7 @@ static int plan_load(const char *path)
         snprintf(s->op, sizeof s->op, "%s", t);
         while ((t = strtok(NULL, " \t\r\n")) != NULL) {
             float v = strtof(t, &q);
-            if (*q == '\0' && s->nv < 5) s->v[s->nv++] = v;
+            if (*q == '\0' && s->nv < 6) s->v[s->nv++] = v;
             else if (s->s[0] == '\0') snprintf(s->s, sizeof s->s, "%s", t);
         }
         g_steps++;
@@ -798,6 +840,10 @@ static void play(void)
         if (face(atan2f(s->v[1] - g_me[1], s->v[0] - g_me[0])) <= TURN * 0.5f &&
             hypotf(mf(g_self, ENTITY_O_VELOCITY_X), mf(g_self, ENTITY_O_VELOCITY_Y)) < 2.0f) next();
         if (g_since > 120) fail("cannot stand still");
+    } else if (strcmp(s->op, "mount") == 0) {    /* mount NAME: that vehicle, wherever it stands: a use step at its place */
+        int e = find(s->s);
+        if (e < 0) { fail("no such vehicle"); return; }
+        at(e, s->v); s->v[3] = 90.0f; s->nv = 4; strcpy(s->op, "use");
     } else if (strcmp(s->op, "drive") == 0) {
         /* drive X Y Z [R [V]]: steer the vehicle one sits in, up to speed V (of 120). It turns with
          * the arrow keys, W and S change its speed, and it rolls on with neither (CartAccel). */
@@ -817,25 +863,27 @@ static void play(void)
             return;
         }
         if (++age > 40) {
-            car = g_nav; car.self = c; car.radius = mf(c, ENTITY_O_RADIUS); car.height = mf(c, ENTITY_O_HEIGHT); car.step = 3.0f; car.drop = 0.0f;
-            car.radius += 10.0f;         /* with room to turn, if there is such a way */
+            car = g_nav; car.self = c; car.radius = mf(c, ENTITY_O_RADIUS); car.height = mf(c, ENTITY_O_HEIGHT); car.step = mf(c, WC_O_STEP); car.drop = 0.0f; car.square = 1;
             n = Nav_Path(&car, o, s->v, r > 12.0f ? r - 4.0f : r, 60.0f, way, NAV_MAX_PATH); i = 0; age = 0;
-            car.radius -= 10.0f;
-            if (n == 0) n = Nav_Path(&car, o, s->v, r > 12.0f ? r - 4.0f : r, 60.0f, way, NAV_MAX_PATH);
             if (n == 0 && g_since % 41 == 1) { char m[120]; snprintf(m, sizeof m, "no way for the vehicle, closest %.0f,%.0f,%.0f", (double)g_nearest[0], (double)g_nearest[1], (double)g_nearest[2]); say(m); }
         }
         if (n == 0) { if (v > 0.0f) g_want[K_S] = 1; else if (v < 0.0f) g_want[K_W] = 1; if (g_since > 600) fail("no way for the vehicle"); return; }
-        car.radius -= 6.0f;              /* it may stand against a wall already */
+        car.radius -= 2.0f;              /* Nav_Straight adds that much; corridors are narrow */
         for (best = i, k = i; k < n && k < i + 16; k++) if (Nav_Straight(&car, o, way[k].p)) best = k;
-        car.radius += 6.0f;
+        car.radius += 2.0f;
         for (i = best; i < n - 1 && hypotf(way[i].p[0] - o[0], way[i].p[1] - o[1]) < 20.0f; i++) ;
         e = ang(atan2f(way[i].p[1] - o[1], way[i].p[0] - o[0]) - mf(c, ENTITY_O_YAW));
-        if (hypotf(o[0] - was[0], o[1] - was[1]) > 1.0f) still = 0; else still++;
+        if (hypotf(o[0] - was[0], o[1] - was[1]) > 1.0f || fabsf(e) > 0.35f) still = 0; else still++;
         memcpy(was, o, sizeof was);
+        if (g_verbose > 1 && g_since % 10 == 0) printf("DRIVE f%d at %.0f,%.0f v %.0f to %.0f,%.0f (%d of %d) off by %.2f, blocked by %d\n", g_frame, (double)o[0], (double)o[1], (double)v, (double)way[i].p[0], (double)way[i].p[1], i, n, (double)e, Nav_Blocked(&car, o, car.radius));
         if (still > 45) { back = 50; still = 0; }
         if (back > 0) { back--; g_want[K_S] = 1; g_want[e > 0.0f ? K_RIGHT : K_LEFT] = 1; return; }
         if (e > TURN * 0.4f) g_want[K_LEFT] = 1; else if (e < -TURN * 0.4f) g_want[K_RIGHT] = 1;
-        if (fabsf(e) > 0.5f) max = 10.0f; else if (d < 200.0f && max > 40.0f) max = 40.0f;
+        if (fabsf(e) > 0.35f) {              /* it turns on the spot */
+            if (v > 4.0f) g_want[K_S] = 1; else if (v < -4.0f) g_want[K_W] = 1;
+            return;
+        }
+        if (fabsf(e) > 0.2f) max = 20.0f; else if (d < 200.0f && max > 40.0f) max = 40.0f;
         if (v < max - 8.0f) g_want[K_W] = 1; else if (v > max + 12.0f) g_want[K_S] = 1;
         if (g_since > 5000) fail("the drive takes too long");
     } else if (strcmp(s->op, "swing") == 0) {    /* swing NAME: until the hammer leaves its rest */
@@ -853,8 +901,9 @@ static void play(void)
         next();
     } else if (strcmp(s->op, "drop") == 0) { g_nav.drop = s->v[0]; next(); }
     else if (strcmp(s->op, "loot") == 0) { g_range = (int)s->v[0]; next(); }   /* how far to go for items */
+    else if (strcmp(s->op, "grenades") == 0) { g_grenades = s->v[0] != 0.0f; next(); }
     else if (strcmp(s->op, "avoid") == 0) {
-        if (g_nav.avoidCount < 64) memcpy(g_nav.avoid[g_nav.avoidCount++], s->v, sizeof s->v);
+        if (g_nav.avoidCount < 64) memcpy(g_nav.avoid[g_nav.avoidCount++], s->v, sizeof g_nav.avoid[0]);
         next();
     } else if (strcmp(s->op, "shot") == 0) {
         fprintf(g_rec, "%d shot %s\n", g_frame, s->s);
@@ -899,7 +948,10 @@ static void play(void)
         for (k = 0; e >= 0 && k < ENTITY_MEMBER_COUNT; k++)
             printf("%s%02x:%08x/%g%s", k % 6 == 0 ? "MEMB " : " ", k, mu(e, (unsigned)k * 4u), (double)mf(e, (unsigned)k * 4u), k % 6 == 5 || k == ENTITY_MEMBER_COUNT - 1 ? "\n" : "");
         next();
-    } else if (strcmp(s->op, "touching") == 0) { Nav_Touching(&g_nav, to, s->nv > 3 ? s->v[3] : g_nav.radius); next();
+    } else if (strcmp(s->op, "touching") == 0) {      /* touching X Y Z [R [STEP HEIGHT]] */
+        Nav n = g_nav;
+        if (s->nv > 5) { n.step = s->v[4]; n.height = s->v[5]; }
+        Nav_Touching(&n, to, s->nv > 3 ? s->v[3] : g_nav.radius); next();
     } else if (strcmp(s->op, "column") == 0) { Nav_Column(&g_nav, to[0], to[1]); next(); }
     else if (strcmp(s->op, "map") == 0) { picture(to, s->nv > 3 ? s->v[3] : 1.0f); next(); }
     else fail("unknown step");
@@ -1068,6 +1120,14 @@ static void driver(int frame)
             if (strcasecmp(name_of(i), "MedKit") == 0 && Entity_Health(ent(i)) > 0) { tap(i == (int)mu(g_self, ENTITY_O_13C) ? K_ITEM : K_NEXTITEM); break; }
     }
     if (Entity_Health(ent(g_self)) <= 0) { fail("the player died"); keys_send(); return; }
+    {   /* a brush that cannot push us aside hurts us each frame; stand clear of it */
+        static float o[3];
+        static int   hp;
+        if (frame % 15 == 0) {
+            if (g_wayn > 0 && hypotf(o[0] - g_me[0], o[1] - g_me[1]) < 1.5f && hp - Entity_Health(ent(g_self)) >= 12) { g_yield = frame + 30; say("steps back"); }
+            memcpy(o, g_me, sizeof o); hp = Entity_Health(ent(g_self));
+        }
+    }
     if (EngineLevel_IsFrozen() && strcmp(s->op, "enter") == 0) next();   /* it was an exit */
     if (!EngineLevel_IsFrozen()) play();
     if (g_since > (strcmp(s->op, "saber") == 0 ? 10800 : 5400)) fail("step takes longer than three minutes");

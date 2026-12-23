@@ -61,10 +61,11 @@ One step per line, `#` comments. Coordinates are world units.
 | `crouch 0\|1` | stand up, crouch |
 | `shoot NAME N [X Y]`, `weapon N`, `item NAME` | fire at a thing; take a weapon; select an item and use it (`select NAME`: only select) |
 | `hold KEY N`, `sweep left\|right N` | bare keys, for machines such as the ILABS crane |
-| `drive X Y Z [R [V]]` | steer the vehicle one sits in (`press` mounts it) to there, at speed V |
+| `drive X Y Z [R [V]]` | steer the vehicle one sits in to there, at speed V; `mount NAME` gets into one, `hold e 2` out |
 | `wait N [1]` | N frames; with 1, without fighting |
 | `exit LEVEL` | choose LEVEL at the exit just used and accept |
 | `end` | wait until the game has ended by itself and shows the menu |
+| `grenades 0\|1` | throw frag grenades and molotovs in a fight |
 | `fight 0\|1`, `loot R`, `drop N`, `avoid X Y Z R`, `opens NAME` | fight back or not; how far to go for items; how far down it may jump; stay away; a brush that opens by itself |
 | `map`, `column`, `touching`, `near`, `probe`, `from`, `carries`, `shot` | look around (for writing plans); `from X Y Z` is where the next `probe`s start |
 
@@ -117,16 +118,47 @@ Offsets are into the scripts.
 
 The game then plays its last movies, disconnects and is back at the menu (`co_End` 0x392da).
 
-### Towards RIVER and MALL
+### RIVER and MALL
 
-Their only first entrance is the boat from CAMPUS or CATHEDRA, and it runs once NUCLEAR's pump has
-cleared the tunnels (`Nuclear_Pump` 0x404a0). That takes a chain of its own: in ZOO the park's train
-breaks the barrier before a passcode (`ZOO_CODE`, `Zoo_KeyCode` 0x3f13a), which starts NUCLEAR's
-utility carts; these have to carry the four fuel rods to the slots of their colours
-(`NuclearRodSlotState` 0x37b19); then the reactor, both turbines, and the pump. Played as far as
-driving a cart.
+`routes/river_mall.keys` (`--frames 71575`, 39 min of game time) goes from the menu through both, on Recruit, and ends in
+TRANSIT. The story does not need them. Their first entrance is the boat from CAMPUS or CATHEDRA, and
+that runs once NUCLEAR's pump has cleared the tunnels (`Nuclear_Pump` 0x404a0). The plans:
 
-### Not played yet
+`new_game_0 COMPANY PRISON MDEPOT MCC TRANSIT_BAMC BAMC_ZOO ZOO_CODE NUCLEAR_RODS
+NUCLEAR_PUMP CAMPUS_RIVER RIVER_MALL MALL_TRANSIT`
 
-- RIVER and MALL; and what MISSION, SEWER and CATHEDRA hold beside these routes.
-- Mercenary: COMPANY and PRISON only, on an old build. The two harder skills: not tried.
+- `ZOO_CODE`: the park's train breaks the barrier before a passcode (`Zoo_KeyCode` 0x3f13a), which
+  starts NUCLEAR's utility carts.
+- `NUCLEAR_RODS`: the carts carry four fuel rods to the slots of their colours (`NuclearRodSlotState`
+  0x37b19). It needs several attempts. `NUCLEAR_PUMP`: the reactor and both turbines. (The recorded
+  route did the same with these steps cut into other plans.)
+- `CAMPUS_RIVER`: over a barricade with the Muscle Enhancers (`Campus_Block` 0x40af5).
+- `RIVER_MALL`: a boulder, set off by a plank, breaks the walls (`River_RockStart` 0x41099).
+- `MALL_TRANSIT`: up a trampoline (`player_ai` 0x9285).
+
+### Harder skills
+
+On Mercenary the bot has come from COMPANY to PROVING by the plans of the main route, with those in
+`plans/hard/` for PRISON, MCC, BAMC and NUCLEAR. It takes many attempts: PRISON got through with 5 of
+12 seeds. PROVING did not get through with 18; since then the bot has learned to step out of a trigger
+field and in again, which had cost three of them. There is no recorded route for it here. The
+other two skills: not tried.
+
+### Frame time
+
+The catapult of MISSION depends on the length of a step. The same start, with health 874:
+
+| steps a second | |
+|---|---|
+| 15, 20 | lands on the mattress, unhurt |
+| 30, 45, 50 | lands just short of it, health 61, 40, 37 left |
+| 60, 75, 120, 144 | falls short of the roof and dies |
+
+From 60 on the arm touches him again just after the start. The script takes that for a landing (it
+counts speed upwards like speed downwards, `player_ai` 0x924b), which costs about 250 health and 5 to 11 per
+cent of his speed. The movement code follows the original there (0x461700), so the original should
+do the same at such frame rates; that was not tried on it.
+
+### Not played
+
+What MISSION, SEWER and CATHEDRA hold beside these routes, and everything on the two hardest skills.

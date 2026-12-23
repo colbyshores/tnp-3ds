@@ -168,8 +168,23 @@ static float height_at(const MapFace *f, float x, float y)
     return (f->plane->dist - v[0] * x - v[1] * y) / v[2];
 }
 
+static int g_square;                             /* the hull of anybody but a player: walls go on for one radius past their ends */
+
 static int touches(const MapFace *f, const float p[3], float r, float z0, float z1)
 {
+    float l = hypotf(f->plane->normal[0], f->plane->normal[1]);
+    if (g_square && l > 0.95f && f->mins[2] < z1 && f->maxs[2] > z0) {
+        const float *v = f->plane->normal;
+        float d = (v[0] * p[0] + v[1] * p[1] + v[2] * 0.5f * (z0 + z1) - f->plane->dist) / l;
+        float s = (v[0] * p[1] - v[1] * p[0]) / l, lo = 1e9f, hi = -1e9f;
+        int   i;
+        for (i = 0; i < f->vertexCount; i++) {
+            float t = (v[0] * f->vertices[i]->y - v[1] * f->vertices[i]->x) / l;
+            if (t < lo) lo = t;
+            if (t > hi) hi = t;
+        }
+        return d < r && d > -0.5f * r && s > lo - r && s < hi + r;
+    }
     return f->mins[2] < z1 && f->maxs[2] > z0 && f->mins[0] < p[0] + r && f->maxs[0] > p[0] - r &&
            f->mins[1] < p[1] + r && f->maxs[1] > p[1] - r && slab_distance(f, p[0], p[1], z0, z1) < r;
 }
@@ -188,6 +203,8 @@ int Nav_Blocked(const Nav *n, const float p[3], float r)
 {
     float z0 = p[2] + n->step + 1.0f, z1 = p[2] + n->height;
     int   i, k;
+
+    g_square = n->square;
 
     EACH_STATIC(n, p[0], p[1], r, { if (touches(f, p, r, z0, z1)) return NAV_WORLD; });
     for (i = 0; i < g_brushes; i++) {
@@ -529,6 +546,7 @@ void Nav_Column(const Nav *n, float x, float y)
 void Nav_Touching(const Nav *n, const float p[3], float r)
 {
     uint32_t i;
+    g_square = n->square;
     for (i = 0; i < n->map->faceCount; i++) {
         const MapFace *f = &n->map->faces[i];
         int k;
