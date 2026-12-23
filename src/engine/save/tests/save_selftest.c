@@ -24,6 +24,7 @@
 #include "resource/resource.h"
 #include "save/save.h"
 #include "world/world.h"
+#include "world/world_effects.h"
 
 static int g_checks, g_fails;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; \
@@ -48,6 +49,7 @@ static void frames(int n)
         if (!EngineLevel_IsFrozen()) {
             Engine_RunPlayerThink(1.0f / 30.0f);
             World_Tick(W, 1.0f / 30.0f);
+            WorldEffects_Tick(1.0f / 30.0f);
         }
     }
 }

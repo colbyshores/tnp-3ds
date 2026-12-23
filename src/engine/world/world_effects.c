@@ -117,6 +117,7 @@ static struct {
     float             lastPos[ENTITY_MAX_SLOTS][2];
     uint8_t           wasLive[ENTITY_MAX_SLOTS];
     uint8_t           scriptUnlinked[ENTITY_MAX_SLOTS];
+    uint32_t          unlinkedAt[ENTITY_MAX_SLOTS];     /* the pool's clock then */
     uint32_t          linkClock;        /* the pool's at the last upkeep */
     WorldEffectsStats stats;
     int               brushesDone;  /* they moved in this frame's World_Tick       */
@@ -204,6 +205,23 @@ static void grid_set(int slot, int link)
         Entity_Linked(S.pool, slot);
     grid_flag(g, e, link);
     S.scriptUnlinked[slot] = (uint8_t)!link;
+    S.unlinkedAt[slot] = S.pool->linkClock;
+}
+
+/* 0x401370 ends with linking the new actor: the brushes and actors that move later in the same
+ * frame meet it, unless its script has taken it out by then. */
+void WorldEffects_OnSpawn(int slot)
+{
+    const PhysGrid *g = actor_grid();
+    Entity         *e = live(slot);
+
+    if (e == NULL || g == NULL)
+        return;
+    grid_flag(g, e, 1);
+    S.scriptUnlinked[slot] = 0u;
+    S.wasLive[slot] = 1u;
+    S.lastPos[slot][0] = getf(e, ENTITY_O_ORIGIN_X);
+    S.lastPos[slot][1] = getf(e, ENTITY_O_ORIGIN_Y);
 }
 
 /* Retail links every actor when it is created and re-links it on every move, so an
@@ -232,6 +250,8 @@ static void grid_upkeep(void)
             if (S.pool->linkedAt[slot] <= S.linkClock)
                 Entity_Linked(S.pool, slot);
         }
+        if (S.pool->linkedAt[slot] > S.unlinkedAt[slot])    /* it moved after that, if only down */
+            S.scriptUnlinked[slot] = 0u;
         S.wasLive[slot] = 1u;
         S.lastPos[slot][0] = x;
         S.lastPos[slot][1] = y;
@@ -1454,7 +1474,7 @@ static void brushes_hook(World *world, float dt)
     if (S.pool == NULL || world != S.world)
         return;
     brushes_move(dt);
-    S.brushesDone = 1;
+    S.brushesDone = dt > 0.0f;
 }
 
 void WorldEffects_Tick(float dt)
@@ -1465,7 +1485,8 @@ void WorldEffects_Tick(float dt)
         return;
     if (!S.brushesDone)                 /* no World_Tick before this: a level start, a test */
         brushes_move(dt);
-    S.brushesDone = 0;
+    if (dt > 0.0f)
+        S.brushesDone = 0;
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         Entity *e = live(slot);
         if (e != NULL && Entity_HasFlag(e, F_SUBACTOR))

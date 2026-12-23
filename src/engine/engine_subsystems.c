@@ -656,6 +656,12 @@ static void engine_entity_gone(void *user, int slot)
     Clactors_EntityDestroyObserver(user, slot);
 }
 
+static void engine_entity_born(void *user, const Entity *entity, int slot)
+{
+    Clactors_EntitySpawnObserver(user, entity, slot);
+    WorldEffects_OnSpawn(slot);
+}
+
 int ENT_Init(void)
 {
     sub_line_t l;
@@ -670,7 +676,7 @@ int ENT_Init(void)
         g_net_stat_seen = 0;
         g_net_up = 1;
     }
-    EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
+    EntityPool_SetEventCallbacks(&g_entity_pool, engine_entity_born,
                                  engine_entity_gone, &g_clactors);
     g_entity_pool.reclaim = engine_destroy_entity;
     EngineAudio_SetRenderFlagsProvider(Clactors_RenderFlagsProvider, &g_clactors);
@@ -1305,7 +1311,7 @@ int Engine_SwapMap(const char *level)
     MAP_Shutdown();
     World_DisableMotion(&g_world);
     EntityPool_Init(&g_entity_pool);
-    EntityPool_SetEventCallbacks(&g_entity_pool, Clactors_EntitySpawnObserver,
+    EntityPool_SetEventCallbacks(&g_entity_pool, engine_entity_born,
                                  engine_entity_gone, &g_clactors);
     g_entity_pool.reclaim = engine_destroy_entity;
     Clactors_Init(&g_clactors);

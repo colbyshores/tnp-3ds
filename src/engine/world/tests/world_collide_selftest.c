@@ -1115,7 +1115,7 @@ static void lists(void)
     T.world.motionFn(&T.world, second, ss, DT);
     ok(pos(second, 0) < 20.0f, "so does one spawned between two movers");
 
-    /* A brush pushes after the pass, as WorldEffects_Tick does; meanwhile the pool was
+    /* A brush pushes outside the pass; meanwhile the pool was
      * edited behind the mover's back: one actor became solid, another was put elsewhere. */
     step(1);
     rider = actor(&rs, -9, 200, 0, 0);

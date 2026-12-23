@@ -672,9 +672,20 @@ static void order_probe(World *w, Entity *e, int slot, float dt)
         g_order_seen = primi_getf(ent(g_order_door), 0x70u);
 }
 
+static void born(void *user, const Entity *e, int slot)
+{
+    (void)user; (void)e;
+    WorldEffects_OnSpawn(slot);
+}
+
+static int linked(int s)
+{
+    return Entity_HasFlag(Entity_At(&g_pool, s), ENTITY_FLAG_GRID_LINKED);
+}
+
 static void test_brush_order(void)
 {
-    int d;
+    int d, s;
 
     reset();
     (void)spawn(-500, 0, 0, 0, 5, 40);          /* a lower slot than the brush's */
@@ -692,8 +703,37 @@ static void test_brush_order(void)
     CHECK(primi_getf(ent(d), 0x70u) == 50.0f, "and the brush moves once a frame");
     WorldEffects_Tick(0.25f);
     CHECK(primi_getf(ent(d), 0x70u) == 100.0f, "without World_Tick it moves here");
+
+    /* 0x401370: an actor made in this frame is in the way of a brush that moves in it. */
     g_world.motionFn = NULL;
+    reset();
+    EntityPool_SetEventCallbacks(&g_pool, born, NULL, NULL);
+    d = door();
+    primi_setf(ent(d), 0x74u, 200.0f);          /* to the right at 200, the door is 0..100 */
+    primi_setf(ent(d), 0x98u, 200.0f);
+    primi_setf(ent(d), 0x9cu, -300.0f);
+    g_world.map = &g_map;                       /* what a push needs */
+    s = spawn(120, -300, 0, 0, 5, 40);
+    CHECK(linked(s), "in the grid from the start");
+    (void)World_Tick(&g_world, 0.25f);
+    CHECK(primi_getf(ent(s), 0x68u) >= 150.0f, "a brush pushes an actor that is new");
+    WorldEffects_Tick(0.0f);                    /* a saved game in between */
+    WorldEffects_Tick(0.25f);
+    CHECK(primi_getf(ent(d), 0x68u) == 50.0f, "one move, whatever comes between the two");
+
+    /* unlinkActor lasts until the actor moves, if only down, and also right after its birth. */
+    s = spawn(-890, 520, 50, 0, 5, 40);
+    CALL("unlinkActor", E_(s));
+    WorldEffects_Tick(0.0f);
+    CHECK(!linked(s), "a new one that was taken out stays out");
+    primi_setf(ent(s), 0x70u, 40.0f);           /* what world_motion.c does with one that falls */
+    Entity_OrFlags(Entity_At(&g_pool, s), ENTITY_FLAG_GRID_LINKED);
+    Entity_Linked(&g_pool, s);
+    WorldEffects_Tick(0.0f);
+    CHECK(linked(s), "until it falls");
+    EntityPool_SetEventCallbacks(&g_pool, NULL, NULL, NULL);
     g_world.pool = NULL;
+    g_world.map = NULL;
 }
 
 static void test_finders(void)

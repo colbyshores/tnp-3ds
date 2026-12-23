@@ -50,6 +50,7 @@ static void frames(int n)
         if (!EngineLevel_IsFrozen()) {
             Engine_RunPlayerThink(1.0f / 60.0f);
             World_Tick(W, 1.0f / 60.0f);
+            WorldEffects_Tick(1.0f / 60.0f);
         }
     }
 }
@@ -628,6 +629,17 @@ static void test_liquids_without_map(char **args)
     Engine_ShutdownSubsystems();
 }
 
+/* 0x401370: an actor is in the grid from its creation, at every level (0x4000). */
+static void born_in_grid(void)
+{
+    const int p = Engine_FindPlayerSlot();
+    const int s = Entity_Spawn(P, gf(p, 0x68), gf(p, 0x6c), gf(p, 0x70) + 300.0f, 0, 0, 0);
+
+    CHECK(s >= 0 && Entity_HasFlag(Entity_At(P, s), ENTITY_FLAG_GRID_LINKED));
+    if (s >= 0)
+        World_DestroyActor(W, P, s);
+}
+
 int main(int argc, char **argv)
 {
     char *args[] = { "t", "--vpk", "", "--vpk", "", "--map", "MAPS\\COMPANY.VBM", NULL };
@@ -646,8 +658,10 @@ int main(int argc, char **argv)
     P = Engine_EntityPool();
     CHECK(Engine_SpawnWorldEntities() > 0);
     EnginePlayers_OnPlayerSpawned(Engine_FindPlayerSlot());
+    born_in_grid();
     test_music();
     test_exit_and_return();
+    born_in_grid();                         /* the pool is a new one after a level change */
     test_return_grid();
     test_destroy();
     test_no_actors_flag();

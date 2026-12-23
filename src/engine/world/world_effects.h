@@ -18,6 +18,7 @@
  *   WorldEffects_InitPolyobj  per polyobj actor, where retail calls
  *                           InitializeServerPolyobjData: after its services, only if it
  *                           survived them and the actor filter
+ *   WorldEffects_OnSpawn    from the pool's spawn observer
  *   WorldEffects_Tick       once per frame, right after World_Tick, same dt
  *   WorldEffects_OnDestroy  from the destroy provider, before Entity_Destroy
  *   WorldEffects_Uninstall  BEFORE Map_Free: it writes the original pointers back
@@ -57,8 +58,12 @@ void WorldEffects_Uninstall(void);
  * retail polyobj without an owner. Returns 1, or 0 when `slot` is no live polyobj. */
 int  WorldEffects_InitPolyobj(int slot);
 
-/* Polyobj motion, texture overrides, subactor follow, actor-grid upkeep. dt <= 0 moves
- * nothing but still syncs geometry with the actors. */
+/* A new actor is in the actor grid at once (0x401370). */
+void WorldEffects_OnSpawn(int slot);
+
+/* Subactor follow and actor-grid upkeep. Polyobj motion and texture overrides are done by
+ * World_Tick, between the scripts and the actors; here only when it did not run before this.
+ * dt <= 0 moves nothing but still syncs geometry with the actors. */
 void WorldEffects_Tick(float dt);
 
 /* SEQ_AdvanceAnimation 0x475c70 for one actor, with the caller's gates included (live,
