@@ -1132,11 +1132,11 @@ static void test_bounds_and_decode(void)
     rc = PcodeVm_Execute(NULL, a.code, a.len, 0);
     CHECKF(rc != 0, "NULL vm must be rejected");
 
-    /* a type error: JZ has no zero test for a code pointer */
+    /* a type error: a code pointer is not ordered against zero */
     asm_reset(&a);
     asm_b(&a, I_PUSHC);
     asm_u32(&a, 4);
-    mark = asm_jump(&a, I_JZ);
+    mark = asm_jump(&a, I_JGTZ);
     asm_link(&a, mark, 2, asm_here(&a));
     asm_ret(&a);
     rc = run(&vm, &a, 0);
@@ -2926,6 +2926,36 @@ static int run_self(PcodeVm *vm, const Asm *a, void *entity)
     return rc;
 }
 
+/* Cases 0x76, 0x77 look at the bare dword: an actor is zero when it is actor 0. */
+static void test_jump_on_actor(void)
+{
+    static uint8_t actor[PC_ENTITY_SIZE_BYTES];
+    PcodeVm        vm;
+    Asm            a;
+    int            i;
+
+    for (i = 0; i < 4; i++) {
+        const int32_t slot = (i & 1) ? 3 : 0;
+        const int     op = (i & 2) ? I_JNZ : I_JZ;
+        size_t        mark, target;
+
+        memset(actor, 0, sizeof actor);
+        memcpy(actor + 4u * 0x51u, &slot, sizeof slot);     /* the weapon in hand */
+        asm_reset(&a);
+        asm_b(&a, I_EXSE);
+        asm_b(&a, 0x51);
+        mark = asm_jump(&a, op);
+        asm_push_int(&a, 20);                               /* not taken */
+        asm_ret(&a);
+        target = asm_here(&a);
+        asm_push_int(&a, 21);                               /* taken */
+        asm_ret(&a);
+        asm_link(&a, mark, 2, target);
+        expect_clean(&vm, run_self(&vm, &a, actor));
+        expect_int_top(&vm, (slot == 0) == (op == I_JZ) ? 21 : 20);
+    }
+}
+
 static uint32_t entity_u32_at(const uint8_t *e, unsigned m)
 {
     return (uint32_t)e[4u * m]
@@ -3958,6 +3988,7 @@ static void test_bind_multi_prims(void)
 int main(void)
 {
     test_init();
+    test_jump_on_actor();
     test_push_forms();
     test_string_index_fault();
     test_value_ops();
