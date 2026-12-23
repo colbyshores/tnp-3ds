@@ -11,24 +11,31 @@ make ENGINE=/path/to/src/engine          # needs libengine.a (make -C src/engine
 ./play.py --bot ./playbot --vpk TNP.VPK --vpk MAPS.VPK --out OUT new_game_0 COMPANY PRISON MDEPOT
 
 # the proof: same keys, plain engine, no bot
-tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --script OUT/route.keys --frames N
+tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --frames 31260 \
+           --script tools/playthrough/routes/company_generate.keys
 ```
 
-Look for `LEVEL: entered NAME` in the engine's log, and check that the script holds only
-`down` and `up` lines (no `warp`, no `cmd`): `cut -d' ' -f2 OUT/route.keys | sort | uniq -c`.
-Runs repeat exactly, on the same build. A change to the engine's simulation shifts every fight,
+The engine's log names the first level as `LEVEL: started COMPANY` and every later one as
+`LEVEL: entered NAME`; its last lines give the script faults. Check that the script holds only
+`down` and `up` lines (no `warp`, no `cmd`): `grep -v '^#' KEYS | cut -d' ' -f2 | sort | uniq -c`.
+For a new route, `--frames` is the last frame in the file plus 60. With `--script` the engine
+takes fixed steps of 1/30 s (the first two frames are 1/10 s), plays no movies and loads no user
+settings. Runs repeat exactly, on the same build. A change to the engine's simulation shifts every fight,
 so play the route again rather than expecting old keys to work.
 
 | file | |
 |---|---|
 | `bot.c` | the driver: called once per frame (`EngineScript_SetDriver`), reads the game state, presses keys |
-| `nav.c` | walkability and path search, from the map's polygons; shares no code with the engine's movers |
+| `nav.c` | walkability and path search, from the map's polygons; it takes constants and entity offsets from the engine, but not its movers |
 | `play.py` | plays a list of plans, trying seeds |
 | `plans/` | the walkthrough of each level: where to go and what to press |
+| `routes/` | recorded key scripts, each with the commit it was made on |
 
-**What it may do.** It reads everything (actors, brushes, polygons). It acts through
+**What it may do.** It reads everything (actors, brushes, polygons). It plays through
 `Engine_HandleKey` alone and never writes an entity, a variable or a console command. No saves
-are used. The bot prints `BOT ... FAILED` with its surroundings when it gives up.
+are used. Beside the keys it does two things to the run: it asks the engine to quit when the
+plan is done or has failed, and with `--shots` (or a `shot` step) it puts `shot` lines into its
+record. So record a proof without them; `play.py` refuses a record that is not keys only. The bot prints `BOT ... FAILED` with its surroundings when it gives up.
 
 ## Plans
 
@@ -63,14 +70,15 @@ On Recruit one unbroken run (17 min 22 s of game, health 504 at worst on leaving
 CAMPUS_ZOO ZOO_TRANSIT TRANSIT_DOWNTOWN DOWNTOWN_MISSION MISSION_ILABS ILABS_PROVING
 PROVING_ILABS ILABS_TRANSIT TRANSIT_DOME DOME_GENERATE`
 
-The keys of that run were recorded on commit 1a48511. They also reach GENERATE, by the same
-18 levels and without a script fault, on the build that tests the brush linked last first.
+That is `routes/company_generate.keys`, recorded on commit 1a48511: one `started` and 18
+`entered` lines, so 19 level starts, in 15 different levels. Commit 9fcedc9, which tests the
+brush linked last first, replays it with the same levels and without a script fault.
 
 On Mercenary (`new_game_1`) COMPANY and PRISON have been played; the two harder skills have not
 been tried.
 
-Three of these legs only pass through: MISSION and PROVING are left by the vehicle that brought
-us, and ZOO and TRANSIT are crossed again on the way back. Without a plan so far:
+Not all of it is play. MISSION and PROVING are only passed through: we leave by the vehicle that
+brought us. The later visits to ZOO, TRANSIT and ILABS are short crossings. Without a plan so far:
 
 - PROVING's gauntlet, and COLOSSUS behind it;
 - GENERATE: its defence grid kills on touch. The device that COLOSSUS's boss carries is the

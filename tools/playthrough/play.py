@@ -54,6 +54,7 @@ def main():
     for n, plan in enumerate(a.plans):
         if not os.path.exists(plan):
             plan = f'{HERE}/plans/{plan}.plan'
+        plan = os.path.abspath(plan)                     # the bot runs in OUT
         best = None
         for first in range(0, a.seeds, a.jobs):
             jobs = [(n, plan, s, keys) for s in range(first, min(first + a.jobs, a.seeds))]
@@ -72,6 +73,10 @@ def main():
         (hp, frame, level), stem = best
         print(f'{os.path.basename(plan):28s} now in {level:9s} frame {-frame:6d} ({-frame / 30.0:6.0f} s)  health {hp}  [{os.path.basename(stem)}]', flush=True)
         keys = stem + '.keys'
+        odd = [l for l in open(keys) if not re.fullmatch(r'\d+ (down|up) \S+\n', l)]
+        if odd:
+            print(f'{keys}: not a plain key record: {odd[0].strip()}')
+            return 1
         shutil.copy(keys, out + '/route.keys')
     return 0
 
