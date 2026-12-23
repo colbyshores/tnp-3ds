@@ -122,6 +122,7 @@ void PAL_Input_SetGrab(int on)
 #endif
 }
 
+void PAL_Desktop_ToggleFullscreen(void);          /* pal_video.c */
 static int g_quit;                       /* window closed */
 int PAL_QuitRequested(void) { return g_quit; }
 
@@ -138,6 +139,11 @@ void PAL_Input_Pump(void)
             int down = (e.type == SDL_KEYDOWN);
             if (e.key.keysym.sym == SDLK_ESCAPE && in.grab)
                 PAL_Input_SetGrab(0); /* Esc releases the grab, like the console */
+            if (down && !e.key.repeat && (e.key.keysym.mod & KMOD_ALT) &&
+                (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER)) {
+                PAL_Desktop_ToggleFullscreen();
+                break;
+            }
             pal_key k = map_keycode(e.key.keysym.sym);
             if (k != PAL_KEY_NONE && in.on_key)
                 in.on_key(k, down);

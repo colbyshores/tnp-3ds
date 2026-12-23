@@ -26,7 +26,7 @@ typedef struct {
 #ifdef PAL_HAVE_SDL2
     SDL_Surface *surface; /* INDEX8 surface owning `pixels` */
     SDL_Window  *window;  /* NULL when offscreen */
-    SDL_Surface *winSurface;
+    SDL_Surface *scratch;               /* the frame in the window's pixel format */
     SDL_Palette *palette;
 #endif
     pal_mode modes[32];
@@ -116,20 +116,57 @@ static int video_make_surface(int w, int h)
 }
 #endif /* PAL_HAVE_SDL2 */
 
+#ifdef PAL_HAVE_SDL2
+/* PORT DECISION: the picture is shown 4:3, as monitors of 1997 showed 320x200, and the
+ * window opens at the largest whole multiple of 320x240 that leaves a margin on the desktop.
+ * It can be resized; Alt+Enter switches to the full desktop and back. */
+static void window_size(int *w, int *h)
+{
+    SDL_Rect r;
+    int      k = 1;
+
+    if (SDL_GetDisplayUsableBounds(0, &r) == 0)
+        while (320 * (k + 1) <= r.w * 9 / 10 && 240 * (k + 1) <= r.h * 9 / 10)
+            k++;
+    *w = 320 * k;
+    *h = 240 * k;
+}
+
+/* The largest 4:3 rectangle in the middle of a w*h window. */
+static SDL_Rect picture_rect(int w, int h)
+{
+    SDL_Rect r;
+
+    r.w = (w * 3 > h * 4) ? h * 4 / 3 : w;
+    r.h = (w * 3 > h * 4) ? h : w * 3 / 4;
+    r.x = (w - r.w) / 2;
+    r.y = (h - r.h) / 2;
+    return r;
+}
+
+void PAL_Desktop_ToggleFullscreen(void)
+{
+    if (vid.window != NULL)
+        SDL_SetWindowFullscreen(vid.window, (SDL_GetWindowFlags(vid.window) & SDL_WINDOW_FULLSCREEN_DESKTOP)
+                                                ? 0 : SDL_WINDOW_FULLSCREEN_DESKTOP);
+}
+#endif
+
 pal_result PAL_Video_Init(int width, int height, int fullscreen)
 {
     memset(&vid, 0, sizeof(vid));
 #ifdef PAL_HAVE_SDL2
-    Uint32 flags = SDL_WINDOW_HIDDEN;
+    Uint32 flags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE;
+    int    winW, winH;
+
+    window_size(&winW, &winH);
     if (fullscreen)
-        flags |= SDL_WINDOW_FULLSCREEN;
+        flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     /* A window is best-effort: a headless host has no display, in which case we
      * still create an offscreen INDEX8 surface so the rasteriser works. */
     vid.window = SDL_CreateWindow("Take No Prisoners",
                                   SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                  width, height, flags);
-    if (vid.window)
-        vid.winSurface = SDL_GetWindowSurface(vid.window);
+                                  winW, winH, flags);
     if (!video_make_surface(width, height)) {
         if (vid.window) SDL_DestroyWindow(vid.window);
         vid.window = NULL;
@@ -156,7 +193,9 @@ void PAL_Video_Shutdown(void)
     if (vid.surface) SDL_FreeSurface(vid.surface);
     if (vid.palette) SDL_FreePalette(vid.palette);
     if (vid.window)  SDL_DestroyWindow(vid.window);
-    vid.surface = NULL; vid.palette = NULL; vid.window = NULL; vid.winSurface = NULL;
+    if (vid.scratch) SDL_FreeSurface(vid.scratch);
+    vid.scratch = NULL;
+    vid.surface = NULL; vid.palette = NULL; vid.window = NULL;
     vid.pixels = NULL;
 #else
     free(vid.pixels);
@@ -243,8 +282,7 @@ pal_result PAL_Video_SetMode(int modeIndex)
     if (!video_make_surface(w, h))
         return PAL_ERROR;
     video_apply_palette(saved);
-    if (vid.window)
-        SDL_SetWindowSize(vid.window, w, h);
+    /* the window keeps its size: a mode changes the resolution of the picture */
 #else
     free(vid.pixels);
     vid.stride = w;
@@ -327,10 +365,28 @@ void PAL_Video_Update(void)
      */
     (void)PAL_Present_GetBlitGate();
 #ifdef PAL_HAVE_SDL2
-    if (!vid.window || !vid.winSurface || !vid.surface)
+    if (!vid.window || !vid.surface)
         return; /* offscreen: nothing to present */
-    if (SDL_BlitSurface(vid.surface, NULL, vid.winSurface, NULL) == 0)
-        SDL_UpdateWindowSurface(vid.window);
+    {   /* asked for each time: a resize replaces the window's surface */
+        SDL_Surface *win = SDL_GetWindowSurface(vid.window);
+        SDL_Rect     r;
+
+        if (win == NULL)
+            return;
+        if (vid.scratch == NULL || vid.scratch->format->format != win->format->format ||
+            vid.scratch->w != vid.width || vid.scratch->h != vid.height) {
+            SDL_FreeSurface(vid.scratch);          /* INDEX8 cannot be scaled directly */
+            vid.scratch = SDL_CreateRGBSurfaceWithFormat(0, vid.width, vid.height,
+                                                         win->format->BitsPerPixel, win->format->format);
+        }
+        if (vid.scratch == NULL || SDL_BlitSurface(vid.surface, NULL, vid.scratch, NULL) != 0)
+            return;
+        r = picture_rect(win->w, win->h);
+        if (r.w != win->w || r.h != win->h)
+            SDL_FillRect(win, NULL, 0);
+        if (SDL_BlitScaled(vid.scratch, NULL, win, &r) == 0)
+            SDL_UpdateWindowSurface(vid.window);
+    }
 #endif
 }
 
