@@ -592,6 +592,12 @@ static void test_math_prims_extra(void)
     args[0] = vi(16);
     rc = PcodePrim_Call(p, NULL, args, 1, &ret);
     CHECK(rc == PCODE_PRIM_OK && float_eq(ret.v.f, 4.0f), "sqrt(int 16)=4");
+    args[0] = vf(4835751.0f);               /* 1.15293 * 2^22, cut to 1.1484375 * 2^22 */
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && fabsf(ret.v.f - 2194.7428f) < 1e-3f, "sqrt goes by the first bits");
+    args[0] = vf(1.0e-3f);
+    rc = PcodePrim_Call(p, NULL, args, 1, &ret);
+    CHECK(rc == PCODE_PRIM_OK && fabsf(ret.v.f - 0.0316141f) < 1e-6f, "and below 1");
     args[0] = vs("x");
     rc = PcodePrim_Call(p, NULL, args, 1, &ret);
     CHECK(rc == PCODE_PRIM_ERR_ARG, "sqrt(string) faults");

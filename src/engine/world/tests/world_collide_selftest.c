@@ -1522,6 +1522,78 @@ static void swinging_arm(void)
     }
 }
 
+/* The frame of a shot, in the order of a tick: the script has set the bit and the speed, the arm
+ * swings and pushes, then the man on it moves. */
+enum { SHOT_ROLL = 1, SHOT_YAW = 2, SHOT_NO_RIDERS = 4, SHOT_UP = 8, SHOT_RIDES = 16 };
+
+static void shot(float dt, int how, float at[3], float v[3])
+{
+    const float lo[3] = { -150, -50, -10 }, hi[3] = { -50, 50, 0 };
+    const float by = 3.14159f * dt, turn[3] = { 0, (how & SHOT_ROLL) != 0 ? -by : 0.0f,
+                                                (how & SHOT_YAW) != 0 ? -by : 0.0f };
+    Entity     *a, *b;
+    int         as, bs, i;
+
+    reset();
+    (void)floor_at(-900, -900, 900, 900, -200, 0);
+    brush(0, lo, hi, 0);
+    start();
+    a = actor(&as, -100, 0, 1, MOVER);
+    b = brush_actor(&bs, 0, 0);
+    Entity_SetFloat(b, ENTITY_O_RADIUS / 4u, 200.0f);
+    Entity_SetInt(a, WC_O_RIDING / 4u, (how & SHOT_RIDES) != 0 ? bs : -1);
+    if ((how & SHOT_NO_RIDERS) != 0)
+        Entity_SetRaw(b, ENTITY_O_PCSAV_FLAG / 4u, WC_F1_NO_RIDERS);
+    Entity_SetVelocity(a, 600, 0, (how & SHOT_UP) != 0 ? 1300.0f : 0.0f);
+    (void)WorldCollide_PushTurn(&T.world, bs, turn, dt);
+    Entity_SetFloat(b, ENTITY_O_ROLL / 4u, turn[1]);
+    Entity_SetFloat(b, ENTITY_O_YAW / 4u, turn[2]);
+    for (i = 0; i < 3; i++)                                 /* before less after */
+        Entity_SetFloat(b, WC_O_TURN_DELTA / 4u + (unsigned)i, -turn[i]);
+    T.world.motionFn(&T.world, a, as, dt);
+    Entity_GetOrigin(a, at);
+    Entity_GetVelocity(a, v);
+}
+
+/* PD-WM4: how far the arm throws him does not depend on the frame time, from 20 frames a second
+ * on (to 3 units: the arm's arc is made up in one piece). A longer frame, and every other brush,
+ * actor and speed, keep the time they had. */
+static void throwing(void)
+{
+    static const int   rate[] = { 25, 30, 45, 50, 60, 72, 144 };
+    static const struct { int how; const char *what; } other[] = {
+        { SHOT_ROLL | SHOT_NO_RIDERS | SHOT_UP, "not off an arm he did not stand on" },
+        { SHOT_ROLL | SHOT_UP | SHOT_RIDES, "not off an arm that lets him ride" },
+        { SHOT_YAW | SHOT_NO_RIDERS | SHOT_UP | SHOT_RIDES, "not off a brush that turns level" },
+        { SHOT_NO_RIDERS | SHOT_UP | SHOT_RIDES, "not off a brush that stands still" } };
+    const int   all = SHOT_ROLL | SHOT_NO_RIDERS | SHOT_UP | SHOT_RIDES;
+    const float g = T.world.params.a_gravity;
+    float       ref[3], at[3], v[3], refv[3];
+    unsigned    i;
+
+    printf("an arm that throws\n");
+    shot(1.0f / 15.0f, all, at, v);
+    near_(v[2], 1300.0f - g / 15.0f, 1e-2f, "at 15 frames a second: that frame's time");
+    shot(0.05f, all, ref, refv);
+    near_(refv[2], 1300.0f - g / 20.0f, 1e-2f, "at 20 also");
+    ok(ref[2] > 1.0f + 0.05f * (1300.0f - g / 20.0f) + 20.0f, "the arm adds to his height");
+    for (i = 0; i < sizeof rate / sizeof rate[0]; i++) {
+        char what[64];
+
+        shot(1.0f / (float)rate[i], all, at, v);
+        (void)snprintf(what, sizeof what, "at %d as far as at 20", rate[i]);
+        near_(at[0], ref[0], 3.0f, what);
+        near_(at[2], ref[2], 1.5f, "and as high");
+        near_(v[2], refv[2], 1e-2f, "and as fast");
+    }
+    for (i = 0; i < sizeof other / sizeof other[0]; i++) {
+        shot(1.0f / 60.0f, other[i].how, at, v);
+        near_(v[2], 1300.0f - g / 60.0f, 1e-2f, other[i].what);
+    }
+    shot(1.0f / 60.0f, all & ~SHOT_UP, at, v);
+    ok(at[0] < -100.0f + 600.0f / 60.0f + 5.0f, "nor one who does not go up");
+}
+
 int main(void)
 {
     Zone *zone;
@@ -1553,6 +1625,7 @@ int main(void)
     order();
     rising();
     swinging_arm();
+    throwing();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     Zone_Destroy(zone);

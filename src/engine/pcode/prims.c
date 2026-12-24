@@ -21,7 +21,7 @@
  *     sysprint             1      name+arity       emit the string arg via the sink
  *     fabs                 1      PINNED           ABS(float) -> float (0x45a720)
  *     pcprint              1      name+arity+body  console print, 1 arg (PD-P4)
- *     sqrt                 1      PINNED           sqrt (libm, not the LUT) -> float
+ *     sqrt                 1      PINNED           sqrt (as retail's table) -> float
  *     dprint2              3      name+arity+body  debug print, 3 args (PD-P4)
  *     pcprint2             2      name+arity+body  console print, 2 args (PD-P4)
  *     normalizeAngle       1      PINNED           wrap radians to [-pi,pi) -> float
@@ -884,13 +884,28 @@ static int prim_fabs(PcodeVm *vm, const PcodeValue *args, int argc,
 }
 
 /*
+ * 0x46d100 with the table of 0x46d090: the root of the number whose mantissa is cut to its
+ * first 7 bits. Up to 0.4 % too small, never too great, and it shows: MISSION's catapult
+ * reckons its force with it and throws at 1817.67 instead of 1821.23. The same bit for bit for
+ * every normal number above 0; the table itself knows no 0, no sign and no infinity.
+ */
+float Pcode_TableSqrt(float x)
+{
+    uint32_t bits;
+
+    if (!(x > 0.0f))
+        return x == 0.0f ? 0.0f : sqrtf(x);
+    memcpy(&bits, &x, sizeof bits);
+    bits &= 0xffff0000u;
+    memcpy(&x, &bits, sizeof x);
+    return sqrtf(x);
+}
+
+/*
  * sqrt(x) — PINNED name+arity+semantics (PC_Prim_sqrt @ 0x45a640): read arg as
- * float; if x == 0 push 0.0, else push sqrt(x) as a float. Retail computes the
- * root with a bit-hack approximation (FUN_0046d100, a reciprocal-sqrt LUT); this
- * port uses libm sqrtf, which is the same mathematical function to higher
- * precision (PORT DECISION PD-P9: reproduce the value, not the LUT bits). A
- * negative argument is undefined in retail (the LUT reads the float bits); the
- * port returns NaN via sqrtf.
+ * float; if x == 0 push 0.0, else push sqrt(x) as a float, by Pcode_TableSqrt. A
+ * negative argument is undefined in retail (the table reads the float's bits); the
+ * port returns NaN.
  */
 static int prim_sqrt(PcodeVm *vm, const PcodeValue *args, int argc,
                      PcodeValue *ret)
@@ -903,7 +918,7 @@ static int prim_sqrt(PcodeVm *vm, const PcodeValue *args, int argc,
         return PCODE_PRIM_ERR_ARG;
     }
     ret->tag = PCV_FLOAT;
-    ret->v.f = (x == 0.0f) ? 0.0f : sqrtf(x);
+    ret->v.f = Pcode_TableSqrt(x);
     return PCODE_PRIM_OK;
 }
 

@@ -22,6 +22,9 @@
 #define PRIMI_O_FLAGS  0x11cu        /* bit 31 = slot live */
 #define PRIMI_LIVE     0x80000000u
 
+/* The square root the script functions have in retail (0x46d100, prims.c). */
+float Pcode_TableSqrt(float x);
+
 /* Integer/entity/string-index argument: a float goes through retail's
  * FUN_0043e510 (bare `fistp qword` => ROUND TO NEAREST, not truncation; beyond the int
  * range its low dword, NaN 0), any other tag is the raw dword. Either way it can be any

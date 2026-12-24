@@ -146,18 +146,23 @@ other two skills: not tried.
 
 ### Frame time
 
-The catapult of MISSION depends on the length of a step. The same start, with health 874:
+The catapult of MISSION depends on the length of a step in the original. Measured there from the
+same place in the bucket, health 2000, the player set down without being linked twice:
 
-| steps a second | |
+| steps a second | the original |
 |---|---|
 | 15, 20 | lands on the mattress, unhurt |
-| 30, 45, 50 | lands just short of it, health 61, 40, 37 left |
-| 60, 75, 120, 144 | falls short of the roof and dies |
+| 30, 45 | strikes the front edge of it, loses 810, 829 |
+| 50, 60, 72 | trips over the rim of the bucket (248, 254, 258), falls short of the roof and dies |
 
-From 60 on the arm touches him again just after the start. The script takes that for a landing (it
-counts speed upwards like speed downwards, `player_ai` 0x924b), which costs about 250 health and 5 to 11 per
-cent of his speed. The movement code follows the original there (0x461700), so the original should
-do the same at such frame rates; that was not tried on it.
+From 50 on the rim touches him again two steps after the shot. The script takes that for a landing (it
+counts speed upwards like speed downwards, `player_ai` 0x924b), which costs about 250 health and 9 to
+13 per cent of his speed. The port did the same, to the digit. It no longer does: here the arm throws
+him as in a step of 1/20 s when the step is shorter (PD-WM4 in `world_motion.c`), and he landed on
+the mattress unhurt in every run at 10 to 144 steps a second and with uneven ones. The game itself
+makes about 60 at most. That holds for the places from
+which the original gets there at 15 and 20. Nearer to the arm's pivot than about x -1450 the script
+throws him with less than full speed, and he falls short in both.
 
 Other things measured from the same start each, at 20, 30, 60, 120 and 144 steps a second (n/a: not measured):
 

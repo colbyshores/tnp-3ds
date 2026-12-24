@@ -24,6 +24,15 @@
  *          counterpart; both are on in the game.
  *   PD-WM3 Gravity and friction constants come from World.params, not from the live
  *          a_* console variables, which this lane does not see.
+ *   PD-WM4 A brush that swings up and lets nobody ride (+0x120 0x20) throws whoever stands
+ *          on it by a step of at least THROW_STEP; retail throws him by the frame time.
+ *          Only MISSION's catapult is such a brush (Mission_CatFire 0x3bd19, no other
+ *          script sets the bit). In the frame of the shot retail carries the man with the
+ *          arm and pushes him by the arm as well, and that lift, in proportion to the
+ *          frame time, is what takes him over the rim of the bucket and as far as the
+ *          mattress. Measured on the original: at 15 and 20 frames a second he lands on
+ *          it unhurt, at 30 and 45 he strikes its edge (810 and 829 health), from 50 on he
+ *          trips over the rim (248 to 258 health, a tenth of his speed) and falls short.
  *
  * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
@@ -40,6 +49,7 @@
 #define PI_F         3.1415927f
 #define TWO_PI       6.2831855f
 #define MAX_SPEED    10000.0f       /* 0x402b80: anything faster is stopped instead */
+#define THROW_STEP   0.05f          /* PD-WM4 */
 
 #define O_TURN_SPEED 0xc4u          /* pitch, roll, yaw; radians per second */
 #define O_TURN_DEST  0xd0u
@@ -152,9 +162,28 @@ static void relink(const World *w, Entity *e, int slot)
     }
 }
 
+/* PD-WM4: the step for the motion of an actor, which is `dt` but for one who is thrown: he
+ * stood on a brush that now lets nobody ride and tips, and a script has given him speed
+ * upwards. For no longer than this frame: he does not land on such a brush again. */
+static float throw_step(const World *w, const Entity *e, float dt)
+{
+    const Entity *on = Entity_ConstAt(w->pool, geti(e, WC_O_RIDING));
+    float         v[3], turned[3];
+
+    if (dt >= THROW_STEP || on == NULL || !Entity_HasFlag(on, ENTITY_FLAG_POLYOBJ) ||
+        (Entity_GetRaw(on, ENTITY_O_PCSAV_FLAG / 4u) & WC_F1_NO_RIDERS) == 0u)
+        return dt;
+    Entity_GetVelocity(e, v);
+    get3(on, WC_O_TURN_DELTA, turned);
+    return v[2] > 0.0f && (turned[0] != 0.0f || turned[1] != 0.0f) ? THROW_STEP : dt;
+}
+
 /* Riding (line 89402): the brush underfoot lends its velocity, and its turn carries the
- * rider round. It lends no vertical speed; a rising brush pushes instead. */
-static void ride(World *w, Entity *e, float dt)
+ * rider round. It lends no vertical speed; a rising brush pushes instead. `step` is longer than
+ * `dt` for one who is thrown: then he is also carried, and pushed, by the turn the brush would
+ * make in the rest of it, hence twice. The push, which reckons with his radius as well, is met
+ * to a few units only. */
+static void ride(World *w, Entity *e, float dt, float step)
 {
     const Entity *on = Entity_ConstAt(w->pool, geti(e, WC_O_RIDING));
     float         extra[3], v[3], turned[3], now[3], before[3], o[3], p[3], by[3];
@@ -178,7 +207,14 @@ static void ride(World *w, Entity *e, float dt)
         Entity_GetOrigin(e, p);
         WorldCollide_TurnOffset(o, before, now, p, by);
         for (i = 0; i < 3; i++)
-            extra[i] += by[i] / dt;
+            extra[i] += by[i] / step;
+        if (step > dt) {
+            for (i = 0; i < 3; i++)
+                before[i] = now[i] - turned[i] * (step - dt) / dt;
+            WorldCollide_TurnOffset(o, now, before, p, by);
+            for (i = 0; i < 3; i++)
+                extra[i] += 2.0f * by[i] / step;
+        }
         setf(e, ENTITY_O_YAW, getf(e, ENTITY_O_YAW) - turned[2]);
     }
     for (i = 0; i < 3; i++)
@@ -187,7 +223,7 @@ static void ride(World *w, Entity *e, float dt)
 
 /* The sleep tests of 0x462920 (lines 89345-89440). 0 = nothing to do this frame. On 1,
  * `total` is the velocity to move with and *carried says it includes +0x80. */
-static int wants_to_move(World *w, Entity *e, float dt, float total[3], int *carried)
+static int wants_to_move(World *w, Entity *e, float dt, float step, float total[3], int *carried)
 {
     uint32_t fl = Entity_Flags(e), fl1 = Entity_GetRaw(e, ENTITY_O_PCSAV_FLAG / 4u);
     int      resting = (fl1 & WC_F1_RESTING) != 0u, still, i;
@@ -209,7 +245,7 @@ static int wants_to_move(World *w, Entity *e, float dt, float total[3], int *car
         return !still || fabsf(total[2]) > 1.0f || ((fl & WC_F_GRAVITY) != 0u && !resting);
 
     if (geti(e, WC_O_RIDING) >= 0) {
-        ride(w, e, dt);
+        ride(w, e, dt, step);
         get3(e, WC_O_CARRY, extra);
     }
     for (i = 0; i < 3; i++)
@@ -246,7 +282,7 @@ static void fly_through(const World *w, Entity *e, int slot, const float total[3
 static void motion_step(World *world, Entity *e, int slot, float dt)
 {
     static WorldMove m;             /* large; moves do not nest through the driver */
-    float            v[3], total[3];
+    float            v[3], total[3], step;
     int              carried = 0, i;
 
     if (!world->motionOn || world->map == NULL || world->grids == NULL || !(dt > 0.0f) ||
@@ -273,8 +309,10 @@ static void motion_step(World *world, Entity *e, int slot, float dt)
 
     setf(e, WC_O_HEADING, wrap_pi(getf(e, ENTITY_O_YAW)));
     setf(e, WC_O_SPEED, 0.0f);
-    if (!wants_to_move(world, e, dt, total, &carried))
+    step = throw_step(world, e, dt);
+    if (!wants_to_move(world, e, dt, step, total, &carried))
         return;
+    dt = step;
     Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
     if (Entity_HasFlag(e, WC_F_GHOST)) {
         fly_through(world, e, slot, total, carried, dt);
