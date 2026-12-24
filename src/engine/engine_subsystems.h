@@ -155,6 +155,7 @@ int  Engine_BlackAndWhite(void);
 void Engine_FollowPowers(uint32_t powers);
 /* Before a picture: start, stop and set the GPU renderer as the variables gpu_* say. */
 void Engine_FollowRenderer(void);
+float Engine_MenuValue(const char *name, float fallback);     /* what counts for a variable of the menu now */
 
 /* No sound effects while a movie plays; off = back to SND_VOLUME. */
 void Engine_MuteEffects(int on);

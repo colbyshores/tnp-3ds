@@ -82,7 +82,8 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
 
   In the menu "Light" has two steps: "1998" is 100 %, "Bright" is 165 % with GAMMA for the textures (PD). "Shadows" is the look: "1998"
   or "Fine". The choices are the variables `gpu_renderer`, `gpu_shadows`, `gpu_light`; they are saved with the settings and hold from the next
-  picture on. Options on the command line count as if chosen in the menu. Without a chip `gpu_renderer` goes back to 0.
+  picture on. `--renderer` and `--look` hold for one run and are not saved, unless the entry is then changed
+  in the menu. Without a chip the software draws and the menu says so; the saved choice stays.
 
 ## 4. Geometry, order, depth
 

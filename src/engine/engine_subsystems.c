@@ -521,19 +521,43 @@ void Engine_ApplyPalette(int force)
         (void)PAL_Video_SetPalette(rgb);
 }
 
+/* --renderer and --look hold until their variable is written, by the menu or at the console; the variable, which
+ * the settings keep, is left alone (-1 = not given, or over). Likewise a chip that cannot be opened: the choice stays,
+ * the software draws, and choosing again tries again. */
+static int g_given[2] = { -1, -1 };
+static int g_noChip;
+
+static void con_cb_renderer(ConsoleCvar *v, void *which)
+{
+    (void)v;
+    g_given[which != NULL] = -1;
+    if (which == NULL)
+        g_noChip = 0;
+}
+
+/* What counts for a variable of the menu, whatever it holds itself. */
+float Engine_MenuValue(const char *name, float fallback)
+{
+    if (strcmp(name, "gpu_renderer") == 0 && (g_noChip || g_given[0] >= 0))
+        return g_noChip ? 0.0f : (float)g_given[0];
+    if (strcmp(name, "gpu_shadows") == 0 && g_given[1] >= 0)
+        return (float)g_given[1];
+    return Console_GetFloat(name, fallback);
+}
+
 /* What the variables say about who draws, before each picture: they may come from the menu, userdef.cfg or the
  * command line. PORT DECISION: gpu_light 1, "bright", is 165 % light and GAMMA for the textures as well; that has the software
  * picture's mean brightness where light is not very coloured (docs/GPU-RENDERER.md, 3). */
 void Engine_FollowRenderer(void)
 {
     const TnpConfig *c = Config_Get();
-    const int        want = Console_GetFloat("gpu_renderer", 0.0f) != 0.0f, bright = Console_GetFloat("gpu_light", (float)GPU_LIGHT_START) != 0.0f;
+    const int        want = Engine_MenuValue("gpu_renderer", 0.0f) != 0.0f, bright = Console_GetFloat("gpu_light", (float)GPU_LIGHT_START) != 0.0f;
 
     if (!g_video_up)
         return;
     if (want && !Gpu_On()) {
         if (!Gpu_Start()) {               /* there is none: say so once, and the menu shows it */
-            (void)Console_SetFloat(Console_FindVariable("gpu_renderer"), 0.0f);
+            g_noChip = 1;
             Menu_Refresh();
             return;
         }
@@ -544,7 +568,7 @@ void Engine_FollowRenderer(void)
     }
     if (!Gpu_On())
         return;
-    Gpu_SetLook(Console_GetFloat("gpu_shadows", 0.0f) != 0.0f ? GPU_LOOK_COMBINED : GPU_LOOK_ORIGINAL);
+    Gpu_SetLook(Engine_MenuValue("gpu_shadows", 0.0f) != 0.0f ? GPU_LOOK_COMBINED : GPU_LOOK_ORIGINAL);
     Gpu_SetBrightness(c->light != 0 ? (float)c->light * 0.01f : bright ? 1.65f : 1.0f);
     Gpu_SetTexelGamma(c->texel_gamma || bright);
 }
@@ -2352,8 +2376,10 @@ int CON_Init(void)
     (void)Console_AddVariable("BRIGHTNESS",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("CONTRAST",    0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* The port's own, see Engine_FollowRenderer */
-    (void)Console_AddVariable("gpu_renderer", 0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
-    (void)Console_AddVariable("gpu_shadows",  0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("gpu_renderer", 0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
+                              con_cb_renderer, NULL);
+    (void)Console_AddVariable("gpu_shadows",  0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
+                              con_cb_renderer, g_given);
     (void)Console_AddVariable("gpu_light",    (float)GPU_LIGHT_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* PORT DECISION: retail keeps neither Video choice, they are plain globals (0x6bc5d4,
      * 0x444f20). The menu sets the renderer; settings_save copies the choice here. */
@@ -2398,7 +2424,7 @@ static int pad_is_keys(void) { return PAL_Input_Gamepad(0, NULL, NULL) == 2; }
 int MNU_Init(void)
 {
     static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
-                                   Console_GetFloat, keys_of, Bind_Get, menu_rebind,
+                                   Engine_MenuValue, keys_of, Bind_Get, menu_rebind,
                                    menu_rebind_defaults, EnginePlayers_CdPresent,
                                    pad_is_keys };
 
@@ -2461,10 +2487,9 @@ engine_result Engine_InitSubsystems(void)
         Userdef_Load();
         g_userdef = 1;
     }
-    if (Config_Get()->gpu >= 0)         /* the command line has the last word */
-        (void)Console_SetFloat(Console_FindVariable("gpu_renderer"), (float)Config_Get()->gpu);
-    if (Config_Get()->look >= 0)
-        (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), (float)Config_Get()->look);
+    g_given[0] = Config_Get()->gpu;     /* after the settings: from here on a write is the player's */
+    g_given[1] = Config_Get()->look;
+    g_noChip = 0;
     Engine_FollowRenderer();
     return ENGINE_OK;
 }

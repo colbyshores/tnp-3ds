@@ -111,7 +111,7 @@ typedef struct TnpConfig {
     int show_window;
 
     /* --renderer gpu|software: who draws (docs/GPU-RENDERER.md). --look N: the chip's static light, GPU_LOOK_*.
-     * Both as if chosen in the menu; -1 = not given. For tests: --light N, all light in percent, 100 = as the
+     * Both for this run only, until the menu says otherwise; -1 = not given. For tests: --light N, all light in percent, 100 = as the
      * original's 3D mode, 0 = not given; --texel-gamma, the textures go through GAMMA too, as in software. */
     int gpu, look, light, texel_gamma;
 

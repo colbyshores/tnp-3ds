@@ -39,13 +39,14 @@ static int g_checks, g_fails;
 
 static char *g_pack[2];
 static char  g_long[CON_STRING_MAX];
+static const char *g_look;                /* --look, or NULL */
 
 static void boot(int window)
 {
     char *args[] = { "t", "--vpk", g_pack[0], "--vpk", g_pack[1], "--map", "MAPS\\COMPANY.VBM",
-                     window ? "--menu" : "x", NULL };
+                     window ? "--menu" : "x", "--look", (char *)g_look, NULL };
 
-    if (Config_Load(8, args) != CONFIG_OK || Engine_InitSubsystems() != ENGINE_OK)
+    if (Config_Load(g_look != NULL ? 10 : 8, args) != CONFIG_OK || Engine_InitSubsystems() != ENGINE_OK)
         exit(2);
     EngineLevel_Init();
     EnginePlayers_Init();
@@ -157,6 +158,34 @@ static void test_restart(void)
     rmdir("userdef.tmp");
     CHECK(Userdef_Save() == 1 && has("GAMMA 1\n"));
     quit();
+    (void)remove(USERDEF_FILE);
+}
+
+/* --look and --renderer hold for a run and leave the settings alone, until somebody chooses. (The renderer itself
+ * depends on a chip, which a test may not have: only what is asked for is looked at.) */
+static void test_command_line(void)
+{
+    g_look = "combined";
+    boot(1);
+    CHECK(Console_GetFloat("gpu_shadows", -1.0f) == 0.0f && Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
+    CHECK(Userdef_Save() >= 0 && !has("gpu_shadows 1"));
+    quit();
+    g_look = NULL;
+    boot(1);                              /* the next run knows nothing of it */
+    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 0.0f);
+    quit();
+    g_look = "original";
+    boot(1);
+    (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), 1.0f);     /* as the menu does */
+    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
+    CHECK(Userdef_Save() == 1 && has("gpu_shadows 1"));
+    quit();
+    boot(1);                              /* the command line first, for this run */
+    CHECK(Console_GetFloat("gpu_shadows", -1.0f) == 1.0f && Engine_MenuValue("gpu_shadows", -1.0f) == 0.0f);
+    (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), 1.0f);     /* the same value, but chosen */
+    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
+    quit();
+    g_look = NULL;
     (void)remove(USERDEF_FILE);
 }
 
@@ -376,6 +405,7 @@ int main(int argc, char **argv)
     fclose(f);
     test_restart();
     (void)remove("tnp.cfg");
+    test_command_line();
     test_file();
     test_inventory();
     test_keys();
