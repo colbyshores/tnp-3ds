@@ -104,3 +104,28 @@ Rules: assume wrong until shown; every finding has file:line, concrete failing i
   - No test for texture purge/level change/save/retired brush/brush texture change; `test_still` moves first vertex of first face only; `test_glow` depends on chosen COMPANY face not saturating (could fail depending map data, not a tautology).
   - No test for F4 line behind-eye clipping, non-POT sprite padding (F3), >61-corner faces (F5), atlas page overflow/light texture failure (F12), or sprite sheet memory budget on n3ds.
   - `gpu_scene_selftest` fake `PAL_Gpu_Texture` has no bounds check when full (`gpu_scene_selftest.c:55-61`: loop can leave i==PAL_GPU_TEXTURES and then memset `g_texture[i]` out of bounds) — test-harness bug if texture limit is ever hit.
+
+## Resolution (author, after the audit)
+
+Not confirmed by a second model yet. "Test" = `gpu_scene_selftest` or `gpu_light_selftest`.
+
+| Finding | Result |
+|---|---|
+| F1 mips | **Port decision** (docs/GPU-RENDERER.md, 4): chosen for each pixel, blended, all four of the TEX. Textures with a side under 64 got one mip only: **fixed**, they have as many of the four as keep 8 texels a side (32 x 32: three). A chip may not take smaller ones. |
+| F2 limits | **Fixed.** Census over all 23 maps, both looks, 80 places each with every brush moved and 8 lights: at most 580 draws, 18336 triangles, 12396 corners of a picture's own. No map comes near 512 states or 1024 draws, but the 3DS had room for 16384 triangles and 8192 corners only, so there faces did vanish in such a view. Limits now: 3072 draws, 2048 batches (no smaller array behind them), 1024 states of other faces; 3DS 28672 triangles, 16384 corners. Whatever has no room is told in the log, once. `gpu_scene_selftest TNP MAPS all` is the census; the suite does CAMPUS. |
+| F3 sprite edge | **Fixed**: the last column and row go on to the texture's edge. Test. No rim was to be seen before either (player, enlarged 4 times). |
+| F4 line behind the eye | **Fixed**: cut at the near distance (20), as in software; nothing when both ends are behind. Test. |
+| F5, F12 faces over 61 corners | **Fixed**: not drawn and not in the light textures; also those without a texture system. |
+| F6 `Gpu_Stop` | **Fixed**: frees when the chip could not be opened, too. |
+| F7 green picture | **Fixed** with the console command `blackandwhite`. It is not night vision but the picture of a remote monitor (`RemoteMonitorThink`, power bit 2). |
+| F8 colour cleared | **Port decision**: retail shows the picture before where no face is; here it is black, as in our software renderer. |
+| F9 glow 50 or 150 | **Fixed**: 50 when a light reaches the sprite by the radius that flickers. That is how 0x48e520 was read (the mask of lights, not their sum); the decompiler lost the floating point of the place itself, so this is inferred. |
+| F10 light off the map | **Fixed**: a light needs its box on the grid of 256 units and a radius over 0 after the flicker, else it takes none of the 16 places (0x486b90). |
+| F11 view left set | **Fixed**: the cache is asked for before the picture begins. |
+| F12 light page without room | **Fixed**: its faces keep the light of their corners. No test. |
+| F13 `def_sprite` props | No change: only pictures of tools without entities; the game never comes there. |
+| F14 counts, bad textures | **Fixed** for faces with a texture number that the map does not have. The count of faces may still include some that had no room; the log tells of that case. |
+| Sprite without a texture | **Fixed**: asked for again in the next picture. |
+| Array of the fake chip in the test | **Fixed**. |
+| Three corners on the axis of a turning brush | No change: the first three corners of a face that has an area are not on one line. |
+| Not tested, as listed there | Level change on the chip: by hand on the emulated 3DS (four maps in one run). Saved games, purges and the actor's kinds of light have no test of their own. |

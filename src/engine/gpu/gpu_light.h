@@ -45,6 +45,9 @@ void GpuLight_Set(GpuLight *l, const float at[3], float radius, uint32_t level, 
 void GpuLight_Add(float c[3], const GpuLight *l, float radius, const float at[3]);
 /* Does it reach into the box? */
 int  GpuLight_Reaches(const GpuLight *l, const float mins[3], const float maxs[3]);
+/* Of the lights in `mask` the `most` that are strongest at the nearest place of the box; for a chip that takes no
+ * more for one draw. */
+unsigned GpuLight_Strongest(const GpuLight *light, unsigned mask, const float mins[3], const float maxs[3], int most);
 
 /* The light of a sprite at `q` over a face (0x48e520), before clamp and gamma: the corners' colours by
  * 1/distance^2, then what a glowing one gets and the moving lights. `color(user, i, rgb)` gives corner

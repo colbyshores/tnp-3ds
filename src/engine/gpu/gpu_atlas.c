@@ -8,6 +8,7 @@
 #include <math.h>
 #include <string.h>
 
+#include "../render/world/world.h"
 #include "gpu_light.h"
 #include "pal.h"
 
@@ -21,7 +22,8 @@ int GpuAtlas_Pack(const Map *map, GpuPlace *place)
     if (order == NULL)
         return -1;
 #define FITS(f) ((f)->lightmap != NULL && (f)->lightWidth != 0u && (f)->lightHeight != 0u && (f)->dimCount == 0u && \
-                 (f)->lightHeight < 256u && (f)->lightWidth <= GPU_PAGE)
+                 (f)->lightHeight < 256u && (f)->lightWidth <= GPU_PAGE && (f)->texSys != NULL && \
+                 (f)->vertexCount >= 3u && (f)->vertexCount <= WORLD_MAX_FACE_VERTICES)
     for (i = 0; i < map->faceCount; i++) {
         place[i].page = GPU_NOPAGE;
         if (FITS(&map->faces[i]))

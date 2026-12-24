@@ -311,8 +311,28 @@ static void test_maps(const char *tnp, const char *maps)
     }
 }
 
+/* Four lights at a box, two may stay: by colour and by how near they are. */
+static void test_strongest(void)
+{
+    static const float mins[3] = { 0.0f, 0.0f, 0.0f }, maxs[3] = { 10.0f, 10.0f, 10.0f };
+    GpuLight           l[4];
+    int                i;
+
+    memset(l, 0, sizeof l);
+    for (i = 0; i < 4; i++) {
+        l[i].at[0] = 10.0f + 20.0f * (float) i;       /* 0, 20, 40, 60 away */
+        l[i].reach = 100.0f;
+        l[i].rgb[0] = 100.0f;                         /* 100, 96, 84, 64 */
+    }
+    CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 4) == 15u && GpuLight_Strongest(l, 0u, mins, maxs, 2) == 0u);
+    CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 2) == 3u);
+    l[3].rgb[1] = 100.0f;                             /* 128 */
+    CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 2) == 9u && GpuLight_Strongest(l, 14u, mins, maxs, 1) == 8u);
+}
+
 int main(int argc, char **argv)
 {
+    test_strongest();
     test_stretch();
     test_gamma();
     test_triangles();

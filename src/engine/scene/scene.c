@@ -981,8 +981,9 @@ static SceneLight g_light[SCENE_LIGHTS];
 static int        g_lights;
 
 /* The GPU renderer's list: with colour, those marked for it alone too, and a flicker of its own. */
-static int scene_lights_chip(const EntityPool *pool, GpuLight out[SCENE_LIGHTS])
+static int scene_lights_chip(const Map *map, const EntityPool *pool, GpuLight out[SCENE_LIGHTS])
 {
+    const MapFaceGrid *grid = &map->faceGrid;
     static uint32_t random = 1u;
     int             slot, n = 0;
 
@@ -1000,7 +1001,12 @@ static int scene_lights_chip(const EntityPool *pool, GpuLight out[SCENE_LIGHTS])
             continue;
         Entity_GetOrigin(e, at);
         random = random * 1664525u + 1013904223u;
-        GpuLight_Set(&out[n++], at, radius, level, random >> 16);
+        GpuLight_Set(&out[n], at, radius, level, random >> 16);
+        /* one of the sixteen only when it can be seen on the map: its box on the grid of 256 units */
+        if (out[n].reach > 0.0f && at[0] + out[n].reach >= grid->originX && at[1] + out[n].reach >= grid->originY &&
+            at[0] - out[n].reach < grid->originX + 256.0f * (float) grid->cols &&
+            at[1] - out[n].reach < grid->originY + 256.0f * (float) grid->rows)
+            n++;
     }
     return n;
 }
@@ -4552,13 +4558,13 @@ static int scene_render_chip(const Map *map, const Ren_View *view, const EntityP
 
     if (collected == NULL)
         return -1;
-    Gpu_Begin(map, s_munge_map_sig, view, light, scene_lights_chip(pool, light),
-              scene_liquid_elapsed >= 0.0f ? scene_liquid_elapsed : scene_anim_elapsed);
-    g_clear.world.count = g_clear.brush.count = g_clear.cut.count = 0;
-    g_clearNext = 0;
     cache = scene_tex_cache_ensure(map);
     if (cache == NULL)
         return -1;
+    Gpu_Begin(map, s_munge_map_sig, view, light, scene_lights_chip(map, pool, light),
+              scene_liquid_elapsed >= 0.0f ? scene_liquid_elapsed : scene_anim_elapsed);
+    g_clear.world.count = g_clear.brush.count = g_clear.cut.count = 0;
+    g_clearNext = 0;
     was = Prof_Enter(PROF_WALK);
     World_CullView(view);
     if (g_brush_faces != NULL) {

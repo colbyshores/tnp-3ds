@@ -6,6 +6,7 @@
 #include "gpu_scene.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "../render/view/view.h"
@@ -17,8 +18,8 @@
 #include "gpu_walk.h"
 #include "pal.h"
 
-#define DRAWS       1024
-#define GROUPS      512                   /* a power of two */
+#define DRAWS       3072
+#define GROUPS      1024                  /* a power of two */
 #define LIQUIDS     64
 #define SPRITES     1024
 #define SPRITE_NONE 0xffffffffu
@@ -65,6 +66,8 @@ static struct {
     uint16_t *polyOf;                     /* per face: its brush + 1 */
     Still    *still;                      /* per brush */
     uint32_t  picturesMade;
+    int       told;
+    int       order[BATCHES];             /* batches of this picture, as they were first met */
     uint16_t *made;                       /* per face: the texture its (u, v) are for */
     GpuPlace *place;
     int       page[GPU_PAGES];
@@ -76,10 +79,10 @@ static struct {
     /* the picture */
     const Ren_View *view;
     GpuLight  light[16];
-    int       lights;
+    int       lights, mostLights;         /* there are; one draw may have */
     float     seconds;
     Group     group[GROUPS];
-    int       order[GROUPS], groups;
+    int       groupOrder[GROUPS], groups;
     int32_t  *chain;                      /* face << 0, linked: [i * 2] = face, [i * 2 + 1] = the one before */
     int       chainCap, chained;
     pal_gpu_draw draw[DRAWS];
@@ -107,15 +110,31 @@ void Gpu_SetGamma(float gamma, float brightness, float contrast)
 
 int Gpu_Start(void)
 {
+    pal_gpu_info info;
+
     if (Gpu_On())
         return 1;
     if (P == NULL && (P = PAL_Mem_Alloc(sizeof *P)) == NULL)
         return 0;
     P->on = PAL_Gpu_Open();
+    P->mostLights = PAL_Gpu_Info(&info) && info.lights > 0 ? info.lights : 16;
     P->brighter = 1.0f;
     Gpu_SetGamma(0.8f, 0.5f, 0.5f);
     PAL_Log(P->on ? "GPU: in use" : "GPU: there is none, the software renderer goes on");
     return P->on;
+}
+
+/* Something of the picture had no room. The census of all maps says that it cannot happen (gpu_scene_selftest);
+ * if it does, the log has it once. */
+static void no_room(const char *what)
+{
+    char line[120];
+
+    if (P->told)
+        return;
+    P->told = 1;
+    snprintf(line, sizeof line, "GPU: no room for more %.30s in one picture, some of it is missing", what);
+    PAL_Log(line);
 }
 
 /* ---- textures ---------------------------------------------------------------- */
@@ -174,6 +193,16 @@ static unsigned clamp_flags(const char *text, size_t size, const char *name)
     return 0u;
 }
 
+/* As many of the TEX file's four as have 8 texels on each side; a chip may not take smaller ones. */
+static int mips_of(int w, int h)
+{
+    int n = 1;
+
+    while (n < (int) TEX_MIP_LEVELS && w >> n >= 8 && h >> n >= 8)
+        n++;
+    return n;
+}
+
 static void load_textures(const Map *map)
 {
     void    *text = NULL;
@@ -198,8 +227,8 @@ static void load_textures(const Map *map)
         t->h = Tex_Height(tex);
         t->flags = clamp_flags((const char *) text, size, name);
         if (Tex_GetMips(tex, mip) == TEX_OK && power_of_two(t->w) && power_of_two(t->h) &&
-            (t->id = PAL_Gpu_Texture(t->w, t->h, t->w >= 64 && t->h >= 64 ? TEX_MIP_LEVELS : 1, t->flags)) != 0)
-            for (k = 0; k < (t->w >= 64 && t->h >= 64 ? (int) TEX_MIP_LEVELS : 1); k++) {
+            (t->id = PAL_Gpu_Texture(t->w, t->h, mips_of(t->w, t->h), t->flags)) != 0)
+            for (k = 0; k < mips_of(t->w, t->h); k++) {
                 PAL_Gpu_TextureLoad(t->id, k, mip[k].pixels, (const uint8_t (*)[4]) P->rgba);
                 P->stats.textureBytes += (t->w >> k) * (t->h >> k) * 2;
             }
@@ -345,6 +374,9 @@ static void build_light(const Map *map)
                 memcpy(page + (P->place[i].y + y) * GPU_PAGE + P->place[i].x, samples + y * w, (size_t) w);
         }
         P->page[n] = PAL_Gpu_LightTexture(GPU_PAGE, GPU_PAGE, page);
+        for (i = 0; P->page[n] == 0 && i < map->faceCount; i++)
+            if (P->place[i].page == n)    /* no room: the light of their corners, then */
+                P->place[i].page = GPU_NOPAGE;
     }
     PAL_Mem_Free(page);
     PAL_Mem_Free(samples);
@@ -439,12 +471,12 @@ static void build_batches(const Map *map)
     P->fixedCount = 0;
     for (i = 0; i < map->faceCount; i++) {
         const MapFace *f = &map->faces[i];
-        const int      texture = f->textureId < P->textures ? P->texture[f->textureId].id : 0;
+        const int      texture = f->textureId < P->textures && P->texture[f->textureId].id > 0 ? P->texture[f->textureId].id : 0;
         int            light, b;
 
         P->batch[i] = NO_BATCH;
         if (!P->lasting || f->vertexCount < 3u || f->vertexCount > WORLD_MAX_FACE_VERTICES || f->texSys == NULL ||
-            f->dimCount > 0u || (f->textureId < P->textures && P->liquid[f->textureId] != 0))
+            f->dimCount > 0u || f->textureId >= P->textures || P->liquid[f->textureId] != 0)
             continue;
         light = face_page(f);
         for (b = P->fixedCount - 1; b >= 0; b--)          /* neighbours are often alike */
@@ -587,8 +619,10 @@ static pal_gpu_draw *same_draw(const pal_gpu_draw *want, int first)
         d->light == want->light && d->blend == want->blend && d->model == want->model &&
         d->lights == want->lights && d->shift[0] == want->shift[0] && d->shift[1] == want->shift[1])
         return d;
-    if (P->draws == DRAWS)
+    if (P->draws == DRAWS) {
+        no_room("draws");
         return NULL;
+    }
     d = &P->draw[P->draws++];
     *d = *want;
     d->first = first;
@@ -634,7 +668,7 @@ static uint16_t face_lights(const MapFace *f)
     for (i = 0; i < P->lights; i++)
         if (GpuLight_Reaches(&P->light[i], f->mins, f->maxs))
             mask |= (uint16_t) (1u << i);
-    return mask;
+    return (uint16_t) GpuLight_Strongest(P->light, mask, f->mins, f->maxs, P->mostLights);
 }
 
 /* Its indices, counted from `first`. */
@@ -654,7 +688,7 @@ static int face_indices(const MapFace *f, uint32_t first, uint16_t *to)
 static Group *group_of(int texture, int light, int lasting, uint16_t lights, const float shift[2])
 {
     unsigned at = ((unsigned) texture * 31u + (unsigned) light * 7u + lights * 113u + (unsigned) lasting) *
-                      0x9E3779B1u >> 23;
+                      0x9E3779B1u >> 22;
     int      tries;
 
     for (tries = 0; tries < GROUPS; tries++, at = (at + 1u) % GROUPS) {
@@ -668,7 +702,7 @@ static Group *group_of(int texture, int light, int lasting, uint16_t lights, con
             g->shift[0] = shift[0];
             g->shift[1] = shift[1];
             g->last = -1;
-            P->order[P->groups++] = (int) at;
+            P->groupOrder[P->groups++] = (int) at;
             return g;
         }
         if (g->texture == texture && g->light == light && g->lasting == lasting && g->lights == lights &&
@@ -681,7 +715,7 @@ static Group *group_of(int texture, int light, int lasting, uint16_t lights, con
 static int face_usable(const MapFace *f)
 {
     return f != NULL && f >= P->map->faces && f < P->map->faces + P->map->faceCount && f->vertexCount >= 3u &&
-           f->vertexCount <= 255u && f->texSys != NULL;
+           f->vertexCount <= WORLD_MAX_FACE_VERTICES && f->texSys != NULL && f->textureId < P->textures;
 }
 
 void Gpu_World(const WorldFace *face, int n)
@@ -716,14 +750,18 @@ void Gpu_World(const WorldFace *face, int n)
         lasting = P->lasting && !face[i].brush && f->dimCount == 0u && f->textureId == P->made[number];
         light = face_page(f);
         g = group_of(t != NULL ? t->id : 0, light, lasting, face[i].brush ? 0u : face_lights(f), shift);
-        if (g == NULL)
+        if (g == NULL) {
+            no_room("states");
             continue;
+        }
         first = (int) P->first[number];
         if (!lasting) {
             pal_gpu_vertex *v = PAL_Gpu_Vertices((int) f->vertexCount, &first);
 
-            if (v == NULL)
+            if (v == NULL) {
+                no_room("corners");
                 continue;
+            }
             face_corners(f, t, 255, v);
         }
         chain[i * 3] = (int32_t) number;
@@ -734,14 +772,20 @@ void Gpu_World(const WorldFace *face, int n)
         P->stats.faces++;
         P->stats.triangles += (int) f->vertexCount - 2;
     }
+    if (P->draws + P->groups > DRAWS)
+        no_room("draws");
     for (k = 0; k < P->groups && P->draws < DRAWS; k++) {
-        const Group  *g = &P->group[P->order[k]];
+        const Group  *g = &P->group[P->groupOrder[k]];
         pal_gpu_draw *d;
         uint16_t     *to;
         int           first;
 
-        if (g->count == 0 || (to = PAL_Gpu_Indices(g->count, &first)) == NULL)
+        if (g->count == 0)
             continue;
+        if ((to = PAL_Gpu_Indices(g->count, &first)) == NULL) {
+            no_room("triangles");
+            continue;
+        }
         d = &P->draw[P->draws++];
         memset(d, 0, sizeof *d);
         d->texture = g->texture;
@@ -761,22 +805,18 @@ void Gpu_World(const WorldFace *face, int n)
 
 /* Faces that have a batch only add their indices to it; nothing of them is looked at but their flags and
  * the texture they wear, which a script may have changed. */
-static int into_batch(uint32_t number, int order[GROUPS], int *orders)
+static void into_batch(uint32_t number, int *orders)
 {
     Batch *b = &P->fixed[P->batch[number]];
 
-    if (b->count == 0) {
-        if (*orders == GROUPS)
-            return 0;
-        order[(*orders)++] = P->batch[number];
-    }
+    if (b->count == 0)
+        P->order[(*orders)++] = P->batch[number];
     b->count += (int) (P->firstIndex[number + 1u] - P->firstIndex[number]);
-    return 1;
 }
 
 void Gpu_Static(int (*late)(const MapFace *face, void *ctx), void *ctx, const WorldFace *brush, int brushes)
 {
-    int n, i, k, kept = 0, rest = 0, order[GROUPS], orders = 0;
+    int n, i, k, kept = 0, rest = 0, orders = 0;
 
     if (P->map == NULL)
         return;
@@ -795,29 +835,36 @@ void Gpu_Static(int (*late)(const MapFace *face, void *ctx), void *ctx, const Wo
                 continue;
         }
         if (P->batch[number] == NO_BATCH || P->seen[i].lights != 0u || f->textureId != P->made[number]) {
-            memset(&P->rest[rest], 0, sizeof P->rest[rest]);
-            P->rest[rest++].face = f;
+            if (rest < (int) P->map->faceCount) {
+                memset(&P->rest[rest], 0, sizeof P->rest[rest]);
+                P->rest[rest++].face = f;
+            }
             continue;
         }
-        if (into_batch(number, order, &orders))
-            P->seen[kept++].face = (uint16_t) number;
+        into_batch(number, &orders);
+        P->seen[kept++].face = (uint16_t) number;
     }
     for (i = 0; i < brushes; i++) {       /* no moving light, but they may have moved */
         const uint32_t number = (uint32_t) (brush[i].face - P->map->faces);
 
-        if (P->batch[number] == NO_BATCH || brush[i].face->textureId != P->made[number] || !stands_still(number))
-            P->rest[rest++] = brush[i];
-        else if (into_batch(number, order, &orders))
+        if (P->batch[number] == NO_BATCH || brush[i].face->textureId != P->made[number] || !stands_still(number)) {
+            if (rest < (int) P->map->faceCount)
+                P->rest[rest++] = brush[i];
+        } else if (kept < (int) P->map->faceCount) {
+            into_batch(number, &orders);
             P->seen[kept++].face = (uint16_t) number;
+        }
     }
     for (i = 0; i < orders; i++) {
-        Batch        *b = &P->fixed[order[i]];
+        Batch        *b = &P->fixed[P->order[i]];
         pal_gpu_draw *d;
         int           first;
 
         b->to = P->draws < DRAWS ? PAL_Gpu_Indices(b->count, &first) : NULL;
-        if (b->to == NULL)
+        if (b->to == NULL) {
+            no_room(P->draws < DRAWS ? "triangles" : "draws");
             continue;
+        }
         d = &P->draw[P->draws++];
         memset(d, 0, sizeof *d);
         d->texture = b->texture;
@@ -859,8 +906,10 @@ void Gpu_Face(const MapFace *f, int brush, int alpha)
     t = face_texture(f, shift);
     v = PAL_Gpu_Vertices((int) f->vertexCount, &first);
     to = v != NULL ? PAL_Gpu_Indices(((int) f->vertexCount - 2) * 3, &index) : NULL;
-    if (to == NULL)
+    if (to == NULL) {
+        no_room("corners");
         return;
+    }
     face_corners(f, t, alpha, v);
     memset(&want, 0, sizeof want);
     want.texture = t != NULL ? t->id : 0;
@@ -925,9 +974,11 @@ static const Sheet *sprite_sheet(uint32_t key, const SpriteFrame *pic, const uin
     s->id = 0;
     if (s->w > 1024 || s->h > 1024 || (px = (uint8_t *) PAL_Mem_Alloc((size_t) (s->w * s->h))) == NULL)
         return NULL;
-    for (y = 0; y < pic->height; y++)
-        for (x = 0; x < pic->width; x++) {
-            const uint8_t c = pic->pixels[y * pic->width + x];
+    /* The last column and row go on to the texture's edge, so that the filter finds itself beside them. */
+    for (y = 0; y < s->h; y++)
+        for (x = 0; x < s->w; x++) {
+            const uint8_t c = pic->pixels[(y < pic->height ? y : pic->height - 1) * pic->width +
+                                          (x < pic->width ? x : pic->width - 1)];
 
             px[y * s->w + x] = c != 0u && tint != NULL ? tint[c] : c;
         }
@@ -937,6 +988,8 @@ static const Sheet *sprite_sheet(uint32_t key, const SpriteFrame *pic, const uin
         P->sheetBytes += (size_t) (s->w * s->h * 2);
     }
     PAL_Mem_Free(px);
+    if (s->id <= 0)
+        s->key = SPRITE_NONE;             /* no room now, perhaps later */
     return s->id > 0 ? s : NULL;
 }
 
@@ -1017,12 +1070,24 @@ void Gpu_Line(const float a[3], const float b[3], uint8_t ink)
 {
     const Ren_View *v = P->view;
     const float     fy = (float) v->width / (v->vpFov > 0.0f ? v->vpFov : 1.5f) * v->aspect;
-    const Ren_Vec3  p = Ren_V3(a[0], a[1], a[2]), q = Ren_V3(b[0], b[1], b[2]);
-    Ren_Vec3        side = Ren_V3Cross(Ren_V3Sub(q, p), Ren_V3Sub(p, v->origin)), at[4];
-    float           size = Ren_V3Dot(side, side), half[2];
+    Ren_Vec3        p = Ren_V3(a[0], a[1], a[2]), q = Ren_V3(b[0], b[1], b[2]), side, at[4];
+    float           size, half[2], w[2];
+    int             i;
     uint8_t         c[4];
 
-    if (P->map == NULL || !(size > 1.0e-6f))
+    if (P->map == NULL)
+        return;
+    for (i = 0; i < 2; i++)
+        w[i] = Ren_V3Dot(Ren_V3Sub(i == 0 ? p : q, v->origin), v->forward);
+    if (w[0] < REN_NEAR_W && w[1] < REN_NEAR_W)
+        return;                           /* behind the eye; one end: to where the picture begins */
+    if (w[0] < REN_NEAR_W)
+        p = Ren_V3Add(p, Ren_V3Scale(Ren_V3Sub(q, p), (REN_NEAR_W - w[0]) / (w[1] - w[0])));
+    else if (w[1] < REN_NEAR_W)
+        q = Ren_V3Add(q, Ren_V3Scale(Ren_V3Sub(p, q), (REN_NEAR_W - w[1]) / (w[0] - w[1])));
+    side = Ren_V3Cross(Ren_V3Sub(q, p), Ren_V3Sub(p, v->origin));
+    size = Ren_V3Dot(side, side);
+    if (!(size > 1.0e-6f))
         return;
     side = Ren_V3Scale(side, 1.0f / sqrtf(size));
     half[0] = fabsf(Ren_V3Dot(Ren_V3Sub(p, v->origin), v->forward)) / fy * (float) v->height / 480.0f;
@@ -1127,11 +1192,13 @@ void Gpu_Show(const uint8_t *over, int w, int h)
 
 void Gpu_Stop(void)
 {
-    if (!Gpu_On())
+    if (P == NULL)
         return;
-    Gpu_Forget();
+    if (P->on) {
+        Gpu_Forget();
+        PAL_Gpu_Close();
+    }
     PAL_Mem_Free(P->chain);
-    PAL_Gpu_Close();
     PAL_Mem_Free(P);
     P = NULL;
 }

@@ -157,7 +157,8 @@ void GpuLight_Add(float c[3], const GpuLight *l, float radius, const float at[3]
         c[k] += l->rgb[k] * (r2 - d2) / r2;
 }
 
-int GpuLight_Reaches(const GpuLight *l, const float mins[3], const float maxs[3])
+/* The square of the distance from a light to a box. */
+static float box_distance(const GpuLight *l, const float mins[3], const float maxs[3])
 {
     float d2 = 0.0f;
     int   k;
@@ -168,7 +169,39 @@ int GpuLight_Reaches(const GpuLight *l, const float mins[3], const float maxs[3]
 
         d2 += d * d;
     }
-    return l->reach > 0.0f && d2 < l->reach * l->reach;
+    return d2;
+}
+
+int GpuLight_Reaches(const GpuLight *l, const float mins[3], const float maxs[3])
+{
+    return l->reach > 0.0f && box_distance(l, mins, maxs) < l->reach * l->reach;
+}
+
+unsigned GpuLight_Strongest(const GpuLight *light, unsigned mask, const float mins[3], const float maxs[3], int most)
+{
+    unsigned left;
+    int      n = 0, i;
+
+    for (left = mask; left != 0u; left &= left - 1u)
+        n++;
+    for (; n > most; n--) {
+        float weakest = 0.0f;
+        int   which = -1;
+
+        for (i = 0, left = mask; left != 0u; i++, left >>= 1)
+            if ((left & 1u) != 0u) {
+                const GpuLight *l = &light[i];
+                const float     power = (l->rgb[0] + l->rgb[1] + l->rgb[2]) *
+                                        (1.0f - box_distance(l, mins, maxs) / (l->reach * l->reach));
+
+                if (which < 0 || power < weakest) {
+                    weakest = power;
+                    which = i;
+                }
+            }
+        mask &= ~(1u << which);
+    }
+    return mask;
 }
 
 /* PINNED, 0x48db90: 175 without colours; each dimmer's colours by its strength. */
@@ -189,7 +222,7 @@ void GpuLight_Sprite(float out[3], const MapFace *face, const uint8_t table[256]
                      int glowing, const GpuLight *light, int lights)
 {
     float weight = 0.0f, sum[3] = { 0.0f, 0.0f, 0.0f }, moving[3] = { 0.0f, 0.0f, 0.0f };
-    int   i, k;
+    int   i, k, reached = 0;
 
     for (k = 0; k < 3; k++)
         out[k] = 150.0f;
@@ -213,10 +246,12 @@ void GpuLight_Sprite(float out[3], const MapFace *face, const uint8_t table[256]
         for (k = 0; k < 3; k++)
             out[k] = sum[k] / weight;
     for (i = 0; i < lights; i++)          /* the radius that flickers says whether, the plain one how much */
-        if (GpuLight_Reaches(&light[i], q, q))
+        if (GpuLight_Reaches(&light[i], q, q)) {
             GpuLight_Add(moving, &light[i], light[i].radius, q);
+            reached = 1;
+        }
     if (glowing) {
-        const float more = moving[0] + moving[1] + moving[2] > 0.0f ? 50.0f : 150.0f;
+        const float more = reached ? 50.0f : 150.0f;
 
         for (k = 0; k < 3; k++)
             out[k] += more;

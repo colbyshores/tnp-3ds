@@ -129,3 +129,25 @@ Status: complete. All findings below are from source reading, `evidence/change.d
 - Desktop driver-specific: whether a given "OpenGL 2.1" driver exposes unsuffixed FBO/blit entry points (M5), GL context-loss behaviour (L5), and `SDL_GetWindowSurface` failure after an OPENGL-window fallback (L5).
 - 3DS hardware/emulator texture-unit memory-region restriction (M4) was taken from the prompt as a known emulator failure mode; no emulator was run.
 
+
+## Resolution (author, after the audit)
+
+Not confirmed by a second model yet, and none of it on a real console.
+
+| Finding | Result |
+|---|---|
+| H1 no shader | Void: the copy for the audit lacked `gpu.v.pica`. |
+| H2 the shared event | **Fixed**, and worse than described: a finished picture leaves PPF signalled, so the first wait after it ended at once, and every later one with the copy before its own. In each level change the staging memory was rewritten or freed while the chip still read it. `to_vram` waits until no picture is under way, and then until `on_copied` itself has seen the copy. The emulator copies at once and shows none of this, before or after. |
+| M1 no staging memory | **Fixed**: one buffer of 64 KB, taken at the start; textures go through it a piece at a time. |
+| M2 more than 8 lights | **Fixed** on the engine's side: `GpuLight_Strongest` picks for each face, by brightness at its nearest place, as many as `pal_gpu_info.lights` says. Tests. |
+| M3 linear memory | The log says at the end how much was free at the worst. COMPANY, MISSION, NUCLEAR and SEWER in one run: 2979 KB. |
+| M4 units in two kinds of memory | Open until the console has run `tu1.3dsx`. |
+| M5 EXT names | **Fixed**: tried when the plain ones are missing. Not run on such a driver. |
+| M6 screenshot of a movie | **Fixed**: the last picture that was finished, whoever made it. Not run with a movie. |
+| M7, M8 sizes and mips | **Fixed**: both backends refuse what `pal.h` does not allow (`gpu_size_ok`); overlays over 1024 a side are not drawn. |
+| L1 overlay sizes | 3DS: not drawn unless both sides are multiples of 8, up to 512 x 256. The game's is 320 x 200. |
+| L2 light | (a) **Fixed**: the table ends at 0, nothing is left beyond the reach. (b) to (d) can only be seen on the console. |
+| L3 fatal error | **Fixed**: `PAL_Shutdown` closes the chip. |
+| L4 a second without an answer | No change, deliberate: giving a picture up is better than a game that hangs. |
+| L5 desktop | Size after a change of the window, no memory at the start, message when the shaders do not link: **fixed**. A lost OpenGL context and a picture buffer that cannot be made anew: no change, not seen. |
+| Makefile | **Fixed**: `desktop/*.h` count as sources. |
