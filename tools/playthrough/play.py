@@ -44,12 +44,9 @@ def main():
             try:
                 rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=out, timeout=a.timeout).returncode
             except subprocess.TimeoutExpired:
-                rc = -1
+                rc = 'timeout'
         text = open(stem + '.log', errors='replace').read()
         end = re.findall(r'BOT f(\d+) (\S+) step \d+ \(line \d+ end\) hp=(-?\d+)', text)
-        if rc < 0 and end and 'PLAN DONE' in text and 'SCRIPTS: live=' in text:
-            print(f'  {os.path.basename(stem)}: played to the end, then died in the shutdown (signal {-rc})', flush=True)
-            rc = 0                                   # the record is flushed every frame: it is whole
         faults = re.findall(r'faults=(\d+)', text)
         inside = [l for l in text.split('\n') if l.startswith('INSIDE')]
         with open(out + '/notes.txt', 'a') as f:
@@ -58,11 +55,12 @@ def main():
                   why[-1] if why else (end[-1] if end else 'no end'), file=f)
         with open(stem + '.log', 'w') as f:              # the tail is enough
             f.write('\n'.join([l for l in text.split('\n') if re.match(r'BOT|HURT|RIDE|INSIDE|HIT|PROBE|NEAR|COLU|TOUCH|MAP|CARRY|MEMB', l) or 'LEVEL' in l or 'FAULT' in l or 'faults=' in l][-1500:]))
-        if faults and faults[-1] != '0':
-            print(f'  {os.path.basename(stem)}: SCRIPT FAULTS {faults[-1]}', flush=True)
-        if rc != 0 or not end:
+        # through only when the bot said so, the engine shut down cleanly and its last line counts no script fault
+        if rc != 0 or not end or 'PLAN DONE' not in text:
             why = re.findall(r'FAILED: .*', text)
             return None, stem, why[-1] if why else f'rc {rc}'
+        if faults[-1:] != ['0']:
+            return None, stem, f'SCRIPT FAULTS {faults[-1]}' if faults else 'no line that counts the script faults'
         frame, level, hp = end[-1]
         return (int(hp), -int(frame), level), stem, ''
 

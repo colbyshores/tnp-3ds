@@ -37,7 +37,9 @@ so play the route again rather than expecting old keys to work.
 `Engine_HandleKey` alone and never writes an entity, a variable or a console command. No saves
 are used. Beside the keys it does two things to the run: it asks the engine to quit when the
 plan is done or has failed, and with `--shots` (or a `shot` step) it puts `shot` lines into its
-record. So record a proof without them; `play.py` refuses a record that is not keys only. The bot prints `BOT ... FAILED` with its surroundings when it gives up.
+record. So record a proof without them; `play.py` refuses a record that is not keys only. It also refuses
+an attempt that ran into its time limit, whose process did not end cleanly, or whose last `faults=` is
+not 0 or missing. The bot prints `BOT ... FAILED` with its surroundings when it gives up.
 
 ## Plans
 
@@ -55,20 +57,20 @@ One step per line, `#` comments. Coordinates are world units.
 | `press X Y` | the same from where it stands |
 | `enter X Y Z`, `enter NAME G [N]` | walk into a teleporter or an exit field; the teleporter NAME01, NAME02 ... that script global G names, or the next one of N |
 | `ride NAME Z` | wait until the named brush is at height Z |
-| `kill NAME`, `fetch NAME` | find it, kill it, walk over what it leaves; do not go on without this item |
+| `kill NAME`, `fetch NAME` | find it, kill it, walk over what it leaves; do not go on without this item (where no way leads up to it, from 28 units off straight at it) |
 | `saber NAME` | kill him hand to hand, from behind |
 | `gap NAME X V`, `swing NAME` | wait until a crusher that rests at X opens (slower than V), until a hammer starts |
 | `crouch 0\|1` | stand up, crouch |
 | `shoot NAME N [X Y]`, `weapon N`, `item NAME` | fire at a thing; take a weapon; select an item and use it (`select NAME`: only select) |
 | `hold KEY N`, `sweep left\|right N` | bare keys, for machines such as the ILABS crane |
 | `drive X Y Z [R [V]]` | steer the vehicle one sits in to there, at speed V; `mount NAME` gets into one, `hold e 2` out |
-| `bounce X Y TX TY Z` | jump on the trampoline at X Y until he is over the floor at height Z, then across to TX TY |
-| `wait N [1]` | N frames; with 1, without fighting |
+| `bounce X Y TX TY Z` | jump on the trampoline at X Y until he is over the floor at height Z, then across to TX TY; done when he stands there (within 24). Coming down short he goes back to the trampoline |
+| `wait N [1]` | N frames; with 1, without fighting (0 is the same as nothing) |
 | `exit LEVEL` | choose LEVEL at the exit just used and accept |
 | `end` | wait until the game has ended by itself and shows the menu |
 | `grenades 0\|1` | throw frag grenades and molotovs in a fight |
 | `fight 0\|1`, `loot R`, `drop N`, `avoid X Y Z R`, `opens NAME` | fight back or not; how far to go for items; how far down it may jump; stay away; a brush that opens by itself |
-| `map`, `column`, `touching`, `near`, `probe`, `from`, `carries`, `global N`, `shot` | look around (for writing plans); `from X Y Z` is where the next `probe`s start |
+| `map`, `column`, `touching`, `near`, `probe`, `from`, `carries`, `global N`, `shot` | look around (for writing plans); `from X Y Z` is where the next `probe`s start; `global N` prints global N (0 to 255) of the scripts by its type |
 
 `--prefix KEYS` starts from a recording, which is how to work on a late level. `--verbose`
 also says what was near whenever the player lost health; `--trap N` stops in a debugger at frame N
@@ -137,16 +139,26 @@ NUCLEAR_PUMP CAMPUS_RIVER RIVER_MALL MALL_TRANSIT`
 - `CAMPUS_RIVER`: over a barricade with the Muscle Enhancers (`Campus_Block` 0x40af5).
 - `RIVER_MALL`: a boulder, set off by a plank, breaks the walls (`River_RockStart` 0x41099). The field
   over the plank notices only who comes in through a side of it: a move is tried one step height
-  (32.5) higher first, and falling or rising into a field is not noticed (0x461700, 0x45eee0).
-- `MALL_TRANSIT`: up a trampoline (`player_ai` 0x9285).
+  (32.5) higher first, and falling or rising into a field is not noticed (0x461700; the traces 0x45eee0
+  and 0x45f130 skip faces with flag 0x800, only the sweep 0x45fec0 records them).
+- `MALL_TRANSIT`: up a trampoline. On a floor whose key `trampoline` is 1 he leaves with 2.5 times the
+  speed he lands with, at most 1500 (`player_ai` 0x9285 to 0x92a8).
 
 ### Harder skills
 
-On Mercenary the bot has come from COMPANY to PROVING by the plans of the main route, with those in
-`plans/hard/` for PRISON, MCC, BAMC and NUCLEAR. It takes many attempts: PRISON got through with 5 of
-12 seeds. PROVING did not get through with 18; since then the bot has learned to step out of a trigger
-field and in again, which had cost three of them. There is no recorded route for it here. The
-other two skills: not tried.
+How far the recordings in `routes/hard/` go, on commit bb848aa. The bot aims badly, and from Mercenary
+on that is what stops it: every attempt that did not get through ended with the player dead, but for two
+of PRISON on Commando (the gate below, and a mistake of the bot since mended).
+
+| skill | file, `--frames` | levels played through | stopped at |
+|---|---|---|---|
+| Mercenary | `mercenary_bamc.keys`, 11500 | COMPANY, PRISON, MDEPOT, MCC, TRANSIT | BAMC, 10 attempts, entered with health 488 |
+| Commando | `prison_commando.keys`, 5100 | COMPANY, PRISON | MDEPOT not tried; PRISON took 40 attempts, one of them played on by hand-written steps with a second press on its gate |
+| Legionnaire | `company_legionnaire.keys`, 1900 | COMPANY | PRISON, 32 attempts |
+
+The plans in `plans/hard/` are for PRISON, MCC, BAMC and NUCLEAR. On the movement before, Mercenary came
+as far as PROVING, which did not get through with 18 attempts. PRISON's gate shuts again after some
+seconds; whoever is held up in a fight there opens it once more.
 
 ### Frame time
 
@@ -187,4 +199,5 @@ movement at his place falls below 1 unit a step.
 
 ### Not played
 
-What MISSION, SEWER and CATHEDRA hold beside these routes, and everything on the two hardest skills.
+What MISSION, SEWER and CATHEDRA hold beside these routes, and on the harder skills everything after the
+levels above.

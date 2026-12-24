@@ -13,22 +13,23 @@ What matches retail, how that is known and what is missing: `docs/CONFORMANCE.md
 |---|---|---|
 | Assets, maps, textures, animation tables | done | shipped files load and rebuild; `assettool verify` |
 | Scripts, message pump, level start | done; no script fault in the whole recorded game | `message-pump.md`, `script-names-stack.md`, `level-start.md`, `state-jump.md` |
-| Actors, collision, motion | done; order of visiting, grid and brushes as in retail; all 301 slot numbers of PRISON equal | `visiting-order-round2.md`, `brush-order.md`, `grid-birth.md`, `PARITY-REPORT.md` |
+| Actors, collision, motion | done; order of visiting, grid, brushes that move and turn as in retail; all 301 slot numbers of PRISON equal. MISSION's catapult is a port decision (PD-WM4) | `visiting-order-round2.md`, `brush-order.md`, `grid-birth.md`, `turn-rider.md`, `rounded-hull.md`, `catapult-throw.md`, `PARITY-REPORT.md` |
 | Level changes, saved games, menus, PDD | done | `level-players-camera.md`, `save-menu-pdd.md` |
 | Key bindings, working options, saved settings | done, two audits resolved | `menu-options-bindings.md`, `menu-fixes-round2.md` |
 | Playback of retail recordings, demo loop | done | `demo-parity.md`, `engine_demo_selftest` |
-| World renderer | done with see-through faces, liquids, moving lights and glowing lightmaps; no coloured light; compared with retail in one view | `see-through-faces.md`, `lights-particles.md` |
+| Software renderer (default) | done with see-through faces, liquids, moving lights and glowing lightmaps, IR goggles, remote monitors; compared with retail in one view | `see-through-faces.md`, `lights-particles.md` |
+| 3D-card renderer (OpenGL, PICA200) | done with the original's coloured light; compared with the original's 3D mode at five places; names over players missing; no console run | `GPU-RENDERER.md`, `analysis/d3d-mode.md`, `gpu-*.md`, `d3d-*.md` |
 | Particles, flames, lasers, smoke | done; never compared with a retail picture | `lights-particles.md`, `actor-effects.md` |
 | Camera | done; the start view equals retail's | `CONFORMANCE.md` |
 | Sound, music, CD tracks | done, sound priorities included; never compared with retail by ear | `audio-*.md`, `lights-particles.md` |
 | Cutscenes | done; decoding equals ffmpeg's | `cutscenes.md` |
 | Authoring tools, pack codec | done except MnuGen and the 3ds Max exporter | `authoring-tools.md`, `rle-codec-similarity.md`, `level-tools-similarity.md` |
 | Known original defects (3.2.5) | done, switchable | `CONFORMANCE.md`, Maps and Sound effects |
-| Provenance per file (3.4) | done: 421 files | `tools/provenance_check.py` |
-| All tests in one command | done: 49 suites | `tools/run_tests.sh` |
-| 3DS | two processors, mean 20 to 31 ms per frame in five levels, emulated; no console run | `PORT-3DS.md`, `two-cores.md` |
-| Playing it through | **done on Recruit, menu to ending, recorded keys only**; RIVER, MALL and other skills not | `tools/playthrough/README.md` |
-| Multiplayer, video modes | missing | `CONFORMANCE.md` |
+| Provenance per file (3.4) | done: 442 files | `tools/provenance_check.py` |
+| All tests in one command | done: 53 suites | `tools/run_tests.sh` |
+| 3DS | two processors, either renderer, even pictures. Emulated: software 20 to 31 ms per frame in five levels, with the chip 14.5 in COMPANY without the chip's own time; no console run | `PORT-3DS.md`, `HARDWARE-TEST.md`, `two-cores.md`, `pacing.md` |
+| Playing it through | **done on Recruit, menu to ending, recorded keys only**; every level but KAW1 to KAW3. Harder skills: recorded through 5 levels on Mercenary, 2 on Commando, 1 on Legionnaire; the bot dies after that | `tools/playthrough/README.md` |
+| Multiplayer | missing | `CONFORMANCE.md` |
 
 ---
 
@@ -324,6 +325,13 @@ Independent deepseek audits of the previously coordinator-only renderer work:
 
 ## Log
 
+- 2026-12-23 (night) — **A second renderer with the original's coloured light, and every level but KAW played.** The original's 3D
+  mode was run and measured (`7ea068f`, `45ee1ca`), and the 3D-card renderer made from that for OpenGL and the 3DS (`5df780a`; menu
+  `30ff42a`; reviews resolved up to `8650fa3`). Even pictures on the 3DS, 30 a second and 20 when late (`bfa8523`); cheaper pushes
+  (`f565ffc`); walls marked for the choice of mips (`879c8dd`); IR goggles and remote monitors (`30daf57`); turning brushes and
+  rounded hulls (`6bac4a1`); MISSION's catapult and the scripts' square root (`bb848aa`). Four recordings made anew on
+  `bb848aa`, RIVER and MALL among them. Test runs for a console prepared (`HARDWARE-TEST.md`). Documents brought to `8650fa3`.
+  Open: 3.4 for replay parity over whole levels, 4.4 for want of a console, the later levels on the harder skills.
 - 2026-12-23 (evening) — **The game is played to its ending.** 68,078 frames of recorded keys on Recruit, 17
   levels, no script fault (`2617ddc`, `ad3479f`). On the way: helper scripts of every level run
   (`a86ef72`), inventory goes with its actor (`7750406`), moving lights, particles and actor effects

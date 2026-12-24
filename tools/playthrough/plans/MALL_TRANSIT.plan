@@ -1,7 +1,7 @@
 # Provenance: original.
 # MALL -> TRANSIT, arriving by car. The way to the other half leads over the upper floor, and up
 # there by the trampoline in the middle court: he leaves it with 2.5 times the speed he lands with,
-# at most 1500 (player_ai 0x9285), so it takes more than one jump.
+# at most 1500 (player_ai 0x9285 to 0x92a8), so it takes more than one jump.
 goto -230 -1473 40 20
 fight 0
 leap -112 -1473 20 2

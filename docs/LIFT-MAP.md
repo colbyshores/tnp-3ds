@@ -135,8 +135,8 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 
 ## Frontier — referenced but not lifted
 
-Not ported at all: the 3D card's renderer (its particle drawer `0x48ca50`, coloured light by actor flag
-`0x100000`), and `0x463100`, whose caller is not known.
+Not ported at all: `0x463100`, whose caller is not known. The 3D card's renderer is not lifted function by function:
+`src/engine/gpu` draws by the rules found in `research/notes/analysis/d3d-mode.md` (`GPU-RENDERER.md`).
 
 These are anchors used in port comments but whose behavior is not (fully) ported. They are the
 next naming/lifting candidates; keep the row even if the name is still a `FUN_*`.

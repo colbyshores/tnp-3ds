@@ -4,7 +4,7 @@
 **Spec version:** 3 (v2 added the retrokit workflow and Phase 1 detail; v3 adds Phases 2–4).
 **Last updated:** 2026-12-23 (status lines only)
 **Location:** `docs/PROJECT-SPEC.md`
-**Phase plan:** **4 phases.** Phase 1 research and source recovery (**complete**), Phase 2 decompilation and structural reconstruction (closed for the port's needs), Phase 3 portable engine reimplementation (**in progress**, `CONFORMANCE.md`), Phase 4 Nintendo 3DS port (**started**, `PORT-3DS.md`). The licensing decision (§3.1) was made on 2026-11-30, the renderer decision (§4.2) on 2026-12-22: software; on 2026-12-23 the owner asked for a second renderer on the graphics chip with coloured light, beside the software one (in progress).
+**Phase plan:** **4 phases.** Phase 1 research and source recovery (**complete**), Phase 2 decompilation and structural reconstruction (closed for the port's needs), Phase 3 portable engine reimplementation (**in progress**, `CONFORMANCE.md`), Phase 4 Nintendo 3DS port (**started**, `PORT-3DS.md`). The licensing decision (§3.1) was made on 2026-11-30, the renderer decision (§4.2) on 2026-12-22: software; on 2026-12-23 the owner asked for a second renderer on the graphics chip with coloured light, beside the software one (done but for real hardware, `GPU-RENDERER.md`).
 
 ---
 
@@ -381,13 +381,13 @@ Work happens on `phase3-gameplay`. Details per subsystem: `docs/CONFORMANCE.md`.
 | Item | State |
 |---|---|
 | 3.2.1 platform layer | done for desktop and 3DS, movies included; CD music on the desktop only |
-| 3.2.2 subsystems | all present except multiplayer; no coloured light and no use of a graphics chip |
-| 3.2.3 differential tests | done against the three shipped recordings (`research/notes/PARITY-REPORT.md`): level start, slot numbers, speeds, timing. No golden traces from the running original |
+| 3.2.2 subsystems | all present except multiplayer. Two renderers: software (the default) and one for a graphics chip, OpenGL or PICA200, with the coloured light of the original's 3D mode (`docs/GPU-RENDERER.md`) |
+| 3.2.3 differential tests | done against the three shipped recordings (`research/notes/PARITY-REPORT.md`): level start, slot numbers, speeds, timing. The running original's 3D mode was compared by its pictures at five places, 0.7 to 1.4 of 255 off (`docs/GPU-RENDERER.md`, 7; the captures: `research/notes/analysis/d3d-mode.md`). No golden traces from the running original |
 | 3.2.4 asset tools | done except the 3ds Max exporter and MnuGen (`tools/assets/README.md`) |
 | 3.2.5 known defects | done: `snd_wav16` and `--no-map-check`, corrected by default |
 | 3.3 conformance report | `docs/CONFORMANCE.md` |
-| 3.4 exit criteria | **open**: the first one asks for completion with replay parity. Completion is shown: recorded keys play the game from the menu to its ending on Recruit, and all three levels of the shipped recordings to an exit. Parity over whole levels is not, and cannot be proven with the shipped recordings: they are about 90 s long and hold no keys. Whether parity at level start, in speeds and in timing is enough is for the project's owner to say. The other three are met, see the table at the end of the report |
-| 4.2 port | runs in the emulator, not yet on a console; mean 20 to 31 ms per frame in five levels there, target 33.3 (`docs/PORT-3DS.md`) |
+| 3.4 exit criteria | **open**: the first one asks for completion with replay parity. Completion is shown: recorded keys play the game from the menu to its ending on Recruit, and all three levels of the shipped recordings to an exit; only the three KAW maps were not played. Parity over whole levels is not, and cannot be proven with the shipped recordings: they are about 90 s long and hold no keys. Whether parity at level start, in speeds and in timing is enough is for the project's owner to say. The other three are met, see the table at the end of the report |
+| 4.2 port | runs in the emulator, not yet on a console; target 33.3 ms per frame. Software renderer: mean 20 to 31 ms in five levels (`ad3479f`). With the graphics chip: 14.5 ms in COMPANY and 11.2 in DOWNTOWN (`8650fa3`), without the chip's own time, which the emulator does not model (`docs/PORT-3DS.md`). What to try on a console: `docs/HARDWARE-TEST.md` |
 | 4.4 exit criteria | **open** until there is real hardware: the first one asks for a level on an Old 3DS |
 
 ### Completed

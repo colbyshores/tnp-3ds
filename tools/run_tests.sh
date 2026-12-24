@@ -70,6 +70,8 @@ settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -
 second|p|$LINK $(for f in PAL_Video_SecondScreen PAL_Video_PresentSecond PAL_Input_Touch PAL_Input_Gamepad PAL_Input_SetMouseHandler PAL_Time_Seconds PAL_FS_Flush Engine_FlicFrame; do printf -- '-Wl,--wrap=%s ' $f; done)tests/engine_second_selftest.c $LIBS -o $W/second && mkdir -p $W/save8 && cd $W/save8 && $W/second $T $M nosize && $W/second $T $M
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
 tools|p|make -s -C $W/tools/assets test
+bot-accepts||bash $W/tools/playthrough/tests/play_refuses_test.sh $W/tools/playthrough/play.py && echo "7 checks: OK"
+bot-gap|p|$LINK -I$W/tools/playthrough -DNAVC='"nav.c"' $W/tools/playthrough/tests/nav_gap_test.c $LIBS -o $W/gap && $W/gap $T $M && echo "every place as the solid angle says: OK"
 boundary||make -s boundary CPPFLAGS="$CF"
 provenance||python3 -I $R/tools/provenance_check.py > /dev/null && echo "every file has a statement: OK"
 L

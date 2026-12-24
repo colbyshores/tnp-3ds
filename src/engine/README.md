@@ -19,7 +19,8 @@ Exit codes: 0 clean, 1 start-up failure, 2 wrong usage.
 | `resource`, `zone`, `config`, `console`, `net`, `save` | packs, memory, options, console, network layer, saved games |
 | `map`, `physics`, `world`, `entity`, `clactors` | the level, its grids, everything that moves in it, the actors |
 | `pcode` | the interpreter of the game's scripts and their primitives |
-| `scene`, `render`, `tex`, `camera` | what is drawn and how |
+| `scene`, `render`, `tex`, `camera` | what is drawn and how; `render` is the software renderer, the default |
+| `gpu` | the second renderer, for a graphics chip (`--renderer gpu`): `docs/GPU-RENDERER.md` |
 | `anim`, `seq`, `hud`, `text`, `menu`, `input`, `audio`, `trace` | animation, status bar and lower screen, text, menus, keys, sound, state traces |
 
 What is finished, what is missing and how it was checked: `docs/CONFORMANCE.md`. The tests lie in each

@@ -748,7 +748,7 @@ static void play(void)
         if (fabsf(o[2] - s->v[0]) < 1.0f && g_since > 5) { say("rode"); next(); }
         else if (g_since > 600) fail("the ride did not happen");
     } else if (strcmp(s->op, "wait") == 0) {
-        if (s->nv < 2 && busy()) { return; }    /* wait N 1: without fighting */
+        if (s->v[1] == 0.0f && busy()) { return; }    /* wait N 1: without fighting */
         if (g_since >= (int)s->v[0]) next();
     } else if (strcmp(s->op, "shoot") == 0) {    /* shoot NAME N X Y: fire at a thing from here */
         int e = find(s->s);
@@ -756,12 +756,14 @@ static void play(void)
         at(e, to);
         if (s->nv > 2) { to[0] = s->v[1]; to[1] = s->v[2]; }
         if (face(atan2f(to[1] - g_me[1], to[0] - g_me[0])) < 0.08f) g_want[K_CTRL] = 1;
-    } else if (strcmp(s->op, "bounce") == 0) {   /* bounce X Y TX TY Z: on a trampoline at X Y until he is over the floor at height Z, then across to TX TY */
+    } else if (strcmp(s->op, "bounce") == 0) {   /* bounce X Y TX TY Z: on a trampoline at X Y until he is over the floor at height Z, then across to TX TY; back to the trampoline if he comes down short */
         float dx = s->v[0] - g_me[0], dy = s->v[1] - g_me[1], d2 = hypotf(dx, dy);
         int   stands = (mu(g_self, ENTITY_O_FLAGS) & WC_F_GROUNDED) != 0u;
-        if (stands && fabsf(g_me[2] - s->v[4]) < 24.0f) { say("is up"); next(); return; }
+        float tx = s->v[2] - g_me[0], ty = s->v[3] - g_me[1];
+        int   up = stands && fabsf(g_me[2] - s->v[4]) < 24.0f;                          /* on that floor */
+        if (up && hypotf(tx, ty) < 24.0f) { say("is up"); next(); return; }
         if (g_since > 1200) { fail("does not get up there"); return; }
-        if (!stands && g_me[2] > s->v[4] + 2.0f) { go(atan2f(s->v[3] - g_me[1], s->v[2] - g_me[0]), 1); return; }
+        if (up || (!stands && g_me[2] > s->v[4] + (mf(g_self, ENTITY_O_VELOCITY_Z) > 0.0f ? 2.0f : -24.0f))) { go(atan2f(ty, tx), hypotf(tx, ty) > 60.0f); return; }
         if (d2 > 8.0f) go(atan2f(dy, dx), d2 > 60.0f);
         if (stands && g_me[2] > 0.0f && d2 < 24.0f && g_frame % 5 == 0) tap(K_SPACE);
     } else if (strcmp(s->op, "hold") == 0) {     /* hold KEY N: the key by itself, N frames */
@@ -825,7 +827,11 @@ static void play(void)
             if (d2 < near2) { near2 = d2; e = i; }
         }
         if (g_since > 900 || (e < 0 && g_since > 60)) { fail("cannot get this"); return; }
-        if (e >= 0 && !(near2 > 90.0f && busy())) { at(e, o); (void)walk(o, g_still > 40 || (g_since > 60 && g_wayn == 0) ? 28.0f : 6.0f, 60.0f); }   /* close to a wall: 35 is near enough */
+        if (e >= 0 && !(near2 > 90.0f && busy())) {
+            float r = g_still > 40 || (g_since > 60 && g_wayn == 0) ? 28.0f : 6.0f;     /* close to a wall no way leads up to it */
+            at(e, o);
+            if (walk(o, r, 60.0f) && r > 6.0f) go(atan2f(o[1] - g_me[1], o[0] - g_me[0]), 0);     /* the rest straight at it, until he has it */
+        }
     } else if (strcmp(s->op, "weapon") == 0) {
         int k = K_1 + (int)s->v[0] - 1;
         if (g_since == 1) tap(k);
@@ -964,7 +970,13 @@ static void play(void)
                        (int)mu(i, 0x2cu), i == (int)mu(g_self, 0x144u) ? " IN HAND" : "");
         next();
     } else if (strcmp(s->op, "global") == 0) {   /* global N: that global of the scripts */
-        printf("GLOBAL %d = %d\n", (int)s->v[0], Engine_World()->vm.globals[(int)s->v[0] & 255].v.i);
+        int n = s->v[0] >= 0.0f && s->v[0] < (float)PC_GLOBALS_MAX ? (int)s->v[0] : -1;
+        const PcodeValue *g;
+        if (n < 0) { fail("no such global"); return; }
+        g = &Engine_World()->vm.globals[n];
+        if (g->tag == PCV_FLOAT) printf("GLOBAL %d = %g\n", n, (double)g->v.f);
+        else if (g->tag == PCV_STRING) printf("GLOBAL %d = \"%s\"\n", n, g->v.s != NULL ? g->v.s : "");
+        else printf("GLOBAL %d = %d (tag %d)\n", n, g->v.i, g->tag);
         next();
     } else if (strcmp(s->op, "members") == 0) {  /* members NAME: the actor, word by word */
         int e = find(s->s), k;
@@ -1122,7 +1134,7 @@ static void driver(int frame)
         at(g_self, g_me);
         if (g_since > 1 && (hypotf(g_me[0] - was[0], g_me[1] - was[1]) > 150.0f || fabsf(g_me[2] - was[2]) > 200.0f)) {
             say("teleported");
-            way_drop();
+            g_loot = -1; way_drop();                      /* the item he went for stayed behind */
             if (strcmp(s->op, "enter") == 0) { next(); s = &g_step[g_at]; }
         }
     }

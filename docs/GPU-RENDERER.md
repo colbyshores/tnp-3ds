@@ -96,7 +96,7 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
   test "not farther", always written. Alpha 150 and 100 of 255; shadows black at 150.
 - Projection as in the note (near 20, far 32020). Sizes 400 x 240 on the 3DS, the window's on the desktop. On a screen wider
   than 4:3 (3DS, 5:3) things keep their shape and the picture shows more at both sides (PD).
-- Textures: all four mips of the TEX, chosen and blended by the GPU for each pixel, linear (PD; retail: one of three
+- Textures: the mips of the TEX (four; fewer when a side would fall below 8 texels), chosen and blended by the GPU for each pixel, linear (PD; retail: one of three
   mips for a whole face). They repeat, except for what `CLAMP.TXT` names (PD: retail lost that). Warped liquids:
   8 ready frames and a shift, as in retail. Those that are a row of pictures (teleporter, monitor) show number `round(speed * t)`,
   half a picture's time ahead of the software, as measured on the original.
@@ -123,7 +123,8 @@ software renderer too, which does not miss them. The log says at each new map wh
 
 At a change of level the old map's textures are given back before the new ones look for room. Before that rule they lay side
 by side, and in the whole recorded game 1.0 MB of linear memory was left at the worst (ZOO, TRANSIT, DOWNTOWN). In a run through
-CAMPUS, ZOO, TRANSIT, DOWNTOWN, COLOSSUS, MISSION and MDEPOT it is 6.6 MB now. The ordinary heap had 44 to 52 MB free of 81 over the
+CAMPUS, ZOO, TRANSIT, DOWNTOWN, COLOSSUS, MISSION and MDEPOT it was 6.6 MB afterwards. On `8650fa3` DOWNTOWN alone (run 6 of `HARDWARE-TEST.md`) leaves 53 KB
+of video memory and, at the least, 5.7 MB of linear memory; COMPANY 965 KB and 6.8 MB. The ordinary heap had 44 to 52 MB free of 81 over the
 whole game; **Azahar gives more than an Old 3DS has**, whose 64 MB hold everything.
 
 Texels go to video memory by way of 64 KB in two halves; nobody waits for the chip's "copied" event, since citro3d begins a copy
@@ -131,9 +132,9 @@ only when the one before it is over.
 
 ## 6. What it costs on the Old 3DS
 
-Milliseconds a picture in Azahar, at the four places of `spots` on each map, standing and turning while shooting. **The game's
-processor only: Azahar does not model the chip's time**, so this is no frame rate. Real hardware has to tell (the log says at
-the end how long the chip took).
+Milliseconds a picture in Azahar with an earlier build (`5df780a`; `8650fa3` in `PORT-3DS.md`), at the four places of `spots` on each map, standing and turning while shooting. **The game's
+processor only: Azahar does not model the chip's time**, so this is no frame rate. Real hardware has to tell. The log says at
+the end how long the chip took; in the emulator that number means nothing.
 
 | | Software: mean, worst | GPU, combined: mean, worst |
 |---|--:|--:|
@@ -145,7 +146,7 @@ the end how long the chip took).
 
 What is left is mostly the game (scripts, motion: 5 to 12 ms), then finding faces (2 to 7) and sprites (1 to 5).
 
-The whole recorded game, 68578 pictures with the chip: mean 18.5 ms, by level 12 to 22, with 3 to 5 ms of measuring in it; 1.7 % of the
+The whole recorded game with the chip, an earlier build and the recording of that day, 68578 pictures: mean 18.5 ms, by level 12 to 22, with 3 to 5 ms of measuring in it; 1.7 % of the
 stretches of 60 pictures were over 33.3. MDEPOT alone took 29.7: its liquid's texture was thrown out of the full zone and
 read again twice a picture, only for its size. The size is kept now, and finding faces there takes 2 to 3 ms instead of 13.
 
@@ -156,7 +157,8 @@ read again twice a picture, only for its size. The size is kept now, and finding
 | Against the original (note, 8.1; its cameras, 1024 x 768, without sprites and status bar) | mean difference 0.7 to 1.4 of 255 at five places, look "original" |
 | 3DS against desktop | 2.8 to 2.9 of 255, nearly all of it the panel's 5-6-5 bits; straight line for gamma |
 | Done | world, brushes, liquids, sprites, shadows, particles, lines, moving lights, overlay, menus, both looks |
-| Open | names over players (network games only); real hardware |
+| Not measured on the original | names over players, 2D by quads, a separate screen flash (none was found in its code) |
+| Open | names over players (network games only); real hardware, there above all the chip's time and textures in two kinds of memory (`gpu-chip.md`, M4) |
 
 Tests without a GPU: `gpu/tests/gpu_light_selftest.c` (stretch, triangles, light, hue and brightness, places in the light
 textures), `gpu/tests/gpu_scene_selftest.c` (a chip that only writes down what it is given: every face once, with the right

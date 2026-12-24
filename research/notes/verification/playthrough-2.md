@@ -128,3 +128,26 @@ Mode: read-only audit of an isolated copy. I created only this file; I did not b
 | "Falling or rising into a field is not noticed" | Confirmed. `0x45eee0` and `0x45f130` pass over every face with flag 0x800, and over those with 0x10000 unless the actor may see them; only the sweep `0x45fec0` records such a face. The port has the same test (`world_collide.c`, `face_open`) |
 
 `ending_recruit.keys` was replayed with the same checks: 64,500 frame lines as recorded, no error. The other two on an `-O2` build, as recorded.
+
+## Resolution of the tool findings (bot agent; checked in playthrough-3.md)
+
+By the author of the tool, not an audit. Files: `handover/tool/`, tests: `handover/evidence/`. Engine: commits bb848aa and 8650fa3.
+
+| finding | answer | evidence |
+|---|---|---|
+| F1 `Nav_BrushGap` inside a closed brush | **Right, and worse than rated.** Fixed: when no face crosses the axis, the solid is found by counting the faces along an axis with their sign, both ways (`in_brush`); one axis of three is enough, because 187 of the 1460 brushes are not closed. Both comments (nav.c, nav.h) now say what the function returns. | `nav_gap_test.c`, all 23 maps, 292000 places, against the solid angle of the brush: inside but gap > 0 was 18177 of 18476, now 0. The audit's box: 100, now 0. |
+| F1, consequence | My earlier statement that nobody was ever inside a moving brush rested on the wrong function. Checked again with the new one. | All four Recruit routes: 0 `INSIDE`. The test does get asked: 1174 candidates on the main route and 1184 on the movie route pass the box test; the nearest brush on the main route is 34 units from the axis, on the movie route 48. SEWER and RIVER/MALL: 0 `INSIDE`, candidates not counted. |
+| F2 slanted faces | **Right.** The shortcut is gone; the polygon cut to the body's height gives the distance. | Same test: gap 0 although outside was 1506, now 0. Made case 0, now 66.67. 19384 places closer than 1 unit to a face are left out, since corners and plane of a face differ there (180 of 126702 corners by more than 1 unit); so are 21736 at brushes that are not closed. |
+| F3 script faults accepted | **Right.** An attempt is refused unless its last `faults=` is there and 0. | `play_refuses_test.sh`: 7 stand-in bots, all as wanted; the old play.py took 5 of the 6 bad ones. The handed-over recordings all replay with faults=0. |
+| F4 timeout taken for a signal | **Right.** Only exit code 0 counts now: timeout, signal and any other code are refused, also after `PLAN DONE`. | Same test (`timeout`, `crash`, `rc3`). |
+| F5 no replay of the movie route | Settled by the coordinator. | 66097 frame lines, md5 72c1547defce3f3d3089cbc3980e1176; mine are the same on both commits. |
+| F6 `bounce` | **Right.** Done only when he stands at height Z within 24 of TX TY; from there he walks across. Falling, he keeps to TX TY until 24 under Z, then goes back to the trampoline. README says so. | `MALL_TRANSIT` played again from the start of MALL: first attempt, TRANSIT, health 998. |
+| F7 `fetch` | **Right about the comment, and he could have stopped short.** Where no way leads up to the item he now goes the last 28 units straight at it. | `COLOSSUS_TRANSIT` (fetches the Dome Device) played again: second attempt, TRANSIT, health 999; the first died in the fight before it. Not shown: that this run needed the straight stretch. |
+| F8 `global` | **Right.** Prints by type; a number outside 0 to 255 fails the step. | `global 129` prints `0 (tag 1)`; `global 1e30`: `FAILED: no such global`. |
+| F9 `wait N 0` | **Right.** 0 is now the same as no second number. | Read, and a plan with both forms runs. No plan uses it, so the difference in a fight is not tested. |
+| field at RIVER's plank | README names 0x45f130 too, and the sweep 0x45fec0. | Flag tests (0x800, 0x10000) read in the decompiled 0x45eee0 and 0x45f130; for 0x45fec0 I rely on the coordinator. |
+| trampoline, 2.5 and 1500 | Source given in README and plan. | `player_ai` in SCRIPTS.RPC: key `trampoline` 0x9285, times 2.5 at 0x9295, limit 1500 at 0x929f to 0x92a8. |
+
+Found besides: after a teleporter the bot still went for an item on the other side and gave up with "no way" (PRISON on Commando, attempt 12). It now drops the item. COMPANY and PRISON on Recruit played with the final bot; that very case was not repeated.
+
+Left as it is: the audit's side note that a hostile who cannot be shot, standing in the way with `fight 0`, holds the bot until the step's time limit. The attempt then fails; nothing wrong is accepted.

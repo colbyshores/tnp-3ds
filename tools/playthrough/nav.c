@@ -558,19 +558,49 @@ void Nav_Touching(const Nav *n, const float p[3], float r)
     }
 }
 
-/* How far a brush is from the middle of an upright cylinder at p, in plan, between its feet and its
- * head; 0 when the middle is in the brush. */
+/* Is p in the solid of a brush? Along an axis one then leaves more solids than one enters, both ways.
+ * One axis of the three is enough: some brushes lack the faces nobody sees. One that lacks a face on
+ * every axis counts as empty, and between two separate halves without inner faces is "inside". */
+static int in_brush(const Map *map, const MapPolyobj *po, const float p[3])
+{
+    int c, k, i;
+    for (c = 0; c < 3; c++) {
+        int left[2] = { 0, 0 }, u = (c + 1) % 3, w = (c + 2) % 3;
+        for (k = 0; k < po->faceCount; k++) {
+            const MapFace *f = &map->faces[po->startFace + k];
+            const float   *v;
+            int            in = 0, n = f->vertexCount, down, out;   /* down the axis; its front looks up the axis */
+            if (open_face(f) || fabsf(f->plane->normal[c]) < 1e-4f) continue;
+            for (i = 0; i < n; i++) {
+                const float *a = &f->vertices[i]->x, *b = &f->vertices[(i + 1) % n]->x;
+                if ((a[w] > p[w]) != (b[w] > p[w]) && p[u] < a[u] + (p[w] - a[w]) * (b[u] - a[u]) / (b[w] - a[w])) in = !in;
+            }
+            if (!in) continue;
+            v = f->plane->normal;
+            down = (f->plane->dist - v[0] * p[0] - v[1] * p[1] - v[2] * p[2]) / v[c] < 0.0f;
+            out = (v[c] > 0.0f) != ((f->flags & MAP_FF_DISAGREE) != 0u);
+            left[down] += out != down ? 1 : -1;
+        }
+        if (left[0] > 0 && left[1] > 0) return 1;
+    }
+    return 0;
+}
+
+/* How far a brush is from the axis of an upright cylinder at p, in plan, between its feet and its
+ * head; 0 when a face crosses the axis or the axis is in the solid. */
 float Nav_BrushGap(const Nav *n, int poly, const float p[3], float height)
 {
     const MapPolyobj *po = &n->map->polyobjs[poly];
-    float best = 1e9f;
+    float best = 1e9f, mid[3];
     int   k;
     for (k = 0; k < po->faceCount; k++) {
         const MapFace *f = &n->map->faces[po->startFace + k];
         float d;
-        if (f->plane == NULL || f->vertices == NULL || open_face(f) || f->mins[2] >= p[2] + height || f->maxs[2] <= p[2]) continue;
-        d = fabsf(nz(f)) > 0.7f && in_plan(f, p[0], p[1]) ? 0.0f : slab_distance(f, p[0], p[1], p[2], p[2] + height);
+        if (open_face(f) || f->mins[2] >= p[2] + height || f->maxs[2] <= p[2]) continue;
+        d = slab_distance(f, p[0], p[1], p[2], p[2] + height);
         if (d < best) best = d;
     }
-    return best;
+    if (best <= 0.0f) return 0.0f;
+    mid[0] = p[0]; mid[1] = p[1]; mid[2] = p[2] + 0.5f * height;          /* no face crosses the axis: any point of it will do */
+    return in_brush(n->map, po, mid) ? 0.0f : best;
 }
