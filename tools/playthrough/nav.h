@@ -58,6 +58,7 @@ extern float g_nearest[3];
 /* A straight walk from a to b stays on the floor and touches nothing. */
 int   Nav_Straight(const Nav *n, const float a[3], const float b[3]);
 
+float Nav_BrushGap(const Nav *n, int poly, const float p[3], float height);
 /* Prints every floor and ceiling over and under a point. */
 void  Nav_Column(const Nav *n, float x, float y);
 /* Prints every polygon an upright cylinder at p touches. */

@@ -240,6 +240,8 @@ static int      g_retry;
 static void way_drop(void) { g_wayn = 0; g_retry = 0; }
 
 /* One frame of walking to `to`; 1 = there. */
+static void arm_for(int hp, float d, int boss);
+
 static int walk(const float to[3], float r, float zr)
 {
     float d, dir;
@@ -295,7 +297,7 @@ static int walk(const float to[3], float r, float zr)
                 static int since, last;
                 if (g_frame - last > 60) since = g_frame;
                 last = g_frame;
-                if (g_frame - since > 200) { since = g_frame; g_yield = g_frame + 25; say("steps out and in again"); }
+                if (g_frame - since > 200) { since = g_frame; g_yield = g_frame + 45; say("steps out and in again"); }
                 go(a, 1);
                 return 0;
             }
@@ -304,6 +306,12 @@ static int walk(const float to[3], float r, float zr)
                 if (hypotf(g_way[i].p[0] - g_me[0], g_way[i].p[1] - g_me[1]) > 40.0f || kv(b, "touch")[0] == '1') go(a, 1);
                 g_still = 0;
                 if (g_since % 300 == 299) { snprintf(msg, sizeof msg, "waiting at door %s", kv(b, "name")); say(msg); }
+                return 0;
+            }
+            if (!g_fight && hostile(b)) {        /* no dodging here, but he is in the way */
+                arm_for(Entity_Health(ent(b)), 60.0f, 0);
+                if (face(atan2f(mf(b, ENTITY_O_ORIGIN_Y) - g_me[1], mf(b, ENTITY_O_ORIGIN_X) - g_me[0])) < 0.2f) g_want[K_CTRL] = 1;
+                g_still = 0;
                 return 0;
             }
             if (breakable(b)) {
@@ -655,6 +663,10 @@ static void brush_log(void)
             in[1] = fminf(p[1] + r - lo[1], hi[1] - p[1] + r);
             in[2] = fminf(p[2] + mf(a, ENTITY_O_HEIGHT) - lo[2], hi[2] - p[2]);
             d = fminf(in[0], fminf(in[1], in[2]));
+            if (d > 6.0f && (int)d > deep[b]) {         /* in the box; and in the brush, which may stand slanted? */
+                float gap = Nav_BrushGap(&g_nav, pi, p, mf(a, ENTITY_O_HEIGHT));
+                d = fminf(d, r - gap);
+            }
             if (d > 6.0f && (int)d > deep[b]) {
                 deep[b] = (int)d + 8;
                 printf("INSIDE f%d %s/%s %s has %s%d %s %.0f deep (%.0f %.0f %.0f) at %.0f,%.0f,%.0f hp %d\n", g_frame, name_of(b), kv(b, "name"), kv(b, "actortype"),
@@ -744,6 +756,14 @@ static void play(void)
         at(e, to);
         if (s->nv > 2) { to[0] = s->v[1]; to[1] = s->v[2]; }
         if (face(atan2f(to[1] - g_me[1], to[0] - g_me[0])) < 0.08f) g_want[K_CTRL] = 1;
+    } else if (strcmp(s->op, "bounce") == 0) {   /* bounce X Y TX TY Z: on a trampoline at X Y until he is over the floor at height Z, then across to TX TY */
+        float dx = s->v[0] - g_me[0], dy = s->v[1] - g_me[1], d2 = hypotf(dx, dy);
+        int   stands = (mu(g_self, ENTITY_O_FLAGS) & WC_F_GROUNDED) != 0u;
+        if (stands && fabsf(g_me[2] - s->v[4]) < 24.0f) { say("is up"); next(); return; }
+        if (g_since > 1200) { fail("does not get up there"); return; }
+        if (!stands && g_me[2] > s->v[4] + 2.0f) { go(atan2f(s->v[3] - g_me[1], s->v[2] - g_me[0]), 1); return; }
+        if (d2 > 8.0f) go(atan2f(dy, dx), d2 > 60.0f);
+        if (stands && g_me[2] > 0.0f && d2 < 24.0f && g_frame % 5 == 0) tap(K_SPACE);
     } else if (strcmp(s->op, "hold") == 0) {     /* hold KEY N: the key by itself, N frames */
         int k;
         for (k = 0; k < K_N && strcmp(g_keys[k].name, s->s) != 0; k++) { }
@@ -805,7 +825,7 @@ static void play(void)
             if (d2 < near2) { near2 = d2; e = i; }
         }
         if (g_since > 900 || (e < 0 && g_since > 60)) { fail("cannot get this"); return; }
-        if (e >= 0 && !(near2 > 90.0f && busy())) { at(e, o); (void)walk(o, 6.0f, 60.0f); }
+        if (e >= 0 && !(near2 > 90.0f && busy())) { at(e, o); (void)walk(o, g_still > 40 || (g_since > 60 && g_wayn == 0) ? 28.0f : 6.0f, 60.0f); }   /* close to a wall: 35 is near enough */
     } else if (strcmp(s->op, "weapon") == 0) {
         int k = K_1 + (int)s->v[0] - 1;
         if (g_since == 1) tap(k);
@@ -943,6 +963,9 @@ static void play(void)
                 printf("CARRY %d slot %d %s hp=%d b=%08x ammo=%d%s\n", c, i, name_of(i), (int)Entity_Health(ent(i)), mu(i, ENTITY_O_TYPEMASK_B),
                        (int)mu(i, 0x2cu), i == (int)mu(g_self, 0x144u) ? " IN HAND" : "");
         next();
+    } else if (strcmp(s->op, "global") == 0) {   /* global N: that global of the scripts */
+        printf("GLOBAL %d = %d\n", (int)s->v[0], Engine_World()->vm.globals[(int)s->v[0] & 255].v.i);
+        next();
     } else if (strcmp(s->op, "members") == 0) {  /* members NAME: the actor, word by word */
         int e = find(s->s), k;
         for (k = 0; e >= 0 && k < ENTITY_MEMBER_COUNT; k++)
@@ -1013,6 +1036,15 @@ static int prefix_load(const char *path)
 static int g_trap;
 
 static const void *volatile g_trap_health;               /* what a debugger would watch */
+/* Does a brush touch us? */
+static int by_brush(void)
+{
+    int pi;
+    for (pi = 0; pi < (int)g_nav.map->polyobjCount && pi < 2048; pi++)
+        if (g_nav.polySlot[pi] >= 0 && Nav_BrushGap(&g_nav, pi, g_me, g_nav.height) < g_nav.radius + 4.0f) return 1;
+    return 0;
+}
+
 static void driver(int frame)
 {
     static const Map *seen;
@@ -1124,7 +1156,7 @@ static void driver(int frame)
         static float o[3];
         static int   hp;
         if (frame % 15 == 0) {
-            if (g_wayn > 0 && hypotf(o[0] - g_me[0], o[1] - g_me[1]) < 1.5f && hp - Entity_Health(ent(g_self)) >= 12) { g_yield = frame + 30; say("steps back"); }
+            if (g_wayn > 0 && hypotf(o[0] - g_me[0], o[1] - g_me[1]) < 1.5f && hp - Entity_Health(ent(g_self)) >= 12 && by_brush()) { g_yield = frame + 30; say("steps back"); }
             memcpy(o, g_me, sizeof o); hp = Entity_Health(ent(g_self));
         }
     }

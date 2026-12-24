@@ -557,3 +557,20 @@ void Nav_Touching(const Nav *n, const float p[3], float r)
         printf("\n");
     }
 }
+
+/* How far a brush is from the middle of an upright cylinder at p, in plan, between its feet and its
+ * head; 0 when the middle is in the brush. */
+float Nav_BrushGap(const Nav *n, int poly, const float p[3], float height)
+{
+    const MapPolyobj *po = &n->map->polyobjs[poly];
+    float best = 1e9f;
+    int   k;
+    for (k = 0; k < po->faceCount; k++) {
+        const MapFace *f = &n->map->faces[po->startFace + k];
+        float d;
+        if (f->plane == NULL || f->vertices == NULL || open_face(f) || f->mins[2] >= p[2] + height || f->maxs[2] <= p[2]) continue;
+        d = fabsf(nz(f)) > 0.7f && in_plan(f, p[0], p[1]) ? 0.0f : slab_distance(f, p[0], p[1], p[2], p[2] + height);
+        if (d < best) best = d;
+    }
+    return best;
+}

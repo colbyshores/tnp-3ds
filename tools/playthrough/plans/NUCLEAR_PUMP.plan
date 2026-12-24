@@ -10,6 +10,8 @@ goto 2368 224 192 30
 ride YellowElev1 -16
 use -4128 -544 208 80       # the reactor's control, Nuclear_MainControl 0x40530
 wait 40 1
+use -3945 -672 192 80       # the med station beside it
+wait 60 1
 use -2816 1328 0 80         # turbine 1
 wait 20
 use 1156 1580 0 60

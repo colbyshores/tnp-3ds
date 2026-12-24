@@ -30,7 +30,7 @@ straight -1375 1690 20
 fight 1
 use -1520 1336 466 100          # the square switch aims the catapult: first at the car, ...
 wait 160
-press -1520 1336                # ... then at the mattress across town
+use -1520 1336 466 100          # ... then at the mattress across town
 wait 200
 use -1256 1336 466 100          # the round one arms it
 wait 20

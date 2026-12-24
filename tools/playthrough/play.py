@@ -26,6 +26,8 @@ def main():
     ap.add_argument('--jobs', type=int, default=4)
     ap.add_argument('--timeout', type=int, default=900)
     ap.add_argument('--resume', help='keys that lead up to the first plan')
+    ap.add_argument('--enough', type=int, default=500, help='health with which no further seed is tried')
+    ap.add_argument('--botopt', action='append', default=[], help='an option for the bot, e.g. --botopt=--flics')
     ap.add_argument('plans', nargs='+')
     a = ap.parse_args()
     out = os.path.abspath(a.out)
@@ -37,7 +39,7 @@ def main():
         n, plan, seed, prefix = job
         stem = f'{out}/{n:02d}_{os.path.basename(plan)}_{seed}'
         cmd = [os.path.abspath(a.bot), '--plan', plan, '--record', stem + '.keys', '--seed', str(seed)]
-        cmd += (['--prefix', prefix] if prefix else []) + vpk + ['--menu']
+        cmd += (['--prefix', prefix] if prefix else []) + vpk + ['--menu'] + a.botopt
         with open(stem + '.log', 'w') as log:
             try:
                 rc = subprocess.run(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=out, timeout=a.timeout).returncode
@@ -48,6 +50,16 @@ def main():
         if rc < 0 and end and 'PLAN DONE' in text and 'SCRIPTS: live=' in text:
             print(f'  {os.path.basename(stem)}: played to the end, then died in the shutdown (signal {-rc})', flush=True)
             rc = 0                                   # the record is flushed every frame: it is whole
+        faults = re.findall(r'faults=(\d+)', text)
+        inside = [l for l in text.split('\n') if l.startswith('INSIDE')]
+        with open(out + '/notes.txt', 'a') as f:
+            why = re.findall(r'BOT f.*FAILED: .*', text)
+            print(os.path.basename(stem), 'rc', rc, 'faults', faults[-1:] or '?', 'inside', len(inside), inside[-1:],
+                  why[-1] if why else (end[-1] if end else 'no end'), file=f)
+        with open(stem + '.log', 'w') as f:              # the tail is enough
+            f.write('\n'.join([l for l in text.split('\n') if re.match(r'BOT|HURT|RIDE|INSIDE|HIT|PROBE|NEAR|COLU|TOUCH|MAP|CARRY|MEMB', l) or 'LEVEL' in l or 'FAULT' in l or 'faults=' in l][-1500:]))
+        if faults and faults[-1] != '0':
+            print(f'  {os.path.basename(stem)}: SCRIPT FAULTS {faults[-1]}', flush=True)
         if rc != 0 or not end:
             why = re.findall(r'FAILED: .*', text)
             return None, stem, why[-1] if why else f'rc {rc}'
@@ -68,7 +80,7 @@ def main():
                     print(f'  {os.path.basename(stem)}: {why}', flush=True)
                 elif best is None or score > best[0]:
                     best = (score, stem)
-            if best and best[0][0] >= 500:
+            if best and best[0][0] >= a.enough:
                 break
         if best is None:
             print(f'{os.path.basename(plan)}: no attempt got through')
@@ -81,6 +93,9 @@ def main():
             print(f'{keys}: not a plain key record: {odd[0].strip()}')
             return 1
         shutil.copy(keys, out + '/route.keys')
+        for f in os.listdir(out):                        # the attempts that led nowhere
+            if f.startswith(f'{n:02d}_') and not f.startswith(os.path.basename(stem) + '.'):
+                os.remove(f'{out}/{f}')
     return 0
 
 

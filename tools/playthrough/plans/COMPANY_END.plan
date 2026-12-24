@@ -53,8 +53,11 @@ item Hover
 wait 30 1
 fight 1
 goto 1024 -345 -2048 20
+fight 0                     # exactly here: the red selector stands beside the green one
+straight 1024 -345 6
 press 1018 -407             # normal power mode (Company_Dome2 0x395ef)
 wait 60 1
+fight 1
 goto 1064 -88 -2048 20      # and up again, with the lifts left there
 press 1128 -179
 ride DOME_ELEV -1536

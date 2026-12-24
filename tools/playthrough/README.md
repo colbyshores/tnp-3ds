@@ -11,7 +11,7 @@ make ENGINE=/path/to/src/engine          # needs libengine.a (make -C src/engine
 ./play.py --bot ./playbot --vpk TNP.VPK --vpk MAPS.VPK --out OUT new_game_0 COMPANY PRISON MDEPOT
 
 # the proof: same keys, plain engine, no bot
-tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --keys-only --frames 68078 \
+tnp_engine --vpk TNP.VPK --vpk MAPS.VPK --menu --keys-only --frames 64500 \
            --script tools/playthrough/routes/ending_recruit.keys
 ```
 
@@ -62,12 +62,13 @@ One step per line, `#` comments. Coordinates are world units.
 | `shoot NAME N [X Y]`, `weapon N`, `item NAME` | fire at a thing; take a weapon; select an item and use it (`select NAME`: only select) |
 | `hold KEY N`, `sweep left\|right N` | bare keys, for machines such as the ILABS crane |
 | `drive X Y Z [R [V]]` | steer the vehicle one sits in to there, at speed V; `mount NAME` gets into one, `hold e 2` out |
+| `bounce X Y TX TY Z` | jump on the trampoline at X Y until he is over the floor at height Z, then across to TX TY |
 | `wait N [1]` | N frames; with 1, without fighting |
 | `exit LEVEL` | choose LEVEL at the exit just used and accept |
 | `end` | wait until the game has ended by itself and shows the menu |
 | `grenades 0\|1` | throw frag grenades and molotovs in a fight |
 | `fight 0\|1`, `loot R`, `drop N`, `avoid X Y Z R`, `opens NAME` | fight back or not; how far to go for items; how far down it may jump; stay away; a brush that opens by itself |
-| `map`, `column`, `touching`, `near`, `probe`, `from`, `carries`, `shot` | look around (for writing plans); `from X Y Z` is where the next `probe`s start |
+| `map`, `column`, `touching`, `near`, `probe`, `from`, `carries`, `global N`, `shot` | look around (for writing plans); `from X Y Z` is where the next `probe`s start |
 
 `--prefix KEYS` starts from a recording, which is how to work on a late level. `--verbose`
 also says what was near whenever the player lost health; `--trap N` stops in a debugger at frame N
@@ -78,8 +79,9 @@ in one. `BOTWATCH=NAME` prints a brush and the player every frame.
 
 ## Where it stands
 
-On Recruit the game has been played to its end in one unbroken run of 37 min 45 s of game time,
-`routes/ending_recruit.keys`, recorded on commit 555d8fa. The plans, in order:
+On Recruit the game has been played to its end in one unbroken run of 35 min 35 s of game time,
+`routes/ending_recruit.keys`, recorded on commit bb848aa. The plans, in order (MCC the first time by
+`plans/hard/MCC`):
 
 `new_game_0 COMPANY PRISON MDEPOT MCC TRANSIT_BAMC BAMC_ZOO ZOO_NUCLEAR NUCLEAR_CAMPUS
 CAMPUS_ZOO ZOO_TRANSIT TRANSIT_DOWNTOWN DOWNTOWN_MISSION MISSION_ILABS ILABS_PROVING
@@ -87,14 +89,14 @@ PROVING_COLOSSUS COLOSSUS_TRANSIT TRANSIT_MCC MCC_MAJOR TRANSIT_ILABS ILABS_MISS
 MISSION_CATHEDRA CATHEDRA_TRANSIT TRANSIT_DOME DOME_GENERATE GENERATE_DOME DOME_COMPANY
 COMPANY_END`
 
-`routes/ending_recruit_flics.keys` is a second run with the same plans, 36 min of game time, recorded
+`routes/ending_recruit_flics.keys` is a second run with the same plans, 37 min of game time, recorded
 with the movies on: `--flics --frames 80000`, and packs that have `TNP/AVIS` beside them. It skips
 the movies on the way and lets the ending play.
 
-`routes/mission_sewer.keys` (`--frames 24379`) goes the same way to MISSION and then finishes that level
-on foot, health 971: past the masters into their gym, a grenade through the mat on its floor, down the
+`routes/mission_sewer.keys` (`--frames 23300`) goes the same way to MISSION and then finishes that level
+on foot: past the masters into their gym, a grenade through the mat on its floor, down the
 shaft, and by boat to SEWER (`MISSION_SEWER` instead of `MISSION_ILABS`). `SEWER_NUCLEAR` goes on
-through SEWER.
+through SEWER and leaves it by boat to NUCLEAR.
 
 ### What the ending needs
 
@@ -120,7 +122,7 @@ The game then plays its last movies, disconnects and is back at the menu (`co_En
 
 ### RIVER and MALL
 
-`routes/river_mall.keys` (`--frames 71575`, 39 min of game time) goes from the menu through both, on Recruit, and ends in
+`routes/river_mall.keys` (`--frames 65400`, 36 min of game time) goes from the menu through both, on Recruit, and ends in
 TRANSIT. The story does not need them. Their first entrance is the boat from CAMPUS or CATHEDRA, and
 that runs once NUCLEAR's pump has cleared the tunnels (`Nuclear_Pump` 0x404a0). The plans:
 
@@ -130,10 +132,12 @@ NUCLEAR_PUMP CAMPUS_RIVER RIVER_MALL MALL_TRANSIT`
 - `ZOO_CODE`: the park's train breaks the barrier before a passcode (`Zoo_KeyCode` 0x3f13a), which
   starts NUCLEAR's utility carts.
 - `NUCLEAR_RODS`: the carts carry four fuel rods to the slots of their colours (`NuclearRodSlotState`
-  0x37b19). It needs several attempts. `NUCLEAR_PUMP`: the reactor and both turbines. (The recorded
-  route did the same with these steps cut into other plans.)
+  0x37b19). `NUCLEAR_PUMP`: the reactor and both turbines, with
+  the med station of the control room in between.
 - `CAMPUS_RIVER`: over a barricade with the Muscle Enhancers (`Campus_Block` 0x40af5).
-- `RIVER_MALL`: a boulder, set off by a plank, breaks the walls (`River_RockStart` 0x41099).
+- `RIVER_MALL`: a boulder, set off by a plank, breaks the walls (`River_RockStart` 0x41099). The field
+  over the plank notices only who comes in through a side of it: a move is tried one step height
+  (32.5) higher first, and falling or rising into a field is not noticed (0x461700, 0x45eee0).
 - `MALL_TRANSIT`: up a trampoline (`player_ai` 0x9285).
 
 ### Harder skills

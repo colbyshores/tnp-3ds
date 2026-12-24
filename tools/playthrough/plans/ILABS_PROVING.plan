@@ -7,7 +7,7 @@ wait 30
 goto 2220 760 120 60
 kill COLOSSUS                # he guards the control room and would shoot the operator
 use 1984 480 120 80         # the crane's computer
-wait 40
+wait 40 1                   # hands off: he would reach for things and turn the crane
 fight 0
 hold space 3                # up
 wait 60 1
