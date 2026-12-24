@@ -131,7 +131,7 @@ int EngineScript_KeysOptions(int argc, char **argv)
 {
     static const struct { const char *name; int values; } ok[] = {
         { "--keys-only", 0 }, { "--script", 1 }, { "--vpk", 1 }, { "--map", 1 }, { "--zone-mb", 1 },
-        { "--media", 1 }, { "--no-intro", 0 }, { "--flics", 0 }, { "--menu", 0 }, { "--window", 0 }, { "--renderer", 1 }, { "--look", 1 }, { "--light", 1 },
+        { "--media", 1 }, { "--no-intro", 0 }, { "--flics", 0 }, { "--menu", 0 }, { "--window", 0 }, { "--renderer", 1 }, { "--look", 1 }, { "--light", 1 }, { "--texel-gamma", 0 },
         { "--frames", 1 }
     };
     char   line[120];

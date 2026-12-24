@@ -1,7 +1,7 @@
 # GPU renderer: design
 
 A second renderer with coloured light, for OpenGL (desktop) and PICA200/citro3d (3DS). It is an option
-(`--renderer gpu`, with `--look original|combined` and `--light N` in percent; later in the menu). The software
+(`--renderer gpu`, with `--look original|combined`, `--light N` in percent and `--texel-gamma`; in the menu under Options, Video, Video Modes). The software
 renderer stays as it is and stays the reference.
 What retail's 3D-card mode did is in `research/notes/analysis/d3d-mode.md` ("the note" below); **PD**
 marks a port decision, a departure from it or something it does not settle.
@@ -37,7 +37,8 @@ Only the 8x8 tiles that changed are converted again.
 
 One vertex format, 28 bytes: position (3 floats), texture place (2 floats), light place (2 x 16 bit), colour
 (4 bytes). A draw: a range of indices, texture, light texture, blend (`SOLID`, `CUT`, `BLEND`), light
-model (`LIT`, or `PLAIN` = the colour is final), shift of the texture place (liquids), a bit for each moving light.
+model (`LIT`, or `PLAIN` = the colour is final), shift of the texture place (liquids), a bit for each moving light. When a chip
+takes fewer lights for a draw than reach a face (3DS: 8), the strongest at the face's nearest place stay.
 
 ## 3. Light
 
@@ -56,7 +57,17 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
   light has the hue of the "original" look and the lightmap's shadows and pools. At 255 the texel ends, not a channel: too
   bright means darker by one factor, never another colour. Tried and dropped: corner colour x lightmap over its own mean
   (pools inside a face with dark corners stayed dark). Faces with a dimmer have no light texture and look like "original".
-- `--light N`: all light times N / 100 before it is cut at 255. 100 is the original's 3D mode, which is darker than its software mode.
+- **Brightness**. 100 % light is the original's 3D mode, which is darker than its software mode for two reasons: its light, and textures
+  without GAMMA. `--light N` multiplies all light before it is cut at 255; alone it does not reach the software picture, since a pixel
+  is never brighter than its texel. `--texel-gamma` sends the textures through GAMMA too. Mean brightness, look "combined":
+
+  | | Software | 100 | 450 | 170 with `--texel-gamma` |
+  |---|--:|--:|--:|--:|
+  | NUCLEAR | 52.8 | 31.1 | 39.2 | 53.3 |
+  | SEWER | 47.2 | 23.8 | 49.5 | 47.4 |
+  | MISSION, street and yard | 47.8, 46.1 | 19.8, 17.3 | 30.8, 27.1 | 31.4, 29.8 |
+
+  MISSION stays darker: its light is deep blue and red, and colour costs brightness.
 - The light textures hold each face's samples side by side, one byte each. A sample lies on a cell corner, so a
   face needs no border.
 - **Nothing is rebuilt when a light moves**: position, radius and colour are uniforms. The software renderer's
@@ -68,6 +79,10 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
 - The PICA's combiner has no table for the gamma after the sum. There it is a straight line fitted to it (PD); the
   desktop does it exactly.
 - `blackandwhite` (a remote monitor's picture, note 4.7): only the green channel of the world is written.
+
+  In the menu "Light" has two steps: "1998" is 100 %, "Bright" is 165 % with GAMMA for the textures (PD). "Shadows" is the look: "1998"
+  or "Fine". The choices are the variables `gpu_renderer`, `gpu_shadows`, `gpu_light`; they are saved with the settings and hold from the next
+  picture on. Options on the command line count as if chosen in the menu. Without a chip `gpu_renderer` goes back to 0.
 
 ## 4. Geometry, order, depth
 
@@ -91,7 +106,7 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
 | Light textures, 8 bit | 2 MB | 1.4 million samples (MDEPOT) in two of 1024 x 1024; none in the "original" look |
 | Corners that stay | 1.6 MB | 59465 (CAMPUS), 28 bytes each |
 | Sprite pictures, 16 bit | 2 MB | the oldest go when there is no room |
-| Two pictures' own corners and indices, overlay, commands | 1.2 MB | |
+| Two pictures' own corners and indices, overlay, commands | 1.9 MB | |
 | Colour and depth, 400 x 240 | 0.8 MB | video memory |
 
 5.4 MB of video memory are left for textures; the rest goes to linear memory, whose heap is 14 MB now instead of 4. That holds for the
@@ -120,7 +135,7 @@ What is left is mostly the game (scripts, motion: 5 to 12 ms), then finding face
 | Against the original (note, 8.1; its cameras, 1024 x 768, without sprites and status bar) | mean difference 0.7 to 1.4 of 255 at five places, look "original" |
 | 3DS against desktop | 2.8 to 2.9 of 255, nearly all of it the panel's 5-6-5 bits; straight line for gamma |
 | Done | world, brushes, liquids, sprites, shadows, particles, lines, moving lights, overlay, menus, both looks |
-| Open | choice in the menu; names over players; real hardware |
+| Open | names over players (network games only); real hardware |
 
 Tests without a GPU: `gpu/tests/gpu_light_selftest.c` (stretch, triangles, light, hue and brightness, places in the light
 textures), `gpu/tests/gpu_scene_selftest.c` (a chip that only writes down what it is given: every face once, with the right

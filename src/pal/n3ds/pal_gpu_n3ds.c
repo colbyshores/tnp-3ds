@@ -68,6 +68,7 @@ static struct {
     /* for the log */
     u32                pictures;
     float              draws, most;
+    volatile float     ms;
     u32                least;             /* linear memory that was free at the worst */
 } *G;
 
@@ -299,6 +300,7 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->height = H;
     out->lights = LIGHTS;
     out->bytes = (int)(vramSpaceFree() + linearSpaceFree());
+    out->ms = G->ms;
     return 1;
 }
 
@@ -634,7 +636,7 @@ static void draw(void *unused)
     (void)unused;
     if (!C3D_FrameBegin(0))
         return;
-    ms = C3D_GetDrawingTime();
+    G->ms = ms = C3D_GetDrawingTime();
     if (G->pictures++ > 0u) {
         G->draws += ms;
         G->most = ms > G->most ? ms : G->most;

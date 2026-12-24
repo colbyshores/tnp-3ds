@@ -21,6 +21,7 @@ typedef enum {
     MENU_CONTROLS,
     MENU_AUDIO,
     MENU_VIDEO,
+    MENU_MODES,
     MENU_SAVE,
     MENU_LOAD,
     MENU_CREDITS,
@@ -123,7 +124,7 @@ static const menu_item k_audio[] = {
 };
 /*
  * Video (0x50DA00), record order: Video Modes (submenu 0x50F9D8, runtime
- * populated, parked), the three sliders, then two choices. GAMMA's lower bound
+ * populated, see k_modes), the three sliders, then two choices. GAMMA's lower bound
  * is 0.3, not the cvar's own clamp of 0 (menu-values.md §3.1); its starting
  * value is the registered default 0.8 (DAT_006bc5ec at tnp_decompiled.c:113261).
  * Screen Size is a 7-way choice retail draws as a bar with no text (flags 0x12),
@@ -132,8 +133,22 @@ static const menu_item k_audio[] = {
  * cvar in retail, so neither records a command here.
  */
 static const char *const k_blit[] = { "AUTO", "ON", "OFF" };
+/*
+ * PORT DECISION: Video Modes. Retail fills this screen with the modes that the machine's cards offer, the
+ * software ones and those that begin with "D3D" (0x40d080). Here the choice is who draws, and with the
+ * chip two things about its light (docs/GPU-RENDERER.md, 3). The items write archived variables.
+ */
+static const char *const k_renderer[] = { "SOFTWARE", "3D CARD" };
+static const char *const k_shadows[] = { "1998", "FINE" };
+static const char *const k_light[] = { "1998", "BRIGHT" };
+static const menu_item k_modes[] = {
+    CHC("Renderer", "gpu_renderer", 1, k_renderer, 0),
+    CHC("Shadows",  "gpu_shadows",  1, k_shadows, 0),
+    CHC("Light",    "gpu_light",    1, k_light, 0),
+    ACT("Back", "")
+};
 static const menu_item k_video[] = {
-    PARK("Video Modes"),
+    ACT("Video Modes", ""),
     SLD("Gamma Correction", "GAMMA",      0.3f, 1.0f, 0.8f),
     SLD("Brightness",       "BRIGHTNESS", 0.0f, 1.0f, 0.5f),
     SLD("Contrast",         "CONTRAST",   0.0f, 1.0f, 0.5f),
@@ -215,6 +230,7 @@ static uint8_t    *g_cells;             /* g_font's glyphs on their 8x8 cells */
 static float v_controls[NELEMS(k_controls)];
 static float v_audio[NELEMS(k_audio)];
 static float v_video[NELEMS(k_video)];
+static float v_modes[NELEMS(k_modes)];
 
 static const menu_item *items(int *count)
 {
@@ -226,6 +242,7 @@ static const menu_item *items(int *count)
     case MENU_CONTROLS: *count = NELEMS(k_controls); return k_controls;
     case MENU_AUDIO:    *count = NELEMS(k_audio);   return k_audio;
     case MENU_VIDEO:    *count = NELEMS(k_video);   return k_video;
+    case MENU_MODES:    *count = NELEMS(k_modes);   return k_modes;
     case MENU_SAVE:     *count = SAVE_ROWS;         return g_slot;
     case MENU_LOAD:     *count = LOAD_ROWS;         return g_slot;
     case MENU_REMAP:    *count = NELEMS(k_remap);   return k_remap;
@@ -239,6 +256,7 @@ static float *screen_values(int *count)
     case MENU_CONTROLS: *count = NELEMS(k_controls); return v_controls;
     case MENU_AUDIO:    *count = NELEMS(k_audio);    return v_audio;
     case MENU_VIDEO:    *count = NELEMS(k_video);    return v_video;
+    case MENU_MODES:    *count = NELEMS(k_modes);    return v_modes;
     default:            *count = 0; return NULL;
     }
 }
@@ -255,6 +273,7 @@ static void seed_values(void)
     seed_screen(k_controls, v_controls, NELEMS(k_controls));
     seed_screen(k_audio, v_audio, NELEMS(k_audio));
     seed_screen(k_video, v_video, NELEMS(k_video));
+    seed_screen(k_modes, v_modes, NELEMS(k_modes));
 }
 
 static void set_pending(const char *cmd, int type)
@@ -517,6 +536,7 @@ const char *Menu_Title(void)
     case MENU_CONTROLS: return "CONTROLS";
     case MENU_AUDIO:    return "AUDIO";
     case MENU_VIDEO:    return "VIDEO";
+    case MENU_MODES:    return "VIDEO MODES";
     case MENU_SAVE:     return "SAVE GAME";
     case MENU_LOAD:     return "LOAD GAME";
     case MENU_CREDITS:  return "CREDITS";
@@ -566,8 +586,8 @@ const char *Menu_ItemNote(int index)
                                       strncmp(v[index].cmd, "JoySens", 7) == 0) &&
         g_host.padIsKeys != NULL && g_host.padIsKeys())
         return "The pad is always on: see Remap Controls";
-    if (g_screen == MENU_VIDEO && index == 0)
-        return "The picture is always 320x200";
+    if (g_screen == MENU_MODES && (index == 1 || index == 2) && v_modes[0] == 0.0f)
+        return "This is for the 3D card";
     if (g_screen == MENU_MULTI && index < 2)
         return "Network games are not in this port";
     if (g_screen == MENU_REMAP && v[index].type == 5 && v[index].cmd[0] == '\0')
@@ -743,9 +763,11 @@ static void values_sync(void)
     float           *vals = screen_values(&vn);
 
     for (i = 0; g_host.value != NULL && vals != NULL && i < n && i < vn; i++)
-        if (v[i].type == 2 && v[i].cmd[0] != '\0')
+        if ((v[i].type == 2 || v[i].type == 4) && v[i].cmd[0] != '\0')
             (void)Menu_SetItemValue(i, g_host.value(v[i].cmd, vals[i]));
 }
+
+void Menu_Refresh(void) { values_sync(); }
 
 static void activate(void);
 
@@ -849,7 +871,11 @@ static void activate(void)
         break;
     case MENU_VIDEO:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 2; }   /* Back */
+        else if (g_sel == 0) g_screen = MENU_MODES;
         else if (v != NULL) activate_value_item(&v[g_sel]);
+        break;
+    case MENU_MODES:
+        if (g_sel == n - 1) { g_screen = MENU_VIDEO; g_sel = 0; }     /* Back */
         break;
     default:
         break;
@@ -920,6 +946,12 @@ void Menu_Adjust(int delta)
             idx++;
         }
         vals[i] = (float)idx;
+        if (v[i].cmd[0] != '\0') {        /* the port's own: a variable */
+            char buf[64];
+
+            snprintf(buf, sizeof(buf), "%s %d", v[i].cmd, idx);
+            set_pending(buf, 4);
+        }
     }
 }
 
@@ -970,6 +1002,7 @@ void Menu_Back(void)
     case MENU_REMAP:    g_screen = MENU_CONTROLS; g_sel = 0; break;
     case MENU_AUDIO:    g_screen = MENU_OPTIONS; g_sel = 1; break;
     case MENU_VIDEO:    g_screen = MENU_OPTIONS; g_sel = 2; break;
+    case MENU_MODES:    g_screen = MENU_VIDEO;   g_sel = 0; break;
     default:            g_screen = MENU_CLOSED;  break;
     }
 }

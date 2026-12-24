@@ -39,7 +39,10 @@ static int g_ingame;
 static int host_in_game(void) { return g_ingame; }
 static const char *g_title = "Crown Plaza";
 static const char *host_title(void) { return g_title; }
-static float host_value(const char *cvar, float d) { return strcmp(cvar, "MIDI_VOLUME") == 0 ? 0.1f : d; }
+static float host_value(const char *cvar, float d)
+{
+    return strcmp(cvar, "MIDI_VOLUME") == 0 ? 0.1f : strcmp(cvar, "gpu_renderer") == 0 ? 0.0f : d;
+}
 static int  g_reset;
 static char g_bound[40];
 static const char *host_on(int slot) { return slot == 9 ? "+jump" : ""; }
@@ -152,8 +155,27 @@ static void test_save_load(void)
     (void)Menu_TakePendingCommand();
     g_cd = 0;
     Menu_Back(); Menu_Move(1); Menu_Activate();
-    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_ItemGreyed(0) && Menu_ItemNote(0)[0] != '\0',
-          "no video modes");
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && !Menu_ItemGreyed(0), "video modes");
+    Menu_Activate();
+    check(strcmp(Menu_Title(), "VIDEO MODES") == 0 && Menu_ItemCount() == 4 && Menu_Selected() == 0,
+          "who draws, two things about its light, Back");
+    check(!Menu_ItemGreyed(0) && Menu_ItemGreyed(1) && Menu_ItemGreyed(2) && Menu_ItemNote(1)[0] != '\0',
+          "software: nothing to choose about the chip's light");
+    Menu_Adjust(-1);
+    check(Menu_PendingCommand()[0] == '\0', "nothing before the first");
+    Menu_Adjust(1);
+    check(strcmp(Menu_PendingCommand(), "gpu_renderer 1") == 0 && Menu_PendingType() == 4, "the chip draws");
+    (void)Menu_TakePendingCommand();
+    check(!Menu_ItemGreyed(1) && !Menu_ItemGreyed(2), "now there is");
+    Menu_Move(2);
+    Menu_Adjust(1);
+    check(strcmp(Menu_PendingCommand(), "gpu_light 1") == 0, "bright");
+    (void)Menu_TakePendingCommand();
+    Menu_Refresh();
+    check(Menu_ItemValue(0) == 0.0f && Menu_ItemValue(2) == 1.0f && Menu_ItemGreyed(2),
+          "the variable counts: there was no chip");
+    Menu_Back();
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_Selected() == 0, "back to where it was opened");
     Menu_Open(); Menu_Move(2);
 
     Menu_Move(1); Menu_Activate();
@@ -305,9 +327,11 @@ int main(void)
           strcmp(Menu_ItemName(4), "Screen Size") == 0 &&
           strcmp(Menu_ItemName(5), "Blit Overlays") == 0,
           "video item names/order (menu-values.md 3.2, MENU.TXT 64/62/130/131/63/138)");
-    Menu_Activate();                       /* Video Modes (parked submenu) */
-    check(Menu_IsOpen() && Menu_PendingCommand()[0] == '\0',
-          "Video Modes is a parked no-op (runtime-populated submenu)");
+    Menu_Activate();                       /* Video Modes, the port's own screen */
+    check(Menu_IsOpen() && Menu_PendingCommand()[0] == '\0' && strcmp(Menu_Title(), "VIDEO MODES") == 0,
+          "Video Modes opens and writes nothing");
+    Menu_Move(-1); Menu_Activate();        /* its Back */
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_Selected() == 0, "and closes again");
 
     /* ---- pinned value sets (menu-values.md 3.1) ---- */
     check(Menu_ItemValueSet(1, &lo, &hi, &step) && nearly(lo, 0.3f) &&

@@ -1062,6 +1062,7 @@ typedef struct pal_gpu_info {
     int width, height;                    /* of the picture; the desktop's changes with the window */
     int lights;                           /* that one draw may have */
     int bytes;                            /* room for textures, about */
+    float ms;                             /* the chip's time for the last picture it has finished; 0 = not known */
 } pal_gpu_info;
 
 /* 1 = the chip shows the pictures from now on. To be called after PAL_Video_Init. */

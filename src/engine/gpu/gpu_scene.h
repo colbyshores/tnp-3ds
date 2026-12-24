@@ -14,6 +14,9 @@
 #include "../render/sprite/sprite.h"
 #include "gpu_light.h"
 
+/* What "Light" in the menu starts with (the variable gpu_light): 0 = as the 3D mode of 1998, 1 = bright. */
+#define GPU_LIGHT_START 0
+
 /* The static light (docs/GPU-RENDERER.md, 3). */
 enum { GPU_LOOK_ORIGINAL, GPU_LOOK_COMBINED, GPU_LOOKS };
 
@@ -24,6 +27,8 @@ int  Gpu_On(void);
 void Gpu_SetLook(int look);
 /* All light times this before it is cut at 255; 1 = as the original. */
 void Gpu_SetBrightness(float factor);
+/* 1 = the textures go through GAMMA as well, as in the software modes; 0 = as in the original's 3D mode. */
+void Gpu_SetTexelGamma(int on);
 void Gpu_SetGamma(float gamma, float brightness, float contrast);
 void Gpu_SetGreenOnly(int on);
 

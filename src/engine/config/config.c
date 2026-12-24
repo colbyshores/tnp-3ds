@@ -49,7 +49,7 @@ typedef struct {
  * Config_Load().
  */
 static config_state_t cfg = {
-    { .light = 100, .zone_bytes = CONFIG_ZONE_DEFAULT_BYTES },
+    { .gpu = -1, .look = -1, .zone_bytes = CONFIG_ZONE_DEFAULT_BYTES },
     { { 0 } },
     { 0 }
 };
@@ -188,9 +188,10 @@ config_result Config_Load(int argc, char **argv)
         cfg.pub.vpk_paths[i] = NULL;
     cfg.pub.map_name = NULL;
     cfg.pub.show_window = 0;
-    cfg.pub.gpu = 0;
-    cfg.pub.look = 0;
-    cfg.pub.light = 100;
+    cfg.pub.gpu = -1;
+    cfg.pub.look = -1;
+    cfg.pub.light = 0;
+    cfg.pub.texel_gamma = 0;
     cfg.pub.start_menu = 0;
     cfg.pub.zone_bytes = CONFIG_ZONE_DEFAULT_BYTES;
     for (i = 0; i < CONFIG_MAX_PACKS; i++)
@@ -255,6 +256,8 @@ config_result Config_Load(int argc, char **argv)
                 return CONFIG_ERROR;
             }
             cfg.pub.light = (int)percent;
+        } else if (cfg_streq(arg, "--texel-gamma")) {
+            cfg.pub.texel_gamma = 1;
         } else if (cfg_streq(arg, "--menu")) {
             cfg.pub.start_menu = 1;
         } else if (cfg_streq(arg, "--script") || cfg_streq(arg, "--demo-follow")) {

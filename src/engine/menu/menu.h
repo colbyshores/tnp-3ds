@@ -83,6 +83,7 @@ typedef struct MenuHost {
     int         (*padIsKeys)(void);                          /* no joystick to switch on */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
+void Menu_Refresh(void);     /* read the variables of the open screen again */
 
 int  Menu_ItemGreyed(int index);
 /* Why a grey item is grey, "" when there is nothing to say. Shown under the list. */

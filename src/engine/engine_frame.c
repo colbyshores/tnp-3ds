@@ -742,7 +742,7 @@ static void phase_server_update(void)
 
 /* VID service pair VID_FlipFrame 0x47e630 / VID_ClearPaletteCache 0x4848e0
  * (research/notes/names/hotpath.csv). */
-static void phase_vid_service(void) { }
+static void phase_vid_service(void) { Engine_FollowRenderer(); }
 
 /* "Before Render": SND_Update 0x476390 (10 Hz mixer refresh, audio.csv),
  * HUD_ComposeFrame 0x48bd30, CL_PredictMove 0x416600 (renderer.md §2).
@@ -1217,7 +1217,7 @@ static double   prof_total[PROF_COUNT], prof_worst;
 static unsigned prof_frames, prof_calls[PROF_COUNT], prof_bakes, prof_reloads;
 
 static void profile_line(const char *what, const double *sec, const unsigned *calls,
-                         unsigned bakes, unsigned reloads, double worst, unsigned n)
+                         unsigned bakes, unsigned reloads, double worst, unsigned n, const double *chip)
 {
     static const char *const name[PROF_COUNT] = {
         "other", "input", "scripts", "motion", "effects", "query", "walk", "faces",
@@ -1238,8 +1238,10 @@ static void profile_line(const char *what, const double *sec, const unsigned *ca
         at += (size_t)snprintf(line + at, sizeof line - at, " %s=%.2f", name[i],
                                sec[i] * 1000.0 / n);
     if (at < sizeof line)
-        (void)snprintf(line + at, sizeof line - at, " queries=%.1f bakes=%u reloads=%u",
-                       (double)calls[PROF_QUERY] / n, bakes, reloads);
+        at += (size_t)snprintf(line + at, sizeof line - at, " queries=%.1f bakes=%u reloads=%u",
+                               (double)calls[PROF_QUERY] / n, bakes, reloads);
+    if (at < sizeof line && chip != NULL && chip[1] > 0.0)
+        (void)snprintf(line + at, sizeof line - at, " chip=%.1f worst=%.1f", chip[0] / n, chip[1]);
     PAL_Log(line);
 }
 
@@ -1260,6 +1262,8 @@ static void profile_frame(void)
     static unsigned calls[PROF_COUNT], n, bakes, reloads;
     char            what[24];
     double          frame = 0.0;
+    pal_gpu_info    gpu;
+    static double   chip[2];              /* its time, all of it and the longest */
     int             i;
 
     if (g_prof.clock == NULL)
@@ -1288,10 +1292,14 @@ static void profile_frame(void)
         prof_reloads += g_prof.reloads;
     }
     g_prof.bakes = g_prof.reloads = 0u;
+    if (PAL_Gpu_Info(&gpu)) {             /* it works beside all that, on the picture before */
+        chip[0] += (double)gpu.ms;
+        chip[1] = (double)gpu.ms > chip[1] ? (double)gpu.ms : chip[1];
+    }
     if (++n == 60u) {
         (void)snprintf(what, sizeof what, "f%ld", fr.frame_count);
-        profile_line(what, sec, calls, bakes, reloads, worst, n);
-        worst = 0.0;
+        profile_line(what, sec, calls, bakes, reloads, worst, n, chip);
+        worst = chip[0] = chip[1] = 0.0;
         memset(sec, 0, sizeof sec);
         memset(calls, 0, sizeof calls);
         n = bakes = reloads = 0u;
@@ -1302,7 +1310,7 @@ void Engine_ProfileReport(void)
 {
     if (g_prof.clock != NULL)
         profile_line("all>60", prof_total, prof_calls, prof_bakes, prof_reloads, prof_worst,
-                     prof_frames);
+                     prof_frames, NULL);
 }
 
 /* --- public ------------------------------------------------------------ */

@@ -153,6 +153,8 @@ int  Engine_ScreenPalette(uint8_t rgb[768]);      /* what that sets; 0 = there i
 int  Engine_BlackAndWhite(void);
 /* Once a frame, after the scripts: the local player's power bits (setPower). */
 void Engine_FollowPowers(uint32_t powers);
+/* Before a picture: start, stop and set the GPU renderer as the variables gpu_* say. */
+void Engine_FollowRenderer(void);
 
 /* No sound effects while a movie plays; off = back to SND_VOLUME. */
 void Engine_MuteEffects(int on);

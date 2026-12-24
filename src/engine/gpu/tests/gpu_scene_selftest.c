@@ -671,6 +671,18 @@ int main(int argc, char **argv)
         k += g_draw[i].light != 0;
     }
     CHECK(k > g_picture.draws / 2);
+    /* GAMMA for the texels: colour 30 goes through the table that light goes through; a new GAMMA, new textures */
+    Gpu_SetTexelGamma(1);
+    for (k = 0; k < 2; k++) {
+        Gpu_SetGamma(k ? 0.5f : 0.8f, 0.5f, 0.5f);
+        Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), light, 2, 0.0f);
+        Gpu_End();
+        Gpu_Show(NULL, 0, 0);
+        for (i = 1; i < PAL_GPU_TEXTURES && !(g_texture[i].live && g_texture[i].loaded); i++) { }
+        CHECK(g_texture[i].rgba[30][0] == g_picture.gamma[Tex_Palette()[90]] && g_texture[i].rgba[0][3] == 0);
+    }
+    Gpu_SetGamma(0.8f, 0.5f, 0.5f);
+    Gpu_SetTexelGamma(0);
     /* twice the light: a corner without a light texture, a lamp; back again */
     Gpu_SetBrightness(2.0f);
     Gpu_SetLook(GPU_LOOK_ORIGINAL);

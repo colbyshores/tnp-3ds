@@ -521,6 +521,34 @@ void Engine_ApplyPalette(int force)
         (void)PAL_Video_SetPalette(rgb);
 }
 
+/* What the variables say about who draws, before each picture: they may come from the menu, userdef.cfg or the
+ * command line. PORT DECISION: gpu_light 1, "bright", is 165 % light and GAMMA for the textures as well; that has the software
+ * picture's mean brightness where light is not very coloured (docs/GPU-RENDERER.md, 3). */
+void Engine_FollowRenderer(void)
+{
+    const TnpConfig *c = Config_Get();
+    const int        want = Console_GetFloat("gpu_renderer", 0.0f) != 0.0f, bright = Console_GetFloat("gpu_light", (float)GPU_LIGHT_START) != 0.0f;
+
+    if (!g_video_up)
+        return;
+    if (want && !Gpu_On()) {
+        if (!Gpu_Start()) {               /* there is none: say so once, and the menu shows it */
+            (void)Console_SetFloat(Console_FindVariable("gpu_renderer"), 0.0f);
+            Menu_Refresh();
+            return;
+        }
+        Engine_ApplyPalette(1);
+    } else if (!want && Gpu_On()) {
+        Gpu_Stop();
+        Engine_ApplyPalette(1);
+    }
+    if (!Gpu_On())
+        return;
+    Gpu_SetLook(Console_GetFloat("gpu_shadows", 0.0f) != 0.0f ? GPU_LOOK_COMBINED : GPU_LOOK_ORIGINAL);
+    Gpu_SetBrightness(c->light != 0 ? (float)c->light * 0.01f : bright ? 1.65f : 1.0f);
+    Gpu_SetTexelGamma(c->texel_gamma || bright);
+}
+
 int  R_Init(void)
 {
     const TnpConfig *c = Config_Get();
@@ -535,10 +563,6 @@ int  R_Init(void)
         return ENGINE_OK;
     }
     g_video_up = 1;
-    if (c->gpu && Gpu_Start()) {
-        Gpu_SetLook(c->look);
-        Gpu_SetBrightness((float) c->light * 0.01f);
-    }
     if (c->show_window)
         PAL_Log("R: video 320x200 (window will be shown after the palette)");
     else
@@ -2327,6 +2351,10 @@ int CON_Init(void)
     (void)Console_AddVariable("GAMMA",       0.8f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("BRIGHTNESS",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("CONTRAST",    0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    /* The port's own, see Engine_FollowRenderer */
+    (void)Console_AddVariable("gpu_renderer", 0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("gpu_shadows",  0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("gpu_light",    (float)GPU_LIGHT_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* PORT DECISION: retail keeps neither Video choice, they are plain globals (0x6bc5d4,
      * 0x444f20). The menu sets the renderer; settings_save copies the choice here. */
     (void)Console_AddVariable("vid_screensize", 6.0f, 0.0f, 6.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
@@ -2433,6 +2461,11 @@ engine_result Engine_InitSubsystems(void)
         Userdef_Load();
         g_userdef = 1;
     }
+    if (Config_Get()->gpu >= 0)         /* the command line has the last word */
+        (void)Console_SetFloat(Console_FindVariable("gpu_renderer"), (float)Config_Get()->gpu);
+    if (Config_Get()->look >= 0)
+        (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), (float)Config_Get()->look);
+    Engine_FollowRenderer();
     return ENGINE_OK;
 }
 

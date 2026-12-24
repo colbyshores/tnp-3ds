@@ -110,10 +110,10 @@ typedef struct TnpConfig {
      * window; the offscreen framebuffer still exists either way. */
     int show_window;
 
-    /* --renderer gpu: the graphics chip draws, if there is one (docs/GPU-RENDERER.md). --look N: how its
-     * static light is made, GPU_LOOK_*. --light N: all light in percent, 100 = as
-     * the original's 3D mode. */
-    int gpu, look, light;
+    /* --renderer gpu|software: who draws (docs/GPU-RENDERER.md). --look N: the chip's static light, GPU_LOOK_*.
+     * Both as if chosen in the menu; -1 = not given. For tests: --light N, all light in percent, 100 = as the
+     * original's 3D mode, 0 = not given; --texel-gamma, the textures go through GAMMA too, as in software. */
+    int gpu, look, light, texel_gamma;
 
     /* 1 when --menu was given: open the main menu over the loaded world (the
      * menu owns input/render until it closes). Off by default so the frame/dump

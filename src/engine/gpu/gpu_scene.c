@@ -50,6 +50,8 @@ static struct {
     uint32_t  level;
     int       mapLook;                    /* the look and the factor the corners were made for */
     float     mapBrighter, brighter;
+    int       texelGamma, stale;          /* `stale`: made with another setting */
+    uint8_t   texels[256];
     uint8_t   stretch[256];
     uint32_t  textures;
     Texture  *texture;                    /* by the map's texture numbers */
@@ -99,10 +101,19 @@ void Gpu_SetLook(int look) { if (P != NULL && look >= 0 && look < GPU_LOOKS) P->
 
 void Gpu_SetBrightness(float factor) { if (P != NULL && factor > 0.0f) P->brighter = factor < 8.0f ? factor : 8.0f; }
 
+void Gpu_SetTexelGamma(int on)
+{
+    if (P != NULL && P->texelGamma != (on != 0)) {
+        P->texelGamma = on != 0;
+        P->stale = 1;
+    }
+}
+
 void Gpu_SetGamma(float gamma, float brightness, float contrast)
 {
     if (P == NULL)
         return;
+    P->stale |= P->texelGamma;            /* the textures have it in them */
     GpuLight_Gamma(gamma, brightness, contrast, P->gamma);
     GpuLight_Line(P->gamma, &P->line[0], &P->line[1]);
     P->line[1] /= 255.0f;
@@ -151,10 +162,12 @@ static void colors(void)
     if (pal == NULL)
         return;
     memcpy(P->palette, pal, sizeof P->palette);
+    for (i = 0; i < 256; i++)
+        P->texels[i] = P->texelGamma ? P->gamma[i] : (uint8_t) i;
     for (i = 0; i < 256; i++) {
         for (k = 0; k < 3; k++)
-            P->rgba[i][k] = i == 0 ? 0u : P->look != GPU_LOOK_ORIGINAL ? pal[i * 3 + k]
-                                               : (uint8_t) ((pal[i * 3 + k] >> 3) * 255 / 31);
+            P->rgba[i][k] = i == 0 ? 0u : P->look != GPU_LOOK_ORIGINAL ? P->texels[pal[i * 3 + k]]
+                                               : (uint8_t) ((P->texels[pal[i * 3 + k]] >> 3) * 255 / 31);
         P->rgba[i][3] = i == 0 ? 0u : 255u;
     }
 }
@@ -575,6 +588,7 @@ static void build(const Map *map, uint32_t level)
     P->level = level;
     P->mapLook = P->look;
     P->mapBrighter = P->brighter;
+    P->stale = 0;
     if (P->texture == NULL || P->liquid == NULL || P->first == NULL || P->firstIndex == NULL ||
         P->made == NULL || P->place == NULL || P->index == NULL || P->batch == NULL || P->fixed == NULL ||
         P->seen == NULL || P->rest == NULL || P->polyOf == NULL || P->still == NULL) {
@@ -1135,7 +1149,7 @@ void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLi
 
     PAL_Gpu_Wait();
     P->seconds = seconds;
-    if (P->map != map || P->level != level || P->mapLook != P->look || P->mapBrighter != P->brighter)
+    if (P->map != map || P->level != level || P->mapLook != P->look || P->mapBrighter != P->brighter || P->stale)
         build(map, level);
     P->view = view;
     P->lights = lights < 16 ? lights : 16;
