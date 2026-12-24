@@ -354,3 +354,26 @@ teardown 0x416fa0 etc. (20982, 21144, 23117, 23233, 23293). No tests were run
   `blackandwhite 0` (5B marks the consequence on the port's reload/warp paths).
 - No binaries were built or executed (no packs in this copy); test-failure statements are
   static analysis of the assertions.
+
+
+## Resolution (author, after the audit)
+
+| Finding | Result |
+|---|---|
+| 3C groups drawn twice, array overrun | **Fixed**: a face gets its corners first and its group last, so a group in the list always has a face in it. Test `test_full`: a chip with room for 0, 200 and 400 corners and every brush moved. |
+| 2A late event | **Fixed** by not waiting for the event at all for textures. The staging memory has two halves in turn; citro3d begins a copy only when its queue is empty (`gxCmdQueueWait` in `C3D_SyncTextureCopy`), so the half that is written next was read by the copy before last. The event counts for pictures only, and a picture begins with an empty queue, so a late event finds none under way. Read in the disassembly of libctru and citro3d; not seen on a console. |
+| 2B close after a time-out | **Fixed** for the staging memory: freed after `C3D_Fini`. A chip that never answers again still stops the game in citro3d's own wait; no change. |
+| 3B choice of 8 lights flickers | **Fixed**: decided by 1.5 x the plain radius. Test. |
+| 4A demo loop | **Fixed**: the renderer and the recording's own powers are followed there and in `--playdemo`. The recording itself is always drawn by the software. During a movie there is no menu. |
+| 4B SOFTWARE cannot be stored | **Fixed**: the menu shows what is chosen and saved, "3D CARD", with "There is none: the software draws" below, and it can be taken back. Test. |
+| 4C old picture behind the menu | **Not so**: the software's menu clears the whole picture before it draws (`Menu_Draw`, the first `memset`). |
+| 5B powers over a level change | **No change, ours is as retail**, and the reason is now in the code: `SV_SpawnServer` 0x479460 clears a player's entity (+0x90), camera (+0x94) and score (+0x3c), not the powers (+0x8c); the client begins with 0 and `blackandwhite 0` (0x4173d0); the server's copy of what it has sent is cleared too (0x47c030, `CL_ClearEntityBaseline`), so 0x47b850 finds a difference and the first stat message brings the powers, and 0x41b220 says `blackandwhite 1` again. |
+| 5C same address, another map | **Fixed**: maps are counted. |
+| 5A numbers like -1 and 01 | **Fixed**. |
+| F1 test | Added: 4, 3, 2 or 1 mips by the smaller side. |
+| F9 test | Added: between plain radius and reach, and outside the reach. The rule is measured on the original now (note, 4.3): 50 within the flickering radius, 150 outside it, the plain radius does not count. **Fixed** by it: the distance is that of the actor's origin; ours took the sprite's middle. Test with the measured distances (r 96, R 144: 140, 148, 160). |
+| F14 brush faces | **Fixed**: checked like the others. |
+| Sprite without memory | **Fixed**: asked for again. |
+| L5 first picture | Not so: `PAL_Gpu_Open` sets the size (`start`, `target_size`). After a change of the window one picture has the old size; no change, both are 4:3. |
+| Found besides | Frame liquids (teleporter, monitor) changed at the whole beats, as in the software; the 3D mode rounds (0x4860f4, measured). **Fixed**, test. A liquid's texture was read again twice a picture in a full zone, only for its size (MDEPOT: 13 ms). **Fixed**. Textures of the old map were given back after the new ones were made, so 1 MB of linear memory was left at the worst on the 3DS. **Fixed**, 6.6 MB in a run over seven maps. |
+| Without a test, as listed there | F5, F6, F10 to F12, the green picture in `gpu/`, and everything in the 3DS backend but `texels.h` and `pace.h`. |

@@ -25,11 +25,12 @@
 #define SPRITE_NONE 0xffffffffu
 #define BATCHES     2048
 #define NO_BATCH    0xffffu
+#define NOT_MADE    0xffffu               /* in `made`: no face wears this texture */
 #ifndef GPU_SPRITE_BYTES                  /* sprite pictures kept, as RGBA5551 */
 #define GPU_SPRITE_BYTES (16u * 1024u * 1024u)
 #endif
 
-typedef struct { int id, w, h; unsigned flags; } Texture; /* id 0 = none, -1 = not tried */
+typedef struct { int id, w, h; unsigned flags; uint32_t when; } Texture; /* id 0 = none, -1 = not there yet; tried in picture `when` */
 typedef struct {                          /* faces of one state */
     int      texture, light, lasting, count, last;       /* `last`: the newest face in P.chain */
     uint16_t lights;
@@ -263,16 +264,21 @@ static const Texture *face_texture(const MapFace *f, float shift[2])
     if (entry >= 0 && entry < LIQUIDS && Tex_LiquidChip(entry, P->seconds, &frame, shift, &sequence)) {
         Texture *t = &P->chip[entry][frame & 15];
 
-        if (t->id == -1) {
+        if (t->id == -1 && t->when != P->picturesMade) {     /* what has no room now is asked for again, once a picture */
             uint8_t *px;
 
-            t->id = 0;
-            if (Tex_LiquidChipImage(entry, frame, &t->w, &t->h, NULL) && power_of_two(t->w) &&
-                power_of_two(t->h) && (px = (uint8_t *) PAL_Mem_Alloc((size_t) (t->w * t->h))) != NULL) {
-                if (Tex_LiquidChipImage(entry, frame, &t->w, &t->h, px) &&
-                    (t->id = PAL_Gpu_Texture(t->w, t->h, 1, 0u)) != 0)
-                    PAL_Gpu_TextureLoad(t->id, 0, px, (const uint8_t (*)[4]) P->rgba);
-                PAL_Mem_Free(px);
+            t->when = P->picturesMade;
+            if (Tex_LiquidChipImage(entry, frame, &t->w, &t->h, NULL)) {
+                if (!power_of_two(t->w) || !power_of_two(t->h))
+                    t->id = 0;
+                else if ((px = (uint8_t *) PAL_Mem_Alloc((size_t) (t->w * t->h))) != NULL) {
+                    if (Tex_LiquidChipImage(entry, frame, &t->w, &t->h, px) &&
+                        (t->id = PAL_Gpu_Texture(t->w, t->h, 1, 0u)) > 0)
+                        PAL_Gpu_TextureLoad(t->id, 0, px, (const uint8_t (*)[4]) P->rgba);
+                    else
+                        t->id = -1;
+                    PAL_Mem_Free(px);
+                }
             }
         }
         if (t->id > 0)
@@ -387,10 +393,10 @@ static void build_light(const Map *map)
                 memcpy(page + (P->place[i].y + y) * GPU_PAGE + P->place[i].x, samples + y * w, (size_t) w);
         }
         P->page[n] = PAL_Gpu_LightTexture(GPU_PAGE, GPU_PAGE, page);
-        for (i = 0; P->page[n] == 0 && i < map->faceCount; i++)
-            if (P->place[i].page == n)    /* no room: the light of their corners, then */
-                P->place[i].page = GPU_NOPAGE;
     }
+    for (i = 0; i < map->faceCount; i++)  /* no room for a page, here or on the chip: the light of their corners, then */
+        if (P->place[i].page != GPU_NOPAGE && P->page[P->place[i].page] == 0)
+            P->place[i].page = GPU_NOPAGE;
     PAL_Mem_Free(page);
     PAL_Mem_Free(samples);
 }
@@ -405,9 +411,12 @@ static void build_corners(const Map *map, uint32_t corners)
     for (i = 0; v != NULL && i < map->faceCount; i++) {
         const MapFace *f = &map->faces[i];
         float          shift[2];
+        const Texture *t = face_texture(f, shift);
 
-        P->made[i] = f->textureId;
-        face_corners(f, face_texture(f, shift), 255, v + P->first[i]);
+        /* A liquid that has no picture of its own yet may get one of another size: its corners are made each time. */
+        P->made[i] = f->textureId < P->textures && P->liquid[f->textureId] != 0 &&
+                     (t == NULL || t == &P->texture[f->textureId]) ? NOT_MADE : f->textureId;
+        face_corners(f, t, 255, v + P->first[i]);
     }
     if (v != NULL && corners <= 65536u)
         P->lasting = PAL_Gpu_Lasting(v, (int) corners);
@@ -419,7 +428,10 @@ void Gpu_Forget(void)
     uint32_t i;
     int      k, n;
 
-    if (P == NULL || P->map == NULL)
+    if (P == NULL)
+        return;
+    P->draws = 0;                         /* the last picture wears these textures */
+    if (P->map == NULL)
         return;
     for (i = 0; i < P->textures; i++)
         if (P->texture[i].id > 0)
@@ -564,7 +576,7 @@ static void build(const Map *map, uint32_t level)
     Gpu_Forget();
     for (n = 0; n < LIQUIDS; n++)
         for (k = 0; k < 16u; k++)
-            P->chip[n][k].id = -1;
+            P->chip[n][k] = (Texture) { .id = -1, .when = P->picturesMade - 1u };
     for (n = 0; n < SPRITES; n++)
         P->sheet[n].key = SPRITE_NONE;
     for (i = 0; i < map->faceCount; i++) {
@@ -743,8 +755,10 @@ void Gpu_World(const WorldFace *face, int n)
         PAL_Mem_Free(P->chain);
         P->chain = (int32_t *) PAL_Mem_Alloc((size_t) (n + 256) * 3u * sizeof *P->chain);
         P->chainCap = P->chain != NULL ? n + 256 : 0;
-        if (P->chain == NULL)
+        if (P->chain == NULL) {
+            no_room("faces");
             return;
+        }
     }
     chain = P->chain;                     /* face, the one before it in its group, its first corner */
     memset(P->group, 0, sizeof P->group);
@@ -763,11 +777,6 @@ void Gpu_World(const WorldFace *face, int n)
         t = face_texture(f, shift);
         lasting = P->lasting && !face[i].brush && f->dimCount == 0u && f->textureId == P->made[number];
         light = face_page(f);
-        g = group_of(t != NULL ? t->id : 0, light, lasting, face[i].brush ? 0u : face_lights(f), shift);
-        if (g == NULL) {
-            no_room("states");
-            continue;
-        }
         first = (int) P->first[number];
         if (!lasting) {
             pal_gpu_vertex *v = PAL_Gpu_Vertices((int) f->vertexCount, &first);
@@ -778,6 +787,12 @@ void Gpu_World(const WorldFace *face, int n)
             }
             face_corners(f, t, 255, v);
         }
+        /* last, for from here on it has this face in it: an empty one would be taken for new again */
+        g = group_of(t != NULL ? t->id : 0, light, lasting, face[i].brush ? 0u : face_lights(f), shift);
+        if (g == NULL) {
+            no_room("states");
+            continue;
+        }
         chain[i * 3] = (int32_t) number;
         chain[i * 3 + 1] = g->last;
         chain[i * 3 + 2] = first;
@@ -786,6 +801,7 @@ void Gpu_World(const WorldFace *face, int n)
         P->stats.faces++;
         P->stats.triangles += (int) f->vertexCount - 2;
     }
+    P->stats.groups = P->groups;
     if (P->draws + P->groups > DRAWS)
         no_room("draws");
     for (k = 0; k < P->groups && P->draws < DRAWS; k++) {
@@ -852,6 +868,8 @@ void Gpu_Static(int (*late)(const MapFace *face, void *ctx), void *ctx, const Wo
             if (rest < (int) P->map->faceCount) {
                 memset(&P->rest[rest], 0, sizeof P->rest[rest]);
                 P->rest[rest++].face = f;
+            } else {
+                no_room("faces");
             }
             continue;
         }
@@ -859,11 +877,16 @@ void Gpu_Static(int (*late)(const MapFace *face, void *ctx), void *ctx, const Wo
         P->seen[kept++].face = (uint16_t) number;
     }
     for (i = 0; i < brushes; i++) {       /* no moving light, but they may have moved */
-        const uint32_t number = (uint32_t) (brush[i].face - P->map->faces);
+        uint32_t number;
 
+        if (!face_usable(brush[i].face))
+            continue;
+        number = (uint32_t) (brush[i].face - P->map->faces);
         if (P->batch[number] == NO_BATCH || brush[i].face->textureId != P->made[number] || !stands_still(number)) {
             if (rest < (int) P->map->faceCount)
                 P->rest[rest++] = brush[i];
+            else
+                no_room("faces");
         } else if (kept < (int) P->map->faceCount) {
             into_batch(number, &orders);
             P->seen[kept++].face = (uint16_t) number;
@@ -986,8 +1009,10 @@ static const Sheet *sprite_sheet(uint32_t key, const SpriteFrame *pic, const uin
     for (s->w = 8; s->w < pic->width; s->w *= 2) { }
     for (s->h = 8; s->h < pic->height; s->h *= 2) { }
     s->id = 0;
-    if (s->w > 1024 || s->h > 1024 || (px = (uint8_t *) PAL_Mem_Alloc((size_t) (s->w * s->h))) == NULL)
+    if (s->w > 1024 || s->h > 1024 || (px = (uint8_t *) PAL_Mem_Alloc((size_t) (s->w * s->h))) == NULL) {
+        s->key = SPRITE_NONE;
         return NULL;
+    }
     /* The last column and row go on to the texture's edge, so that the filter finds itself beside them. */
     for (y = 0; y < s->h; y++)
         for (x = 0; x < s->w; x++) {
@@ -1035,9 +1060,9 @@ void Gpu_Sprite(int sheet, int frame, const SpriteFrame *picture, const uint8_t 
     P->stats.sprites++;
 }
 
-void Gpu_SpriteLight(float rgb[3], const MapFace *floor, const float q[3], int glowing)
+void Gpu_SpriteLight(float rgb[3], const MapFace *floor, const float q[3], const float origin[3], int glowing)
 {
-    GpuLight_Sprite(rgb, floor, P->stretch, q, glowing, P->light, P->lights);
+    GpuLight_Sprite(rgb, floor, P->stretch, q, origin, glowing, P->light, P->lights);
 }
 
 /* A palette colour through the gamma (note, 4.5). */
@@ -1158,7 +1183,7 @@ void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLi
     P->draws = 0;
     P->begun = ++P->clock;
     P->picturesMade++;
-    P->stats.faces = P->stats.triangles = P->stats.sprites = 0;
+    P->stats.faces = P->stats.triangles = P->stats.sprites = P->stats.groups = 0;
     memset(p, 0, sizeof *p);
 #define V3(to, from) ((to)[0] = (from).x, (to)[1] = (from).y, (to)[2] = (from).z)
     V3(p->eye, view->origin);
@@ -1202,6 +1227,7 @@ void Gpu_Show(const uint8_t *over, int w, int h)
     p->overHeight = h;
     p->overPalette = P->palette;
     PAL_Gpu_Show(p);
+    P->draws = 0;                         /* whoever shows again without a new picture shows none, not this one */
 }
 
 void Gpu_Stop(void)

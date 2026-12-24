@@ -50,10 +50,10 @@ int  GpuLight_Reaches(const GpuLight *l, const float mins[3], const float maxs[3
 unsigned GpuLight_Strongest(const GpuLight *light, unsigned mask, const float mins[3], const float maxs[3], int most);
 
 /* The light of a sprite at `q` over a face (0x48e520), before clamp and gamma: the corners' colours by
- * 1/distance^2, then what a glowing one gets and the moving lights. `color(user, i, rgb)` gives corner
- * i. face NULL = there is none. */
+ * 1/distance^2, then what a glowing one gets and the moving lights. face NULL = there is none.
+ * `origin` is where its actor stands, mostly below `q`: a moving light counts only when its reach comes that far. */
 void GpuLight_Sprite(float out[3], const MapFace *face, const uint8_t table[256], const float q[3],
-                     int glowing, const GpuLight *light, int lights);
+                     const float origin[3], int glowing, const GpuLight *light, int lights);
 
 /* A corner of a face with its dimmers, before the moving lights: 0..255 and beyond. */
 void GpuLight_Corner(float out[3], const MapFace *f, int corner, const uint8_t table[256]);

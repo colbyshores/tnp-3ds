@@ -569,6 +569,8 @@ int Menu_ItemGreyed(int index)
         return !in_game();
     if (g_screen == MENU_LOAD)
         return index >= 0 && index < LOAD_ROWS && !g_slotUsed[index];
+    if (g_screen == MENU_MODES && index == 0)
+        return 0;                         /* its note is only a note */
     return Menu_ItemNote(index)[0] != '\0';
 }
 
@@ -586,6 +588,8 @@ const char *Menu_ItemNote(int index)
                                       strncmp(v[index].cmd, "JoySens", 7) == 0) &&
         g_host.padIsKeys != NULL && g_host.padIsKeys())
         return "The pad is always on: see Remap Controls";
+    if (g_screen == MENU_MODES && index == 0 && v_modes[0] != 0.0f && g_host.noChip != NULL && g_host.noChip())
+        return "There is none: the software draws";
     if (g_screen == MENU_MODES && (index == 1 || index == 2) && v_modes[0] == 0.0f)
         return "This is for the 3D card";
     if (g_screen == MENU_MULTI && index < 2)
@@ -1109,8 +1113,7 @@ static int draw_art(uint8_t *fb, int w, int h)
         }
         return drawn;
     }
-    if (Menu_ItemGreyed(g_sel))
-        drawn += small_centred(fb, w, h, cx, 190 * sy, Menu_ItemNote(g_sel));
+    drawn += small_centred(fb, w, h, cx, 190 * sy, Menu_ItemNote(g_sel));     /* mostly why it is grey */
     if (g_screen == MENU_REMAP)
         return drawn + draw_remap(fb, w, h, sy);
     step = n > 0 ? (h - 59 * sy) / n : 0;
@@ -1151,6 +1154,6 @@ int Menu_Draw(uint8_t *fb, int w, int h, const TextFont *font, int ink)
         y += f->lineHeight + 4;
     }
     drawn += Text_Draw(fb, w, h, 16, h - f->lineHeight - 8,
-                       "Up/Down  Enter  Esc", f, ink);
+                       Menu_ItemNote(g_sel)[0] != '\0' ? Menu_ItemNote(g_sel) : "Up/Down  Enter  Esc", f, ink);
     return drawn;
 }

@@ -3730,9 +3730,9 @@ static int scene_chip_actor(const SceneActor *w, const SpriteFrame *sf, const Sp
         for (k = 0; k < 3; k++)
             rgb[k] = 100.0f + 64.0f * sinf(t * SCENE_PI + (float) w->slot * 0.34906584f);
     } else if (!shadow) {
-        const float at[3] = { a->pos.x, a->pos.y, a->pos.z + a->lift };
+        const float at[3] = { a->pos.x, a->pos.y, a->pos.z + a->lift }, origin[3] = { a->pos.x, a->pos.y, a->pos.z };
 
-        Gpu_SpriteLight(rgb, floor, at, (w->flags & SPRITE_AF_FULLBRIGHT) != 0u);
+        Gpu_SpriteLight(rgb, floor, at, origin, (w->flags & SPRITE_AF_FULLBRIGHT) != 0u);
         final = 0;
     }
     Gpu_Sprite(w->frame.sfdNameIndex, w->frame.sfdFrameIndex, sf, shadow ? NULL : a->tint,
@@ -4513,7 +4513,8 @@ static void scene_preload(const Map *map, const EntityPool *pool)
     g_aheadMap = map;
     g_aheadSig = s_munge_map_sig;
     cache = scene_tex_cache_ensure(map);
-    for (i = 0; cache != NULL && i < map->textureCount; i++) {
+    /* The chip has its own copies: here they would only fill the zone, and crowd out what else lives there. */
+    for (i = 0; cache != NULL && !Gpu_On() && i < map->textureCount; i++) {
         Zone_Avail(Zone_Current(), &zone);
         if (zone.freeBytes < SCENE_PRELOAD_ZONE_FREE)
             break;

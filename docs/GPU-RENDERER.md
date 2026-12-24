@@ -83,7 +83,8 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
   In the menu "Light" has two steps: "1998" is 100 %, "Bright" is 165 % with GAMMA for the textures (PD). "Shadows" is the look: "1998"
   or "Fine". The choices are the variables `gpu_renderer`, `gpu_shadows`, `gpu_light`; they are saved with the settings and hold from the next
   picture on. `--renderer` and `--look` hold for one run and are not saved, unless the entry is then changed
-  in the menu. Without a chip the software draws and the menu says so; the saved choice stays.
+  in the menu. Without a chip the software draws; the menu goes on showing what is chosen and saved, with a line below that says
+  that there is none, and the choice can be taken back.
 
 ## 4. Geometry, order, depth
 
@@ -97,7 +98,14 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
   than 4:3 (3DS, 5:3) things keep their shape and the picture shows more at both sides (PD).
 - Textures: all four mips of the TEX, chosen and blended by the GPU for each pixel, linear (PD; retail: one of three
   mips for a whole face). They repeat, except for what `CLAMP.TXT` names (PD: retail lost that). Warped liquids:
-  8 ready frames and a shift, as in retail.
+  8 ready frames and a shift, as in retail. Those that are a row of pictures (teleporter, monitor) show number `round(speed * t)`,
+  half a picture's time ahead of the software, as measured on the original.
+- What finds no room is not lost for the level: a sprite's or a liquid's picture is asked for again with the next picture (until then the
+  map's own texture stands in for the liquid). Without room for a page of light its faces have the light of their corners. A picture
+  that cannot be begun at all is black under the overlay, never the last one again.
+- Sprites: the light of the note's section 4.3 (floor's corners, moving lights). A light counts when its flickering radius reaches the
+  actor's origin; a glowing sprite then gets 50 instead of 150. How much the light itself adds goes by the plain radius
+  and the sprite's middle.
 
 ## 5. Memory on the Old 3DS
 
@@ -111,7 +119,15 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
 | Colour and depth, 400 x 240 | 0.8 MB | video memory |
 
 5.4 MB of video memory are left for textures; the rest goes to linear memory, whose heap is 14 MB now instead of 4. That holds for the
-software renderer too, which does not miss them. The largest maps (DOWNTOWN, CAMPUS, MDEPOT) start and draw on the emulated 3DS.
+software renderer too, which does not miss them. The log says at each new map what is free.
+
+At a change of level the old map's textures are given back before the new ones look for room. Before that rule they lay side
+by side, and in the whole recorded game 1.0 MB of linear memory was left at the worst (ZOO, TRANSIT, DOWNTOWN). In a run through
+CAMPUS, ZOO, TRANSIT, DOWNTOWN, COLOSSUS, MISSION and MDEPOT it is 6.6 MB now. The ordinary heap had 44 to 52 MB free of 81 over the
+whole game; **Azahar gives more than an Old 3DS has**, whose 64 MB hold everything.
+
+Texels go to video memory by way of 64 KB in two halves; nobody waits for the chip's "copied" event, since citro3d begins a copy
+only when the one before it is over.
 
 ## 6. What it costs on the Old 3DS
 
@@ -128,6 +144,10 @@ the end how long the chip took).
 | SEWER | 22.5, 72.2 | 6.8, 16.1 |
 
 What is left is mostly the game (scripts, motion: 5 to 12 ms), then finding faces (2 to 7) and sprites (1 to 5).
+
+The whole recorded game, 68578 pictures with the chip: mean 18.5 ms, by level 12 to 22, with 3 to 5 ms of measuring in it; 1.7 % of the
+stretches of 60 pictures were over 33.3. MDEPOT alone took 29.7: its liquid's texture was thrown out of the full zone and
+read again twice a picture, only for its size. The size is kept now, and finding faces there takes 2 to 3 ms instead of 13.
 
 ## 7. State
 

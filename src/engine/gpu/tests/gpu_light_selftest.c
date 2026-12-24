@@ -172,17 +172,54 @@ static void test_light(void)
     f.vertexColors = g_rgb;
     memset(g_rgb, 255 - 100, 6);
     memset(g_rgb + 6, 255 - 40, 6);
-    GpuLight_Sprite(c, NULL, table, q, 0, &l, 0);
+    GpuLight_Sprite(c, NULL, table, q, q, 0, &l, 0);
     CHECK(c[0] == 150.0f);
-    GpuLight_Sprite(c, &f, table, here, 0, &l, 0);
+    GpuLight_Sprite(c, &f, table, here, here, 0, &l, 0);
     CHECK(near(c[0], 100.0f));
-    GpuLight_Sprite(c, &f, table, q, 0, &l, 0);
+    GpuLight_Sprite(c, &f, table, q, q, 0, &l, 0);
     CHECK(near(c[0], (100.0f * 5.0f + 40.0f) / 6.0f));
     /* glowing: 150 more, or 50 and the moving light, which has the plain radius here */
-    GpuLight_Sprite(c, NULL, table, q, 1, &l, 0);
+    GpuLight_Sprite(c, NULL, table, q, q, 1, &l, 0);
     CHECK(near(c[0], 300.0f));
-    GpuLight_Sprite(c, NULL, table, q, 1, &l, 1);
+    GpuLight_Sprite(c, NULL, table, q, q, 1, &l, 1);
     CHECK(near(c[0], 275.0f) && near(c[1], 350.0f));
+    /* the reach that flickers says whether there is a light, the plain radius how much: 120 away, reach 150, r 100 */
+    l.reach = 150.0f;
+    {
+        const float away[3] = { l.at[0] + 120.0f, l.at[1], l.at[2] };
+
+        GpuLight_Sprite(c, NULL, table, away, away, 1, &l, 1);
+        CHECK(near(c[0], 200.0f) && near(c[1], 200.0f));
+        l.reach = 110.0f;
+        GpuLight_Sprite(c, NULL, table, away, away, 1, &l, 1);
+        CHECK(near(c[0], 300.0f));
+    }
+    /* as measured on the original, r 96 and R held at 144: 50 up to 140 away, 150 from 148 on. The distance is the
+     * origin's; with the middle nearer or farther than R nothing changes, and the middle says how much is added */
+    {
+        static const float far[4] = { 90.0f, 140.0f, 148.0f, 160.0f };
+        int                i, middle;
+
+        l.radius = 96.0f;
+        l.reach = 144.0f;
+        for (i = 0; i < 4; i++)
+            for (middle = 0; middle < 3; middle++) {
+                const float origin[3] = { l.at[0] + far[i], l.at[1], l.at[2] };
+                const float at[3] = { l.at[0] + (middle == 0 ? 100.0f : middle == 1 ? 143.0f : 200.0f), l.at[1], l.at[2] };
+
+                GpuLight_Sprite(c, NULL, table, at, origin, 1, &l, 1);
+                CHECK(near(c[0], far[i] < 144.0f ? 200.0f : 300.0f));
+            }
+        {
+            const float at[3] = { l.at[0] + 48.0f, l.at[1], l.at[2] };       /* half of r: three quarters */
+            const float in[3] = { l.at[0] + 140.0f, l.at[1], l.at[2] }, out[3] = { l.at[0] + 148.0f, l.at[1], l.at[2] };
+
+            GpuLight_Sprite(c, NULL, table, at, in, 0, &l, 1);
+            CHECK(near(c[0], 150.0f + 0.75f * l.rgb[0]) && near(c[1], 150.0f + 0.75f * l.rgb[1]));
+            GpuLight_Sprite(c, NULL, table, at, out, 0, &l, 1);
+            CHECK(c[0] == 150.0f && c[1] == 150.0f);
+        }
+    }
 }
 
 static void test_shapes(void)
@@ -321,13 +358,20 @@ static void test_strongest(void)
     memset(l, 0, sizeof l);
     for (i = 0; i < 4; i++) {
         l[i].at[0] = 10.0f + 20.0f * (float) i;       /* 0, 20, 40, 60 away */
+        l[i].radius = 100.0f / 1.5f;
         l[i].reach = 100.0f;
         l[i].rgb[0] = 100.0f;                         /* 100, 96, 84, 64 */
     }
     CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 4) == 15u && GpuLight_Strongest(l, 0u, mins, maxs, 2) == 0u);
     CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 2) == 3u);
+    l[1].reach = 60.0f;                               /* flickering changes nothing: by reach it would be 89 against 91 */
+    l[2].reach = 130.0f;
+    CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 2) == 3u);
     l[3].rgb[1] = 100.0f;                             /* 128 */
     CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 2) == 9u && GpuLight_Strongest(l, 14u, mins, maxs, 1) == 8u);
+    l[1].at[0] = 5.0f;                                /* one without a radius goes first, even inside the box */
+    l[1].radius = 0.0f;
+    CHECK(GpuLight_Strongest(l, 15u, mins, maxs, 3) == 13u);
 }
 
 int main(int argc, char **argv)

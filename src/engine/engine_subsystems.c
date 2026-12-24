@@ -410,6 +410,7 @@ void MM_Shutdown(void)
 
 /* ---- 3. Map loading and geometry (ParseVBMFile 0x493f00) ---------------- */
 static Map *g_map;
+static unsigned g_mapSerial;              /* counts maps; two may have the same address */
 
 static void engine_unhook_level(void);
 static char g_level_name[WORLD_LEVEL_NAME];
@@ -427,6 +428,7 @@ int MAP_Init(void)
         return ENGINE_OK;
     }
     g_map = Map_Load(c->map_name);
+    g_mapSerial++;
     if (g_map == NULL) {
         PAL_Log("MAP: failed to load map");
         return ENGINE_ERROR;
@@ -469,15 +471,23 @@ int Engine_BlackAndWhite(void) { return g_blackAndWhite && !Menu_IsOpen(); }
 
 static void con_cmd_blackandwhite(int argc, char **argv)
 {
-    g_blackAndWhite = argc > 1 ? argv[1][0] >= '1' && argv[1][0] <= '9' : !g_blackAndWhite;
+    const char *n = argc > 1 ? argv[1] : "";
+
+    n += *n == '-' || *n == '+';
+    while (*n == '0')
+        n++;
+    g_blackAndWhite = argc > 1 ? *n >= '1' && *n <= '9' : !g_blackAndWhite;      /* any number but 0 */
 }
 
+/* A new level is a new client: its picture has colours and it knows no powers (0x4173d0). But the server keeps them
+ * (0x479460 clears a player's entity, camera and score, nothing else), starts to compare from 0 again (0x47c030) and
+ * sends them with the first stat message: who comes with a power still has it. */
 void Engine_FollowPowers(uint32_t powers)
 {
-    static const struct Map *map;
+    static unsigned level;
 
-    if (map != g_map) {
-        map = g_map;
+    if (level != g_mapSerial) {
+        level = g_mapSerial;
         g_blackAndWhite = 0;
         g_powers = 0u;
     }
@@ -522,8 +532,8 @@ void Engine_ApplyPalette(int force)
 }
 
 /* --renderer and --look hold until their variable is written, by the menu or at the console; the variable, which
- * the settings keep, is left alone (-1 = not given, or over). Likewise a chip that cannot be opened: the choice stays,
- * the software draws, and choosing again tries again. */
+ * the settings keep, is left alone (-1 = not given, or over). Likewise a chip that cannot be opened: the choice stays
+ * and can be taken back, the software draws, and choosing again tries again. */
 static int g_given[2] = { -1, -1 };
 static int g_noChip;
 
@@ -533,13 +543,14 @@ static void con_cb_renderer(ConsoleCvar *v, void *which)
     g_given[which != NULL] = -1;
     if (which == NULL)
         g_noChip = 0;
+    Menu_Refresh();                       /* it may be open and show the old one */
 }
 
 /* What counts for a variable of the menu, whatever it holds itself. */
 float Engine_MenuValue(const char *name, float fallback)
 {
-    if (strcmp(name, "gpu_renderer") == 0 && (g_noChip || g_given[0] >= 0))
-        return g_noChip ? 0.0f : (float)g_given[0];
+    if (strcmp(name, "gpu_renderer") == 0 && g_given[0] >= 0)
+        return (float)g_given[0];
     if (strcmp(name, "gpu_shadows") == 0 && g_given[1] >= 0)
         return (float)g_given[1];
     return Console_GetFloat(name, fallback);
@@ -551,14 +562,13 @@ float Engine_MenuValue(const char *name, float fallback)
 void Engine_FollowRenderer(void)
 {
     const TnpConfig *c = Config_Get();
-    const int        want = Engine_MenuValue("gpu_renderer", 0.0f) != 0.0f, bright = Console_GetFloat("gpu_light", (float)GPU_LIGHT_START) != 0.0f;
+    const int        want = !g_noChip && Engine_MenuValue("gpu_renderer", 0.0f) != 0.0f, bright = Console_GetFloat("gpu_light", (float)GPU_LIGHT_START) != 0.0f;
 
     if (!g_video_up)
         return;
     if (want && !Gpu_On()) {
-        if (!Gpu_Start()) {               /* there is none: say so once, and the menu shows it */
+        if (!Gpu_Start()) {               /* there is none: the menu says so beside the choice */
             g_noChip = 1;
-            Menu_Refresh();
             return;
         }
         Engine_ApplyPalette(1);
@@ -1427,6 +1437,7 @@ int Engine_SwapMap(const char *level)
     g_player_slot = -1;
 
     g_map = Map_Load(path);
+    g_mapSerial++;
     if (g_map == NULL) {
         PAL_Log("MAP: level change failed to load the map");
         return 0;
@@ -2419,6 +2430,7 @@ static void CON_Update(void)
 }
 
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
+static int no_chip(void) { return g_noChip; }
 static int pad_is_keys(void) { return PAL_Input_Gamepad(0, NULL, NULL) == 2; }
 
 int MNU_Init(void)
@@ -2426,7 +2438,7 @@ int MNU_Init(void)
     static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
                                    Engine_MenuValue, keys_of, Bind_Get, menu_rebind,
                                    menu_rebind_defaults, EnginePlayers_CdPresent,
-                                   pad_is_keys };
+                                   pad_is_keys, no_chip };
 
     Menu_SetHost(&host);
     Menu_Init();

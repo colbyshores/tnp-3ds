@@ -292,6 +292,55 @@ static void test_follow(const Rec *one)
     free(nobody.d);
 }
 
+/* The recording's player has no powers, ours has the monitor's picture: it goes while the recording is played and is
+ * back afterwards, whatever ended it: EngineDemo_Stop, the recording's end under --playdemo, or --frames. */
+static void test_powers(const Rec *two)
+{
+    static uint8_t    fb[64000];
+    static const char kick[] = "\x21" "bye";
+    char             *args[] = { "t", "--playdemo", "short.dem", "--frames", "9000", NULL };
+    WorldPlayer      *p = &EnginePlayers_Table()->p[0];
+    const uint32_t    had = p->powers;
+    Rec               cut = { NULL, 0 };
+    int               way, i, n;
+
+    add(&cut, two, 1.0f, 0.0f);
+    message(&cut, 1.1f, kick, sizeof kick);
+    save(&cut, "short.dem");
+    free(cut.d);
+    Menu_Close();
+    p->powers = 2u;
+    Engine_FollowPowers(p->powers);
+    CHECK(Engine_BlackAndWhite());
+    CHECK(EngineDemo_Play("short.dem") && EngineDemo_Draw(fb, 0.033f) && EngineDemo_Stat()->flags == 0u);
+    Engine_FollowPowers(EngineDemo_Stat()->flags);            /* as the demo loop does */
+    CHECK(!Engine_BlackAndWhite());
+    EngineDemo_Stop();
+    CHECK(Engine_BlackAndWhite());
+    (void)Console_SetFloat(Console_FindVariable("gpu_renderer"), 1.0f);
+    for (way = 0; way < 2; way++) {
+        i = 1;
+        CHECK(EngineDemo_Option(5, args, &i) == 1 && EngineDemo_Begin() == 1 && !EngineDemo_Watched());
+        for (n = 0; n < 5; n++)
+            CHECK(EngineDemo_Frame(n, 0.033f));
+        CHECK(!Engine_BlackAndWhite() && !Engine_QuitRequested());
+        if (way == 0) {                   /* who draws is followed here, too: there is no chip, and the menu knows */
+            Menu_Open();
+            Menu_Move(4); Menu_Activate(); Menu_Move(2); Menu_Activate(); Menu_Activate();
+            CHECK(strcmp(Menu_Title(), "VIDEO MODES") == 0 && Menu_ItemNote(0)[0] != '\0');
+            Menu_Close();
+        }
+        for (; way == 1 && n < 200 && !Engine_QuitRequested(); n++)
+            (void)EngineDemo_Frame(n, 0.033f);
+        CHECK((way == 1) == Engine_QuitRequested() && (way == 1) == Engine_BlackAndWhite());
+        EngineDemo_Shutdown();
+        CHECK(Engine_BlackAndWhite());
+    }
+    (void)Console_SetFloat(Console_FindVariable("gpu_renderer"), 0.0f);
+    p->powers = had;
+    Engine_FollowPowers(had);
+}
+
 int main(int argc, char **argv)
 {
     char    *args[] = { "t", "--vpk", "TNP.VPK", "--vpk", "MAPS.VPK", "--map", "MAPS\\COMPANY.VBM", "--flics", NULL };
@@ -336,6 +385,7 @@ int main(int argc, char **argv)
     CHECK(new_game() == a);
     EngineLevel_LeaveGame(0);
     test_follow(&one);
+    test_powers(&two);
     PAL_FS_FreeFile(one.d);
     PAL_FS_FreeFile(two.d);
     EngineDemo_Shutdown();

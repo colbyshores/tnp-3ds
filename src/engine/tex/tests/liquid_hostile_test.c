@@ -6,6 +6,7 @@
  * Includes liquid.c and stands in for the pack and the texture loader. For the sanitizers too:
  * a wrong picture number indexes outside of the entry.
  */
+#include <fenv.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -70,6 +71,47 @@ static int picture(const char *name, float seconds)
     return atoi(strpbrk(g_loaded, "0123456789"));
 }
 
+/* What the chip would show: the picture's number from 1, or -1; its texels are asked for as well. */
+static int chip_picture(int entry, float seconds)
+{
+    static uint8_t out[256 * 256];
+    float          scroll[2];
+    int            frame = -99, sequence, w, h;
+
+    if (!Tex_LiquidChip(entry, seconds, &frame, scroll, &sequence) ||
+        !Tex_LiquidChipImage(entry, frame, &w, &h, out))
+        return -1;
+    return frame + 1;
+}
+
+/* The same through the functions of the chip: a number that is too small or too large is refused, not looked up. */
+static void test_chip(const float *times, int count)
+{
+    static const int most[5] = { 8, 7, 1, LIQUID_FRAMES, LIQUID_GPU_FRAMES };
+    float scroll[2];
+    int   i, k, ok = 1, w, h, n, sequence;
+
+    for (i = 0; i < count; i++)
+        for (k = 0; k < 5; k++) {
+            n = chip_picture(k, times[i]);
+            ok = ok && n >= 1 && n <= most[k];
+        }
+    CHECK(ok, "the chip's picture exists, too, at any speed");
+    CHECK(chip_picture(0, 0.1f) == 8 && chip_picture(0, 0.34f) == 6, "a negative speed runs backwards from the last");
+    CHECK(!Tex_LiquidChipImage(0, -1, &w, &h, NULL) && !Tex_LiquidChipImage(0, 8, &w, &h, NULL) &&
+          !Tex_LiquidChipImage(4, 8, &w, &h, NULL) && Tex_LiquidChipImage(0, 7, &w, &h, NULL), "no picture outside");
+    fesetround(FE_TOWARDZERO);              /* the FPU as it may be inside a picture */
+    ok = chip_picture(0, 0.07f) == 8 && chip_picture(1, 0.0f) == 1;
+    fesetround(FE_TONEAREST);
+    CHECK(ok, "the nearest one, however the FPU rounds");
+    /* what a flush takes includes the size */
+    CHECK(Tex_LiquidChip(4, 0.5f, &n, scroll, &sequence) && Tex_LiquidChipImage(4, 0, &w, &h, NULL) && w == 128, "128 wide");
+    Tex_LiquidFlush();
+    g_starved = 1;
+    CHECK(!Tex_LiquidChip(4, 0.5f, &n, scroll, &sequence), "after a flush there is no size to be had without the texture");
+    g_starved = 0;
+}
+
 int main(void)
 {
     static const float times[] = { 0.0f, 0.1f, 0.35f, 1.0f, 77.7f, 5000.0f, 999999.0f, 1e30f, -4.0f, NAN };
@@ -91,6 +133,7 @@ int main(void)
         ok = ok && Tex_LiquidImage(4, times[i], &im) && im.pixels != NULL;
     }
     CHECK(ok, "any speed, amplitude and time give a picture that exists");
+    test_chip(times, (int)(sizeof times / sizeof times[0]));
     CHECK(picture("back1", 0.35f) == 6, "a negative speed runs backwards (3 steps back from 1)");
 
     list("elec0%d 8 10 0 0 0\n");

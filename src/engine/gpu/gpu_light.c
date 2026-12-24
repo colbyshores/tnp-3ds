@@ -190,9 +190,12 @@ unsigned GpuLight_Strongest(const GpuLight *light, unsigned mask, const float mi
 
         for (i = 0, left = mask; left != 0u; i++, left >>= 1)
             if ((left & 1u) != 0u) {
+                /* by the reach without the flicker, or the choice would flicker as well */
                 const GpuLight *l = &light[i];
-                const float     power = (l->rgb[0] + l->rgb[1] + l->rgb[2]) *
-                                        (1.0f - box_distance(l, mins, maxs) / (l->reach * l->reach));
+                const float     reach = l->radius * 1.5f;
+                const float     power = !(reach > 0.0f) ? -1.0e30f :
+                                        (l->rgb[0] + l->rgb[1] + l->rgb[2]) *
+                                        (1.0f - box_distance(l, mins, maxs) / (reach * reach));
 
                 if (which < 0 || power < weakest) {
                     weakest = power;
@@ -219,7 +222,7 @@ void GpuLight_Corner(float out[3], const MapFace *f, int corner, const uint8_t t
 }
 
 void GpuLight_Sprite(float out[3], const MapFace *face, const uint8_t table[256], const float q[3],
-                     int glowing, const GpuLight *light, int lights)
+                     const float origin[3], int glowing, const GpuLight *light, int lights)
 {
     float weight = 0.0f, sum[3] = { 0.0f, 0.0f, 0.0f }, moving[3] = { 0.0f, 0.0f, 0.0f };
     int   i, k, reached = 0;
@@ -245,8 +248,10 @@ void GpuLight_Sprite(float out[3], const MapFace *face, const uint8_t table[256]
     if (weight > 0.0f)
         for (k = 0; k < 3; k++)
             out[k] = sum[k] / weight;
-    for (i = 0; i < lights; i++)          /* the radius that flickers says whether, the plain one how much */
-        if (GpuLight_Reaches(&light[i], q, q)) {
+    /* PINNED, 0x486b90 and 0x48eae2, measured on the original: the radius that flickers, from the actor's origin,
+     * says whether (and so 50 or 150 for one that glows); the plain radius, from the sprite's middle, how much. */
+    for (i = 0; i < lights; i++)
+        if (GpuLight_Reaches(&light[i], origin, origin)) {
             GpuLight_Add(moving, &light[i], light[i].radius, q);
             reached = 1;
         }

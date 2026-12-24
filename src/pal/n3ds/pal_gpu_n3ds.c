@@ -36,7 +36,7 @@ extern const u32 gpu_shbin_size;
 #define OVER_W 512                        /* the picture over everything: its texture */
 #define OVER_H 256
 #define VRAM_SPARE (64u * 1024u)
-#define STAGING    (64u * 1024u)          /* textures go to video memory by way of it, a piece at a time */
+#define STAGING    (32u * 1024u)          /* textures go to video memory in pieces of this size */
 
 typedef struct { C3D_Tex tex; u8 used, light; } Texture;
 
@@ -63,8 +63,8 @@ static struct {
     int                overW, overH;
     LightEvent         done;
     volatile int       buffer;            /* the picture under way goes to this one, or -1 */
-    volatile int       copying;           /* a texture is */
-    u8                *staging;
+    u8                *staging;           /* two halves, see to_vram */
+    int                half;
     /* for the log */
     u32                pictures;
     float              draws, most;
@@ -75,8 +75,9 @@ static struct {
 /* ---- the chip and the screen ------------------------------------------------------ */
 
 /* In libctru's event thread, when the chip has copied something (its event PPF): a picture to its buffer, or a
- * texture to video memory. Never both are under way: to_vram waits for the picture, and a picture is only
- * begun by the thread that waits in to_vram. */
+ * texture to video memory. Only a picture is waited for, and the event is its own as long as one is under way:
+ * the chip does everything in the order it was told, and before a picture begins (C3D_FrameBegin) its queue is
+ * empty. That goes for a picture that was given up, too: its late event finds none under way. */
 static void on_copied(void *unused)
 {
     int i;
@@ -84,11 +85,6 @@ static void on_copied(void *unused)
     (void)unused;
     if (G == NULL)
         return;
-    if (G->copying) {
-        G->copying = 0;
-        LightEvent_Signal(&G->done);
-        return;
-    }
     if ((i = G->buffer) < 0)
         return;
     G->buffer = -1;
@@ -114,19 +110,20 @@ static void old_out(void)
         C3D_TexDelete(&G->old[--G->olds]);
 }
 
-/* Copy the staging buffer. citro3d waits for the event PPF, but every picture leaves that signalled, so its wait ends
- * at once or with the copy before; what counts is on_copied. */
+/* The half of the staging buffer that may be written now. */
+static u8 *staging(void) { return G->staging + (G->half ? STAGING : 0u); }
+
+/* Copy it. Nobody waits for the end of a copy: citro3d's own wait is for the event PPF, which every picture and copy
+ * leaves signalled. But C3D_SyncTextureCopy begins with gxCmdQueueWait, and that returns when nothing in the queue is
+ * left to do, copies like draws. So the half that is written next was read by the copy before last, and that
+ * is over; and what draws the texture comes later still. */
 static void to_vram(void *to, u32 size)
 {
-    n3ds_gpu_idle();
-    GSPGPU_FlushDataCache(G->staging, size);
-    G->copying = 1;
-    C3D_SyncTextureCopy((u32 *)(void *)G->staging, 0, (u32 *)to, 0, size, 8);
-    while (G->copying)
-        if (LightEvent_WaitTimeout(&G->done, 1000000000LL) != 0) {
-            PAL_Log("GPU: no answer for a second, a texture may be wrong");
-            G->copying = 0;
-        }
+    u8 *from = staging();
+
+    GSPGPU_FlushDataCache(from, size);
+    C3D_SyncTextureCopy((u32 *)(void *)from, 0, (u32 *)to, 0, size, 8);
+    G->half ^= 1;
 }
 
 static void count_memory(void)
@@ -216,7 +213,7 @@ static int start(void)
     memset(white, 255, sizeof white);
     memcpy(G->texture[PAL_GPU_TEXTURES - 1].tex.data, white, sizeof white);
     G->shown = (u8 *)calloc(OVER_W, OVER_H);
-    G->staging = (u8 *)linearAlloc(STAGING);
+    G->staging = (u8 *)linearAlloc(2u * STAGING);
     return G->shown != NULL && G->staging != NULL;
 }
 
@@ -278,14 +275,14 @@ void PAL_Gpu_Close(void)
         linearFree(G->index[i]);
     }
     linearFree(G->lasting);
-    linearFree(G->staging);
     if (G->dvlb != NULL) {
         shaderProgramFree(&G->program);
         DVLB_Free(G->dvlb);
     }
     if (G->target != NULL)
         C3D_RenderTargetDelete(G->target);
-    C3D_Fini();
+    C3D_Fini();                           /* the chip has done everything */
+    linearFree(G->staging);
     n3ds_top_refresh();
     free(G->shown);
     free(G);
@@ -321,12 +318,14 @@ static int texture_new(int w, int h, int mips, GPU_TEXCOLOR format, int large)
         return 0;
     v.onVram = true;                      /* faster for the chip; for what stays as long as the map */
     for (tries = 0; tries < 2; tries++) {
+        const int more = tries == 0 && G->olds > 0;      /* there is room to be had: the last map's, freed but not given back */
+
         if ((large && vramSpaceFree() > VRAM_SPARE && C3D_TexInitWithParams(&G->texture[i].tex, NULL, v)) ||
-            C3D_TexInitWithParams(&G->texture[i].tex, NULL, p)) {
+            (!(large && more) && C3D_TexInitWithParams(&G->texture[i].tex, NULL, p))) {
             G->texture[i].used = 1;
             return i;
         }
-        if (G->olds == 0)
+        if (!more)
             break;
         n3ds_gpu_idle();
         old_out();
@@ -384,7 +383,7 @@ void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint
     rows = (int)(STAGING / ((u32)w * 2u)) & ~7;
     for (y = h; y > 0; y -= rows, to += STAGING_OF(w, rows, 2)) {
         rows = rows < y ? rows : y;
-        texels_5551((u16 *)(void *)G->staging, pixels + (y - rows) * w, w, rows, color);
+        texels_5551((u16 *)(void *)staging(), pixels + (y - rows) * w, w, rows, color);
         to_vram(to, STAGING_OF(w, rows, 2));
     }
 }
@@ -405,12 +404,13 @@ void PAL_Gpu_TextureFree(int texture)
 int PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey)
 {
     const int t = texture_new(w, h, 1, GPU_L8, 1);
-    C3D_Tex  *tex = &G->texture[t].tex;
+    C3D_Tex  *tex;
     u8       *to;
     int       rows, y;
 
     if (t == 0)
         return 0;
+    tex = &G->texture[t].tex;
     C3D_TexSetFilter(tex, GPU_LINEAR, GPU_LINEAR);
     C3D_TexSetWrap(tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
     to = (u8 *)tex->data;
@@ -422,7 +422,7 @@ int PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey)
     rows = (int)(STAGING / (u32)w) & ~7;
     for (y = h; y > 0; y -= rows, to += STAGING_OF(w, rows, 1)) {
         rows = rows < y ? rows : y;
-        texels_8(G->staging, grey + (y - rows) * w, w, rows);
+        texels_8(staging(), grey + (y - rows) * w, w, rows);
         to_vram(to, STAGING_OF(w, rows, 1));
     }
     return t;
@@ -432,12 +432,19 @@ int PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey)
 
 int PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n)
 {
+    char line[180];
+
     if (G == NULL || n > 65536)
         return 0;
     PAL_Gpu_Wait();
     n3ds_gpu_idle();
     linearFree(G->lasting);
     G->lasting = (pal_gpu_vertex *)linear((size_t)n * sizeof *v);
+    count_memory();
+    snprintf(line, sizeof line, "GPU: a new map; free: %lu KB of video memory, %lu KB of linear memory (%lu at the worst), "
+             "%lu KB of the heap's %lu", (u32)vramSpaceFree() / 1024u, (u32)linearSpaceFree() / 1024u, G->least / 1024u,
+             (envGetHeapSize() - (u32)mallinfo().uordblks) / 1024u, envGetHeapSize() / 1024u);
+    PAL_Log(line);
     if (G->lasting == NULL)
         return 0;
     memcpy(G->lasting, v, (size_t)n * sizeof *v);

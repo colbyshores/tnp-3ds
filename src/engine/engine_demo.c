@@ -234,7 +234,8 @@ static void draw_hud(uint8_t *fb)
     st.weaponIndex = ss->currentWeaponIndex >= 0 ? ss->weaponList[ss->currentWeaponIndex] : -1;
     memcpy(st.stats, ss->stats, sizeof st.stats);
     Hud_Icons_SetStat(ss);
-    Hud_Draw(fb, W, H, &st);
+    if (!Engine_BlackAndWhite())
+        Hud_Draw(fb, W, H, &st);
 }
 
 static void write_state(float time);
@@ -302,6 +303,9 @@ static int play_step(uint8_t *fb, float dt, int log)
     return !D.ended;
 }
 
+/* The recording is over: what its player had goes, what the game's own one has comes back. */
+static void own_powers(void) { Engine_FollowPowers(EnginePlayers_Table()->p[0].powers); }
+
 static void play_frame(int frame, float dt)
 {
     static uint8_t fb[W * H];
@@ -311,8 +315,13 @@ static void play_frame(int frame, float dt)
     PAL_Input_Pump();
     EnginePlayers_Frame(dt);                  /* the centreprint countdown */
     Engine_UpdateSubsystems();
-    if (!play_step(fb, dt, frame % 150 == 0))
+    Engine_FollowRenderer();
+    if (play_step(fb, dt, frame % 150 == 0)) {
+        Engine_FollowPowers(D.dispatch.stat.flags);
+    } else {
+        own_powers();
         Engine_RequestQuit();
+    }
     if (PAL_Video_GetFramebuffer(&dst, &stride, &height) == PAL_OK && dst != NULL &&
         stride >= W && height >= H)
         for (y = 0; y < H; y++)
@@ -499,6 +508,7 @@ void EngineDemo_Stop(void)
     if (Engine_Particles() != NULL)
         Ren_ParticleInit(Engine_Particles());
     Hud_Effects_Reset();
+    own_powers();
 }
 
 int EngineDemo_Watched(void) { return D.watched; }
@@ -631,6 +641,8 @@ int EngineDemo_Frame(int frame, float dt)
 
 void EngineDemo_Shutdown(void)
 {
+    if (D.mode == MODE_PLAY)                   /* cut off, by --frames or by the player */
+        own_powers();
     if (D.stateOpen)
         PAL_FS_Close(D.state);
     D.stateOpen = 0;

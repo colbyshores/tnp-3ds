@@ -1359,6 +1359,8 @@ void Engine_Frame(void)
     }
     if (Engine_FlicAttract((float)fr.frame_time)) {     /* a recording, with the menu over it */
         Engine_UpdateSubsystems();
+        Engine_FollowRenderer();          /* the menu over it may choose; the recording itself is drawn by the software */
+        Engine_FollowPowers(EngineDemo_Stat() != NULL ? EngineDemo_Stat()->flags : 0u);
         was = Prof_Enter(PROF_PRESENT);
         Engine_ApplyPalette(0);
         phase_present();

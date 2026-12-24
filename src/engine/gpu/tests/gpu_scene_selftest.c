@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "gpu/gpu_atlas.h"
 #include "gpu/gpu_scene.h"
 #include "gpu/gpu_walk.h"
 #include "../pal/common/gpu.h"
@@ -24,6 +25,14 @@
 static int g_checks, g_fails;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; \
     printf("FAIL line %d  %s\n", __LINE__, #c); } } while (0)
+
+/* ---- the heap, which can be made to have no room for one size ------------------- */
+
+static size_t g_noRoomFor;
+
+void *PAL_Mem_Alloc(size_t n) { return n != 0u && n == g_noRoomFor ? NULL : calloc(1, n != 0u ? n : 1u); }
+void *PAL_Mem_Realloc(void *p, size_t n) { return realloc(p, n != 0u ? n : 1u); }
+void  PAL_Mem_Free(void *p) { free(p); }
 
 /* ---- the chip ------------------------------------------------------------------ */
 
@@ -39,6 +48,8 @@ static int             g_shownVertices, g_shownIndices;
 
 int  PAL_Gpu_Open(void) { g_open = 1; return 1; }
 void PAL_Gpu_Close(void) { g_open = 0; }
+static int g_room = PAL_GPU_VERTICES;      /* for corners */
+static int g_refuse, g_asked;              /* no more textures; how often one was wanted */
 static int g_width = 640, g_height = 480, g_lightsMost = 16;
 int  PAL_Gpu_Info(pal_gpu_info *out)
 {
@@ -53,8 +64,9 @@ int PAL_Gpu_Texture(int w, int h, int mips, unsigned flags)
 {
     int i;
 
+    g_asked++;
     for (i = 1; i < PAL_GPU_TEXTURES && g_texture[i].live; i++) { }
-    if (i == PAL_GPU_TEXTURES)
+    if (i == PAL_GPU_TEXTURES || g_refuse)
         return 0;
     memset(&g_texture[i], 0, sizeof g_texture[i]);
     g_texture[i].live = 1;
@@ -100,7 +112,7 @@ int PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n)
 
 pal_gpu_vertex *PAL_Gpu_Vertices(int n, int *first)
 {
-    if (g_vertices + n > PAL_GPU_VERTICES)
+    if (g_vertices + n > g_room)
         return NULL;
     *first = g_vertices;
     g_vertices += n;
@@ -459,6 +471,91 @@ static void test_still(const Map *map)
     free(list);
 }
 
+/* A chip that has no more room for corners: what is drawn is drawn once, and a state that has no face is no state (one
+ * each time a face found no room ran over the end of their list). Every brush is moved, so each of its faces wants corners. */
+static void test_full(const Map *map)
+{
+    WorldFace *list = calloc(map->faceCount, sizeof *list);
+    int        n = 0, i, k, room;
+
+    for (i = 0; i < (int) map->polyobjCount; i++)
+        for (k = 0; k < map->polyobjs[i].faceCount; k++, n++) {
+            list[n].face = &map->faces[map->polyobjs[i].startFace + k];
+            list[n].brush = 1;
+        }
+    CHECK(n > 1500);
+    for (room = 0; room <= 400; room += 200) {
+        int same = 0, indices = 0;
+
+        g_room = room;
+        Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+        Gpu_World(list, n);
+        Gpu_End();
+        Gpu_Show(NULL, 0, 0);
+        for (i = 0; i < g_picture.draws; i++) {
+            indices += g_draw[i].count;
+            for (k = 0; k < i; k++)
+                same += g_draw[k].texture == g_draw[i].texture && g_draw[k].light == g_draw[i].light;
+        }
+        CHECK(same == 0 && indices == Gpu_Stats()->triangles * 3 && g_shownVertices <= room);
+        CHECK((g_picture.draws > 0) == (room > 0) && Gpu_Stats()->groups == g_picture.draws);
+    }
+    g_room = PAL_GPU_VERTICES;
+    free(list);
+}
+
+/* Shown without a new picture: nothing of the last one, whose textures may be gone (the fake chip looks at each). */
+static void test_stale(const Map *map)
+{
+    WorldFace one;
+    int       k;
+
+    memset(&one, 0, sizeof one);
+    one.face = &map->faces[0];
+    for (k = 0; k < 2; k++) {
+        Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+        Gpu_World(&one, 1);
+        Gpu_End();
+        if (k == 0) {
+            Gpu_Show(NULL, 0, 0);
+            CHECK(g_picture.draws == 1);
+        } else {
+            Gpu_Forget();                         /* the level ends before it is shown */
+        }
+        Gpu_Show(NULL, 0, 0);
+        CHECK(g_picture.draws == 0);
+    }
+    one.face = NULL;                              /* and a brush face that is none is left out */
+    Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+    Gpu_Static(keep_late, NULL, &one, 1);
+    Gpu_End();
+    Gpu_Show(NULL, 0, 0);
+}
+
+/* No room for a page of light, here or on the chip: all faces have the light of their corners, as without a page. */
+static void test_no_page(const Map *map)
+{
+    static pal_gpu_vertex want[65536];
+    int                   k, i, n, pages = 0, same;
+
+    Gpu_SetLook(GPU_LOOK_ORIGINAL);
+    Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+    n = g_lastings;
+    memcpy(want, g_lasting, (size_t) n * sizeof *want);
+    Gpu_SetLook(GPU_LOOK_COMBINED);
+    for (k = 0; k < 2; k++) {
+        g_noRoomFor = k == 0 ? (size_t) GPU_PAGE * GPU_PAGE : 0u;
+        Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+        g_noRoomFor = 0u;
+        Gpu_End();
+        for (i = same = 0; i < n; i++)
+            same += memcmp(&want[i], &g_lasting[i], sizeof *want) == 0;
+        pages = n == g_lastings && same == n;
+        CHECK(pages == (k == 0));                 /* the second time there is room: other light */
+        Gpu_Forget();
+    }
+}
+
 static void test_glow(void)               /* COMPANY has faces with the dimmer DIM_GLOW */
 {
     Map           *map = NULL;
@@ -492,6 +589,40 @@ static void test_glow(void)               /* COMPANY has faces with the dimmer D
     CHECK(fabsf((float) g_vertex[0].rgba[0] - (before + 0.5f * (float) f->dimColors[0])) <= 1.0f);
     Gpu_Forget();
     Map_Free(map);
+}
+
+/* A sequence (elec0%d and its like): the picture changes at the halves of the clock, round(speed * t) mod count, unlike
+ * the software's, which changes at the whole ones. */
+static void test_sequence(void)
+{
+    float shift[2];
+    int   entry, seen = 0, frame, sequence;
+
+    for (entry = 0; entry < 64; entry++) {
+        LiquidImage soft;
+        int         t, n = 0, count = 0, last = 0, first = -1, other = 0;
+
+        if (!Tex_LiquidChip(entry, 0.0f, &frame, shift, &sequence) || !sequence)
+            continue;
+        CHECK(frame == 0);
+        for (t = 0; t < 4000; t++) {              /* in milliseconds */
+            (void) Tex_LiquidChip(entry, (float) t * 0.001f, &frame, shift, &sequence);
+            if (frame != last) {
+                CHECK(frame == last + 1 || frame == 0);
+                if (frame == 0 && count == 0)
+                    count = last + 1;
+                if (n++ == 0)
+                    first = t;
+                else if (n == 2)
+                    other = t - first;            /* one picture's time; the first has half of it */
+            }
+            last = frame;
+        }
+        CHECK(n > 2 && count > 1 && first * 2 >= other - 4 && first * 2 <= other + 4);
+        CHECK(Tex_LiquidImage(entry, 0.0f, &soft) == 0 || soft.sequence);
+        seen++;
+    }
+    CHECK(seen > 0);
 }
 
 /* SEWER's sludge: speed, scroll and pictures by the clock (note, 3), no origin, twice the size. */
@@ -536,6 +667,30 @@ static void test_liquid(void)
 
         CHECK(fabsf(a->u - b->u - want) < 0.001f && fabsf(a->u - at - lrintf(a->u - at)) < 0.001f);
     }
+    /* No room for its next picture: the map's own stands in. It is asked for once in a picture, however many faces
+     * wear it, and again in the next one. */
+    {
+        WorldFace   two[2];
+        const int   live = g_live;
+        float       t = 0.7f;
+        int         now = frame[1], stand_in = 0;
+
+        two[0] = two[1] = one;
+        while (now == frame[1] || now == frame[0])
+            (void) Tex_LiquidChip(entry, t += 0.01f, &now, shift, &sequence);
+        for (k = 0; k < 3; k++) {
+            g_refuse = k < 2;
+            g_asked = 0;
+            Gpu_Begin(map, 4u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, t);
+            Gpu_World(two, 2);
+            Gpu_End();
+            Gpu_Show(NULL, 0, 0);
+            CHECK(g_asked == 1 && g_picture.draws == 1 && g_live == live + (k == 2));
+            if (k < 2)
+                stand_in = g_draw[0].texture;
+        }
+        CHECK(stand_in > 0 && g_draw[0].texture > 0 && g_draw[0].texture != stand_in);
+    }
     /* A picture every 8 steps of the clock's 2 * speed a second, eight of them, then the first again */
     for (i = 0, k = 0; i < 4000; i++) {
         int now;
@@ -547,6 +702,23 @@ static void test_liquid(void)
         frame[0] = now;
     }
     CHECK(k > 16);
+    /* Refused while the map is made: when it comes, the face's corners are for its size, not for the one assumed then. */
+    Gpu_Forget();
+    for (k = 0; k < 2; k++) {
+        g_refuse = k == 0;
+        one.brush = 0;
+        Gpu_Begin(map, 4u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+        Gpu_World(&one, 1);
+        Gpu_End();
+        Gpu_Show(NULL, 0, 0);
+        CHECK(g_picture.draws == 1 && (g_draw[0].texture > 0) == (k == 1));
+    }
+    {
+        const pal_gpu_vertex *a = corner_of(&g_draw[0], 0), *b = corner_of(&g_draw[0], 1);
+        const float          *m = f->texSys->uv;
+
+        CHECK(fabsf(a->u - b->u - ((a->x - b->x) * m[0] + (a->y - b->y) * m[1] + (a->z - b->z) * m[2]) / (2.0f * width)) < 0.001f);
+    }
     Gpu_Forget();
     Map_Free(map);
 }
@@ -564,6 +736,16 @@ static void test_sprites(const Map *map)
     for (i = 0; i < 256; i++)
         tint[i] = (uint8_t) (i ^ 1);
     memset(px, 7, sizeof px);
+    Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);       /* the map's textures are there */
+    Gpu_End();
+    for (i = 0; i < 2; i++) {             /* no room for its texture, then some */
+        g_refuse = i == 0;
+        Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+        Gpu_Sprite(9, 9, &pic, NULL, 0, at, 0, dark, 0, 255);
+        Gpu_End();
+        Gpu_Show(NULL, 0, 0);
+        CHECK(g_picture.draws == i);
+    }
     Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
     live = g_live;
     Gpu_Sprite(3, 5, &pic, NULL, 0, at, 0, dark, 0, 255);
@@ -664,6 +846,18 @@ int main(int argc, char **argv)
     for (i = 1, k = 0; i < PAL_GPU_TEXTURES; i++)
         k += g_texture[i].live && g_texture[i].loaded != (1 << g_texture[i].mips) - 1;
     CHECK(k == 0);
+    Gpu_Forget();
+    Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+    Gpu_End();
+    Gpu_Show(NULL, 0, 0);
+    for (i = 1, k = 0; i <= Gpu_Stats()->textures; i++)       /* the map's; the liquids' come after them */
+        if (g_texture[i].live) {          /* mips down to 8 texels, four at most: 32 x 32 has three */
+            const int side = g_texture[i].w < g_texture[i].h ? g_texture[i].w : g_texture[i].h;
+
+            CHECK(g_texture[i].mips == (side >= 64 ? 4 : side >= 32 ? 3 : side >= 16 ? 2 : 1));
+            k += side == 32 || side == 16;
+        }
+    CHECK(k > 0);
 
     Gpu_SetLook(GPU_LOOK_COMBINED);       /* the light textures come, everything else as before */
     test_world(map, light, 2);
@@ -704,6 +898,9 @@ int main(int argc, char **argv)
     Gpu_SetLook(GPU_LOOK_COMBINED);
     test_walk(map);
     test_still(map);
+    test_full(map);
+    test_stale(map);
+    test_no_page(map);
     test_sprites(map);
     k = g_live;
     Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
@@ -786,6 +983,7 @@ int main(int argc, char **argv)
     Map_Free(map);
     test_glow();
     test_liquid();
+    test_sequence();
     for (k = 0; k < 2; k++) {             /* a third argument: every map, else the worst ones */
         static const char *const maps[] = { "CAMPUS", "DOWNTOWN", "BAMC", "COMPANY", "MISSION", "MDEPOT", "MALL", "MCC", "CATHEDRA",
             "COLOSSUS", "DOME", "GENERATE", "ILABS", "KAW1", "KAW2", "KAW3", "NUCLEAR", "PRISON", "PROVING", "RIVER", "SEWER",

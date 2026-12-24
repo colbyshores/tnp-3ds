@@ -81,6 +81,7 @@ typedef struct MenuHost {
     void        (*rebindDefaults)(void);
     int         (*cdPresent)(void);                          /* CD tracks to play */
     int         (*padIsKeys)(void);                          /* no joystick to switch on */
+    int         (*noChip)(void);                             /* the 3D card was asked for and is not there */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 void Menu_Refresh(void);     /* read the variables of the open screen again */

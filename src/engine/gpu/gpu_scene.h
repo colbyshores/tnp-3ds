@@ -51,8 +51,8 @@ void Gpu_Face(const MapFace *face, int brush, int alpha);
  * picture; rgb is its light before clamp and gamma, or with `final` its colour. */
 void Gpu_Sprite(int sheet, int frame, const SpriteFrame *picture, const uint8_t *tint, int tintNo,
                 const Ren_Vec3 corner[4], int mirror, const float rgb[3], int final, int alpha);
-/* That light for a sprite at `q` over a face of the floor or none (0x48e520). */
-void Gpu_SpriteLight(float rgb[3], const MapFace *floor, const float q[3], int glowing);
+/* That light for a sprite with its middle at `q` and its actor at `origin`, over a face of the floor or none (0x48e520). */
+void Gpu_SpriteLight(float rgb[3], const MapFace *floor, const float q[3], const float origin[3], int glowing);
 /* A particle: its middle on the screen, in the view's pixels, its depth and its half size in pixels of a
  * 640 x 480 screen; a line in the world. `ink`: a palette index. */
 void Gpu_Particle(float x, float y, float depth, float half, uint8_t ink, int alpha);
@@ -63,7 +63,7 @@ void Gpu_End(void);
 void Gpu_Show(const uint8_t *over, int w, int h);
 
 /* What the last picture took, for the profile and the tests. */
-typedef struct { int faces, triangles, draws, sprites, textures, textureBytes; } GpuStats;
+typedef struct { int faces, triangles, draws, sprites, textures, textureBytes, groups; } GpuStats;
 const GpuStats *Gpu_Stats(void);
 
 /* Everything that belongs to the map goes. */

@@ -25,6 +25,7 @@
 #include "engine_players.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
+#include "gpu/gpu_scene.h"
 #include "input/bind.h"
 #include "input/input.h"
 #include "menu/menu.h"
@@ -186,6 +187,54 @@ static void test_command_line(void)
     CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
     quit();
     g_look = NULL;
+    (void)remove(USERDEF_FILE);
+}
+
+/* Pixels where the menu says something about its item, in the game's own font. */
+static int note_pixels(void)
+{
+    static uint8_t fb[320 * 200];
+    int            i, n = 0;
+
+    CHECK(Menu_Font() != NULL && Menu_Draw(fb, 320, 200, Menu_Font(), 15) > 0);
+    for (i = 188 * 320; i < 200 * 320; i++)
+        n += fb[i] != 0;
+    return n;
+}
+
+/* A choice without a chip (there is none under SDL's dummy driver): the software draws, the choice stays and is
+ * saved, the menu says why, and it can be taken back. What the console changes, an open menu shows. */
+static void test_no_chip(void)
+{
+    int i;
+
+    boot(1);
+    (void)Console_SetFloat(Console_FindVariable("gpu_renderer"), 1.0f);
+    Engine_FollowRenderer();
+    CHECK(!Gpu_On() && Engine_MenuValue("gpu_renderer", -1.0f) == 1.0f);
+    CHECK(Userdef_Save() == 1 && has("gpu_renderer 1"));
+    Menu_Open();
+    Menu_Move(4); Menu_Activate(); Menu_Move(2); Menu_Activate(); Menu_Activate();
+    CHECK(strcmp(Menu_Title(), "VIDEO MODES") == 0 && Menu_ItemValue(0) == 1.0f && !Menu_ItemGreyed(0));
+    CHECK(note_pixels() > 100);
+    Console_StuffCmd("gpu_renderer 0", 0);
+    Engine_FollowRenderer();
+    CHECK(Menu_ItemValue(0) == 0.0f && note_pixels() == 0);
+    Menu_Adjust(1);
+    CHECK(strcmp(Menu_PendingCommand(), "gpu_renderer 1") == 0);
+    (void)Menu_TakePendingCommand();
+    Menu_Adjust(-1);
+    CHECK(strcmp(Menu_PendingCommand(), "gpu_renderer 0") == 0);
+    (void)Menu_TakePendingCommand();
+    Menu_Close();
+    for (i = 0; i < 4; i++) {                 /* any number but 0 */
+        static const char *const cmd[4] = { "blackandwhite 01", "blackandwhite 00", "blackandwhite -1", "blackandwhite 0" };
+
+        Console_StuffCmd(cmd[i], 0);
+        CHECK(Engine_BlackAndWhite() == (i % 2 == 0));
+    }
+    quit();
+    CHECK(has("gpu_renderer 0"));
     (void)remove(USERDEF_FILE);
 }
 
@@ -406,6 +455,7 @@ int main(int argc, char **argv)
     test_restart();
     (void)remove("tnp.cfg");
     test_command_line();
+    test_no_chip();
     test_file();
     test_inventory();
     test_keys();

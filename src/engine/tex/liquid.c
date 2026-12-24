@@ -26,6 +26,7 @@ typedef struct {
     uint8_t *warped;                          /* the newest, one of `buffer` */
     uint8_t *buffer[2];                       /* in turns: the last picture may still be drawn */
     int     at[3];                            /* the phase and scroll `warped` was made for */
+    int   width, height;                  /* of its texture, once that was loaded; 0 = not yet */
 } Liquid;
 
 static Liquid *g_liquid;
@@ -78,6 +79,17 @@ static int liquid_steps(double x, int period)
     const int n = (int)((int64_t)x % period);
 
     return n < 0 ? n + period : n;
+}
+
+/* The whole number nearest to x, the even one of two, whatever the FPU is set to (PAL_FpuBeginRender chops). */
+static int64_t nearest(double x)
+{
+    const int64_t n = (int64_t)x;
+    const double  rest = x - (double)n;
+
+    if (rest > 0.5 || (rest == 0.5 && (n & 1) != 0))
+        return n + 1;
+    return rest < -0.5 || (rest == -0.5 && (n & 1) != 0) ? n - 1 : n;
 }
 
 /* "elec0%d" with n = 3 is "elec03". */
@@ -243,8 +255,8 @@ static const uint8_t *liquid_pixels(Liquid *q, int n, int *w, int *h)
     }
     if (q->tex[n] == NULL)
         return NULL;
-    *w = Tex_Width(q->tex[n]);
-    *h = Tex_Height(q->tex[n]);
+    *w = q->width = Tex_Width(q->tex[n]);
+    *h = q->height = Tex_Height(q->tex[n]);
     return mip[0].pixels;
 }
 
@@ -253,8 +265,8 @@ void Tex_LiquidWarpTexel(int amplitude, int phase, int uScroll, int vScroll, int
 {
     const int32_t *sine = liquid_sine();
 
-    *srcX = (((amplitude * sine[(phase + y) & 127] + x * 65536) >> 16) + uScroll) & (width - 1);
-    *srcY = (((amplitude * sine[(phase + x) & 127] + y * 65536) >> 16) + vScroll) & (height - 1);
+    *srcX = (((amplitude * sine[(phase + y) & 127]) >> 16) + x + uScroll) & (width - 1);
+    *srcY = (((amplitude * sine[(phase + x) & 127]) >> 16) + y + vScroll) & (height - 1);
 }
 
 /* 0x4860c0. A column's vertical and a row's horizontal shift are the same for all of it, so
@@ -319,7 +331,6 @@ int Tex_LiquidImage(int entry, float seconds, LiquidImage *out)
 int Tex_LiquidChip(int entry, float seconds, int *frame, float scroll[2], int *sequence)
 {
     const Liquid  *q;
-    const uint8_t *src;
     int            w, h;
 
     if (entry < 0 || entry >= g_count)
@@ -330,15 +341,18 @@ int Tex_LiquidChip(int entry, float seconds, int *frame, float scroll[2], int *s
     *sequence = q->sequence;
     scroll[0] = scroll[1] = 0.0f;
     if (q->sequence) {
-        *frame = liquid_steps(chop24((double)seconds / chop24(1.0 / (double)q->speed)), q->amplitude);
+        /* 0x4860f4, measured on the original: outside that bracket, so to the nearest */
+        *frame = liquid_steps((double)nearest((double)q->speed * (double)seconds), q->amplitude);
         return 1;
     }
     /* 0x48628e: twice the software's phase, which is two turns in 128 steps: so eight pictures make one turn.
      * PORT DECISION: retail takes the scroll modulo half a picture, and it jumps back each time; here it is
      * modulo a whole one, at the same speed. */
-    *frame = (int)(llrint(2.0 * (double)q->speed * (double)seconds) & 127) >> 4;
-    src = liquid_pixels(&g_liquid[entry], 0, &w, &h);
-    if (src == NULL)
+    *frame = (int)(nearest(2.0 * (double)q->speed * (double)seconds) & 127) >> 4;
+    /* Its size, but not its texels: the chip has them, and a full zone throws them out again and again. */
+    w = q->width;
+    h = q->height;
+    if (w == 0 && liquid_pixels(&g_liquid[entry], 0, &w, &h) == NULL)
         return 0;
     scroll[0] = (float)fmod((double)q->uScroll * (double)seconds, (double)w) / (float)w;
     scroll[1] = (float)fmod((double)q->vScroll * (double)seconds, (double)h) / (float)h;
@@ -354,6 +368,8 @@ int Tex_LiquidChipImage(int entry, int frame, int *width, int *height, uint8_t *
     if (entry < 0 || entry >= g_count)
         return 0;
     q = &g_liquid[entry];
+    if (frame < 0 || frame >= (q->sequence ? q->amplitude : LIQUID_GPU_FRAMES))
+        return 0;
     src = liquid_pixels(q, q->sequence ? frame : 0, width, height);
     if (src == NULL)
         return 0;
@@ -384,5 +400,6 @@ void Tex_LiquidFlush(void)
             g_liquid[i].buffer[n] = NULL;
         }
         g_liquid[i].warped = NULL;
+        g_liquid[i].width = g_liquid[i].height = 0;
     }
 }

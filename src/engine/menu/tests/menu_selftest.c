@@ -39,6 +39,8 @@ static int g_ingame;
 static int host_in_game(void) { return g_ingame; }
 static const char *g_title = "Crown Plaza";
 static const char *host_title(void) { return g_title; }
+static int g_none;                          /* no 3D card */
+static int host_none(void) { return g_none; }
 static float host_value(const char *cvar, float d)
 {
     return strcmp(cvar, "MIDI_VOLUME") == 0 ? 0.1f : strcmp(cvar, "gpu_renderer") == 0 ? 0.0f : d;
@@ -61,10 +63,32 @@ static int host_slot(int slot, char *out, size_t cap)
 
 static void type(const char *s) { while (*s) Menu_TypeChar(*s++); }
 
+/* Is the note in the picture? The font has only h, i, j and k, and the line that is there otherwise has none of them.
+ * (The look with the game's own font: settings_selftest.) */
+static int note_is_drawn(void)
+{
+    static uint8_t blob[4 + 4 * 4 + 4 * (8 + 4)], fb[320 * 200];
+    TextFont       f;
+    int            i, n = 0;
+
+    put32(blob, 4);
+    for (i = 0; i < 4; i++) {
+        put32(blob + 4 + 4 * i, 20 + i * 12);
+        put16(blob + 20 + i * 12, 2);
+        put16(blob + 22 + i * 12, 2);
+        memset(blob + 28 + i * 12, 1, 4);
+    }
+    check(Text_FontFromSFD(blob, sizeof blob, 'h', &f), "a font of four letters");
+    (void)Menu_Draw(fb, 320, 200, &f, 9);
+    for (i = 180 * 320; i < 200 * 320; i++)
+        n += fb[i] != 0;
+    return n > 0;
+}
+
 static void test_save_load(void)
 {
     static const MenuHost host = { host_in_game, host_slot, host_title, host_value, NULL,
-                                   host_on, host_bind, host_reset, host_cd };
+                                   host_on, host_bind, host_reset, host_cd, NULL, host_none };
 
     Menu_SetHost(&host);
     g_ingame = 0;
@@ -167,6 +191,15 @@ static void test_save_load(void)
     check(strcmp(Menu_PendingCommand(), "gpu_renderer 1") == 0 && Menu_PendingType() == 4, "the chip draws");
     (void)Menu_TakePendingCommand();
     check(!Menu_ItemGreyed(1) && !Menu_ItemGreyed(2), "now there is");
+    check(Menu_ItemNote(0)[0] == '\0' && !note_is_drawn(), "nothing to say about the card");
+    g_none = 1;                             /* there is none: said, but the choice can be taken back */
+    check(Menu_ItemNote(0)[0] != '\0' && !Menu_ItemGreyed(0), "no card");
+    check(note_is_drawn(), "and the picture says so");
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "gpu_renderer 0") == 0 && Menu_ItemNote(0)[0] == '\0', "software again");
+    Menu_Adjust(1);
+    (void)Menu_TakePendingCommand();
+    g_none = 0;
     Menu_Move(2);
     Menu_Adjust(1);
     check(strcmp(Menu_PendingCommand(), "gpu_light 1") == 0, "bright");
