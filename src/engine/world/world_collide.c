@@ -29,10 +29,8 @@
  *   PD-WC3 Fixed-size lists: a move keeps up to WC_MAX_TOUCH touched triggers and
  *          WC_MAX_EVENT events. Retail shares a pool of 256 touches between all moves and
  *          dies on event overflow; the port drops the excess.
- *   PD-WC4 PushTurn moves each actor by the exact rigid displacement. Retail subtracts
- *          two matrices, one of the turn and one of the brush's other angles, which is
- *          the same thing unless the brush is tilted on a second axis. An actor whose
- *          origin is the pivot itself is not pushed.
+ *   PD-WC4 An actor whose origin is the pivot of a turning brush is not pushed. Retail never
+ *          gets past him (0x467c20, line 92813: its loop goes on with the same actor).
  *
  * Provenance: spec-derived (GPL v2 posture), see world_collide.h.
  */
@@ -353,6 +351,8 @@ static int clip_face(Clip *k, const MapFace *f, const double nf[3], double wf, i
         }
         if (k->limit < k->t)
             return 0;
+    } else {
+        strict = 1;                             /* no nearest point: 0x466cd0, line 91839 */
     }
     return !strict || !(fabs(k->limit) < fabs(k->t));
 }
@@ -1910,47 +1910,43 @@ void WorldCollide_SendMessages(World *w, const WorldMove *m, const float total[3
 
 /* ---- brushes pushing actors (0x467c20) ---------------------------------- */
 
-/* Sine and cosine of the three angles before and after a turn: the same for every point the
- * turn carries, and dearer than the rest of it. */
-typedef struct Turn { float sp, cp, sr, cr, sy, cy; } Turn;
-
-static void turn_make(Turn *t, const float a[3])
+/* World = Rz(yaw) Rx(pitch) Ry(-roll) local, as brushes are posed (0x43eb10). */
+static void turn_rows(const float ang[3], float r[3][3])
 {
-    t->sp = sinf(a[0]); t->cp = cosf(a[0]);
-    t->sr = sinf(a[1]); t->cr = cosf(a[1]);
-    t->sy = sinf(a[2]); t->cy = cosf(a[2]);
+    const float sp = sinf(ang[0]), cp = cosf(ang[0]);
+    const float sr = sinf(ang[1]), cr = cosf(ang[1]);
+    const float sy = sinf(ang[2]), cy = cosf(ang[2]);
+    const float m[3][3] = { { cr,       0.0f, -sr      },
+                            { -sp * sr, cp,   -sp * cr },
+                            { cp * sr,  sp,   cp * cr  } };
+    int c;
+
+    for (c = 0; c < 3; c++) {
+        r[0][c] = cy * m[0][c] - sy * m[1][c];
+        r[1][c] = sy * m[0][c] + cy * m[1][c];
+        r[2][c] = m[2][c];
+    }
 }
 
-static void turn_point(const float pivot[3], const Turn *from, const Turn *to,
-                       const float point[3], float out[3])
-{
-    /* World = Rz(yaw) Rx(pitch) Ry(-roll) local, as brushes are posed (0x43eb10). Undo
-     * the old pose, then apply the new one. */
-    float sp = from->sp, cp = from->cp, sr = from->sr, cr = from->cr;
-    float sy = from->sy, cy = from->cy;
-    float x = point[0] - pivot[0], y = point[1] - pivot[1], z = point[2] - pivot[2];
-    float a, b, c, v;
-
-    a = cy * x + sy * y;   v = -sy * x + cy * y;
-    b = cp * v + sp * z;   v = -sp * v + cp * z;
-    c = -sr * a + cr * v;  a = cr * a + sr * v;
-    sp = to->sp; cp = to->cp; sr = to->sr; cr = to->cr;
-    sy = to->sy; cy = to->cy;
-    v = sr * a + cr * c;   a = cr * a - sr * c;
-    c = sp * b + cp * v;   b = cp * b - sp * v;
-    out[0] = cy * a - sy * b - x;
-    out[1] = sy * a + cy * b - y;
-    out[2] = c - z;
-}
-
+/* 0x4627e0 with 0x43f3c0. PINNED, and not what one would write: with A the pose before and B
+ * the one after, retail applies A^-1 B to the place relative to the pivot, in the world's axes,
+ * where B A^-1 is the turn. The two are the same for a brush that turns about one axis and
+ * stands at no angle about the others. A rider of MISSION's catapult, which swings up about its
+ * roll axis at a yaw of 0.066, is carried about the world's y axis and not about the arm's. */
 void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const float to[3],
                              const float point[3], float out[3])
 {
-    Turn a, b;
+    const float d[3] = { point[0] - pivot[0], point[1] - pivot[1], point[2] - pivot[2] };
+    float       a[3][3], b[3][3], r[3];
+    int         i, k;
 
-    turn_make(&a, from);
-    turn_make(&b, to);
-    turn_point(pivot, &a, &b, point, out);
+    turn_rows(from, a);
+    turn_rows(to, b);
+    for (i = 0; i < 3; i++) {
+        for (k = 0; k < 3; k++)
+            r[k] = a[0][i] * b[0][k] + a[1][i] * b[1][k] + a[2][i] * b[2][k];
+        out[i] = r[0] * d[0] + r[1] * d[1] + r[2] * d[2] - d[i];
+    }
 }
 
 /* Whom a moving brush can push at all: solid, linked, not its own, and in the box m->mins to
@@ -2134,13 +2130,27 @@ static float push_linear(World *w, int slot, const float step[3], float dt)
     return take / l;
 }
 
+/* How far a turning brush means to carry what is in its way, as retail has it (0x43edb0 and
+ * lines 92801 to 92812): M D x - M x, with D the turn of this step, M the angles of the axes
+ * that do NOT turn, and x the place relative to the pivot, in the world's axes. That is the
+ * true displacement as long as M is the identity. For a brush that turns about one axis while
+ * it stands at an angle about another, x should have been taken back by M first; so somebody on
+ * an arm that swings up while it points 90 degrees round is pushed sideways. */
+static void push_offset(float after[3][3], float rest[3][3], const float x[3], float out[3])
+{
+    int i;
+
+    for (i = 0; i < 3; i++)
+        out[i] = after[i][0] * x[0] + after[i][1] * x[1] + after[i][2] * x[2] -
+                 (rest[i][0] * x[0] + rest[i][1] * x[1] + rest[i][2] * x[2]);
+}
+
 static float push_turn(World *w, int slot, const float turn[3], float dt)
 {
     WorldMove      m, other;
     const float   *lo, *hi;
-    float          from[3], to[3], frac = 1.0f, limit;
+    float          still[3], rest[3][3], step[3][3], after[3][3], frac = 1.0f, limit;
     const Entity  *brush;
-    Turn           old, new;
     int            count, i, j, s, p, n = 0;
     const MapFace *f = push_begin(w, slot, dt, &m, &count, &lo, &hi);
 
@@ -2148,17 +2158,23 @@ static float push_turn(World *w, int slot, const float turn[3], float dt)
     if (f == NULL || !(limit > 0.0f))
         return 1.0f;
     brush = Entity_ConstAt(w->pool, slot);
-    from[0] = getf(brush, ENTITY_O_PITCH);
-    from[1] = getf(brush, ENTITY_O_ROLL);
-    from[2] = getf(brush, ENTITY_O_YAW);
+    still[0] = getf(brush, ENTITY_O_PITCH);
+    still[1] = getf(brush, ENTITY_O_ROLL);
+    still[2] = getf(brush, ENTITY_O_YAW);
     for (i = 0; i < 3; i++) {
-        to[i] = from[i] + turn[i];
+        /* An axis turns by its speed (line 92640), also in a step that finds it at its goal. */
+        if (turn[i] != 0.0f || fabsf(getf(brush, WC_O_TURN_SPEED + 4u * (unsigned)i)) > 0.001f)
+            still[i] = 0.0f;
         m.mins[i] = m.origin[i] - m.radius;
         m.maxs[i] = m.origin[i] + m.radius;
     }
     limit *= m.radius + 64.0f;
-    turn_make(&old, from);
-    turn_make(&new, to);
+    turn_rows(still, rest);
+    turn_rows(turn, step);
+    for (i = 0; i < 3; i++)
+        for (j = 0; j < 3; j++)
+            after[i][j] = rest[i][0] * step[0][j] + rest[i][1] * step[1][j] +
+                          rest[i][2] * step[2][j];
     lists_need(w);
     for (j = 0; j < L.actors; j++) {
         const Entity *e = &w->pool->slots[L.actor[j]];
@@ -2176,8 +2192,8 @@ static float push_turn(World *w, int slot, const float turn[3], float dt)
             continue;                                                       /* PD-WC4 */
         k = (getf(e, ENTITY_O_RADIUS) + l) / l;
         for (i = 0; i < 3; i++)
-            at[i] = m.origin[i] + d[i] * k;
-        turn_point(m.origin, &old, &new, at, m.delta);
+            d[i] *= k;
+        push_offset(after, rest, d, m.delta);
         l = len3(m.delta);
         memset(&h, 0, sizeof h);
         h.dist = limit;

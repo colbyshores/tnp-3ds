@@ -27,6 +27,7 @@
 #define WC_O_HEADING     0x18u   /* measured heading                                 */
 #define WC_O_CARRY       0x80u   /* extra velocity for one frame (movers, scripts)   */
 #define WC_O_TURN_DELTA  0x8cu   /* polyobj: angle change of its last step           */
+#define WC_O_TURN_SPEED  0xc4u   /* polyobj: pitch, roll, yaw a second               */
 #define WC_O_STEP        0x16cu  /* step height                                      */
 #define WC_O_RIDING      0x1b4u  /* slot of the polyobj stood on, -1 = none          */
 
@@ -124,8 +125,8 @@ void WorldCollide_SendMessages(World *w, const WorldMove *m, const float total[3
 float WorldCollide_PushLinear(World *w, int slot, const float step[3], float dt);
 float WorldCollide_PushTurn(World *w, int slot, const float turn[3], float dt);
 
-/* Where a point carried by a polyobj goes when the polyobj turns from angles `from` to
- * `to` (pitch, roll, yaw) about `pivot`: the displacement (0x4627e0). */
+/* How far a polyobj carries a rider at `point` when it turns from angles `from` to `to` (pitch,
+ * roll, yaw) about `pivot` (0x4627e0): the displacement, right for a turn about one axis only. */
 void WorldCollide_TurnOffset(const float pivot[3], const float from[3], const float to[3],
                              const float point[3], float out[3]);
 

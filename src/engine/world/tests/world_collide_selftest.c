@@ -1468,6 +1468,60 @@ static void rising(void)
     }
 }
 
+/* An arm that swings up about its roll axis while it points 0.5 round, as MISSION's catapult
+ * does at 0.066. The numbers are the products retail forms (0x43edb0, 0x43f3c0), worked out
+ * apart from the port; in brackets what a rigid turn would give. */
+static void swinging_arm(void)
+{
+    const float lo[3] = { -150, -50, -10 }, hi[3] = { -50, 50, 0 };
+    const float before[3] = { 0, 0, 0.5f }, after[3] = { 0, -0.2f, 0.5f }, turn[3] = { 0, -0.2f, 0 };
+    const float pivot[3] = { 0, 0, 0 }, at[3] = { -100, 10, 1 };
+    Entity     *a, *b;
+    float       by[3];
+    int         as, bs, i;
+
+    printf("an arm that swings up\n");
+    WorldCollide_TurnOffset(pivot, before, after, at, by);
+    near_(by[0], 2.19201f, 1e-3f, "a rider is carried about the world's axis (1.63)");
+    near_(by[1], 0.0f, 1e-3f, "and not sideways (0.89)");
+    near_(by[2], 19.84700f, 1e-3f, "and up (16.46)");
+
+    reset();
+    (void)floor_at(-400, -400, 400, 400, -200, 0);
+    brush(0, lo, hi, 0);
+    start();
+    a = actor(&as, at[0], at[1], at[2], WC_F_SOLID);
+    b = brush_actor(&bs, 0, 0);
+    Entity_SetFloat(b, ENTITY_O_YAW / 4u, 0.5f);
+    Entity_SetFloat(b, ENTITY_O_RADIUS / 4u, 200.0f);
+    near_(WorldCollide_PushTurn(&T.world, bs, turn, DT), 1.0f, 0.0f, "the arm swings");
+    near_(pos(a, 0), -100.0f + 2.09334f, 1e-3f, "who lies on it is thrown along it (1.77)");
+    near_(pos(a, 1), 10.0f + 1.14360f, 1e-3f, "to the side (0.97)");
+    near_(pos(a, 2), 22.81571f, 1e-3f, "and up (19.09)");
+
+    /* The same with a pitch that has a speed but is at its goal, so that its step is 0: it
+     * counts as turning (line 92640) and stays out of the sum, which leaves the direction as above. */
+    Entity_SetOrigin(a, at[0], at[1], at[2]);
+    Entity_SetFloat(b, ENTITY_O_PITCH / 4u, 0.05f);
+    Entity_SetFloat(b, WC_O_TURN_SPEED / 4u, 1.0f);
+    (void)WorldCollide_PushTurn(&T.world, bs, turn, DT);
+    ok(pos(a, 0) > -99.0f, "a pitch at its goal: he is thrown");
+    near_((pos(a, 1) - at[1]) / (pos(a, 0) - at[0]), 0.54630f, 1e-3f, "in the same direction");
+    Entity_SetFloat(b, ENTITY_O_PITCH / 4u, 0.0f);
+    Entity_SetFloat(b, WC_O_TURN_SPEED / 4u, 0.0f);
+
+    /* A step in which his place moves by 1 or less touches nobody (line 92809): from a certain
+     * step rate on NUCLEAR's revolving door goes through people, in retail as here. */
+    for (i = 0; i < 2; i++) {
+        const float small[3] = { 0, i == 0 ? -0.0085f : -0.0095f, 0 };
+
+        Entity_SetOrigin(a, at[0], at[1], at[2]);
+        World_ClearMessages(&T.world, bs);
+        (void)WorldCollide_PushTurn(&T.world, bs, small, DT);
+        ok((msg(bs, 0x11, NULL) != NULL) == (i == 1), i == 0 ? "by 0.94 it does not touch him" : "by 1.04 it does");
+    }
+}
+
 int main(void)
 {
     Zone *zone;
@@ -1498,6 +1552,7 @@ int main(void)
     hurting();
     order();
     rising();
+    swinging_arm();
     Phys_FreeGrids(&T.world.embeddedGrids);
     printf("\n%s (%d failures)\n", failures == 0 ? "PASS" : "FAIL", failures);
     Zone_Destroy(zone);

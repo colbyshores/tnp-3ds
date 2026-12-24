@@ -231,7 +231,7 @@ Texture place of a corner `p`, `d = p - surfaceOrigin` (0x48e2e5):
   Texture place of the warped kinds: `u = dot(m,p)/(2w) + fmod(scrollU*t*2/w, 1)/2`, `v = dot(n,p)/(2h) + fmod(scrollV*t*2/h, 1)/2`,
   with `m`, `n` as in the file and `p` the corner itself: **no surface origin and no originU/V** (the loader clears
   them, end of 0x493f00). The picture is twice as large as on other faces. A scroll jumps back after each half picture. (P, M)
-* Frame kinds (teleporter, monitor, ...): one texture per frame, plain texture place. (P)
+* Frame kinds (teleporter, monitor, ...): one texture per frame, plain texture place, frame = `round(speed*t) mod count` (0x4860f4). (P, M)
 * Mip 0 only. They **are lit** by the corner colours. (P)
 
 ## 4. Everything else
@@ -277,8 +277,9 @@ Light of a plain sprite, at its middle `q`:
 face under the actor (0x483ac0), corner colours c_j at p_j, dimmers added:
     c = sum(c_j / |q-p_j|^2) / sum(1 / |q-p_j|^2)      # or c_j itself, if closer than 1
 no such face:  c = 150,150,150
-flag 0x400000 (glowing):  c += 150, or only += 50 when a moving light reaches it
-each moving light with distance <= R (section 2.4, with flicker) AND d2 < r*r, r the plain radius:
+flag 0x400000 (glowing):  c += 150, or only += 50 when a moving light is within its flickering R of the
+                          actor's origin (the mask of 0x486b90; tested at 0x48eae2), whatever it adds itself
+each moving light within R (section 2.4, with flicker) of the actor's origin AND d2 < r*r, r the plain radius, d from `q`:
     c += light.rgb * (r*r - d2)/(r*r)
 then as for corners: max(32), clamp, gamma, mask.  One colour for the whole sprite.
 ```
@@ -312,7 +313,7 @@ light. (P) Faces without flags 2 and 4 but with 0x80000 are drawn in state 2 wit
 
 Menu "Blit Overlays": AUTO (`d3d_blit2dauto` 1) copies unless the card reports alpha blending together with bit 0x80
 (alpha compare or transparent textures); ON and OFF = `d3d_blit2d` (0x4a4310, 0x4a4680). (P)
-Pictures wider than 256 are cut in two halves (0x434140). (I)
+Pictures wider than 256 are cut in two halves (0x434140). (P)
 
 ### 4.7 Screen flashes and palette effects
 
@@ -344,7 +345,7 @@ rhw = 1/w
   far is kept as a 32 bit float. For the last triangle the first corner that beats -1 is taken. Done like this the
   list is equal to the original's in 16876 of 16879 faces; plain float or double arithmetic missed 1666 of 8281.
 * A face with more than 61 corners is not drawn. The largest that ships has 32. (P)
-* World faces are drawn only if the SW span test finds them visible; for a GPU with a depth buffer this has no effect on the picture. (I)
+* World faces are drawn only if the SW span test finds them visible; for a GPU with a depth buffer this has no effect on the picture. (M: our pictures without that test agree)
 * The picture is as large as the mode; the field of view does not depend on the mode.
 
 ## 6. What only one of the modes shows
@@ -415,7 +416,7 @@ and no see-through faces). They show that the reading makes sense; they are not 
 
 ## 8. Open questions
 
-1. Not measured on the running original: frame liquids (teleporter, monitor), names over players, 2D by quads.
+1. Not measured on the running original: names over players, 2D by quads.
 2. Cards differed: 16 bit, 4 or 5 bits a texel channel, dither. Which look is "right" is a decision.
 3. Effects 0x4efc08 (54 actor effects) draw through the functions above; they were not read one by one for 3D.
 4. Users of blend state 3 (0x43a620), and any full-screen flash, were not found. A search by calls only.
@@ -482,6 +483,8 @@ Remote monitor: red and blue are 0 in the whole picture, with the player, a line
 | Acid with alpha 150 (NUCLEAR 1767) | frame 0 and 5: off 1.1; with phase 16 x frame 5.3; opaque 12.2 |
 | Opaque acid (COLOSSUS 5588), light on it | off 0.4; without its light 8.1; with phase 16 x frame 12.7 |
 | Scrolling acid (COLOSSUS 1512) at two times | off 0.5; without scroll 12 to 13; with phase 16 x frame 3.6 to 5.1 |
+| Frame liquid (MISSION 415, `elec0%d`) at two times | the frame of the formula: off 0.6; every other frame 7.5 to 12; without corner light 25.6 |
+| Glowing sprite, light with r = 96, R held at 144 | light up to 140 away: +50 (0.474 / 0.662 of the brightness against 0.469 / 0.661); 148 and 160 away: +150 (1.000). The plain radius 96 changes nothing in this |
 | Dimmer (COMPANY 7899) at 0, 0.5, 1 | off 0.7, 0.8, 0.7; without the dimmer 0.7, 9.6, 17.6 |
 | Particle, half size 1.5 / 1.92 / 3 / 4 | rows from the top 1,2 / 2,2,4 / 2,6,6,6,6,2 / 2,6,8,8,8,8,6,2 pixels; alpha 0.51 for the 128 kinds, 1 for the 255 kinds |
 | Lines | place and width as the formula with `g = Bx-Ay` gives; flags 0x200 and 0x1000 change nothing |
