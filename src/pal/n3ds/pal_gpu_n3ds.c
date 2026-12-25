@@ -75,7 +75,8 @@ static struct {
     /* for the log */
     u32                pictures;
     float              draws, most, longest;       /* the chip's time, and how full its commands' buffer was */
-    volatile float     ms;
+    volatile float     ms, hand[3];       /* see pal_gpu_info */
+    double             given;             /* when PAL_Gpu_Show passed it on */
     u32                least;             /* linear memory that was free at the worst */
     u32                early, earliest;   /* waits that ended before their time, and after how many ms at most */
 } *G;
@@ -340,6 +341,9 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->lights = LIGHTS;
     out->bytes = (int)(vramSpaceFree() + linearSpaceFree());
     out->ms = G->ms;
+    out->hand[0] = G->hand[0];
+    out->hand[1] = G->hand[1];
+    out->hand[2] = G->hand[2];
     out->depth = G->slider && n3ds_top_right(2) != NULL ? osGet3DSliderState() : 0.0f;
     /* PORT DECISION, the owner's: 256 on an Old 3DS, 512 on a New one, which has more memory */
     out->side = n3ds_large() ? 512 : 256;
@@ -836,10 +840,15 @@ static void draw(void *unused)
     C3D_FrameBuf one;
     int        i, n;
     float     ms;
+    const double began = PAL_Time_Seconds();
+    double       free;
 
     (void)unused;
     if (!C3D_FrameBegin(0))
         return;
+    free = PAL_Time_Seconds();
+    G->hand[0] = (float)((began - G->given) * 1000.0);
+    G->hand[1] = (float)((free - began) * 1000.0);
     G->ms = ms = C3D_GetDrawingTime();
     if (G->pictures++ > 0u) {
         G->draws += ms;
@@ -887,6 +896,7 @@ static void draw(void *unused)
     n3ds_flush((const void *)__ctru_linear_heap, __ctru_linear_heap_size);
     C3D_FrameEnd(GX_CMDLIST_FLUSH);
     n3ds_second();
+    G->hand[2] = (float)((PAL_Time_Seconds() - free) * 1000.0);
 }
 
 void PAL_Gpu_Wait(void)
@@ -914,6 +924,7 @@ void PAL_Gpu_Show(const pal_gpu_picture *p)
     count_memory();
     G->picture = *p;
     G->showing = 1;
+    G->given = PAL_Time_Seconds();
     jobs_later(draw, NULL);
 }
 

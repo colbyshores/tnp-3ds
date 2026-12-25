@@ -81,7 +81,8 @@ static struct Client {
     NetStatState   stat;
     uint8_t        was[ENTITY_MAX_SLOTS];       /* there is something in the engine's pool */
     int16_t        brush[ENTITY_MAX_SLOTS];     /* the brush it is, -1 = none */
-    int            again[NETYOU_PARTS + 1], agains;     /* slots where the engine's pool has been moved ahead of the states */
+    uint16_t       again[NETYOU_PARTS + 1];
+    int            agains;     /* slots where the engine's pool has been moved ahead of the states */
 
     struct {
         int       known, valid;         /* a whole BODY has come; it is moved here */
@@ -849,16 +850,17 @@ static void actors_show(void)
 {
     WorldPlayers *wp = EnginePlayers_Table();
     EntityPool   *view = Engine_EntityPool();
-    uint16_t     *list = N->state.drawn;
-    int           n = NetStateClient_Show(&N->state, &N->pool), i, all = 0;
+    const int     n = NetStateClient_Show(&N->state, &N->pool);
+    int           i, all = 0;
 
-    for (i = 0; i < N->agains; i++)     /* one may be there twice */
-        if (n < ENTITY_MAX_SLOTS)
-            list[n++] = (uint16_t)N->again[i];
-    N->agains = 0;
     for (i = 0; i < n; i++)
-        all |= actor_show(list[i]);
-    WorldEffects_Follow(list, n, all);  /* brushes follow their actors, nothing moves */
+        all |= actor_show(N->state.drawn[i]);
+    for (i = 0; i < N->agains; i++)     /* one may have been among those */
+        all |= actor_show(N->again[i]);
+    WorldEffects_Follow(N->state.drawn, n, all);        /* brushes follow their actors, nothing moves */
+    if (!all)
+        WorldEffects_Follow(N->again, N->agains, 0);
+    N->agains = 0;
     for (i = 0; i < ENGINE_PLAYERS_MAX; i++)            /* the states say nothing of health */
         if (wp->p[i].active && slot_ok(wp->p[i].entity) && N->was[wp->p[i].entity])
             Entity_SetHealth(&view->slots[wp->p[i].entity], wp->p[i].flags & 1u ? 100 : 0);
@@ -867,7 +869,7 @@ static void actors_show(void)
 static void ahead_of(int slot)          /* it is to be put back before the next picture */
 {
     if (N->agains < (int)(sizeof N->again / sizeof N->again[0]))
-        N->again[N->agains++] = slot;
+        N->again[N->agains++] = (uint16_t)slot;
 }
 
 /* What is fixed to him, as far as he is ahead of the states and turned by as much. */

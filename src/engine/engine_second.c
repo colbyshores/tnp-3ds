@@ -49,7 +49,7 @@ enum {
 #define MARKER_LIT  0.5f                  /* a time at which the area maps show the lit marker */
 
 /* What the picture is of. Another one: everything is drawn again. */
-typedef struct { int menu, page, section, choosing, far, first, game; uint32_t level; } View;
+typedef struct { int menu, page, section, choosing, far, first, game; uint32_t level, list; } View;
 
 static struct {
     int      state;                       /* 0 not asked, 1 there, -1 none */
@@ -273,6 +273,10 @@ static void touch(void)
          * presses nothing. */
         if (frame - S.frame > 1)
             S.finger = S.taken = 1;
+        if (!S.finger && S.view.menu && S.view.list != S.was.list) {
+            S.frame = frame;              /* the rows have changed under it: once they see them, with the next picture */
+            return;
+        }
         if (!S.finger)
             S.taken = press(x, y);
         S.finger = 1;
@@ -474,15 +478,16 @@ void Engine_SecondScreen(void)
         return;
     turn = (int) (Engine_FrameCount() % TURN);
     S.view.menu = Menu_IsOpen();
+    S.view.list = S.view.menu ? Menu_ListSerial() : 0u;
     S.view.choosing = EngineLevel_Choices(&levels, &selected);
     S.view.game = EngineLevel_InGame() ? EngineLevel_NetGame() : 0;
     if (S.view.game == 0 && S.view.page == LOWER_SCORES)
         turn_to(LOWER_MAP);
-    if (EngineLevel_State() == ENGINE_LEVEL_ENDED && !S.ended)
+    if (EngineLevel_State() == ENGINE_LEVEL_ENDED && S.view.game != 0 && !S.ended)
         turn_to(LOWER_SCORES);            /* once: they may look at something else */
     else if (EngineLevel_State() != ENGINE_LEVEL_ENDED && S.ended && S.view.page == LOWER_SCORES)
         turn_to(LOWER_MAP);               /* the next game */
-    S.ended = EngineLevel_State() == ENGINE_LEVEL_ENDED;
+    S.ended = EngineLevel_State() == ENGINE_LEVEL_ENDED && S.view.game != 0;
     i = World_LevelForName(name);
     S.place = i > 0 ? World_LevelTitle(i) : name;
     S.view.level = hash(2166136261u, name, strlen(name));

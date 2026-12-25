@@ -438,6 +438,23 @@ static void test_scores(void)
     CHECK(Hud_Scores_Signature(&wp, 4, 0) != Hud_Scores_Signature(&wp, 4, 1));
     CHECK(Hud_Scores_Draw(fb, 320, 200, &wp, 1, 0, "KAW3", Menu_Font()) > 200);
     CHECK(Hud_Scores_Draw(fb, 320, 200, &wp, 1, 0, "KAW3", NULL) == 0);
+    /* The longest name and the longest points: the name looks the same beside short ones. */
+    {
+        static uint8_t with[320 * 200], without[320 * 200];
+        int            x, y, other = 0, gap = 0;
+
+        World_PlayersInit(&wp);
+        wp.p[0].active = 1;
+        snprintf(wp.p[0].name, sizeof wp.p[0].name, "MMMMMMMMMMMMMMMMMMMM");
+        (void)Hud_Scores_Draw(without, 320, 200, &wp, 4, 0, "KAW3", Menu_Font());
+        wp.p[0].score = (int)0x8000ffffu;
+        (void)Hud_Scores_Draw(with, 320, 200, &wp, 4, 0, "KAW3", Menu_Font());
+        for (y = 110; y < 200; y++) {                   /* below the heading */
+            for (x = 0; x < 32 + 17 * 8; x++) other += with[y * 320 + x] != without[y * 320 + x];
+            for (x = 32 + 17 * 8; x < 32 + 18 * 8; x++) gap += with[y * 320 + x] > 1u;
+        }
+        CHECK(other == 0 && gap == 0);
+    }
 }
 
 static void test_bots(void)

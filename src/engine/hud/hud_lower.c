@@ -209,7 +209,7 @@ void Lower_DrawScores(uint8_t *fb, const LowerInput *in, const WorldPlayers *wp,
     text(fb, in, S_GREEN, Hud_Scores_Game(in->game), LOWER_W / 2, y);
     for (i = 0, y += 16; i < n && y + SCORE_H < LOWER_BOTTOM; i++, y += SCORE_H + 1) {
         const int font = s[i].here ? S_GREEN : S_DULL;
-        char      points[24];
+        char      points[24], name[16];
 
         fill(fb, x, y, SCORE_W, SCORE_H, s[i].here ? INK_DARK : INK_BACK);
         frame(fb, x, y, SCORE_W, SCORE_H, s[i].here ? INK_LIT : INK_DIM);
@@ -217,7 +217,8 @@ void Lower_DrawScores(uint8_t *fb, const LowerInput *in, const WorldPlayers *wp,
             snprintf(points, sizeof points, "%d(%d)", s[i].points, s[i].more);
         else
             snprintf(points, sizeof points, "%d", s[i].points);
-        text(fb, in, font, wp->p[s[i].player].name, x + 8 + (int) strlen(wp->p[s[i].player].name) * PITCH / 2, y + 4);
+        snprintf(name, sizeof name, "%.15s", wp->p[s[i].player].name);
+        text(fb, in, font, name, x + 8 + (int) strlen(name) * PITCH / 2, y + 4);
         text(fb, in, font, points, x + SCORE_W - 8 - (int) strlen(points) * PITCH / 2, y + 4);
     }
 }

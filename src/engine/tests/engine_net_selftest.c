@@ -340,6 +340,36 @@ static void test_review(void)
     NetClient_Data(out, NetMsg_WriteWelcome(out, &w));
     CHECK(NetG.role == NETROLE_NONE && Menu_IsOpen());
 
+    /* The port of a game that was joined is not that of the next one, hosted or joined. (Nobody answers there.) */
+    Menu_Close();
+    NetG.open = 0;
+    NetG.local = 1;
+    Console_StuffCmd("connect 127.0.0.1 28123", 0);
+    Engine_UpdateSubsystems();
+    CHECK(NetG.role == NETROLE_CLIENT && NetG.port == 28123);
+    EngineNet_Stop();
+    Console_StuffCmd("connect 127.0.0.1", 0);
+    Engine_UpdateSubsystems();
+    CHECK(NetG.role == NETROLE_CLIENT && NetG.port == 0);
+    EngineNet_Stop();
+    Console_StuffCmd("connect 127.0.0.1 28123", 0);
+    Engine_UpdateSubsystems();
+    EngineNet_Stop();
+    Console_StuffCmd("host KAW3 1", 0);
+    Engine_UpdateSubsystems();
+    CHECK(NetG.role == NETROLE_HOST && NetG.port == 0);
+    EngineNet_Stop();
+
+    /* Join Game does not say that there is no network before it has looked. */
+    Menu_Open(); Menu_Select(1); Menu_Activate(); Menu_Select(1); Menu_Activate();
+    CHECK(strcmp(Menu_Title(), "JOIN GAME") == 0 && EngineNet_LookWorks() == 1 && strstr(Menu_ItemNote(0), "Looking") != NULL);
+    frames(2);
+    CHECK(EngineNet_LookWorks() == 1);
+    Menu_Close();
+    frames(2);
+    NetG.local = 0;
+    EngineLevel_LeaveGame(1);
+
     NetG.role = NETROLE_CLIENT;                         /* and again, for what comes behind this */
     NetG.open = 1;
     CHECK(NetClient_Open() == 1);

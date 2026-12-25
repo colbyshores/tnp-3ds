@@ -1111,6 +1111,8 @@ typedef struct pal_gpu_info {
     int lights;                           /* that one draw may have */
     int bytes;                            /* room for textures, about */
     float ms;                             /* the chip's time for the last picture it has finished; 0 = not known */
+    float hand[3];                        /* ms, how the last picture came to the chip: until the second core turned to it,
+                                           * until the chip had finished the one before, and what handing it over took; or 0 */
     float depth;                          /* 0..1: how deep the player wants to see it (the 3DS's slider); 0 = flat */
     int side;                             /* the longest side a texture should have on this machine */
     int spare;                            /* room for wall textures beyond what the original's take, about */

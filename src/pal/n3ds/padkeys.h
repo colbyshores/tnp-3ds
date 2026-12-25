@@ -27,6 +27,7 @@
 static uint32_t g_chord;                 /* those now held that were pressed so */
 static int      g_used;                  /* this press of SELECT is not an Enter any more */
 static uint8_t  g_down[PAL_KEY_MAX];
+static uint32_t g_stale;                 /* held since something else was asked: nothing until they are let go */
 
 static void pad_key(pal_key key, int now, pal_key_fn fn)
 {
@@ -56,8 +57,12 @@ static void padkeys_step(uint32_t held, pal_key_fn fn)
         { KEY_X | KEY_ZL, PAL_KEY_V }, { KEY_START, PAL_KEY_F6 },
     };
     static uint32_t before;
-    const uint32_t  pressed = held & ~before;
+    uint32_t        pressed;
     size_t          i;
+
+    g_stale &= held;
+    held &= ~g_stale;
+    pressed = held & ~before;
 
     /* A button belongs to the set it was pressed in until it is let go: letting SELECT go
      * first must not turn a held "aim up" into a turn. */
@@ -79,12 +84,14 @@ static void padkeys_step(uint32_t held, pal_key_fn fn)
 /* The game stops being asked for a while. What is let go meanwhile is let go, but a SELECT
  * that was down was not meant as Enter. */
 static void padkeys_suspend(void) { g_used = 1; }
+/* It is asked again: what is down now was pressed for something else. */
+static void padkeys_back(uint32_t held) { g_stale = held; }
 
 /* The D-pad as a stick, for menus: its keys are weapon and item keys. The circle pad already
  * arrives there as the arrow keys and must not be reported twice. */
 static void padkeys_menu(uint32_t held, float axes[6])
 {
-    held &= ~g_chord;
+    held &= ~(g_chord | g_stale);
     memset(axes, 0, 6 * sizeof axes[0]);
     axes[0] = (held & KEY_DLEFT) ? -1.0f : (held & KEY_DRIGHT) ? 1.0f : 0.0f;
     axes[1] = (held & KEY_DUP) ? -1.0f : (held & KEY_DDOWN) ? 1.0f : 0.0f;

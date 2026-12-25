@@ -1,8 +1,8 @@
 # Multiplayer: design
 
 Status 2026-12-25: steps 1 to 5 are done. A game is hosted, found and joined from the menu, the command line or the console. Between a PC and
-an Old 3DS it was played over Wi-Fi in both directions (30 pictures a second), before the menu existed; the menu has not been used on
-a 3DS yet. Step 6 is begun. The owner's wish: network games 3DS with 3DS and 3DS with PC, as in their N2O and Forsaken ports.
+an Old 3DS it was played over Wi-Fi in both directions, 30 pictures a second; the emulator hosted by touch alone, and a PC joined it. The
+menu and the system's keyboard have not been used on a real 3DS yet. Step 6 is begun. The owner's wish: network games 3DS with 3DS and 3DS with PC, as in their N2O and Forsaken ports.
 
 ## What the original gives us
 
@@ -105,6 +105,9 @@ left as a difference is faded out. The camera is the host's, moved and turned by
 Measured on one PC, 60 frames a second: other players are drawn within 0.1 unit of where the host had them, also with 5 % loss and
 40 to 50 ms delay; the own player is 0.3 units off on a good line, 1 to 4 on that bad one (62 at the worst). About 11 KB a second go to
 each client and 5 come back.
+
+On an Old 3DS (KAW3, 30 pictures a second, 2026-12-25): as guest the network code takes 2.3 ms of a picture's 33, and 696 of 701 pictures were on
+time; as host with one guest 2.8 ms, 1947 of 1948 on time for a minute.
 
 ## Known risks
 

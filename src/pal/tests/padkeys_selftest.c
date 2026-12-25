@@ -68,6 +68,15 @@ int main(void)
     CHECK(step(0) == 1 && is(0, PAL_KEY_LSHIFT, 0) && step(0) == 0);
     CHECK(step(KEY_SELECT) == 0 && step(0) == 1 && is(0, PAL_KEY_ENTER, 1) && step(0) == 1);
 
+    /* The system's keyboard was closed with buttons that are still down: nothing until they are pressed again. */
+    CHECK(step(KEY_A) == 1);
+    padkeys_suspend();
+    padkeys_back(KEY_A | KEY_SELECT | KEY_CPAD_UP);
+    CHECK(step(KEY_A | KEY_SELECT | KEY_CPAD_UP) == 1);                 /* the old A is let go, and that is all */
+    padkeys_menu(KEY_A | KEY_SELECT | KEY_CPAD_UP, axes);
+    CHECK(step(KEY_A | KEY_CPAD_UP) == 0 && step(KEY_CPAD_UP) == 0 && step(KEY_CPAD_UP | KEY_B) == 1 && is(0, PAL_KEY_SPACE, 1));
+    CHECK(step(0) == 1 && step(KEY_CPAD_UP) == 1 && is(0, PAL_KEY_UP, 1) && step(0) == 1);
+
     /* Menus: the circle pad is keys already, the D-pad is a stick, not both. */
     padkeys_menu(KEY_CPAD_UP | KEY_CPAD_LEFT, axes);
     CHECK(axes[0] == 0.0f && axes[1] == 0.0f);

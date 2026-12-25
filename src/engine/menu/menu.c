@@ -260,7 +260,9 @@ static int         g_sel;
 #define FOUND_ROWS 6
 static menu_item   g_hosting[HOST_ROWS];        /* k_hosting with the levels there are for the game */
 static menu_item   g_join[FOUND_ROWS + 2];      /* the found games, the address, Back */
-static char        g_found[FOUND_ROWS][48], g_foundMore[FOUND_ROWS][64];
+static char        g_found[FOUND_ROWS][48], g_foundMore[FOUND_ROWS][64], g_foundWhere[FOUND_ROWS][32];
+static int         g_foundGone;                 /* the one that was selected has gone with this picture */
+static unsigned    g_listSerial;                /* goes up when a row holds something else */
 static int         g_founds;
 static char        g_told[160];                 /* MENU_TOLD */
 static int         g_toldWaits;
@@ -602,34 +604,51 @@ static void hosting_fill(void)
     g_hosting[HOST_MAP].hi = (float)(n > 1 ? n - 1 : 0);
 }
 
-/* The rows stay under the hand: whoever is at the address stays there when a game appears above it. */
+/* The rows stay under the hand: whoever is at a game or at the address stays there when others come and go. When it is
+ * his game that goes, he is at the address, and a press that was meant for the game does nothing. */
 static void join_fill(void)
 {
-    const int was = g_founds;
-    char      address[16];
+    const int was = g_founds, sel = g_sel;
+    char      address[16], where[FOUND_ROWS][32], mine[32] = "";
     int       i, n = 0;
 
+    if (sel >= 0 && sel < was)
+        snprintf(mine, sizeof mine, "%s", g_foundWhere[sel]);
     while (n < FOUND_ROWS && g_host.netGame != NULL &&
-           g_host.netGame(n, g_found[n], sizeof g_found[n], g_foundMore[n], sizeof g_foundMore[n]))
+           g_host.netGame(n, g_found[n], sizeof g_found[n], g_foundMore[n], sizeof g_foundMore[n])) {
+        where[n][0] = '\0';
+        if (g_host.netWhere != NULL)
+            (void)g_host.netWhere(n, where[n], sizeof where[n]);
         n++;
+    }
+    for (i = 0; i < n && i < was && strcmp(where[i], g_foundWhere[i]) == 0; i++)
+        ;
+    g_listSerial += n != was || i < n;
+    memcpy(g_foundWhere, where, (size_t)n * sizeof where[0]);
     memset(g_join, 0, sizeof g_join);
-    for (i = 0; i < n; i++)
+    for (i = 0; i < n; i++) {
         g_join[i].name = g_found[i];
+        g_join[i].cmd = "";
+    }
     text_of("net_address", address, sizeof address);
     g_join[n].name = address[0] != '\0' || g_typing ? "Address:" : "Type an Address";
     g_join[n].cmd = "net_address";
     g_join[n].type = 3;
     g_join[n + 1].name = "Back";
-    g_join[n].choices = g_join[n + 1].choices = NULL;
     g_join[n + 1].cmd = "";
-    for (i = 0; i < n; i++)
-        g_join[i].cmd = "";
     g_founds = n;
-    if (g_sel >= was && n != was)
-        g_sel += n - was;
-    else if (g_sel < was && g_sel >= n)
-        g_sel = n;
+    g_foundGone = 0;
+    if (sel >= was) {
+        g_sel = sel + n - was;
+    } else {
+        for (i = 0; i < n && strcmp(g_foundWhere[i], mine) != 0; i++)
+            ;
+        g_sel = i;                      /* n: the address */
+        g_foundGone = i == n;
+    }
 }
+
+unsigned Menu_ListSerial(void) { return g_listSerial; }
 
 int Menu_Looking(void) { return g_screen == MENU_JOIN; }
 
@@ -852,6 +871,8 @@ void Menu_TypeChar(int c)
             g_entry[n - 1u] = '\0';
     } else if (g_entryDigits && (c < '0' || c > '9') && c != '.') {
         return;
+    } else if (c == '%' && n == 1u && g_entry[0] == '%') {
+        return;                     /* a word that begins with two of them is a variable to the console */
     } else if (c >= ' ' && c < 127 && c != '"' && c != ';' && n < g_entryMost) {
         g_entry[n] = (char)c;       /* '"' and ';' would end the console command */
         g_entry[n + 1u] = '\0';
@@ -993,6 +1014,8 @@ int Menu_ItemValueText(int index, char *out, int outsz)
 void Menu_Move(int delta)
 {
     int n = Menu_ItemCount();
+
+    g_foundGone = 0;
     set_pending(NULL, 0);
     if (g_screen == MENU_CREDITS) {
         g_creditTop += delta;
@@ -1153,14 +1176,14 @@ static void activate(void)
         }
         break;
     case MENU_JOIN:
+        if (g_foundGone) break;
         if (g_sel == n - 1) { g_screen = MENU_MULTI; g_sel = 1; }
         else if (g_sel < g_founds) {
-            char where[32], buf[48];
+            char buf[48];
 
-            if (g_host.netWhere != NULL && g_host.netWhere(g_sel, where, sizeof where)) {
-                snprintf(buf, sizeof buf, "connect %s", where);
+            snprintf(buf, sizeof buf, "connect %s", g_foundWhere[g_sel]);
+            if (g_foundWhere[g_sel][0] != '\0')
                 set_pending(buf, 0);
-            }
         }
         else if (entry_done("net_address", "Address of the host, as 192.168.0.10", 15u, 1) && g_entry[0] != '\0') {
             char buf[48];
@@ -1453,8 +1476,10 @@ int Menu_ItemAt(int h, int y)
 
 void Menu_Select(int index)
 {
-    if (index >= 0 && index < Menu_ItemCount() && !g_typing && !g_capture)
+    if (index >= 0 && index < Menu_ItemCount() && !g_typing && !g_capture) {
         g_sel = index;
+        g_foundGone = 0;
+    }
 }
 
 /* PORT: a level's whole name can be broader than the screen. */

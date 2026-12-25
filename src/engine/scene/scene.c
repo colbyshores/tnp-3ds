@@ -4694,8 +4694,10 @@ static int scene_render_chip(const Map *map, const Ren_View *view, const EntityP
     cache = scene_tex_cache_ensure(map);
     if (cache == NULL)
         return -1;
+    was = Prof_Enter(PROF_BEGIN);
     Gpu_Begin(map, s_munge_map_sig, view, light, scene_lights_chip(map, pool, light),
               scene_liquid_elapsed >= 0.0f ? scene_liquid_elapsed : scene_anim_elapsed);
+    Prof_Leave(was);
     g_clear.world.count = g_clear.brush.count = g_clear.cut.count = 0;
     g_clearNext = 0;
     was = Prof_Enter(PROF_WALK);

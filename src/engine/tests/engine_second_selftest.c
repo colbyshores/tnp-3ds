@@ -7,7 +7,7 @@
  *
  * Link with -Wl,--wrap= PAL_Video_SecondScreen, PAL_Video_PresentSecond, PAL_Input_Touch,
  * PAL_Input_Gamepad, PAL_Input_SetMouseHandler, PAL_Time_Seconds, PAL_FS_Flush,
- * Engine_FlicFrame.
+ * Engine_FlicFrame, EngineLevel_State.
  * Usage: engine_second_selftest TNP.VPK MAPS.VPK (absolute paths), in an empty directory.
  *
  * Provenance: original.
@@ -63,6 +63,10 @@ int        __wrap_PAL_Input_Gamepad(int i, float a[6], unsigned *b)
 { if (i != 0) return 0; if (a != NULL) { memset(a, 0, 6 * sizeof *a); a[0] = 1.0f; } if (b != NULL) *b = 0; return 2; }
 double     __wrap_PAL_Time_Seconds(void) { return g_now; }
 pal_result __wrap_PAL_FS_Flush(pal_file f) { return g_full ? PAL_ERROR : __real_PAL_FS_Flush(f); }
+
+static int g_ended;
+EngineLevelState __real_EngineLevel_State(void);
+EngineLevelState __wrap_EngineLevel_State(void) { return g_ended ? ENGINE_LEVEL_ENDED : __real_EngineLevel_State(); }
 
 static int g_movie;
 int __real_Engine_FlicFrame(double step);
@@ -504,6 +508,10 @@ static void test_net(void)
     EngineLevel_LeaveGame(1);
     EngineLevel_NewGame(); still(8);
     CHECK(EngineLevel_NetGame() == 0 && lit(0));        /* four again, and the scores are gone */
+    g_ended = 1; frame();                               /* an end in a game for one turns no page, not for one picture */
+    CHECK(lit(0));
+    frame(); CHECK(lit(0));
+    g_ended = 0; still(3); CHECK(lit(0));
 }
 
 static void test_screen(void)

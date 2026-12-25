@@ -923,7 +923,7 @@ void PAL_Input_Pump(void)
     hidScanInput();
     held = hidKeysHeld();
     padkeys_step(held, g_keyfn);
-    if (held & KEY_TOUCH) {
+    if (held & ~g_stale & KEY_TOUCH) {
         hidTouchRead(&t);
         if (touching && g_mousefn != NULL && (t.px != last.px || t.py != last.py))
             g_mousefn((int)t.px - (int)last.px, (int)t.py - (int)last.py, 0);
@@ -938,7 +938,7 @@ int PAL_Input_Touch(int *x, int *y)
 {
     touchPosition t;
 
-    if ((hidKeysHeld() & KEY_TOUCH) == 0)
+    if ((hidKeysHeld() & ~g_stale & KEY_TOUCH) == 0)
         return 0;
     hidTouchRead(&t);
     if (x != NULL) *x = t.px;
@@ -947,13 +947,12 @@ int PAL_Input_Touch(int *x, int *y)
 }
 
 /* The keyboard is a program of the system's, which takes both screens. What it was closed with, a touch or a button, is
- * let go before the game looks again. */
+ * no press for the game. */
 int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits)
 {
     SwkbdState  board;
     SwkbdButton with;
     char        written[64];
-    int         waited;
 
     if (text == NULL || cap < 2u || cap > sizeof written)
         return -1;
@@ -968,12 +967,12 @@ int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits)
     if (digits)
         swkbdSetNumpadKeys(&board, L'.', 0);
     with = swkbdInputText(&board, written, sizeof written);     /* on_apt gives the screens back their pictures */
-    for (waited = 0; waited < 120; waited++) {
-        hidScanInput();
-        if (hidKeysHeld() == 0u)
-            break;
-        gspWaitForVBlank();
+    if (!g_quit && !aptMainLoop()) {     /* HOME > close, from there */
+        PAL_Log("APT: exit requested");
+        g_quit = 1;
     }
+    hidScanInput();
+    padkeys_back(hidKeysHeld());
     if (with != SWKBD_BUTTON_CONFIRM)
         return 0;
     snprintf(text, cap, "%s", written);

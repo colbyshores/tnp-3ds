@@ -136,6 +136,9 @@ static void test_save_load(void)
     Menu_Activate(); Menu_Move(1); Menu_Activate(); Menu_Activate();
     check(strcmp(Menu_TakePendingCommand(), "SAVEGAME 2 \"xquit\"") == 0,
           "a slot's text cannot carry a command");
+    g_slot2 = "%%team";
+    Menu_Open(); Menu_Move(2); Menu_Activate(); Menu_Move(1); Menu_Activate(); Menu_Activate();
+    check(strcmp(Menu_TakePendingCommand(), "SAVEGAME 2 \"%team\"") == 0, "nor name a variable");
     g_slot2 = "Bradley"; g_title = "a\";b";
     Menu_Open(); Menu_Move(2); Menu_Activate(); Menu_Activate(); Menu_Activate();
     check(strcmp(Menu_TakePendingCommand(), "SAVEGAME 1 \"ab\"") == 0, "nor can a level's title");
@@ -264,7 +267,7 @@ static void test_save_load(void)
 /* ---- network games ---- */
 
 static const char *const k_maps[] = { "KAW1", "KAW3", "SEWER" };
-static int  g_playing, g_up = 1, g_games, g_board;
+static int  g_playing, g_up = 1, g_games, g_board, g_id[4] = { 0, 1, 2, 3 };
 static char g_vmap[16] = "KAW3", g_vname[16] = "Ann", g_vaddress[16], g_wrote[32];
 static void net_text(const char *v, char *out, size_t cap)
 { snprintf(out, cap, "%s", strcmp(v, "host_map") == 0 ? g_vmap : strcmp(v, "name") == 0 ? g_vname : g_vaddress); }
@@ -277,8 +280,8 @@ static int  net_map(int game, int i, const char **name, const char **title)
     return i < 3;
 }
 static int  net_game(int i, char *line, size_t cap, char *more, size_t moreCap)
-{ if (i >= g_games) return 0; snprintf(line, cap, "Bob%d  2/8", i); snprintf(more, moreCap, "Kill at will: %d", i); return 1; }
-static int  net_where(int i, char *out, size_t cap) { snprintf(out, cap, "10.0.0.%d 27150", i + 1); return 1; }
+{ if (i >= g_games) return 0; snprintf(line, cap, "Bob%d  2/8", g_id[i]); snprintf(more, moreCap, "Kill at will: %d", g_id[i]); return 1; }
+static int  net_where(int i, char *out, size_t cap) { snprintf(out, cap, "10.0.0.%d 27150", g_id[i] + 1); return 1; }
 static int  net_up(void) { return g_up; }
 static int  net_board(const char *hint, char *text, size_t cap, int digits)
 { check(hint[0] != '\0' && cap == 16u && (digits == 0 || digits == 1), "the keyboard is told what it is for"); if (g_board > 0) snprintf(text, cap, "%s", g_wrote); return g_board; }
@@ -305,6 +308,9 @@ static void test_net(void)
     g_board = 1; snprintf(g_wrote, sizeof g_wrote, "Cy\"d;quit");
     Menu_Activate();
     check(!Menu_Typing() && strcmp(took(), "name \"Cydquit\"") == 0, "from the machine's own keyboard, filtered all the same");
+    snprintf(g_wrote, sizeof g_wrote, "%%%%team%%%%");
+    Menu_Activate();
+    check(strcmp(took(), "name \"%team%%\"") == 0, "a name is no variable of the console");
     g_board = 0;
     Menu_Activate();
     check(!Menu_Typing() && took()[0] == '\0', "given up there");
@@ -356,6 +362,24 @@ static void test_net(void)
     g_games = 1; Menu_Frame();
     check(Menu_ItemCount() == 3 && Menu_Selected() == 1, "a game has gone");
     g_board = -1;
+    Menu_Activate();
+    check(took()[0] == '\0' && !Menu_Typing(), "the press for it does nothing");
+    Menu_Frame();
+    /* Who is chosen stays chosen when somebody above him goes or comes. */
+    g_games = 3; Menu_Frame(); Menu_Select(1);
+    {
+        const unsigned serial = Menu_ListSerial();
+
+        Menu_Frame();
+        check(Menu_ListSerial() == serial, "the same games, the same list");
+        g_id[0] = 1; g_id[1] = 2; g_games = 2; Menu_Frame();
+        check(Menu_ListSerial() != serial && Menu_Selected() == 0, "he has moved up a row");
+    }
+    Menu_Activate();
+    check(strcmp(took(), "connect 10.0.0.2 27150") == 0, "and it is he who is joined");
+    g_id[0] = 2; g_id[1] = 1; Menu_Frame();
+    check(Menu_Selected() == 1, "they change places");
+    g_id[0] = 0; g_id[1] = 1; g_games = 1; Menu_Frame(); Menu_Frame();
     Menu_Activate(); type("19a2.1x68.0.7");
     check(strcmp(Menu_EntryText(), "192.168.0.7") == 0, "only an address");
     g_games = 3; Menu_Frame();

@@ -78,7 +78,7 @@ int  EngineNet_Games(const EngineNetGame **list);       /* heard of within the l
 /* For the menu (MenuHost): the i-th of them in words, and as `connect` takes it. 0 = there is none. */
 int  EngineNet_GameText(int i, char *line, size_t cap, char *more, size_t moreCap);
 int  EngineNet_GameWhere(int i, char *out, size_t cap);
-int  EngineNet_LookWorks(void);         /* 0 = there is no network to look in */
+int  EngineNet_LookWorks(void);         /* 0 = it was tried, and there is no network to look in */
 /* A connection that has not led into a game yet is given up; any other goes on. */
 void EngineNet_Cancel(void);
 /* The game that runs here goes on for one alone: the guests are told so, before the time it takes to load. */

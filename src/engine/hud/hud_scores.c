@@ -77,7 +77,7 @@ int Hud_Scores_Draw(uint8_t *fb, int w, int h, const WorldPlayers *wp, int game,
     Hud_Score s[HUD_SCORES_MOST];
     char      line[64];
     const int n = Hud_Scores_List(wp, game, local, s);
-    const int step = font != NULL ? font->lineHeight + 2 : 0, left = w / 2 - 88, end = w / 2 + 88;
+    const int step = font != NULL ? font->lineHeight + 2 : 0, left = w / 2 - 128, end = w / 2 + 128;      /* room for the longest of both */
     int       y = (h - (n + 3) * step) / 2, i, k, drawn = 0;
 
     if (fb == NULL || font == NULL || n == 0)

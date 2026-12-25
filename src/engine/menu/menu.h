@@ -106,6 +106,8 @@ void Menu_Tell(const char *text, int waiting, int host);
 int  Menu_Looking(void);
 /* Before each picture while the menu is open: the found games come and go. */
 void Menu_Frame(void);
+/* Another number: a row holds another game than before. What was touched on an older picture is not what is there. */
+unsigned Menu_ListSerial(void);
 
 int  Menu_ItemGreyed(int index);
 /* Why a grey item is grey, "" when there is nothing to say. Shown under the list. */

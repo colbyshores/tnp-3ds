@@ -907,7 +907,10 @@ static void phase_render(void)
     /* Asking for the framebuffer waits for the last picture: not from one unfinished picture to
      * the next, during which it stays where it is. */
     if (!may_leave() || !asked) {
-        if (PAL_Video_GetFramebuffer(&dst, &stride, &height) != PAL_OK || dst == NULL)
+        const int was = Prof_Enter(PROF_LAST), there = PAL_Video_GetFramebuffer(&dst, &stride, &height) == PAL_OK;
+
+        Prof_Leave(was);
+        if (!there || dst == NULL)
             return;
         asked = may_leave();
     }
@@ -1042,7 +1045,10 @@ static void phase_render(void)
         if (gpu) {                        /* the chip fills the screen */
             rw = LIVE_W;
             rh = LIVE_H;
+            const int before = Prof_Enter(PROF_LAST);
+
             PAL_Gpu_Wait();               /* the last picture is shown from there */
+            Prof_Leave(before);
             memset(g_unfinished[0].over, 0, sizeof g_unfinished[0].over);
             g_over = (uint8_t *)g_unfinished[0].over;
         }
@@ -1239,8 +1245,12 @@ static void phase_before_blit(void) { }
  * PAL_Video_Init, so headless runs are safe. */
 static void phase_present(void)
 {
+    int was;
+
     Ren_Present_SyncBlitGate();   /* no-op until a Blit decision; then hand it to PAL */
+    was = Prof_Enter(PROF_LOWER);
     Engine_SecondScreen();
+    Prof_Leave(was);
     if (g_over != NULL) {
         /* with a second screen only the console lies over the picture, and nothing costs less */
         Gpu_Show(Engine_HasSecondScreen() && !ConsoleUI_IsOpen() ? NULL : g_over, LIVE_W, LIVE_H);
@@ -1269,9 +1279,10 @@ static void profile_line(const char *what, const double *sec, const unsigned *ca
 {
     static const char *const name[PROF_COUNT] = {
         "other", "input", "scripts", "motion", "effects", "query", "walk", "faces",
-        "bake", "spans", "sprites", "hud", "present", "net", "wait"
+        "bake", "spans", "sprites", "hud", "present", "net", "wait", "last", "begin",
+        "sound", "lower"
     };
-    char   line[400];
+    char   line[600];
     size_t at;
     double sum = 0.0;
     int    i;
@@ -1289,7 +1300,8 @@ static void profile_line(const char *what, const double *sec, const unsigned *ca
         at += (size_t)snprintf(line + at, sizeof line - at, " queries=%.1f bakes=%u reloads=%u",
                                (double)calls[PROF_QUERY] / n, bakes, reloads);
     if (at < sizeof line && chip != NULL && chip[1] > 0.0)
-        (void)snprintf(line + at, sizeof line - at, " chip=%.1f worst=%.1f", chip[0] / n, chip[1]);
+        (void)snprintf(line + at, sizeof line - at, " chip=%.1f worst=%.1f hand=%.1f/%.1f/%.1f", chip[0] / n, chip[1], chip[2] / n,
+                       chip[3] / n, chip[4] / n);
     PAL_Log(line);
 }
 
@@ -1311,7 +1323,7 @@ static void profile_frame(void)
     char            what[24];
     double          frame = 0.0;
     pal_gpu_info    gpu;
-    static double   chip[2];              /* its time, all of it and the longest */
+    static double   chip[5];              /* its time, all of it and the longest; pal_gpu_info.hand */
     int             i;
 
     if (g_prof.clock == NULL)
@@ -1343,11 +1355,14 @@ static void profile_frame(void)
     if (PAL_Gpu_Info(&gpu)) {             /* it works beside all that, on the picture before */
         chip[0] += (double)gpu.ms;
         chip[1] = (double)gpu.ms > chip[1] ? (double)gpu.ms : chip[1];
+        for (i = 0; i < 3; i++)
+            chip[2 + i] += (double)gpu.hand[i];
     }
     if (++n == 60u) {
         (void)snprintf(what, sizeof what, "f%ld", fr.frame_count);
         profile_line(what, sec, calls, bakes, reloads, worst, n, chip);
-        worst = chip[0] = chip[1] = 0.0;
+        worst = 0.0;
+        memset(chip, 0, sizeof chip);
         memset(sec, 0, sizeof sec);
         memset(calls, 0, sizeof calls);
         n = bakes = reloads = 0u;
@@ -1439,7 +1454,9 @@ void Engine_Frame(void)
     /* Re-publish the listener after the world tick so the 10 Hz audio refresh
      * pairs the post-tick player origin with the post-tick listener origin (the
      * pre-tick publish still covers sounds started inside the tick). */
+    was = Prof_Enter(PROF_SOUND);
     publish_audio_listener();
+    Prof_Leave(was);
 
     Engine_FollowPowers(EnginePlayers_Table()->p[EnginePlayers_Local()].powers);
 
@@ -1447,7 +1464,9 @@ void Engine_Frame(void)
      * (phase_render) reads health/ammo/armor from the live stat state. */
     Engine_UpdateStatState();
 
+    was = Prof_Enter(PROF_SOUND);
     Engine_UpdateSubsystems();
+    Prof_Leave(was);
     if (Engine_FlicBusy()) {                /* a deferred command started one */
         profile_frame();
         return;

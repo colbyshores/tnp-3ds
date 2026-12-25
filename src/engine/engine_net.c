@@ -29,6 +29,7 @@ NetGame NetG;
 static struct {
     char    host[16];
     int     join, type, players;
+    int     port;                       /* --port; NetG.port is that of the game that is on */
     uint8_t ip[4];
     float   score, minutes;
     int     loss, delay, vary;          /* --net-bad */
@@ -101,7 +102,7 @@ int EngineNet_Option(int argc, char **argv, int *i)
     case 4: ok = n >= 0 && n < 10000; O.score = (float)n; break;
     case 5: O.minutes = strtof(v, NULL); ok = O.minutes >= 0.0f && O.minutes < 10000.0f; break;
     case 6: snprintf(g_name, sizeof g_name, "%s", v); break;
-    case 7: ok = n > 0; NetG.port = n; break;
+    case 7: ok = n > 0; O.port = n; break;
     case 8: NetG.local = 1; break;
     case 9: NetG.bot = 1; break;
     case 10:
@@ -121,7 +122,7 @@ int EngineNet_Begin(void)
     if (O.join || O.host[0] != '\0' || NetG.local)
         Engine_SetFixedStep(0.0);       /* a --script plays in the time all machines have */
     if (O.join) {
-        if (!EngineNet_Join(O.ip, NetG.port))
+        if (!EngineNet_Join(O.ip, O.port))
             Engine_RequestQuit();
         return 1;
     }
@@ -133,7 +134,7 @@ int EngineNet_Begin(void)
             r.maxPlayers = O.players;
         r.scoreLimit = O.score;
         r.timeLimit = O.minutes;
-        if (!EngineNet_Host(O.host, &r, NetG.port))
+        if (!EngineNet_Host(O.host, &r, O.port))
             Engine_RequestQuit();
         return 1;
     }
@@ -600,19 +601,20 @@ int EngineNet_GameWhere(int i, char *out, size_t cap)
     return 1;
 }
 
-int EngineNet_LookWorks(void) { return g_look >= 0; }
+static int g_lookTried;
+
+int EngineNet_LookWorks(void) { return g_look >= 0 || !g_lookTried; }
 
 /* While Join Game is open it listens. Once for each time that is opened: without a network, trying takes a while. */
 static void look_with_menu(void)
 {
-    static int tried;
-    const int  wanted = Menu_Looking() && NetG.role == NETROLE_NONE;
+    const int wanted = Menu_Looking() && NetG.role == NETROLE_NONE;
 
-    if (wanted && !tried)
+    if (wanted && !g_lookTried)
         EngineNet_Look(1);
-    else if (!wanted && tried)
+    else if (!wanted && g_lookTried)
         EngineNet_Look(0);
-    tried = wanted;
+    g_lookTried = wanted;
 }
 
 /* ---- the frame ------------------------------------------------------------------------------------ */
@@ -723,7 +725,7 @@ static void cmd_host(int argc, char **argv)
     if (argc > 3) r.scoreLimit = strtof(argv[3], NULL);
     if (argc > 4) r.timeLimit = strtof(argv[4], NULL);
     if (argc > 5) EngineBots_Want(whole(argv[5], ENGINE_PLAYERS_MAX - 1) > 0 ? whole(argv[5], ENGINE_PLAYERS_MAX - 1) : 0);
-    (void)EngineNet_Host(argv[1], &r, NetG.port);
+    (void)EngineNet_Host(argv[1], &r, O.port);
 }
 
 static void cmd_connect(int argc, char **argv)
@@ -739,7 +741,7 @@ static void cmd_connect(int argc, char **argv)
     }
     if (last != NULL)
         (void)Console_SetString(last, argv[1]);
-    (void)EngineNet_Join(ip, port > 0 ? port : NetG.port);
+    (void)EngineNet_Join(ip, port > 0 ? port : O.port);
 }
 
 void EngineNet_Variables(void)

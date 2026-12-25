@@ -1664,9 +1664,10 @@ void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLi
     const float       vp = view->vpFov > 0.0f ? view->vpFov : 1.5f;
     pal_gpu_picture  *p = &P->picture;
     pal_gpu_info      info;
-    int               i, k;
+    int               i, k, was = Prof_Enter(PROF_LAST);
 
     PAL_Gpu_Wait();
+    Prof_Leave(was);
     P->seconds = seconds;
     if (P->map != map || P->level != level || P->mapLook != P->look || P->mapBrighter != P->brighter || P->stale)
         build(map, level);

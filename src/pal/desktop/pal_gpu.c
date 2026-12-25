@@ -251,7 +251,7 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->height = G->h;
     out->lights = 16;
     out->bytes = 256 << 20;
-    out->ms = 0.0f;
+    out->ms = out->hand[0] = out->hand[1] = out->hand[2] = 0.0f;
     out->depth = 0.0f;                    /* a flat screen */
     out->side = 1024;
     out->spare = 1 << 30;
