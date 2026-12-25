@@ -16,6 +16,8 @@ Without it the game runs silently.
 | File in the package (it is not in the repository; `make -C src/pal/n3ds` builds the program) | |
 |---|---|
 | `3ds/tnp/tnp.3dsx` | the game |
+| `3ds/tnp/Music/` | the CD's tracks as `.dsp`, made with `tools/assets/cdmusic.sh`; without them the MIDI score plays |
+| `3ds/tnp/Textures/` | `Original.pak`, `HD.pak`, made with `tools/hd`; without them the game's own textures |
 | `tnp.cia` | the game to install instead; never tried, not needed here |
 
 The game draws with the graphics chip, with coloured light, and in 3D when the slider is up. A `tnp.args` of an earlier package can be deleted.
@@ -24,7 +26,7 @@ The game draws with the graphics chip, with coloured light, and in 3D when the s
 
 Start "Take No Prisoners" from the Homebrew Launcher. The first level is there after about 7 seconds. Please note what is wrong:
 
-1. The menu, a new game, some minutes of play with sound. Does the sound crackle or lag? Are the pictures even? Seams, flicker?
+1. The menu, a new game, some minutes of play with sound. Does the sound crackle or lag? Are the effects loud enough beside the music (Options, Audio)? Are the pictures even? Seams, flicker?
    Is it bright enough (Options, Video: Light "Bright")?
    Then **3D**, with the slider up: is it easy on the eyes, also between narrow walls? Does anything flicker or stand in only one eye's
    picture? Which is better, Options, Video, 3D Style "Deep" or "Classic", and at which 3D Depth?

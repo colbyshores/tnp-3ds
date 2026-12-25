@@ -34,6 +34,7 @@ skipped.
 | Assets | Read the original packs in place; no repacking | The packs are random access and members load on demand, so per-level subsetting saves SD space but no memory |
 | Music | Software synth plays the original `.MDS` files (`src/pal/common/mds_synth.c`) | No MIDI hardware. All 21 tracks parse with no bad events |
 | CD music | `sdmc:/3ds/tnp/Music/TrackNN.dsp`, 32 kHz, one channel, in the chip's own format (DSP-ADPCM); `tools/assets/cdmusic.sh` makes them from the disc's image or from rips. A thread on the second core reads 18 KB a second, seven seconds ahead; the chip unpacks. Which track when is the original's rule. Without the files the MIDI score plays, made in software on the second core | The owner's wish; the original's own way |
+| Wall and floor textures | ETC1 and ETC1A4 from packs in `sdmc:/3ds/tnp/Textures/`: `Original.pak`, the game's own (8 MB), and `HD.pak`, remade ones. Options, Video: Textures "Original" or "HD". Up to 256 texels a side on an Old 3DS, 512 on a New one, smaller where memory does not reach, first for what covers least of the map. Without packs the game's own files, 16 bits a texel | The owner's wish. A quarter of the memory; the chip is not faster for it (measured: its time goes into pixels, neither into texels nor into geometry). `tools/hd/README.md` |
 | Sound | The sound chip (DSP) does the work: 21 of its voices play the effects, 8-bit samples as the game has them, at twice the desktop's level for the small speakers | Costs the processors nothing. The first version mixed in software at half the level, and the owner could hardly hear the effects. Needs the console's `dspfirm.cdc`; without it the game runs silent |
 | Cutscenes | Played from the original `.AVI` files (`src/pal/common/avi.c`) | The decoder equals ffmpeg's output on all 14 movies, checked on the desktop |
 | Networking | Not available | Single player only |
@@ -48,7 +49,7 @@ Old 3DS homebrew has 64 MB (80 MB as an installed title). The main heap takes wh
 | Main zone (map, textures) | 16 MB |
 | Baked surfaces (`SCENE_MUNGE_CACHE_BYTES`) | 8 MB |
 | Sprite sheets (`SPRITE_CACHE_BYTES`) | 6 MB |
-| Linear heap (sound, and the 3D card's textures, corners and lists) | 14 MB |
+| Linear heap (sound, and the 3D card's textures, corners and lists) | 14 MB; on a New 3DS what the main heap leaves, about 43 MB |
 | Stack | 256 KB |
 
 Light is baked at most 64K texels per frame (`SCENE_BAKE_BUDGET`); a coarser mip is shown until

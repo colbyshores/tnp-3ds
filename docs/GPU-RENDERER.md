@@ -78,6 +78,10 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
   only" lights as in the note; brushes are not lit by moving lights, as in retail.
 - The PICA's combiner has no table for the gamma after the sum. There it is a straight line fitted to it (PD); the
   desktop does it exactly.
+- **Prepared textures** (`gpu_pack.c`, PD): a pack beside the game's own files replaces wall and floor textures by their names, in full colour;
+  the maps' coordinates stay those of the original's size. GAMMA goes through each texel on the desktop, through the blocks' colours on the
+  3DS. No `.TBL` ever touches these textures, so one picture for each is enough. Black (index 0) is a hole on faces with FF_COLORZERO, on
+  see-through ones and on all of brushes, elsewhere it is black: ETC1A4 for the 289 textures that need it.
 - `blackandwhite` (a remote monitor's picture, note 4.7): only the green channel of the world is written.
 
   In the menu "Light" has two steps: "Original" is 100 %, "Bright" is 165 % with GAMMA for the textures (PD). "Shadows" is the look: "Original"
