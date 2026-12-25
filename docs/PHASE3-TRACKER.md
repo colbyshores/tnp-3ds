@@ -331,6 +331,9 @@ Independent deepseek audits of the previously coordinator-only renderer work:
   reads that begin on the card's blocks, and the system's core given back while a level is read. Now 21.7 ms and 8.9 s. Reviews:
   `console-two-cores.md`, `console-speed.md`, `console-fixes.md`; one of them found that a door could count as standing still.
   Open: 3.4 for replay parity over whole levels, playing by hand on the console, the later levels on the harder skills.
+- 2026-12-25 — **3DS: 3D, sound, textures and the lower screen.** Stereoscopic 3D, effects and CD music in the sound chip's own formats, texture packs
+  (19 of 807 textures remade; the style waits for the owner), and nothing over the game any more: gauges, live map, weapons, items, PDD and menu are on
+  the lower screen (`108f02b`, `2604397`; reviews `lower-screen.md`, `lower-screen-fixes.md`). Whole recorded game in 3D on an Old 3DS: 98.2 % of the pictures on time.
 - 2026-12-23 (night) — **A second renderer with the original's coloured light, and every level but KAW played.** The original's 3D
   mode was run and measured (`7ea068f`, `45ee1ca`), and the 3D-card renderer made from that for OpenGL and the 3DS (`5df780a`; menu
   `30ff42a`; reviews resolved up to `8650fa3`). Even pictures on the 3DS, 30 a second and 20 when late (`bfa8523`); cheaper pushes
