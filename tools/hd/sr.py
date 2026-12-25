@@ -25,7 +25,7 @@ def card():
     return torch
 
 
-def wait_for_quiet(limit=40., every=15.):
+def wait_for_quiet(limit=120., every=15.):
     """Before each picture: wait while the machine is busier than `limit`. The runner's slices are wall-clock time, so a crowded processor
     stretches them, and the picture would only take processor time from the others."""
     told = False

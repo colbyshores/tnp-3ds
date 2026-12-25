@@ -1,6 +1,7 @@
 """finish.py - from the upscale to the finished picture, on the processor.
 
   finish.py [--jobs N] name...      WORK/done/NAME.png (RGBA), notes to WORK/done/NAME.txt
+  finish.py --repaint [--jobs N] name...    the same with what repaint.py made of it, to WORK/painted/NAME.png
   finish.py --compare OUT.png name...    original, a filtered resize, the result, and 2 x 2 of it, cut out at the same scale
 
 Provenance: original; the steps are remaster.py's.
@@ -29,7 +30,22 @@ def seed(name):
     return art.name_key(name) & 0x7fffffff
 
 
-def finish(t):
+def painted(base, im, m, name, notes):
+    """repaint.py's picture in the original's tone, with the plain one's outline; the plain one where it lost the drawing."""
+    raw = np.load(os.path.join(art.WORK, 'repaint', name + '.npy')).astype(np.float32) / 255
+    y = remaster.finish_repaint(raw, im, m, base)
+    h, w = base.shape[:2]
+    if w > raw.shape[1]:                  # what is finer than the model's picture comes from the plain one
+        coarse = remaster.resample_wrap(remaster.resample_wrap(base[..., :3], raw.shape[1], raw.shape[0], m), w, h, m)
+        y[..., :3] = np.clip(y[..., :3] + base[..., :3] - coarse, 0, 1)
+    k = base.shape[1] / im.shape[1]
+    a, b = (remaster.blur(q[..., :3] @ remaster.LUMA, k * .6, m) - remaster.blur(q[..., :3] @ remaster.LUMA, k * 4, m) for q in (y, base))
+    like = float((a * b).sum() / max(np.sqrt((a * a).sum() * (b * b).sum()), 1e-9))
+    notes.append('like %.2f' % like)
+    return y
+
+
+def finish(t, repaint=False):
     """-> uint8 RGBA, notes"""
     im, m, notes = recipes.image(t), t.modes, []
     raw = os.path.join(art.WORK, 'raw', t.name + '.npy')
@@ -40,6 +56,8 @@ def finish(t):
         way = 'plain'
     else:
         y, way = remaster.smooth(im, m, SCALE, TOP), 'smooth'
+    if repaint:
+        y, way = painted(y, im, m, t.name, notes), 'repaint'
     x = im.astype(np.float32) / 255
     e = remaster.seam_excess(y, x, m)
     if e and max(e) > 1.6:
@@ -63,10 +81,11 @@ def finish(t):
     return (np.clip(y, 0, 1) * 255 + .5).astype(np.uint8), way, notes
 
 
-def one(name):
+def one(job):
+    name, repaint = job
     t = one.T[name] if hasattr(one, 'T') else one.__dict__.setdefault('T', art.load())[name]
-    y, way, notes = finish(t)
-    d = os.path.join(art.WORK, 'done')
+    y, way, notes = finish(t, repaint)
+    d = os.path.join(art.WORK, 'painted' if repaint else 'done')
     os.makedirs(d, exist_ok=True)
     Image.fromarray(y, 'RGBA').save(os.path.join(d, name + '.png'), compress_level=3)
     line = '%s\t%s\t%s\t%s' % (name, recipes.material(t), way, '; '.join(notes))
@@ -80,17 +99,21 @@ def compare(out, names, size=300):
     for n in names:
         t = T[n]
         im, y = recipes.image(t), np.asarray(Image.open(os.path.join(art.WORK, 'done', n + '.png')))
+        new = os.path.join(art.WORK, 'painted', n + '.png')
+        new = np.asarray(Image.open(new)) if os.path.exists(new) else None
         k = y.shape[1] // t.w
         w = min(size // k, t.w, t.h) if size // k < min(t.w, t.h) else min(t.w, t.h)      # texels shown
         a = Image.fromarray(over(im[:w, :w])).resize((size, size), Image.NEAREST)
         b = Image.fromarray(over(im[:w, :w])).resize((size, size), Image.BICUBIC)
         c = Image.fromarray(over(y[:w * k, :w * k])).resize((size, size), Image.LANCZOS)
+        if new is not None:               # original, plain, repainted, 2 x 2 of that
+            b, c, y = c, Image.fromarray(over(new[:w * k, :w * k])).resize((size, size), Image.LANCZOS), new
         two = Image.fromarray(np.tile(over(y), (2, 2, 1)))
         two.thumbnail((size, size), Image.LANCZOS)
         r = Image.new('RGB', (4 * size + 12, size + 16), (30, 30, 30))
         for i, p in enumerate((a, b, c, two)):
             r.paste(p, (i * (size + 4), 0))
-        ImageDraw.Draw(r).text((4, size + 2), f'{n} {t.w}x{t.h} {recipes.material(t)} -> {y.shape[1]}x{y.shape[0]}: original, filtered, new, new 2 x 2', fill=(255, 255, 0))
+        ImageDraw.Draw(r).text((4, size + 2), f'{n} {t.w}x{t.h} {recipes.material(t)} -> {y.shape[1]}x{y.shape[0]}: original, ' + ('plain, repainted, 2 x 2' if new is not None else 'filtered, new, 2 x 2'), fill=(255, 255, 0))
         rows.append(r)
     s = Image.new('RGB', (rows[0].width, sum(r.height for r in rows)))
     at = 0
@@ -101,15 +124,17 @@ def compare(out, names, size=300):
 
 
 def main():
-    a, jobs = sys.argv[1:], 3
+    a, jobs, repaint = sys.argv[1:], 3, False
     if a[:1] == ['--compare']:
         return compare(a[1], a[2:])
+    if a[:1] == ['--repaint']:
+        repaint, a = True, a[1:]
     if a[:1] == ['--jobs']:
         jobs, a = int(a[1]), a[2:]
     T = art.load()
     names = [n for x in a for n in (open(x[1:]).read().split() if x[0] == '@' else [x]) if recipes.route(T[n]) != 'skip']
     with ProcessPoolExecutor(jobs) as p:
-        for line in p.map(one, names, chunksize=4):
+        for line in p.map(one, [(n, repaint) for n in names], chunksize=4):
             print(line, flush=True)
 
 
