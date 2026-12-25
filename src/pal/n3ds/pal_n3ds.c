@@ -449,13 +449,15 @@ void PAL_Video_SetPace(int refreshes)
  * that there are none (the system has the screens), and then it goes on. */
 static void top_wait(void)
 {
-    int full = 1;
+    const u64 from = svcGetSystemTick();
+    int       full = 1;
 
     while (full) {
         LightLock_Lock(&top.lock);
         full = top.pace.period > 1u && pace_full(&top.pace);
         LightLock_Unlock(&top.lock);
-        if (full && LightEvent_WaitTimeout(&top.room, 100000000LL) != 0)
+        if (full && LightEvent_WaitTimeout(&top.room, 100000000LL) != 0 &&
+            svcGetSystemTick() - from > SYSCLOCK_ARM11 / 12)        /* it can say so at once, see n3ds_gpu_idle */
             break;
     }
 }

@@ -76,6 +76,7 @@ static struct {
     float              draws, most, longest;       /* the chip's time, and how full its commands' buffer was */
     volatile float     ms;
     u32                least;             /* linear memory that was free at the worst */
+    u32                early, earliest;   /* waits that ended before their time, and after how many ms at most */
 } *G;
 
 /* ---- the chip and the screen ------------------------------------------------------ */
@@ -102,10 +103,20 @@ static void on_copied(void *unused)
 
 void n3ds_gpu_idle(void)
 {
+    u64 from;
+
     if (G == NULL || !G->up)
         return;
+    from = svcGetSystemTick();
     while (G->buffer >= 0)                /* a chip that hangs does not hang the game */
         if (LightEvent_WaitTimeout(&G->done, 1000000000LL) != 0) {
+            const u32 ms = (u32)((svcGetSystemTick() - from) / (SYSCLOCK_ARM11 / 1000));
+
+            if (ms < 900u) {              /* Measured: it says "timeout" at once, twice in a thousand pictures in 3D */
+                G->early++;
+                G->earliest = ms > G->earliest ? ms : G->earliest;
+                continue;
+            }
             PAL_Log("GPU: no answer for a second, picture given up");
             G->eyes = 1;                  /* who knows what the right eye has */
             on_copied(NULL);
@@ -284,6 +295,10 @@ void PAL_Gpu_Close(void)
         snprintf(line, sizeof line, "GPU: at least %lu KB of linear memory were free, commands took %.0f %% of their room",
                  G->least / 1024u, (double)(G->longest * 100.0f));
         PAL_Log(line);
+        if (G->early != 0u) {
+            snprintf(line, sizeof line, "GPU: %lu waits ended early, after %lu ms at most", G->early, G->earliest);
+            PAL_Log(line);
+        }
     }
     gspSetEventCallback(GSPGPU_EVENT_PPF, NULL, NULL, false);
     G->up = 0;
