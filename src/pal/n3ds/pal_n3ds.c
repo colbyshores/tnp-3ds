@@ -41,7 +41,7 @@
 /* ---- log ---------------------------------------------------------------- *
  * PAL_Log only copies the line into memory (logbuf.h); a thread of its own puts it on the card,
  * so the game never waits for an SD write. That happens
- *   - about once a second while there is anything to write, also when the game hangs,
+ *   - every ten seconds while there is anything to write (LOG_EVERY), also when the game hangs,
  *   - as soon as that thread gets to run, which is ahead of the game, for a line that reports a
  *     failure and when a buffer is half full,
  *   - before the call returns, in PAL_FatalError, PAL_Shutdown, exit() and abort().
@@ -51,7 +51,7 @@
  * on its own stack, writes what the buffers hold plus a line with the fault and its addresses,
  * and passes on to the system's error screen. It uses the FS service directly, no libc, since
  * the fault may have come from inside it. Should the console's firmware not deliver exceptions
- * to the process (thread.h: it depends on how the kernel was started), the last second is
+ * to the process (thread.h: it depends on how the kernel was started), the last ten seconds are
  * lost, except for reported failures. Every line also goes to the debugger as it is made.
  */
 #include "logbuf.h"
@@ -129,11 +129,14 @@ static void log_die(const char *line, u32 n)
         FSFILE_Write(g_log.file, &wrote, at, line, n, FS_WRITE_FLUSH);
 }
 
+/* Seldom: a card that is written to every second stops now and then to put itself in order, 0.7 to 3.8 s on the one
+ * measured, and the game's next read waits for that. What a crash leaves in memory is written by its handler. */
+#define LOG_EVERY 10000000000LL           /* ns */
 static void log_writer(void *arg)
 {
     (void)arg;
     while (!g_log.quit) {
-        LightEvent_WaitTimeout(&g_log.wake, 1000000000LL);
+        LightEvent_WaitTimeout(&g_log.wake, LOG_EVERY);
         (void)log_flush();
     }
 }

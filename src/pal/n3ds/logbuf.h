@@ -14,7 +14,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define LOG_BYTES 16384u
+#define LOG_BYTES 65536u
 typedef struct {
     uint32_t used[2];
     int      now;                       /* the half that is being filled */

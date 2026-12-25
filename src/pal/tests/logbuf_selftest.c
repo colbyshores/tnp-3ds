@@ -13,7 +13,7 @@ static int failures, checks;
     do { checks++; if (!(cond)) { failures++; printf("FAIL: %s\n", name); } } while (0)
 
 static LogBuf b;
-static char   card[1 << 20];
+static char   card[1 << 21];
 static int    take_most;                    /* bytes the card accepts per write, -1 = all */
 
 /* One round of the writer. */
@@ -80,6 +80,8 @@ static void fresh(int most)
     take_most = most;
 }
 
+enum { MANY = 4 * LOG_BYTES / 32 };          /* lines: twice what both halves hold */
+
 int main(void)
 {
     static const char tail[] = "after\n";
@@ -102,15 +104,15 @@ int main(void)
     CHECK(in_order(300) == 300 && b.at == strlen(card), "short writes go on where they stopped");
 
     fresh(0);
-    for (k = 0, kept = 0; k < 2000; k++) kept += line(k);
-    CHECK(kept < 2000 && b.lost == (uint32_t)(2000 - kept), "a dead card: lines are turned away and counted");
+    for (k = 0, kept = 0; k < MANY; k++) kept += line(k);
+    CHECK(kept < MANY && b.lost == (uint32_t)(MANY - kept), "a dead card: lines are turned away and counted");
     take_most = -1;
     CHECK(flush(), "it comes back");
     CHECK(logbuf_add(&b, tail, 5) && flush() && in_order(kept) == kept, "the lines before are there");
     {
         char want[64];
 
-        snprintf(want, sizeof want, "(log: lines lost: %d)\nafter\n", 2000 - kept);
+        snprintf(want, sizeof want, "(log: lines lost: %d)\nafter\n", MANY - kept);
         CHECK(strstr(card, want) != NULL, "and the number of the others");
     }
     CHECK(logbuf_take(&b) < 0, "nothing left to write");
