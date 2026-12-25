@@ -45,6 +45,7 @@ void Hud_ToggleItemlist(void);
 /* The new-message lamp: client stat byte +0x14, set when a note arrives (0x420ef0)
  * and cleared when the PDD shows it. It blinks at 1 Hz on the level clock. */
 void Hud_SetMessageLamp(int on, float levelTime);
+int  Hud_MessageLamp(void);               /* 1 while it is lit; it blinks */
 
 #ifdef __cplusplus
 }

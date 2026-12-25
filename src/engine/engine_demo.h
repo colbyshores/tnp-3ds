@@ -48,6 +48,7 @@ void EngineDemo_Stop(void);
 
 /* The recorded player's status values, NULL while no recording is played. */
 struct NetStatState;
+int EngineDemo_Player(void);              /* the recorded player's place in Engine_EntityPool, or -1 */
 const struct NetStatState *EngineDemo_Stat(void);
 
 void EngineDemo_Shutdown(void);

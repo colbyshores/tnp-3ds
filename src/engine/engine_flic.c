@@ -18,6 +18,7 @@
 #include "engine_level.h"
 #include "engine_players.h"
 #include "engine_script.h"
+#include "engine_second.h"
 #include "engine_subsystems.h"
 #include "input/input.h"
 #include "menu/menu.h"
@@ -526,7 +527,7 @@ int Engine_FlicAttract(float dt)
         if ((Q.left -= dt) <= 0.0f)
             behind_end();
     }
-    if (Menu_IsOpen()) {
+    if (Menu_IsOpen() && !Engine_HasSecondScreen()) {
         (void)Menu_Draw(over, SCREEN_W, SCREEN_H, Menu_Font(), 15);
         for (i = 0; i < SCREEN_W * SCREEN_H; i++)
             if (over[i] != 0)

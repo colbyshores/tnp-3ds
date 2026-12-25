@@ -27,6 +27,7 @@
 #include "engine_level.h"
 #include "engine_players.h"
 #include "engine_script.h"
+#include "engine_second.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "hud/hud.h"
@@ -235,7 +236,7 @@ static void draw_hud(uint8_t *fb)
     st.weaponIndex = ss->currentWeaponIndex >= 0 ? ss->weaponList[ss->currentWeaponIndex] : -1;
     memcpy(st.stats, ss->stats, sizeof st.stats);
     Hud_Icons_SetStat(ss);
-    if (!Engine_BlackAndWhite())
+    if (!Engine_BlackAndWhite() && !Engine_HasSecondScreen())
         Hud_Draw(fb, W, H, &st);
 }
 
@@ -327,6 +328,7 @@ static void play_frame(int frame, float dt)
     }
     if (Gpu_On()) {
         Engine_ApplyPalette(0);
+        Engine_SecondScreen();
         Gpu_Show(fb, W, H);
         EngineScript_Present(frame);
         return;
@@ -336,6 +338,7 @@ static void play_frame(int frame, float dt)
         for (y = 0; y < H; y++)
             memcpy(dst + (size_t)y * (size_t)stride, fb + (size_t)y * W, W);
     Engine_ApplyPalette(0);
+    Engine_SecondScreen();
     PAL_Video_Update();
     EngineScript_Present(frame);
 }
@@ -522,6 +525,7 @@ void EngineDemo_Stop(void)
 
 int EngineDemo_Watched(void) { return D.watched; }
 
+int EngineDemo_Player(void) { return D.mode == MODE_PLAY ? recorded_player() : -1; }
 const NetStatState *EngineDemo_Stat(void)
 {
     return D.mode == MODE_PLAY ? &D.dispatch.stat : NULL;

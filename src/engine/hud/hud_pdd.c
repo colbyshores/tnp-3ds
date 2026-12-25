@@ -70,6 +70,7 @@ static const struct { uint8_t level; const char *file; } k_map[] = {
     { 5, "sewer1" }, { 5, "sewer2" }, { 5, "sewer3" }, { 4, "transit1" }, { 4, "transit2" },
     { 6, "zoo" }
 };
+_Static_assert(SHEET_BASE + S_MAP + sizeof k_map / sizeof k_map[0] <= SPRITE_SHEET_EXTRA + HUD_PDD_KEYS, "keys of sheets");
 /* Where each level lies on the area map. */
 static const uint8_t k_place[WORLD_LEVEL_COUNT][2] = {
     { 0, 0 }, { 182, 17 }, { 156, 50 }, { 95, 67 }, { 73, 41 }, { 76, 65 }, { 100, 50 },

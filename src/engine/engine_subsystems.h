@@ -117,6 +117,8 @@ void          Engine_UpdateSubsystems(void);
 /* The engine's World, or NULL before ENT_Init / after ENT_Shutdown. Borrowed;
  * do not free. Include world/world.h to call World_Tick on it. */
 struct World *Engine_World(void);
+unsigned Engine_MapSerial(void);                          /* another one for each map that is loaded */
+const struct PcodeObject *Engine_Scripts(void);           /* SCRIPTS.RPC, or NULL */
 
 /* The engine's EntityPool, or NULL when the world is not up. Borrowed. */
 struct EntityPool *Engine_EntityPool(void);
@@ -161,10 +163,8 @@ float Engine_MenuValue(const char *name, float fallback);     /* what counts for
 void Engine_MuteEffects(int on);
 
 /* Draw the PDD, when it is open, into any index-8 buffer; panelRows is the height it is
- * stretched to (hud/hud_pdd.h). Returns pixels written. */
-int  Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows);
-/* The PDD on the machine's second screen, if it has one: touch and redraw. Per frame. */
-void Engine_SecondScreen(void);
+ * stretched to (hud/hud_pdd.h), time what its markers blink by. Returns pixels written. */
+int  Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows, float time);
 
 /* Keyboard events go through here: function keys, Escape and the PDD keys act, the rest
  * is Input_HandleKey. */

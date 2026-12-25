@@ -234,9 +234,11 @@ void PAL_Video_Update(void);
  */
 int PAL_Video_SecondScreen(int *width, int *height);
 
-/* PAL_Video_PresentSecond — show a w*h INDEX8 picture there, in the current palette. The
- * size must be the one reported above. PAL_NOTAVAILABLE without a second display. */
-pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h);
+/* PAL_Video_PresentSecond — show rows from..to-1 of a w*h INDEX8 picture there, in the current palette, with the
+ * next picture of the first screen. The size must be the one reported above; src must stay as it is until
+ * PAL_Video_SecondWait. PAL_NOTAVAILABLE without a second display. */
+pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h, int from, int to);
+void PAL_Video_SecondWait(void);          /* until src may be written to again */
 
 /*
  * PAL_Video_ReadPixels — read back the current indexed framebuffer for the

@@ -46,6 +46,8 @@ void Hud_SetMessageLamp(int on, float levelTime)
     g_lampTime = levelTime;
 }
 
+int Hud_MessageLamp(void) { return g_lamp && g_lampTime - (float)(int)g_lampTime > 0.5f; }
+
 /* ---- virtual-space primitives ---- */
 
 /* 0x434a10: the frame, stretched from 320x200 to the surface, index 0 clear. */
@@ -158,7 +160,7 @@ static void draw_weapon(const Bar *b, const NetStatState *s)      /* 0x41ce50 */
     Hud_WeaponIcon cur = Hud_SelectCurrentWeaponIcon(s);
 
     art(b, ART_WEAPCUR, 0, HUD_ICON_WEAPON_X, HUD_ICON_WEAPON_Y);
-    if (g_lamp && g_lampTime - (float)(int)g_lampTime > 0.5f)
+    if (Hud_MessageLamp())
         art(b, ART_PIECES, 0, 61, 2);
     if (cur.valid) {
         icon(b, HUD_ICON_SVC_WEAPON, cur.bit, 30, 8);

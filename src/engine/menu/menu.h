@@ -165,6 +165,10 @@ const char *Menu_Title(void);
 int         Menu_ItemCount(void);
 const char *Menu_ItemName(int index);
 int         Menu_Selected(void);
+int         Menu_OnMain(void);
+/* For a touched screen: the item in row y of what Menu_Draw makes h rows high, or -1; and making it the selected one. */
+int         Menu_ItemAt(int h, int y);
+void        Menu_Select(int index);
 int         Menu_OnVideoScreen(void);   /* 1 while Video is shown and has retail's items */
 int         Menu_Skill(void);       /* 0..3 after a Single Player start */
 const TextFont *Menu_Font(void);    /* loaded scifnt.sfd, or NULL */

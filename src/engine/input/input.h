@@ -50,6 +50,7 @@ typedef enum {
 void Input_HandleKey(pal_key key, int down);
 InputMenuAction Input_TakeMenuAction(void);   /* one queued edge per call */
 void Input_ClearMenuActions(void);
+void Input_QueueMenuAction(InputMenuAction a);        /* one more, from a touched screen */
 
 /* Chat read-cursor scroll: map a PAL physical key to the retail chat-scroll
  * responder code (OVL_KeyResponder case 6), or 0 when the key is not a scroll

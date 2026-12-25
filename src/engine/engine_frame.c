@@ -44,6 +44,7 @@
 #include "engine_players.h"
 #include "engine_prof.h"
 #include "engine_script.h"
+#include "engine_second.h"
 #include "engine_subsystems.h"
 #include "world/world_effects.h"
 #include "world/world.h"
@@ -856,7 +857,7 @@ static void screen_scale_step(void)
 static int may_leave(void)
 {
     return !Gpu_On() && PAL_Jobs_Helper() && Engine_Map() != NULL && !Menu_IsOpen() && !ConsoleUI_IsOpen() &&
-           (EnginePlayers_Pdd()->openSection < 0 || PAL_Video_SecondScreen(NULL, NULL));
+           (EnginePlayers_Pdd()->openSection < 0 || Engine_HasSecondScreen());
 }
 
 static void phase_render(void)
@@ -886,8 +887,11 @@ static void phase_render(void)
     Ren_ScreenSubRect(stride, height, Ren_ScreenScale(), &sub);
 
     g_over = NULL;
-    if (Menu_IsOpen() && !(Gpu_On() && map != NULL)) {
-        (void)Menu_Draw(live_fb, LIVE_W, LIVE_H, Menu_Font(), 15);
+    if (Menu_IsOpen() && !((Gpu_On() || Engine_HasSecondScreen()) && map != NULL)) {
+        if (Engine_HasSecondScreen())
+            memset(live_fb, 0, LIVE_W * LIVE_H);        /* the menu is down there */
+        else
+            (void)Menu_Draw(live_fb, LIVE_W, LIVE_H, Menu_Font(), 15);
         if (ConsoleUI_IsOpen())
             (void)ConsoleUI_Draw(live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
         fr.faces_drawn = 0;
@@ -995,7 +999,7 @@ static void phase_render(void)
         if (rw > LIVE_W) rw = LIVE_W;
         if (rh > LIVE_H) rh = LIVE_H;
 
-        const int gpu = Gpu_On(), still = gpu && Menu_IsOpen();
+        const int gpu = Gpu_On(), still = Menu_IsOpen();
         const int full = gpu || (rw == LIVE_W && rh == LIVE_H);      /* no border: draw it in place */
         /* the PDD's panel over the picture has black in it */
         const int later = full && may_leave();
@@ -1068,12 +1072,12 @@ static void phase_render(void)
             } else {
                 Hud_FromPlayer(Engine_EntityPool(), pslot, &st);
             }
-            if (!Engine_BlackAndWhite())
+            if (!Engine_BlackAndWhite() && !Engine_HasSecondScreen())
                 Hud_Draw(over, LIVE_W, LIVE_H, &st);
             Prof_Leave(was);
         }
 
-        if (still)                        /* the world stays behind the menu */
+        if (still && !Engine_HasSecondScreen())     /* the world stays behind the menu */
             (void)Menu_Draw(over, LIVE_W, LIVE_H, Menu_Font(), 15);
         if (ConsoleUI_IsOpen())
             (void)ConsoleUI_Draw(gpu ? over : live_fb, LIVE_W, LIVE_H, ConsoleUI_Font(), 0, 15);
@@ -1203,7 +1207,8 @@ static void phase_present(void)
     Ren_Present_SyncBlitGate();   /* no-op until a Blit decision; then hand it to PAL */
     Engine_SecondScreen();
     if (g_over != NULL) {
-        Gpu_Show(g_over, LIVE_W, LIVE_H);
+        /* with a second screen only the console lies over the picture, and nothing costs less */
+        Gpu_Show(Engine_HasSecondScreen() && !ConsoleUI_IsOpen() ? NULL : g_over, LIVE_W, LIVE_H);
         g_over = NULL;
     } else if (g_later != NULL) {
         const int bands = Scene_RowBands(&g_later->row);
@@ -1352,6 +1357,7 @@ void Engine_Frame(void)
     was = Prof_Enter(PROF_INPUT);
     EngineScript_Input((int)fr.frame_count);
     if (Engine_FlicFrame(g_fixed_step)) {   /* a movie is up: the game stands still */
+        Engine_SecondDark();
         Prof_Leave(was);
         EngineScript_Present((int)fr.frame_count);
         profile_frame();

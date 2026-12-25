@@ -71,7 +71,7 @@ run: $(BIN)
 	./$(BIN) --frames 3
 
 # Engine-internal prefixes plus the C runtime the engine may use.
-BOUNDARY_OK := ^(Save_|Bind_|Inventory_|Userdef_|primi_|memchr|strcspn|strspn|strrchr|strstr|memcmp|__[a-z]+_chk|sincosf|Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strcat|strchr|snprintf|lrintf|llrint|PAL_|Resource_|Zone_|Gpu_|GpuWalk_|GpuLight_|GpuAtlas_|GpuPack_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldCollide_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|EngineScript_|EngineCamera_|EngineDemo_|Demo_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|fmod|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)
+BOUNDARY_OK := ^(Save_|Automap_|Lower_|Bind_|Inventory_|Userdef_|primi_|memchr|strcspn|strspn|strrchr|strstr|memcmp|__[a-z]+_chk|sincosf|Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strcat|strchr|snprintf|lrintf|llrint|PAL_|Resource_|Zone_|Gpu_|GpuWalk_|GpuLight_|GpuAtlas_|GpuPack_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldCollide_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|EngineScript_|EngineCamera_|EngineDemo_|Demo_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|fmod|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)
 
 boundary: $(OBJS)
 	@echo "engine-object undefined symbols:"; \

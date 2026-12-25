@@ -886,6 +886,7 @@ static void draw(void *unused)
                                 GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     n3ds_flush((const void *)__ctru_linear_heap, __ctru_linear_heap_size);
     C3D_FrameEnd(GX_CMDLIST_FLUSH);
+    n3ds_second();
 }
 
 void PAL_Gpu_Wait(void)

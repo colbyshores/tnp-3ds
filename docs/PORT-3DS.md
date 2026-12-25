@@ -89,19 +89,37 @@ and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2, and the 
 | SELECT held + B / A | aim level / drop weapon |
 | SELECT held + Y / X | camera mode / run lock |
 | SELECT held + START | quick save |
-| Touch drag | turn (mouse look); not when the drag begins on a tab |
-| Touch, a tab of the PDD | open that section |
+| Touch drag | turn (mouse look); not when the drag begins on something that can be pressed |
+| Touch | everything on the bottom screen, below |
 
 There is no text entry (saved games keep the suggested name). Quick load is in the menu. `userdef.cfg` in
 `sdmc:/3ds/tnp/` keeps the settings; it can hold other bindings, and Remap Controls works.
 
 ## Bottom screen
 
-The PDD is always there and never covers the game. It starts with the area map. Its eight tabs are
-touch buttons, and a script that opens a section turns to that page. At a level exit it shows the
-choice of destinations. A redraw costs 22 ms on an Old 3DS (emulated, `e453471`; 63 before). The page
-is drawn only when it changes: at once for a new page, four times a second at an exit, and otherwise at
-most every two seconds and only if its data differ (`Engine_SecondScreen`).
+The top screen shows the game and nothing else (but for the console, which nothing on a 3DS opens by itself). Health, ammunition, the item in hand, the armour lamps and what the game has to say
+are along the upper edge of the bottom screen, right below it. Under them is one of four pages, with a button for each:
+
+| Page | What it shows | Touch |
+|---|---|---|
+| Map | The level around the player, made from the map itself while they walk; only what they have come near to. It turns with the view: up here is up there | The key in the corner: farther, nearer |
+| Weapons | What is carried, with ammunition | A field takes it in hand |
+| Items | The same | A field takes it in hand; the lit one is in hand already and is used. "More..." when there are over twelve kinds |
+| Data | The original's PDD with its eight tabs | The tabs; below it "Previous" and "Next", for the letters "Open" as well |
+
+The weapon and the item in the upper corners lead to their pages as well. At a level exit the area map opens with "Previous", "Next",
+"Travel" and "Stay"; afterwards the page from before is back. A script that opens a section of the PDD turns to "Data". The menu is on
+the bottom screen too: touch an item, on a slider the left half for less and the right one for more, "Back" in the corner. A new key for
+Remap Controls and its question need the buttons. The buttons work as before. During a movie the bottom screen is dark.
+
+The art is the original's (STATBAR, the PDD's letters, its colours). Code: `engine_second.c` (touch, what is drawn when),
+`hud/hud_lower.c` (gauges, fields, buttons), `hud/automap.c`. Map and gauges are looked at every third picture, the PDD every two
+seconds (four times a second at an exit), and drawn when something is different; the menu every second picture. The strip of gauges and the
+page go to the screen apart from each other, by the second core after it has started the chip.
+
+Cost on an Old 3DS, 6,000 pictures of the recorded game in 3D, not paced: 26.3 ms a picture against 25.8 when the gauges were on the top
+screen; the chip takes 11.3 ms instead of 12.5. Drawing the map takes 2.8 ms each time (5.0 before it went in strips of 16 pixels: the
+processor's cache holds only 32 rows of the sheet).
 
 ## Performance
 

@@ -1,8 +1,9 @@
 /*
  * engine_second_selftest.c — a machine with a second, touched screen and a pad that arrives
- * as keys (the 3DS), played on the desktop: the tabs and the mouse look, when the page is
- * drawn again, what a movie leaves behind, the first picture, the joystick, and a settings
- * file that does not fit.
+ * as keys (the 3DS), played on the desktop: nothing lies over the game, the pages and their
+ * buttons, choosing from what is carried, the PDD's tabs, the menu by touch, when something is
+ * drawn again and which rows, what a movie leaves behind, the joystick, and a settings file
+ * that does not fit.
  *
  * Link with -Wl,--wrap= PAL_Video_SecondScreen, PAL_Video_PresentSecond, PAL_Input_Touch,
  * PAL_Input_Gamepad, PAL_Input_SetMouseHandler, PAL_Time_Seconds, PAL_FS_Flush,
@@ -22,11 +23,15 @@
 #include "engine_frame.h"
 #include "engine_level.h"
 #include "engine_players.h"
+#include "engine_second.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
+#include "hud/automap.h"
 #include "hud/hud_effects.h"
+#include "hud/hud_lower.h"
 #include "hud/hud_pdd.h"
 #include "input/input.h"
+#include "input/inventory.h"
 #include "menu/menu.h"
 #include "render/video_sink.h"
 #include "scene/scene.h"
@@ -38,13 +43,21 @@ static int g_checks, g_fails;
 #define W 320
 #define H 240
 static uint8_t g_picture[W * H];
-static int     g_presents, g_touch, g_x, g_y, g_asked, g_full, g_height = H;
+static int     g_presents, g_rows, g_touch, g_x, g_y, g_asked, g_full, g_height = H;
 static double  g_now = 100.0;
 
 pal_result __real_PAL_FS_Flush(pal_file f);
 int        __wrap_PAL_Video_SecondScreen(int *w, int *h) { g_asked++; *w = W; *h = g_height; return 1; }
-pal_result __wrap_PAL_Video_PresentSecond(const uint8_t *p, int w, int h)
-{ CHECK(w == W && h == H); memcpy(g_picture, p, sizeof g_picture); g_presents++; return PAL_OK; }
+/* The screen: it gets the rows it is told of, and the others must be as it has them. */
+pal_result __wrap_PAL_Video_PresentSecond(const uint8_t *p, int w, int h, int from, int to)
+{
+    CHECK(w == W && h == H && from >= 0 && from < to && to <= H);
+    memcpy(g_picture + from * W, p + from * W, (size_t)(to - from) * W);
+    CHECK(memcmp(g_picture, p, sizeof g_picture) == 0);
+    g_presents++;
+    g_rows += to - from;
+    return PAL_OK;
+}
 int        __wrap_PAL_Input_Touch(int *x, int *y) { if (g_touch) { *x = g_x; *y = g_y; } return g_touch; }
 int        __wrap_PAL_Input_Gamepad(int i, float a[6], unsigned *b)
 { if (i != 0) return 0; if (a != NULL) { memset(a, 0, 6 * sizeof *a); a[0] = 1.0f; } if (b != NULL) *b = 0; return 2; }
@@ -66,64 +79,206 @@ static void drag(int dx) { g_x += dx; g_mouse(dx, 0, 0); frame(); }
 static void lift(void) { g_touch = 0; frame(); }
 static float yaw(void)
 { return Entity_GetFloat(Entity_At(Engine_EntityPool(), Engine_FindPlayerSlot()), ENTITY_O_YAW / 4u); }
-static uint32_t picture(void)
+static uint32_t rows(int from, int to)
 {
     uint32_t h = 2166136261u;
     size_t   i;
-    for (i = 0; i < sizeof g_picture; i++) h = (h ^ g_picture[i]) * 16777619u;
+    for (i = (size_t)from * W; i < (size_t)to * W; i++) h = (h ^ g_picture[i]) * 16777619u;
     return h;
 }
+static uint32_t page(void) { return rows(LOWER_TOP, LOWER_BOTTOM - 2); }
+static void still(int n) { while (n-- > 0) frame(); }
+static void touch(int x, int y) { press(x, y); lift(); still(3); }
+static int  lit(int button) { return g_picture[(LOWER_BAR + 9) * W + button * 80 + 20] == 232; }
 
-static void test_screen(void)
+enum { B_MAP = 40, B_WEAPONS = 120, B_ITEMS = 200, B_DATA = 280, B_ROW = 225, TAB_L = 20, TAB_R = 300 };
+#define TAB(i) (LOWER_TOP + 44 + 20 * (i) + 10)
+
+/* The first screen has the game alone, also under the menu and with something to say. */
+static void test_top(void)
 {
-    uint32_t map, page, again;
-    float    before;
-    int      n, i;
+    static uint8_t a[W * 200];
+    uint8_t       *fb;
+    int            stride, h, i, n;
 
-    Engine_SetFixedStep(0.05);
-    EnginePlayers_Pdd()->openSection = PDD_WEAPON;      /* a script opens a page at once */
+    still(2);
+    CHECK(PAL_Video_GetFramebuffer(&fb, &stride, &h) == PAL_OK && stride == W && h == 200);
+    memcpy(a, fb, sizeof a);
+    EnginePlayers_Pdd()->openSection = PDD_WEAPON;
+    CHECK(Engine_DrawPdd(a, W, 200, 135, 0.0f) > 0);
+    EnginePlayers_Pdd()->openSection = -1;
+    for (i = n = 0; i < W * 135; i++) n += a[i] != fb[i];
+    CHECK(n > W * 135 / 4);
+    for (i = n = 0; i < 38; i++)                        /* where the gauges are on one screen */
+        n += memcmp(fb + i * W, g_picture + i * W, 60) == 0;
+    CHECK(n < 4);
+
+    still(400);                                         /* everybody stands */
+    CHECK(PAL_Video_GetFramebuffer(&fb, &stride, &h) == PAL_OK);
+    Menu_Open(); still(2);
+    CHECK(PAL_Video_GetFramebuffer(&fb, &stride, &h) == PAL_OK);
+    memcpy(a, fb, sizeof a);
+    for (i = n = 0; i < W * 200; i++) n += fb[i] != 0;
+    CHECK(n > W * 150);                                 /* the world stays behind the menu, here without a chip */
+    touch(160, 20 + 54 + 4 * 20 + 8);
+    CHECK(strcmp(Menu_Title(), "OPTIONS") == 0);
+    Hud_Effects_PushCenterprint("One", 9.0f, 0xfe);
+    still(2);
+    CHECK(PAL_Video_GetFramebuffer(&fb, &stride, &h) == PAL_OK && memcmp(a, fb, sizeof a) == 0);
+    Menu_Close();
+    still(400);
+}
+
+static void test_pages(void)
+{
+    uint32_t map, weapons, items, far;
+    int      i;
+
+    still(60);                                          /* the map is made meanwhile */
+    CHECK(g_asked == 1 && lit(0) && !lit(1) && !lit(2) && !lit(3));
+    map = page();
+    touch(B_WEAPONS, B_ROW); weapons = page(); CHECK(lit(1) && !lit(0) && weapons != map);
+    touch(B_ITEMS, B_ROW);   items = page();   CHECK(lit(2) && items != weapons);
+    touch(B_MAP, B_ROW);     CHECK(lit(0) && page() == map);
+    touch(20, 20);           CHECK(lit(1) && page() == weapons);        /* the weapon's corner */
+    touch(300, 20);          CHECK(lit(2) && page() == items);
+    touch(B_MAP, B_ROW);
+    touch(295, 185); far = page(); CHECK(far != map);   /* the map's key: farther, nearer */
+    touch(295, 185); CHECK(page() == map);
+    Console_StuffCmd("sb_toggle1", 0); still(4); CHECK(lit(1));
+    Console_StuffCmd("sb_toggle1", 0); still(4); CHECK(lit(0));
+    Console_StuffCmd("sb_toggle2", 0); still(4); CHECK(lit(2));
+    touch(B_MAP, B_ROW);
+    /* The message goes, then nothing is given to the screen while nothing happens. */
+    still(400);
+    g_presents = 0;
+    for (i = 0; i < 100; i++) frame();
     CHECK(g_presents == 0);
-    {
-        /* A4: the page is not over the very first picture: drawn there now, it changes it. */
-        static uint8_t a[W * 200];
-        uint8_t       *fb;
-        int            stride, h;
+}
 
-        Engine_Frame();
-        CHECK(PAL_Video_GetFramebuffer(&fb, &stride, &h) == PAL_OK && stride == W && h == 200);
-        memcpy(a, fb, sizeof a);
-        CHECK(g_presents == 1 && EnginePlayers_Pdd()->openSection == -1);
-        EnginePlayers_Pdd()->openSection = PDD_WEAPON;
-        CHECK(Engine_DrawPdd(a, W, 200, 135) > 0);
-        EnginePlayers_Pdd()->openSection = -1;
-        for (i = n = 0; i < W * 135; i++) n += a[i] != fb[i];
-        CHECK(n > W * 135 / 4);
-    }
-    page = picture();
-    press(20, 90); lift();                              /* back to its tab: nothing new */
-    /* Tabs: left column 0..3, right column 4..7; the map is the first on the right. */
-    press(300, 90);
-    map = picture();
-    CHECK(map != page && g_presents == 2);
+static int in_hand(int weapon)
+{ const NetStatState *s = Engine_StatState(); return weapon ? s->currentWeaponIndex : s->currentItemIndex; }
 
-    /* A2: the map is looked at every two seconds, whatever the phase, and stays lit. */
-    lift();
-    n = g_presents;
-    for (i = 0; i < 200; i++) {
-        /* The level goes on meanwhile, and what it changes on any page is one more picture. */
-        const EnginePdd was = *EnginePlayers_Pdd();
-        frame();
-        n += memcmp(&was, EnginePlayers_Pdd(), sizeof was) != 0;
+static void test_carried(void)
+{
+    const NetStatState *s = Engine_StatState();
+    Entity             *me = Entity_At(Engine_EntityPool(), Engine_FindPlayerSlot());
+    const int           guns = s->weaponCount;
+    uint32_t            gauges;
+    float               before = yaw();
+    int                 i, health;
+
+    CHECK(guns >= 2);
+    touch(B_WEAPONS, B_ROW);
+    for (i = guns - 1; i >= 0; i--) {
+        const int was = in_hand(1);
+
+        gauges = rows(0, LOWER_TOP);
+        press(20 + i % 3 * 100, 50 + i / 3 * 40);
+        drag(30);                                       /* a finger on a field turns nobody */
+        lift(); still(3);
+        CHECK(in_hand(1) == i);
+        CHECK(was == i || rows(0, LOWER_TOP) != gauges);
     }
-    CHECK(g_presents <= n && picture() == map);
+    touch(250, 170);                                    /* an empty place */
+    CHECK(in_hand(1) == 0 && yaw() == before);
+    /* The medkit: it is in hand already, so a touch uses it. */
+    touch(B_ITEMS, B_ROW);
+    CHECK(s->itemCount_used >= 1 && in_hand(0) == 0);
+    health = Entity_Health(me) - 200;
+    Entity_SetHealth(me, health);
+    still(2);
+    i = s->itemListCount[0];
+    touch(20, 50); still(20);
+    CHECK((s->itemListCount[0] < i || s->itemCount_used == 0) && Entity_Health(me) > health);
+    touch(B_MAP, B_ROW);
+}
+
+/* More kinds than fields: the last field leads on, and round. */
+static void test_more(void)
+{
+    static uint8_t fb[W * H];
+    NetStatState   s;
+    LowerInput     in;
+    int            i, x, y, seen = 0;
+
+    memset(&in, 0, sizeof in);
+    NetStat_Init(&s);
+    in.stat = &s;
+    s.itemMask = 0xfffu;
+    NetStat_Rebuild(&s);
+    CHECK(Lower_FieldAt(&in, LOWER_ITEMS, 250, 170) == 11 && Lower_More(&in, LOWER_ITEMS) == 0);
+    s.itemMask = 0x3ffffffu;                            /* 26 */
+    NetStat_Rebuild(&s);
+    for (i = 0; i < 3; i++) {
+        CHECK(in.first == i * 11);
+        for (y = LOWER_TOP + 4; y < LOWER_BOTTOM; y += 40)
+            for (x = 20; x < W; x += 100) {
+                const int f = Lower_FieldAt(&in, LOWER_ITEMS, x, y);
+                if (f != LOWER_MORE && f >= 0) CHECK(f == seen++);
+            }
+        CHECK(Lower_FieldAt(&in, LOWER_ITEMS, 250, 170) == LOWER_MORE);
+        in.first = Lower_More(&in, LOWER_ITEMS);
+    }
+    CHECK(seen == 26 && in.first == 0);
+    Lower_DrawPage(fb, &in, LOWER_ITEMS);               /* without art: frames alone, no crash */
+    in.stat = NULL;
+    CHECK(Lower_FieldAt(&in, LOWER_WEAPONS, 20, 50) == -1);
+    Lower_DrawPage(fb, &in, LOWER_WEAPONS);
+    Lower_DrawGauges(fb, &in, 0);
+    Lower_DrawCase(fb, &in, LOWER_MAP);
+    for (i = -30; i < 360; i += 7) Lower_DrawArrow(fb, i, i, (float)i);
+}
+
+static void test_data(void)
+{
+    uint32_t map, weapon, link, again;
+    float    before;
+    int      i;
+
+    EnginePlayers_Pdd()->openSection = PDD_WEAPON;      /* a script opens a page at once */
+    still(4);
+    CHECK(lit(3) && EnginePlayers_Pdd()->openSection == -1);
+    weapon = page();
+    touch(TAB_L, TAB(0)); CHECK(page() == weapon);      /* its own tab: nothing new */
+    touch(TAB_R, TAB(0)); map = page();  CHECK(map != weapon);
+    touch(TAB_R, TAB(1)); link = page(); CHECK(link != map && link != weapon);
+    touch(40, 185);  CHECK(page() != link);             /* "Previous": another line is lit */
+    touch(120, 185); CHECK(page() == link);
     for (i = 0; i < 7; i++) {
-        press(20, 90); lift(); frame(); press(300, 90); lift();
-        CHECK(picture() == map);
+        touch(TAB_L, TAB(0)); CHECK(page() == weapon);
+        touch(TAB_R, TAB(0)); CHECK(page() == map);
     }
 
-    /* A1: a drag that began on a tab turns nobody, one from the middle does. */
+    /* Every area map has a sheet of its own, and none is one of the buttons' (they share the store of sheets). */
+    {
+        EnginePddSection *maps = &EnginePlayers_Pdd()->maps;
+        const EnginePddSection was = *maps;
+        uint32_t       seen[23], buttons = rows(LOWER_BAR, H);
+        int            k;
+
+        for (i = 0; i < 23; i++) {
+            maps->count = 1;
+            maps->current = 0;
+            maps->page[0] = i;
+            still(45);
+            seen[i] = page();
+            for (k = 0; k < i; k++) CHECK(seen[k] != seen[i]);
+            touch(TAB_L, TAB(0)); touch(TAB_R, TAB(0));
+            CHECK(rows(LOWER_BAR, H) == buttons);
+        }
+        *maps = was;
+        still(45);
+        CHECK(page() == map);
+    }
+    /* Beside the two keys there is nothing to press: it turns. */
     before = yaw();
-    press(20, 90);
+    press(290, 185); drag(9); lift();
+    CHECK(yaw() != before);
+
+    /* A drag that began on a tab turns nobody, one from the middle does, also over the tabs. */
+    before = yaw();
+    press(TAB_L, TAB(0));
     drag(9); drag(40); drag(60);
     CHECK(yaw() == before);
     lift();
@@ -132,34 +287,147 @@ static void test_screen(void)
     CHECK(yaw() != before);
     drag(130);
     before = yaw();
-    drag(5);                                            /* over the tabs: still looking */
+    drag(5);
     CHECK(yaw() != before);
-    page = picture();
     lift();
+    touch(TAB_R, TAB(0));
 
-    /* A3: a finger that ends a movie presses no tab when the game is back. */
-    press(300, 90); lift();
-    g_touch = 1; g_x = 20; g_y = 90;
+    /* A finger that ends a movie presses nothing when the game is back. */
+    g_touch = 1; g_x = TAB_L; g_y = TAB(0);
     g_movie = 1;
-    for (i = 0; i < 3; i++) frame();
+    still(3);
+    for (i = 0; i < W * H; i++) if (g_picture[i] != 0) break;
+    CHECK(i == W * H);                                  /* and it is dark meanwhile */
     g_movie = 0;
     before = yaw();
     drag(9);                                            /* already in the first frame */
     CHECK(yaw() == before);
     frame(); drag(5);
-    CHECK(picture() == map && yaw() == before);
+    CHECK(page() == map && yaw() == before);
     lift();
-    press(20, 90);
-    CHECK(picture() == page && picture() != map);       /* the next press does */
-    lift();
+    touch(TAB_L, TAB(0));
+    CHECK(page() == weapon);                            /* the next press does */
 
     /* The message log is a page like the others: a new line shows up in two seconds. */
-    press(300, 160); lift();
-    again = picture();
+    touch(TAB_R, TAB(2));
+    again = page();
     Hud_Effects_PushChat("a line of the log", 0);
-    for (i = 0; i < 45; i++) frame();
-    CHECK(picture() != again);
+    still(45);
+    CHECK(page() != again);
+    touch(B_MAP, B_ROW);
+}
+
+#define ITEM(i) (20 + 54 + 20 * (i) + 8)
+static void test_menu(void)
+{
+    const uint32_t before = page();
+    float          volume, turned = yaw();
+
+    Menu_Open(); still(3);
+    CHECK(page() != before && Menu_OnMain());
+    touch(160, ITEM(4)); CHECK(strcmp(Menu_Title(), "OPTIONS") == 0);
+    touch(160, ITEM(1)); CHECK(strcmp(Menu_Title(), "AUDIO") == 0);
+    volume = Menu_ItemValue(1);
+    touch(60, ITEM(1));  CHECK(Menu_Selected() == 1 && Menu_ItemValue(1) < volume);     /* the left half: less */
+    touch(260, ITEM(1)); CHECK(Menu_ItemValue(1) == volume);
+    touch(20, 10); CHECK(strcmp(Menu_Title(), "OPTIONS") == 0);
+    touch(20, 10); CHECK(Menu_OnMain());
+    touch(20, 10); CHECK(!Menu_IsOpen());               /* back to the game */
+    still(6);
+    CHECK(page() == before && yaw() == turned && lit(0));
+    Menu_Open(); Menu_Select(5); Menu_Activate(); still(3);     /* the credits have no items */
+    touch(160, 200); touch(160, 60); CHECK(strcmp(Menu_Title(), "CREDITS") == 0);
+    CHECK(Menu_ItemAt(200, 100) == -1);
+    touch(20, 10); CHECK(Menu_OnMain());
+    CHECK(Menu_ItemAt(200, 189) == 6 && Menu_ItemAt(200, 190) == -1 && Menu_ItemAt(200, 53) == -1);    /* not "Quit" below it */
+    Menu_Close();
+}
+
+static void test_exit(void)
+{
+    static const int offer[2] = { 2, 3 };
+    const int       *levels;
+    int              selected = -1, first;
+    uint32_t         a;
+
+    EngineLevel_OfferChoice(offer, 2);
+    still(3);
+    CHECK(EngineLevel_Choices(&levels, &first) == 2 && lit(3));
+    Console_StuffCmd("sb_toggle1", 0); still(4); CHECK(lit(3));
+    a = page();
+    touch(B_MAP, B_ROW); CHECK(lit(3));                 /* one has to choose */
+    touch(120, 185); still(6);
+    CHECK(EngineLevel_Choices(&levels, &selected) == 2 && selected != first && page() != a);
+    touch(290, 185); still(3);                          /* "Stay" */
+    CHECK(EngineLevel_Choices(&levels, &selected) == 0);
+    CHECK(lit(0));                                      /* and the page from before is back */
+}
+
+/* The map as the game's picture lies: a room's outline is where the world has it, whatever is up. */
+static void test_map(void)
+{
+    static uint8_t a[W * H], b[W * H];
+    const float    none[3] = { 0.0f, 0.0f, 0.0f };
+    AutomapView    v = { 9, 38, 311, 198, 160, 136, { 100.0f, 50.0f }, 0.0f, 0 };
+    Entity        *me = Entity_At(Engine_EntityPool(), Engine_FindPlayerSlot());
+    float          o[3];
+    int            x, y, n, all, far;
+
+    Entity_GetOrigin(me, o);
+    v.at[0] = o[0];
+    v.at[1] = o[1];
+    for (far = 0; far < 2; far++) {
+        v.far = far;
+        v.up = 1.5707963f; Automap_Draw(a, W, &v);      /* north up, and east up: turned by a quarter */
+        v.up = 0.0f;       Automap_Draw(b, W, &v);
+        for (y = -55, n = all = 0; y <= 55; y++)
+            for (x = -55; x <= 55; x++) {
+                /* (x right, y down) of the first is (y right, -x down) of the second */
+                const int p = a[(136 + y) * W + 160 + x], q = b[(136 - x) * W + 160 + y];
+                all += p >= 131;
+                n += p >= 131 && (q >= 131 || b[(136 - x) * W + 161 + y] >= 131 || b[(135 - x) * W + 160 + y] >= 131 ||
+                                  b[(137 - x) * W + 160 + y] >= 131 || b[(136 - x) * W + 159 + y] >= 131);
+            }
+        CHECK(all > 400 && n > all * 95 / 100);
+        CHECK(a[136 * W + 160] >= 131);                 /* the player stands on something */
+    }
+    v.at[0] = 4.0e6f; Automap_Draw(a, W, &v);           /* put far away: the grid, until there is another sheet */
+    for (n = 9, all = 0; n < 311; n++) all += a[100 * W + n] != 1 && a[100 * W + n] != 130;
+    CHECK(all == 0);
+    v.far = 0;
+    Automap_Forget();
+    CHECK(Automap_Step(NULL, 0u, none) == 0);
+    for (n = 0; n < 40; n++) {                          /* with nothing known the grid, and only in its place */
+        v.up = (float)n * 0.37f;
+        v.at[0] = (float)(n * 997 % 9000 - 4500) * 9.0f;
+        v.at[1] = (float)(n * 577 % 9000 - 4500) * 9.0f;
+        memset(a, 77, sizeof a);
+        Automap_Draw(a, W, &v);
+        for (y = 0, all = 0; y < H; y++)
+            for (x = 0; x < W; x++)
+                all += (x < 9 || x >= 311 || y < 38 || y >= 198) ? a[y * W + x] != 77 : a[y * W + x] != 1 && a[y * W + x] != 130;
+        CHECK(all == 0);
+    }
+    still(60);                                          /* and the game makes it again */
+    CHECK(memchr(g_picture + 100 * W + 9, 135, 302) != NULL);
+}
+
+static void test_screen(void)
+{
+    Engine_SetFixedStep(0.05);
+    test_pages();
+    test_top();
+    test_data();
+    test_menu();
+    test_carried();
+    test_more();
+    test_exit();
+    test_map();
     CHECK(g_asked == 1);
+    /* Ended and begun again, as with another start of the engine. */
+    Engine_SecondFree();
+    still(60);
+    CHECK(g_asked == 2 && lit(0));
 }
 
 /* The stick arrives as keys: JOYSTICK, even from an old settings file, adds nothing to it. */
@@ -175,7 +443,7 @@ static void test_pad(void)
     CHECK(Console_GetFloat("JOYSTICK", 0.0f) == 1.0f);
     CHECK(yaw() == a);
     Menu_Open();
-    Menu_Move(4); Menu_Activate(); Menu_Activate();     /* Options, Controls */
+    Menu_Select(4); Menu_Activate(); Menu_Activate();   /* Options, Controls */
     CHECK(strcmp(Menu_ItemName(1), "Joystick") == 0 && Menu_ItemGreyed(1) && Menu_ItemGreyed(2) &&
           Menu_ItemGreyed(3) && !Menu_ItemGreyed(4) && !Menu_ItemGreyed(0) && !Menu_ItemGreyed(5));
     Menu_Close();

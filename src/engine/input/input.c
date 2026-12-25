@@ -141,6 +141,12 @@ InputMenuAction Input_TakeMenuAction(void)
     return (InputMenuAction)a;
 }
 
+void Input_QueueMenuAction(InputMenuAction a)
+{
+    if (a != INPUT_MENU_NONE)
+        input_push_menu((unsigned char)a);
+}
+
 void Input_ClearMenuActions(void)
 {
     g_menu_rd = g_menu_wr = g_menu_count = 0;

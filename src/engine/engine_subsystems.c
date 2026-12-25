@@ -90,6 +90,7 @@
 #include "engine_demo.h"
 #include "engine_flic.h"
 #include "engine_players.h"
+#include "engine_second.h"
 #include "engine_level.h"
 #include "hud/hud_pdd.h"
 #include "hud/hud_text.h"
@@ -411,6 +412,7 @@ void MM_Shutdown(void)
 /* ---- 3. Map loading and geometry (ParseVBMFile 0x493f00) ---------------- */
 static Map *g_map;
 static unsigned g_mapSerial;              /* counts maps; two may have the same address */
+unsigned Engine_MapSerial(void) { return g_mapSerial; }
 
 static void engine_unhook_level(void);
 static char g_level_name[WORLD_LEVEL_NAME];
@@ -1021,6 +1023,7 @@ void PC_Shutdown(void)
 
 /* --- entity tick driver accessors (see engine_subsystems.h) -------------- */
 
+const struct PcodeObject *Engine_Scripts(void) { return g_scripts_rpc; }
 struct World *Engine_World(void)
 {
     return g_world_up ? &g_world : NULL;
@@ -1795,7 +1798,8 @@ static void con_cmd_menu(int argc, char **argv)
 static void con_cmd_sb_toggle1(int argc, char **argv)
 {
     (void)argc; (void)argv;
-    Hud_ToggleWeaplist();
+    if (!Engine_SecondList(0))
+        Hud_ToggleWeaplist();
 }
 
 /* The item list, sb_toggle1's sibling. */
@@ -1803,13 +1807,14 @@ static void con_cmd_sb_toggle2(int argc, char **argv)
 {
     (void)argc;
     (void)argv;
-    Hud_ToggleItemlist();
+    if (!Engine_SecondList(1))
+        Hud_ToggleItemlist();
 }
 
 /* ---- menu, PDD and the keys that belong to neither the game nor the console ---- */
 
 /* The PDD panel into the first panelRows rows of any index-8 buffer (hud_pdd.h). */
-static int draw_pdd(uint8_t *fb, int w, int h, int panelRows, float time)
+int Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows, float time)
 {
     Hud_PddInput in;
 
@@ -1823,130 +1828,6 @@ static int draw_pdd(uint8_t *fb, int w, int h, int panelRows, float time)
     in.time = time;
     return Hud_PddDraw(fb, w, h, panelRows, &in);
 }
-int Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows)
-{ return draw_pdd(fb, w, h, panelRows, (float)Engine_TotalTime()); }
-
-/*
- * PORT DECISION (PROJECT-SPEC 4.4): with a second screen the PDD is always up there and
- * never over the game. Its eight tabs are touch buttons, a script that opens a section
- * turns to that page. A redraw is dear (an estimate from emulator timings: a third of an
- * Old 3DS frame), so it happens
- *   - at once for a new page and when an exit is reached or left,
- *   - four times a second at an exit: the markers blink there, and the game waits anyway,
- *   - otherwise when the page's data differs from what was drawn. That is looked at every two
- *     seconds, so the page can be that much behind, and longer while a movie or a recording
- *     plays: this is not called then. The area map's marker does not blink; it stays lit.
- */
-#define SECOND_REDRAW_EXIT 0.25
-#define SECOND_REDRAW_PLAY 2.0
-#define MARKER_LIT 0.5f                     /* a time at which the maps show the lit marker */
-static uint8_t *g_second;                   /* its picture, NULL without a second screen */
-static int      g_second_section = PDD_MAP;
-
-/* Asked before the first picture, which must know whether the PDD goes over it. */
-static int second_screen(int *w, int *h)
-{
-    static int state, sw, sh;               /* 0 not asked, 1 present, -1 none */
-
-    if (state == 0) {
-        state = PAL_Video_SecondScreen(&sw, &sh) && sw > 0 && sh > 0 ? 1 : -1;
-        if (state > 0 && (g_second = (uint8_t *)PAL_Mem_Alloc((size_t)sw * (size_t)sh)) == NULL)
-            state = -1;
-    }
-    *w = sw;
-    *h = sh;
-    return state > 0;
-}
-
-/* A drag that began on a tab, or before the game had the screen, turns nobody. The input
- * comes before the frame is drawn, so in the first one after a movie nobody has looked at
- * the finger yet. */
-static int  g_touch_taken;
-static long g_second_frame;                 /* the last one with Engine_SecondScreen */
-static void engine_mouse(int dx, int dy, int buttons)
-{
-    if (!g_touch_taken && (g_second == NULL || Engine_FrameCount() - g_second_frame <= 1))
-        Input_HandleMouse(dx, dy, buttons);
-}
-
-/* What the page shows, as a hash. The area map uses none of the player's state. */
-static uint32_t second_signature(const EnginePdd *pdd)
-{
-    const NetStatState *stat = g_second_section == PDD_MAP ? NULL : Engine_StatState();
-    const uint8_t      *part[2] = { (const uint8_t *)pdd, (const uint8_t *)stat };
-    const size_t        size[2] = { sizeof *pdd, stat != NULL ? sizeof *stat : 0 };
-    const int           lines = g_second_section == PDD_NOTES ? Hud_Effects_ChatWindowCount() : 0;
-    uint32_t            hash = 2166136261u ^ (uint32_t)lines;
-    const char         *c;
-    size_t              i, k;
-
-    for (k = 0; k < 2; k++)
-        for (i = 0; i < size[k]; i++)
-            hash = (hash ^ part[k][i]) * 16777619u;
-    for (c = g_level_name; *c != '\0'; c++)
-        hash = (hash ^ (uint8_t)*c) * 16777619u;
-    for (k = 0; k < (size_t)lines; k++) {
-        const Hud_ChatLine *l = Hud_Effects_ChatWindowLine((int)k);
-
-        for (c = l != NULL ? l->text : ""; *c != '\0'; c++)
-            hash = (hash ^ (uint8_t)*c) * 16777619u;
-        hash = (hash ^ 10u) * 16777619u;
-    }
-    return hash;
-}
-
-void Engine_SecondScreen(void)
-{
-    static int    touched, was_choosing;
-    static double next;
-    static uint32_t drawn;
-    const long    frame = Engine_FrameCount();
-    uint32_t      signature;
-    EnginePdd    *pdd = EnginePlayers_Pdd();
-    const int    *levels;
-    double        now = PAL_Time_Seconds();
-    int           w, h, x, y, selected, choosing, open = pdd->openSection, shown = g_second_section;
-
-    if (!second_screen(&w, &h))
-        return;
-    choosing = EngineLevel_Choices(&levels, &selected);
-    if (open >= 0 && open < PDD_SECTIONS) {
-        g_second_section = open;
-        if (choosing == 0)
-            pdd->openSection = -1;          /* the keys stay with the game */
-    }
-    if (PAL_Input_Touch(&x, &y)) {
-        int row = (y * HUD_PDD_H / h - 44) / 20, column = x * HUD_PDD_W / w;
-        /* Not called for a while (a movie): the finger has been down for longer than this,
-         * perhaps to end the movie, and presses nothing here. */
-        if (frame - g_second_frame > 1)
-            touched = g_touch_taken = 1;
-        if (!touched && y * HUD_PDD_H / h >= 44 && row < PDD_SECTIONS / 2 &&
-            (column < 64 || column >= HUD_PDD_W - 58)) {
-            g_second_section = row + (column < 64 ? 0 : PDD_SECTIONS / 2);
-            g_touch_taken = 1;
-        }
-        touched = 1;
-    } else {
-        touched = g_touch_taken = 0;
-    }
-    g_second_frame = frame;
-    if (shown == g_second_section && choosing == was_choosing && now < next)
-        return;
-    next = now + SECOND_REDRAW_PLAY;
-    signature = second_signature(pdd);
-    if (shown == g_second_section && choosing == 0 && was_choosing == 0 && drawn == signature)
-        return;
-    drawn = signature;
-    was_choosing = choosing;
-    next = now + (choosing > 0 ? SECOND_REDRAW_EXIT : SECOND_REDRAW_PLAY);
-    open = pdd->openSection;
-    pdd->openSection = g_second_section;
-    memset(g_second, 0, (size_t)w * (size_t)h);
-    (void)draw_pdd(g_second, w, h, h, choosing > 0 ? (float)Engine_TotalTime() : MARKER_LIT);
-    pdd->openSection = open;
-    (void)PAL_Video_PresentSecond(g_second, w, h);
-}
 
 /* The status bar, over the PDD while that is open (0x41c1e0: overlays 100..104). */
 static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
@@ -1954,8 +1835,7 @@ static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
     static const char *const help[3] = { "ARROWS to select", "ENTER to travel", "ESCAPE to cancel" };
     const int *levels;
     int        selected, i;
-    int        n = second_screen(&selected, &i) ? 0
-                                                : Engine_DrawPdd(fb, w, h, h * HUD_PDD_H / HUD_VIRT_H);
+    int        n = Engine_HasSecondScreen() ? 0 : Engine_DrawPdd(fb, w, h, h * HUD_PDD_H / HUD_VIRT_H, (float)Engine_TotalTime());
 
     (void)st;
     /* 0x420480; retail's third line says TILDA, which is the console here. */
@@ -2340,7 +2220,7 @@ int CON_Init(void)
     Input_Init();
     PAL_Input_SetKeyHandler(Engine_HandleKey);
     PAL_Input_SetCharHandler(engine_char);
-    PAL_Input_SetMouseHandler(engine_mouse);
+    PAL_Input_SetMouseHandler(Engine_SecondMouse);
     Input_SetScriptDriven(1);
     if (c->show_window)
         Input_SetGrab(1);            /* relative mouse when a window is shown */
@@ -2564,6 +2444,7 @@ void Engine_ShutdownSubsystems(void)
     if (g_userdef)
         (void)settings_save();          /* 0x481be0: first of all */
     g_userdef = 0;
+    Engine_SecondFree();
     for (i = ENGINE_SUBSYSTEM_COUNT - 1; i >= 0; i--)
         g_subsystems[i].shutdown();
 }

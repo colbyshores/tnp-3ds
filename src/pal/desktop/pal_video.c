@@ -446,8 +446,9 @@ void PAL_Video_Update(void)
 
 void PAL_Video_SetPace(int refreshes) { (void)refreshes; }      /* SDL and the desktop pace it */
 int PAL_Video_SecondScreen(int *width, int *height) { (void)width; (void)height; return 0; }
-pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
-{ (void)src; (void)w; (void)h; return PAL_NOTAVAILABLE; }
+pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h, int from, int to)
+{ (void)src; (void)w; (void)h; (void)from; (void)to; return PAL_NOTAVAILABLE; }
+void PAL_Video_SecondWait(void) { }
 
 pal_result PAL_Video_ReadPixels(uint8_t *dst, int dstStride)
 {

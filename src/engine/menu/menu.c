@@ -1122,6 +1122,32 @@ static int draw_remap(uint8_t *fb, int w, int h, int sy)
     return drawn;
 }
 
+static int row_step(int n, int h, int sy)
+{
+    const int step = n > 0 ? (h - 59 * sy) / n : 0;
+
+    return step > 20 * sy ? 20 * sy : step;
+}
+
+int Menu_OnMain(void) { return g_screen == MENU_MAIN; }
+
+int Menu_ItemAt(int h, int y)
+{
+    const int sy = h / 200 > 0 ? h / 200 : 1, n = Menu_ItemCount();
+    const int remap = g_screen == MENU_REMAP, step = remap ? 15 * sy : row_step(n, h, sy);
+    const int row = y < 54 * sy || y >= 190 * sy || step <= 0 ? -1 : (y - 54 * sy) / step;
+
+    if (row < 0 || g_screen == MENU_CREDITS || (remap && row >= REMAP_VISIBLE) || row + (remap ? g_remapTop : 0) >= n)
+        return -1;
+    return row + (remap ? g_remapTop : 0);
+}
+
+void Menu_Select(int index)
+{
+    if (index >= 0 && index < Menu_ItemCount() && !g_typing && !g_capture)
+        g_sel = index;
+}
+
 /* The retail look, 0x4423a0 (320x200 space, centred): the logo or the title with its
  * underline, then the items in menufont, a grey one in menugray, and all but the selected
  * one at three quarters. PORT: no drop shadow, no spinning marker beside the selection. */
@@ -1149,8 +1175,7 @@ static int draw_art(uint8_t *fb, int w, int h)
     drawn += small_centred(fb, w, h, cx, 190 * sy, Menu_ItemNote(g_sel));     /* mostly why it is grey */
     if (g_screen == MENU_REMAP)
         return drawn + draw_remap(fb, w, h, sy);
-    step = n > 0 ? (h - 59 * sy) / n : 0;
-    if (step > 20 * sy) step = 20 * sy;
+    step = row_step(n, h, sy);
     for (i = 0, y = 54 * sy; i < n; i++, y += step) {
         char line[96];
 

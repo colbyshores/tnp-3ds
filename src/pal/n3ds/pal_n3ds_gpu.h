@@ -18,6 +18,7 @@ u16 *n3ds_top_newest(void);               /* the last that was ready, whoever ma
 void n3ds_top_refresh(void);              /* put its handler for the screen's refresh in place again */
 
 /* Out of the processor's cache, for the chip or the screens. */
+void n3ds_second(void);                   /* the changed rows of the lower screen, when a picture is on its way */
 void n3ds_flush(const void *p, u32 size);
 
 /* pal_gpu_n3ds.c: wait until no picture is under way. Nothing when the chip is not in use. */

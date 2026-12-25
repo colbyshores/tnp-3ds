@@ -650,7 +650,7 @@ pal_result PAL_Video_SetPalette(const uint8_t *rgb)
 /* The LCD is mounted sideways: framebuffer columns are screen rows, bottom first. The
  * picture is stretched to the panel by repeating pixels, so a screen column that shows the
  * same source column as its neighbour is copied from it. */
-static void present(void *unused)
+static void present_top(void)
 {
     const uint8_t *src = vid.fb;
     const int      sw = vid.w, sh = vid.h;
@@ -660,7 +660,6 @@ static void present(void *unused)
     u16 *dst;
     int  x, i, buffer;
 
-    (void)unused;
     if (src == NULL)
         return;
     LightLock_Lock(&top.lock);
@@ -733,20 +732,52 @@ int PAL_Video_SecondScreen(int *width, int *height)
     return 1;
 }
 
-/* The bottom screen stays single-buffered (consoleInit), so it is written in place. */
-pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
+/* The bottom screen stays single-buffered (consoleInit), so it is written in place: by whoever makes the picture for the
+ * top, after that. */
+static struct { const uint8_t *src; int from, to; } second;
+
+void n3ds_second(void)
 {
     u16 *dst = (u16 *)gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, NULL, NULL);
-    int  x, y;
+    int  left, x, y;
 
-    if (src == NULL || dst == NULL || w != BOTTOM_W || h != TOP_H)
+    if (second.src == NULL || dst == NULL)
+        return;
+    /* A cache line of the picture is 32 columns: so many at a time, two rows for each word of the screen. */
+    for (left = 0; left < BOTTOM_W; left += 32)
+        for (y = second.from; y < second.to; y += 2) {
+            const uint8_t *up = second.src + y * BOTTOM_W + left, *low = up + BOTTOM_W;
+            u32           *to = (u32 *)(void *)(dst + left * TOP_H + TOP_H - 2 - y);
+
+            for (x = 0; x < 32; x++, to += TOP_H / 2)
+                *to = vid.pal[low[x]] | (u32)vid.pal[up[x]] << 16;
+        }
+    second.src = NULL;
+    n3ds_flush(dst, BOTTOM_W * TOP_H * sizeof *dst);
+}
+
+void PAL_Video_SecondWait(void) { jobs_wait(); }          /* mostly nothing to wait for: PAL_Gpu_Wait has been */
+
+pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h, int from, int to)
+{
+    if (src == NULL || w != BOTTOM_W || h != TOP_H || from < 0 || to > h || from >= to)
         return PAL_ERROR;
     jobs_wait();
-    for (x = 0; x < w; x++, dst += TOP_H)
-        for (y = 0; y < h; y++)
-            dst[TOP_H - 1 - y] = vid.pal[src[y * w + x]];
-    n3ds_flush(dst - BOTTOM_W * TOP_H, BOTTOM_W * TOP_H * sizeof *dst);
+    if (second.src != NULL) {            /* no picture has taken the last ones along */
+        from = from < second.from ? from : second.from;
+        to = to > second.to ? to : second.to;
+    }
+    second.src = src;
+    second.from = from & ~1;
+    second.to = (to + 1) & ~1;
     return PAL_OK;
+}
+
+static void present(void *unused)
+{
+    (void)unused;
+    present_top();
+    n3ds_second();
 }
 
 static void system_turn(void)

@@ -30,6 +30,7 @@
 
 #define HUD_PDD_W 320
 #define HUD_PDD_H 135               /* 0x87, the pddmid content height */
+#define HUD_PDD_KEYS 48             /* its sheets have the keys below SPRITE_SHEET_EXTRA + this; who has more begins there */
 
 enum { PDD_WEAPON, PDD_ARMOUR, PDD_ITEM, PDD_ENEMY, PDD_MAP, PDD_LINK, PDD_NOTES, PDD_TALK,
        PDD_SECTIONS };

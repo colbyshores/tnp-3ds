@@ -31,7 +31,8 @@ Start "Take No Prisoners" from the Homebrew Launcher. The first level is there a
    Then **3D**, with the slider up: is it easy on the eyes, also between narrow walls? Does anything flicker or stand in only one eye's
    picture? Which is better, Options, Video, 3D Style "Deep" or "Classic", and at which 3D Depth?
 2. Press **HOME**, wait, return. Then close the lid, wait, open it. Both screens must come back, and the sound.
-3. The lower screen: touch the tabs, drag to turn.
+3. The lower screen: the four buttons, a weapon, an item (twice: it is used), the map's key in the corner, the tabs under "Data", the menu
+   by touch, drag on the map to turn. Is anything too small or in the wrong place? Is the map a help?
 4. All buttons, among them SELECT held with the D-Pad, L, R, A, B, X, Y (`docs/PORT-3DS.md` has the list).
 5. Save, quit through the menu, start again, load.
 6. With `AVIS` on the card: the movies at the start, picture and sound together.
