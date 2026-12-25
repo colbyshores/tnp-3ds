@@ -38,7 +38,7 @@ int  EngineDemo_Frame(int frame, float dt);
 int  EngineDemo_Watched(void);
 
 /* The demo loop's recordings (`queuedemo`, engine_flic.c): start one, advance it by dt and
- * draw it into a 320x200 picture (0 = it is over), jump ahead, and end it: its actors,
+ * draw it into a 320x200 picture (0 = it is over; when the chip draws, only what comes over its picture goes there), jump ahead, and end it: its actors,
  * particles, effects, sounds and music go. The recording's level stays loaded until the
  * next one replaces it (Engine_SwapMap). No game may be in progress. */
 int  EngineDemo_Play(const char *path);

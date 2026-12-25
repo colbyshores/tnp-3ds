@@ -80,8 +80,8 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
   desktop does it exactly.
 - `blackandwhite` (a remote monitor's picture, note 4.7): only the green channel of the world is written.
 
-  In the menu "Light" has two steps: "1998" is 100 %, "Bright" is 165 % with GAMMA for the textures (PD). "Shadows" is the look: "1998"
-  or "Fine". The choices are the variables `gpu_renderer`, `gpu_shadows`, `gpu_light`; they are saved with the settings and hold from the next
+  In the menu "Light" has two steps: "Original" is 100 %, "Bright" is 165 % with GAMMA for the textures (PD). "Shadows" is the look: "Original"
+  or "Fine". Both start at the second; a `userdef.cfg` from before 2026-12-24 keeps the old values it holds. The choices are the variables `gpu_renderer`, `gpu_shadows`, `gpu_light`; they are saved with the settings and hold from the next
   picture on. `--renderer` and `--look` hold for one run and are not saved, unless the entry is then changed
   in the menu. Without a chip the software draws; the menu goes on showing what is chosen and saved, with a line below that says
   that there is none, and the choice can be taken back.
@@ -96,7 +96,7 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
   test "not farther", always written. Alpha 150 and 100 of 255; shadows black at 150.
 - Projection as in the note (near 20, far 32020). Sizes 400 x 240 on the 3DS, the window's on the desktop. On a screen wider
   than 4:3 (3DS, 5:3) things keep their shape and the picture shows more at both sides (PD).
-- Textures: the mips of the TEX (four; fewer when a side would fall below 8 texels), chosen and blended by the GPU for each pixel, linear (PD; retail: one of three
+- Textures: the mips of the TEX (four; fewer when a side would fall below 8 texels), chosen by the GPU for each pixel and blended (PD; not blended on the 3DS, where that cost 2.5 ms of a picture in 3D; retail: one of three
   mips for a whole face). They repeat, except for what `CLAMP.TXT` names (PD: retail lost that). Warped liquids:
   8 ready frames and a shift, as in retail. Those that are a row of pictures (teleporter, monitor) show number `round(speed * t)`,
   half a picture's time ahead of the software, as measured on the original.

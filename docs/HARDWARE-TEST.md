@@ -2,7 +2,7 @@
 
 For whoever holds the console. It must be able to start homebrew. The speed runs of the earlier edition are done: on 2026-12-24
 an Old 3DS played the whole recorded game by itself, with the graphics chip (`PORT-3DS.md`, Performance). What is left needs
-eyes, ears and hands, about 20 minutes.
+eyes, ears and hands, about 20 minutes. A **New 3DS** is of special interest: its first start failed on 2026-12-24, and the repair has not been seen on one.
 
 ## 1. Copy
 
@@ -16,11 +16,9 @@ Without it the game runs silently.
 | File in the package (it is not in the repository; `make -C src/pal/n3ds` builds the program) | |
 |---|---|
 | `3ds/tnp/tnp.3dsx` | the game |
-| `3ds/tnp/tnp.args` | starts it with the graphics chip and the finer light ("combined") |
 | `tnp.cia` | the game to install instead; never tried, not needed here |
 
-There are two renderers. The **3D card** one uses the graphics chip and has coloured light; the package starts with it. The **software** one draws with the processor and
-is what the game starts with when `tnp.args` is missing; on an Old 3DS it is about half as fast. In the game: Options, Video, Video Modes.
+The game draws with the graphics chip, with coloured light, and in 3D when the slider is up. A `tnp.args` of an earlier package can be deleted.
 
 ## 2. Play
 
@@ -28,6 +26,8 @@ Start "Take No Prisoners" from the Homebrew Launcher. The first level is there a
 
 1. The menu, a new game, some minutes of play with sound. Does the sound crackle or lag? Are the pictures even? Seams, flicker?
    Is it bright enough (Options, Video: Light "Bright")?
+   Then **3D**, with the slider up: is it easy on the eyes, also between narrow walls? Does anything flicker or stand in only one eye's
+   picture? Which is better, Options, Video, 3D Style "Deep" or "Classic", and at which 3D Depth?
 2. Press **HOME**, wait, return. Then close the lid, wait, open it. Both screens must come back, and the sound.
 3. The lower screen: touch the tabs, drag to turn.
 4. All buttons, among them SELECT held with the D-Pad, L, R, A, B, X, Y (`docs/PORT-3DS.md` has the list).

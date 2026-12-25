@@ -58,12 +58,14 @@ void PAL_Gpu_Close(void) { g_open = 0; }
 static int g_room = PAL_GPU_VERTICES;      /* for corners */
 static int g_refuse, g_asked;              /* no more textures; how often one was wanted */
 static int g_width = 640, g_height = 480, g_lightsMost = 16;
+static float g_depth;                      /* the slider for depth */
 int  PAL_Gpu_Info(pal_gpu_info *out)
 {
     memset(out, 0, sizeof *out);
     out->width = g_width;
     out->height = g_height;
     out->lights = g_lightsMost;
+    out->depth = g_depth;
     return g_open;
 }
 
@@ -420,6 +422,147 @@ static void test_walk(const Map *map)
     free(there);
     GpuWalk_Free(&tree);
     free(seen);
+}
+
+/* What the ray must find: every face held against it, without the tree. */
+static float ray_by_hand(const Map *map, const GpuTree *tree, const float from[3], const float along[3], float far)
+{
+    float best = far;
+    int   i, side, j, k;
+
+    for (i = 0; i < tree->count; i++)
+        for (side = 0; side < 2 && tree->node[i].plane != 0u; side++) {
+            const GpuNode *n = &tree->node[i];
+            const float    a = n->normal[0] * from[0] + n->normal[1] * from[1] + n->normal[2] * from[2] - n->dist;
+            const float    b = n->normal[0] * along[0] + n->normal[1] * along[1] + n->normal[2] * along[2];
+            const float    t = b != 0.0f ? -a / b : -1.0f;
+
+            if ((a < 0.0f) != side || !(t >= 0.0f && t < best))
+                continue;
+            for (j = 0; j < n->count[side]; j++) {
+                const MapFace *f = &map->faces[n->first[side] + j];
+
+                for (k = 0; k < 3 && from[k] + along[k] * t >= f->mins[k] - 1.0f && from[k] + along[k] * t <= f->maxs[k] + 1.0f; k++) { }
+                if (k == 3 && (f->flags & WORLD_EMIT_SKIP_MASK) == 0u && f->textureId != WORLD_NO_TEXTURE)
+                    best = t;
+            }
+        }
+    return best;
+}
+
+/* What either eye sees has to be inside of the view, near the camera, too: points just inside the edge of each eye's
+ * picture, which is the edge of the chip's: across / depth = 1, as in pal_gpu_n3ds.c, begin_eye. */
+static void test_depth_fit(const Map *map)
+{
+    static const float at[] = { 21.0f, 40.0f, 100.0f, 250.0f, 600.0f, 3000.0f };
+    Ren_Camera cam = { { 100.0f, 200.0f, 300.0f }, 0.7f, -0.3f, 0.0f };
+    Ren_View   v;
+    int        deep, i, eye, edge, out = 0;
+
+    g_width = 400;
+    g_height = 240;
+    g_depth = 1.0f;
+    for (deep = 0; deep < 2; deep++) {
+        Gpu_SetDepth(deep, 1.0f);
+        Gpu_Forget();
+        Gpu_SetFocus(700.0f);
+        View_Setup(&v, 320, 200);
+        View_SetCamera(&v, &cam, 58.72f * 3.14159265f / 180.0f);
+        Gpu_FitView(&v);
+        Gpu_Begin(map, 1u, &v, NULL, 0, 0.0f);
+        Gpu_End();
+        Gpu_Show(NULL, 0, 0);
+        CHECK(g_picture.apart > 0.0f);
+        for (eye = -1; eye <= 1; eye += 2)
+            for (edge = -1; edge <= 1; edge += 2)
+                for (i = 0; i < 6; i++) {
+                    const float    aside = (float) eye * g_picture.apart, turn = aside / g_picture.focus;
+                    const float    x = 0.999f * (float) edge * at[i] / g_picture.scale[0] - turn * at[i] + aside;
+                    const Ren_Vec3 p = Ren_V3Add(v.origin, Ren_V3Add(Ren_V3Scale(v.forward, at[i]), Ren_V3Scale(v.right, x)));
+
+                    out += !View_PointInside(&v, &p);
+                }
+    }
+    CHECK(out == 0);
+    g_width = 640;
+    g_height = 480;
+    g_depth = 0.0f;
+    Gpu_SetFocus(500.0f);
+}
+
+/* Depth for a screen that shows it: none without the slider; the glass stands by whom the camera follows, but not
+ * where a tenth of the picture would come out of it by more than a twentieth of the width. */
+static void test_depth(const Map *map)
+{
+    GpuTree tree = { 0 };
+    int     shot, i, k, same = 0, nearer = 0, met = 0, held = 0, wrong = 0, order = 0;
+
+    CHECK(GpuWalk_Build(&tree, map));
+    Gpu_SetFocus(500.0f);
+    srand(11);
+    for (shot = 0; shot < 40; shot++) {
+        const MapFace *by = &map->faces[(uint32_t) rand() % map->faceCount];
+        Ren_Camera     cam = { { by->mins[0] + 40.0f, by->mins[1] + 40.0f, by->maxs[2] + (float) (rand() % 600) },
+                               (float) (rand() % 628) * 0.01f, -1.2f, 0.0f };
+        const float    from[3] = { cam.origin.x, cam.origin.y, cam.origin.z };
+        Ren_View       v;
+        float          hand[40], focus[2], slope[2];
+
+        View_Setup(&v, 320, 200);
+        View_SetCamera(&v, &cam, 58.72f * 3.14159265f / 180.0f);
+        for (i = 0; i < 40; i++) {
+            const float    a = (((float) (i % 8) + 0.5f) / 4.0f - 1.0f) * 0.5f * v.vpFov;
+            const float    b = (((float) (i / 8) + 0.5f) / 2.5f - 1.0f) * 0.5f * v.vpFov / (v.aspect * 1.6f);
+            const Ren_Vec3 to = Ren_V3Add(v.forward, Ren_V3Add(Ren_V3Scale(v.right, a), Ren_V3Scale(v.up, b)));
+            const float    along[3] = { to.x, to.y, to.z }, t = GpuWalk_Ray(map, &tree, from, along, 2000.0f);
+
+            hand[i] = ray_by_hand(map, &tree, from, along, 2000.0f);
+            same += fabsf(t - hand[i]) < 0.5f;
+            nearer += t < hand[i] - 0.5f;
+            met += t < 2000.0f;
+        }
+        for (k = 0; k < 2; k++) {
+            float nth = 0.0f;
+
+            g_depth = 1.0f;
+            Gpu_SetDepth(k, 1.0f);
+            Gpu_Forget();                 /* the first picture of a map has the glass in its place at once */
+            Gpu_Begin(map, 1u, &v, NULL, 0, 0.0f);
+            Gpu_End();
+            Gpu_Show(NULL, 0, 0);
+            focus[k] = g_picture.focus;
+            slope[k] = g_picture.apart / g_picture.focus;
+            wrong += !(focus[k] >= 40.0f && focus[k] <= (k ? 1.25f : 0.7f) * 500.0f + 0.1f);
+            for (i = 0; i < 40; i++)      /* the fifth nearest */
+                if (hand[i] > nth) {
+                    int less = 0, j;
+
+                    for (j = 0; j < 40; j++)
+                        less += hand[j] < hand[i];
+                    nth = less <= 4 ? hand[i] : nth;
+                }
+            held += focus[k] < (k ? 1.25f : 0.7f) * 500.0f - 0.1f;
+            order += focus[k] > 40.0f && focus[k] > nth * (k ? 2.5626f : 2.0f) + 1.0f;
+        }
+        wrong += fabsf(slope[0] / slope[1] - 0.05f / 0.032f) > 0.001f;
+    }
+    printf("40 places: of 1600 rays %d met a face, %d as by hand, %d too near; the glass was held back %d of 80 times, %d too far\n",
+           met, same, nearer, held, order);
+    CHECK(met > 800 && same >= 1560 && nearer == 0 && wrong == 0 && held > 5 && held < 75 && order <= 4);
+    g_depth = 0.0f;
+    Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+    Gpu_End();
+    Gpu_Show(NULL, 0, 0);
+    CHECK(g_picture.apart == 0.0f);
+    Gpu_SetDepth(1, 0.0f);
+    g_depth = 1.0f;
+    Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+    Gpu_End();
+    Gpu_Show(NULL, 0, 0);
+    CHECK(g_picture.apart == 0.0f);
+    g_depth = 0.0f;
+    Gpu_SetDepth(1, 1.0f);
+    GpuWalk_Free(&tree);
 }
 
 /* How much a picture can want at the most: from many places on a map, high and low, with all its brushes moved,
@@ -1055,6 +1198,8 @@ int main(int argc, char **argv)
     CHECK(lit[0] == lit[2] && lit[1] < lit[0]);
     Gpu_SetLook(GPU_LOOK_COMBINED);
     test_walk(map);
+    test_depth(map);
+    test_depth_fit(map);
     test_still(map);
     test_changed(map);
     test_full(map);

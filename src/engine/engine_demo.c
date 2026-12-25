@@ -9,6 +9,7 @@
  *
  * Provenance: spec-derived (GPL v2 posture), see engine_demo.h.
  */
+#include "gpu/gpu_scene.h"
 #include "engine_demo.h"
 
 #include <math.h>
@@ -240,8 +241,8 @@ static void draw_hud(uint8_t *fb)
 
 static void write_state(float time);
 
-/* `log`: a line about what is seen. */
-static int play_step(uint8_t *fb, float dt, int log)
+/* `log`: a line about what is seen. `chip`: the world is the chip's picture, and fb what comes over it. */
+static int play_step(uint8_t *fb, float dt, int log, int chip)
 {
     static Scene_Camera cam;
     ClactorsArray *cl = Engine_Clactors();
@@ -283,7 +284,7 @@ static int play_step(uint8_t *fb, float dt, int log)
         (void)Ren_ParticleThink(Engine_Particles(), dt);
         Scene_SetParticles(Engine_Particles());
         (void)Scene_RenderMapToIndex8Entities(Engine_Map(), W, H, fb, &faces, &cam, NULL, 0,
-                                              view, &stats);
+                                              view, chip ? NULL : &stats);
         PAL_FpuEndRender();
     }
     draw_hud(fb);
@@ -316,11 +317,19 @@ static void play_frame(int frame, float dt)
     EnginePlayers_Frame(dt);                  /* the centreprint countdown */
     Engine_UpdateSubsystems();
     Engine_FollowRenderer();
-    if (play_step(fb, dt, frame % 150 == 0)) {
+    if (Gpu_On())
+        PAL_Gpu_Wait();                       /* the last picture is read from there */
+    if (play_step(fb, dt, frame % 150 == 0, Gpu_On())) {
         Engine_FollowPowers(D.dispatch.stat.flags);
     } else {
         own_powers();
         Engine_RequestQuit();
+    }
+    if (Gpu_On()) {
+        Engine_ApplyPalette(0);
+        Gpu_Show(fb, W, H);
+        EngineScript_Present(frame);
+        return;
     }
     if (PAL_Video_GetFramebuffer(&dst, &stride, &height) == PAL_OK && dst != NULL &&
         stride >= W && height >= H)
@@ -333,7 +342,7 @@ static void play_frame(int frame, float dt)
 
 int EngineDemo_Draw(uint8_t *fb, float dt)
 {
-    return D.mode == MODE_PLAY && play_step(fb, dt > 0.1f ? 0.1f : dt, 0);
+    return D.mode == MODE_PLAY && play_step(fb, dt > 0.1f ? 0.1f : dt, 0, Gpu_On());
 }
 
 void EngineDemo_Skip(float seconds) { D.clock += seconds; }     /* 0x416170 */

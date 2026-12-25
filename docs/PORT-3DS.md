@@ -24,10 +24,11 @@ skipped.
 
 | Topic | Decision | Why |
 |---|---|---|
-| Renderer | Two. **Software** on the ARM11, into the engine's 8-bit frame: the default and the reference. **3D card** on the graphics chip (PICA200, citro3d): Options, Video, Video Modes, or `--renderer gpu` | In the one pose compared with retail the software's lit floor agrees within one colour level (`CONFORMANCE.md`). The chip takes the drawing off the processor and shows the original's 3D mode; on a console it is twice as fast as the software (Performance) |
+| Renderer | The graphics chip (PICA200, citro3d), called **3D card** here; the 3DS offers no choice. The **software** renderer on the ARM11, into the engine's 8-bit frame, is the reference; it takes over if the chip cannot be opened, and `--renderer software` starts it for tests. The PC keeps the choice | In the one pose compared with retail the software's lit floor agrees within one colour level (`CONFORMANCE.md`). The chip takes the drawing off the processor and shows the original's 3D mode; on a console it is twice as fast as the software (Performance) |
 | Second processor | The system's core draws bands of rows, turns the finished picture into the panel's colours beside the next frame, and mixes sound (`src/pal/common/jobs.c`). With the 3D card it hands the picture to the chip and then prepares the next one's faces while the game does the actors (`console-two-cores.md`) | An Old 3DS lends up to 80 % of it. The port asks for 80, 50, then 30 %; without it the game does everything itself. While a level is read it is content with 30: the card's service runs on that core, and a read takes 26 ms beside 80 %, 11 beside 30 (`console-speed.md`). Pictures are the same either way (`two-cores.md`) |
 | Pace | In an ordinary game a picture stays for two refreshes, 30 a second, and for three when the next one is late, 20 a second. Test runs with `--profile` or a script go as fast as they come | Even steps look calmer than a rate that jumps (`src/pal/n3ds/pace.h`, `pacing.md`) |
-| Coloured light | With the 3D card only: `--look original` as in 1998 (starts so), or `combined` with the light maps' shadows; Light "Bright" is a port decision. At most 8 moving lights for a draw, the strongest | The original has it only on a 3D card, too |
+| Coloured light | With the 3D card only. Options, Video: Light "Original" as in 1998 or "Bright" (starts so, a port decision); Shadows "Original" or "Fine", with the light maps' shadows (starts so). At most 8 moving lights for a draw, the strongest | The original has it only on a 3D card, too |
+| Stereoscopic 3D | With the 3D slider. Options, Video: "3D Style" Deep (starts so) or Classic, "3D Depth" 0 to 10 (starts at 10), after the N2O and Turok ports. The world is walked once; the second eye gets a copy of the first one's commands with one row of the projection changed. The status bar lies flat in the screen. The screen's plane lies near the player; between walls that rise right past the camera it comes nearer, so that at most about a tenth of the picture is more than 20 columns in front | A camera that looks down between walls had half of the picture 33 columns or more in front of the screen, which no eye can join. Not on a 2DS: its two rows in the menu do nothing |
 | Resolution | Software: 320x200, scaled at present to the full 400x240 top screen (x1.25 by x1.2). 3D card: 400x240 directly, with more to see at both sides; status bar and menus still 320x200, scaled | Within 4 % of uniform, no bars, and all pinned HUD coordinates stay valid |
 | Colour | Software: palette lookup to RGB565 at present time. 3D card: textures of 16 bits, the gamma after the light is a straight line | Gamma and palette effects cost nothing in the software renderer; the chip has no table for the last step |
 | Assets | Read the original packs in place; no repacking | The packs are random access and members load on demand, so per-level subsetting saves SD space but no memory |
@@ -39,7 +40,8 @@ skipped.
 
 ## Memory
 
-Old 3DS homebrew has 64 MB (80 MB as an installed title).
+Old 3DS homebrew has 64 MB (80 MB as an installed title). The main heap takes what is left, 47 MB there, and at most 64 MB: on a New 3DS, where
+124 MB are to be had, the system refused 107 MB in one piece, and the program stopped before `main()` (crash dump of 2026-12-24).
 
 | Budget | Size |
 |---|---|
@@ -50,7 +52,7 @@ Old 3DS homebrew has 64 MB (80 MB as an installed title).
 | Stack | 256 KB |
 
 Light is baked at most 64K texels per frame (`SCENE_BAKE_BUDGET`); a coarser mip is shown until
-the fine one is ready (software renderer). The values are in `src/pal/n3ds/Makefile` and `main_n3ds.c`,
+the fine one is ready (software renderer). The values are in `src/pal/n3ds/Makefile` and `pal_n3ds_heap.c`,
 the main zone's in `src/engine/config/config.h`.
 
 **3D card, on the console**, `1c05d92`, look "combined", the whole recorded game (27 level starts, 17 levels):
@@ -220,7 +222,8 @@ of actors, three times as much as other levels; since `f565ffc` it is 3 ms (whol
 the mean over the whole game is about 26 ms instead of 28. The longest frames are level loads (up to 5.6 s, emulated card).
 The largest heap was not logged.
 
-**New 3DS:** not measured.
+**New 3DS:** not measured. The first start on one, on 2026-12-24, crashed (Memory, above). The repaired program starts in the emulator set to
+New 3DS; from a real one there is no word yet.
 
 ## Not tested on a console yet
 

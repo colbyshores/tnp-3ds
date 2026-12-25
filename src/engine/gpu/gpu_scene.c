@@ -19,6 +19,19 @@
 #include "gpu_walk.h"
 #include "pal.h"
 
+/* PORT DECISION: how deep. The two styles and their strength are those of N2O's and Turok's ports, tuned on consoles;
+ * only where the glass of the screen is had to be found for a camera that looks down. FAR: how many of the picture's
+ * widths a point infinitely far away lies behind the glass, with all depth there is: 20 and 12.8 of 400 columns.
+ * GLASS: how far away it is, over the distance of whom the camera follows. Classic: a little above them, so that the
+ * ground sinks in and only what is high comes out. Deep: below them; they stand on the glass, and walls rise from it.
+ * FRONT: between narrow walls that rise right past the camera the glass comes nearer, so that not more than a tenth of
+ * the picture is in front of it by more than this (20 columns, 4 mm). Without that it was half the picture, by 33. */
+static const struct { float far, glass; } k_depth[2] = { { 0.05f, 0.7f }, { 0.032f, 1.25f } };
+#define DEPTH_FRONT 0.05f
+#define RAYS_X      8                     /* they look how near things are; a row of them for each picture */
+#define RAYS_Y      5
+#define DEPTH_START 500.0f                /* the camera's distance as long as nobody tells */
+
 #define DRAWS       3072
 #define GROUPS      1024                  /* a power of two */
 #define LIQUIDS     64
@@ -106,6 +119,12 @@ static struct {
     size_t    sheetRoom;
     /* the picture */
     const Ren_View *view;
+    float     follow;                     /* how far away is whom the camera follows */
+    float     glass;                      /* and the glass; 0 = not known yet */
+    float     met[RAYS_Y][RAYS_X];        /* what the rays met */
+    int       ray;
+    float     depth;                      /* Gpu_SetDepth */
+    int       deep;
     GpuLight  light[16];
     int       lights, mostLights;         /* there are; one draw may have */
     float     seconds;
@@ -158,6 +177,8 @@ int Gpu_Start(void)
     P->on = PAL_Gpu_Open();
     P->mostLights = PAL_Gpu_Info(&info) && info.lights > 0 ? info.lights : 16;
     P->brighter = 1.0f;
+    P->follow = DEPTH_START;
+    Gpu_SetDepth(1, 1.0f);
     Gpu_SetGamma(0.8f, 0.5f, 0.5f);
     PAL_Log(P->on ? "GPU: in use" : "GPU: there is none, the software renderer goes on");
     return P->on;
@@ -718,6 +739,7 @@ static void build(const Map *map, uint32_t level)
     P->polyOf = (uint16_t *) PAL_Mem_Alloc((size_t) map->faceCount * sizeof *P->polyOf);
     P->still = (Still *) PAL_Mem_Alloc((size_t) (map->polyobjCount + 1u) * sizeof *P->still);
     P->map = map;
+    P->glass = 0.0f;
     P->level = level;
     P->mapLook = P->look;
     P->mapBrighter = P->brighter;
@@ -1428,6 +1450,65 @@ void Gpu_Line(const float a[3], const float b[3], uint8_t ink)
 
 /* ---- the picture ------------------------------------------------------------------- */
 
+void Gpu_SetFocus(float distance)
+{
+    if (P != NULL)
+        P->follow = distance > 5000.0f ? 5000.0f : distance > 50.0f ? distance : 50.0f;
+}
+
+/* Where the glass is. Slowly, or the whole world would jump forward and back with a cut of the camera. */
+static float glass(const Ren_View *v, const float half[2])
+{
+    const float from[3] = { v->origin.x, v->origin.y, v->origin.z };
+    const int   first = P->glass > 0.0f ? P->ray : 0, rows = P->glass > 0.0f ? 1 : RAYS_Y;
+    float       least[RAYS_X * RAYS_Y / 10 + 1], want = k_depth[P->deep].glass * P->follow, most;
+    const int   leasts = (int) (sizeof least / sizeof *least);
+    int         x, y, i, n = 0;
+
+    for (y = first; y < first + rows; y++)
+        for (x = 0; x < RAYS_X; x++) {
+            const float    a = (((float) x + 0.5f) * 2.0f / RAYS_X - 1.0f) * half[0];
+            const float    b = (((float) y + 0.5f) * 2.0f / RAYS_Y - 1.0f) * half[1];
+            const Ren_Vec3 to = Ren_V3Add(v->forward, Ren_V3Add(Ren_V3Scale(v->right, a), Ren_V3Scale(v->up, b)));
+            const float    along[3] = { to.x, to.y, to.z };
+
+            P->met[y][x] = GpuWalk_Ray(P->map, &P->tree, from, along, 4.0f * P->follow);
+        }
+    P->ray = (first + rows) % RAYS_Y;
+    for (i = 0; i < RAYS_X * RAYS_Y; i++) {                /* the nearest ones, in order */
+        const float d = P->met[i / RAYS_X][i % RAYS_X];
+
+        if (n == leasts && d >= least[n - 1])
+            continue;
+        n += n < leasts;
+        for (x = n - 1; x > 0 && least[x - 1] > d; x--)
+            least[x] = least[x - 1];
+        least[x] = d;
+    }
+    most = least[n - 1] * (1.0f + DEPTH_FRONT / k_depth[P->deep].far);
+    want = want < most ? want : most;
+    want = want > 40.0f ? want : 40.0f;
+    P->glass += (want - P->glass) * (!(P->glass > 0.0f) ? 1.0f : want < P->glass ? 0.3f : 0.1f);      /* what is too near does not wait */
+    return P->glass;
+}
+
+void Gpu_SetDepth(int deep, float amount)
+{
+    if (P != NULL) {
+        P->deep = deep != 0;
+        P->depth = amount < 0.0f ? 0.0f : amount > 1.0f ? 1.0f : amount;
+    }
+}
+
+/* Half the eyes' distance over the glass's: a far point is then FAR of the picture's width apart, whose half is 0.5 vp
+ * wide at a distance of 1. The slider and the menu count both. Under a fiftieth it is flat. */
+static float eye_slope(const pal_gpu_info *info, float vp)
+{
+    const float amount = P != NULL && info->depth > 0.0f ? P->depth * (info->depth < 1.0f ? info->depth : 1.0f) : 0.0f;
+
+    return amount > 0.02f ? amount * k_depth[P->deep].far * 0.5f * vp : 0.0f;
+}
+
 void Gpu_FitView(Ren_View *view)
 {
     pal_gpu_info info;
@@ -1441,14 +1522,18 @@ void Gpu_FitView(Ren_View *view)
     view->aspect *= wider;
     for (i = 0; i < 2; i++) {             /* what is collected has to be as wide */
         const Ren_Vec3 out = Ren_V3Scale(view->right, i == 0 ? 1.0f : -1.0f);
-        const Ren_Vec3 n = Ren_V3Add(Ren_V3Scale(view->forward, 0.5f * view->vpFov), out);
+        /* With an eye on either side, a little wider still, and from as far out as the eye can be. */
+        const float    slope = eye_slope(&info, view->vpFov);
+        const float    most = slope > 0.0f ? k_depth[P->deep].glass * P->follow : 0.0f;
+        const float    aside = slope > 0.0f ? slope * (most > P->glass ? most : P->glass) : 0.0f;
+        const Ren_Vec3 n = Ren_V3Add(Ren_V3Scale(view->forward, 0.5f * view->vpFov + slope), out);
         const float    size = 1.0f / sqrtf(Ren_V3Dot(n, n));
         float         *plane = view->frustum[i == 0 ? VIEW_PLANE_LEFT : VIEW_PLANE_RIGHT];
 
         plane[0] = n.x * size;
         plane[1] = n.y * size;
         plane[2] = n.z * size;
-        plane[3] = -Ren_V3Dot(n, view->origin) * size;
+        plane[3] = (aside - Ren_V3Dot(n, view->origin)) * size;
     }
 }
 
@@ -1457,6 +1542,7 @@ void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLi
 {
     const float       vp = view->vpFov > 0.0f ? view->vpFov : 1.5f;
     pal_gpu_picture  *p = &P->picture;
+    pal_gpu_info      info;
     int               i, k;
 
     PAL_Gpu_Wait();
@@ -1483,6 +1569,15 @@ void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLi
 #undef V3
     p->scale[0] = 2.0f / vp;
     p->scale[1] = 2.0f / vp * view->aspect * (float) view->width / (float) view->height;
+    if (PAL_Gpu_Info(&info)) {
+        const float half[2] = { 1.0f / p->scale[0], 1.0f / p->scale[1] };
+
+        p->apart = eye_slope(&info, vp);
+        if (p->apart > 0.0f && P->map != NULL)
+            p->apart *= p->focus = glass(view, half);
+        else
+            P->glass = p->apart = 0.0f;
+    }
     p->near = 20.0f;                      /* PINNED, note 5 */
     p->far = 32020.0f;
     for (i = 0; i < P->lights; i++) {

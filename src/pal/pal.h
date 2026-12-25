@@ -1059,6 +1059,10 @@ typedef struct pal_gpu_picture {
     const uint8_t       *over;            /* an 8 bit picture over all that, 0 = clear; or NULL */
     int                  overWidth, overHeight;
     const uint8_t       *overPalette;     /* 768 bytes */
+    /* In depth, a picture for each eye: half the way between the eyes, and how far in front of them things lie in the
+     * screen's plane; what is farther away lies behind it. apart 0 = one flat picture. The one over everything lies in
+     * that plane. A backend that has no such screen draws one. */
+    float    apart, focus;
 } pal_gpu_picture;
 
 typedef struct pal_gpu_info {
@@ -1066,12 +1070,15 @@ typedef struct pal_gpu_info {
     int lights;                           /* that one draw may have */
     int bytes;                            /* room for textures, about */
     float ms;                             /* the chip's time for the last picture it has finished; 0 = not known */
+    float depth;                          /* 0..1: how deep the player wants to see it (the 3DS's slider); 0 = flat */
 } pal_gpu_info;
 
 /* 1 = the chip shows the pictures from now on. To be called after PAL_Video_Init. */
 int  PAL_Gpu_Open(void);
 void PAL_Gpu_Close(void);
 int  PAL_Gpu_Info(pal_gpu_info *out);     /* 0 while it is not open */
+/* 1 = the processor is too slow to draw on this machine, and the game offers only the chip (3DS). */
+int  PAL_Gpu_Only(void);
 
 /* A texture of w x h, both powers of two from 8 to 1024, with that many mips, none under 8; 0 = no room. It repeats
  * unless told otherwise. PAL_Gpu_TextureLoad fills a mip; rgba says what the 256 values look like, and

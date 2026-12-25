@@ -251,6 +251,7 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->lights = 16;
     out->bytes = 256 << 20;
     out->ms = 0.0f;
+    out->depth = 0.0f;                    /* a flat screen */
     return 1;
 }
 
@@ -544,3 +545,5 @@ void PAL_Gpu_Wait(void) { }
 int  PAL_Gpu_ReadPixels(uint8_t *rgb, int w, int h) { (void)rgb; (void)w; (void)h; return 0; }
 
 #endif
+
+int PAL_Gpu_Only(void) { return 0; }      /* the player may choose */

@@ -536,6 +536,9 @@ void Engine_ApplyPalette(int force)
  * and can be taken back, the software draws, and choosing again tries again. */
 static int g_given[2] = { -1, -1 };
 static int g_noChip;
+/* PORT DECISION, the owner's: with a chip the game starts with it, its light bright and with the light maps' shadows. */
+#define CHIP_START    1.0f
+#define SHADOWS_START 1.0f
 
 static void con_cb_renderer(ConsoleCvar *v, void *which)
 {
@@ -562,7 +565,9 @@ float Engine_MenuValue(const char *name, float fallback)
 void Engine_FollowRenderer(void)
 {
     const TnpConfig *c = Config_Get();
-    const int        want = !g_noChip && Engine_MenuValue("gpu_renderer", 0.0f) != 0.0f, bright = Console_GetFloat("gpu_light", (float)GPU_LIGHT_START) != 0.0f;
+    const int        only = PAL_Gpu_Only() && g_given[0] < 0;       /* --renderer still counts, for tests */
+    const int        want = !g_noChip && (only || Engine_MenuValue("gpu_renderer", CHIP_START) != 0.0f);
+    const int        bright = Console_GetFloat("gpu_light", (float)GPU_LIGHT_START) != 0.0f;
 
     if (!g_video_up)
         return;
@@ -578,9 +583,10 @@ void Engine_FollowRenderer(void)
     }
     if (!Gpu_On())
         return;
-    Gpu_SetLook(Engine_MenuValue("gpu_shadows", 0.0f) != 0.0f ? GPU_LOOK_COMBINED : GPU_LOOK_ORIGINAL);
+    Gpu_SetLook(Engine_MenuValue("gpu_shadows", SHADOWS_START) != 0.0f ? GPU_LOOK_COMBINED : GPU_LOOK_ORIGINAL);
     Gpu_SetBrightness(c->light != 0 ? (float)c->light * 0.01f : bright ? 1.65f : 1.0f);
     Gpu_SetTexelGamma(c->texel_gamma || bright);
+    Gpu_SetDepth(Console_GetFloat("stereo_style", 1.0f) != 0.0f, Console_GetFloat("stereo_depth", 10.0f) * 0.1f);
 }
 
 int  R_Init(void)
@@ -2391,11 +2397,14 @@ int CON_Init(void)
     (void)Console_AddVariable("BRIGHTNESS",  0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("CONTRAST",    0.5f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* The port's own, see Engine_FollowRenderer */
-    (void)Console_AddVariable("gpu_renderer", 0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
+    (void)Console_AddVariable("gpu_renderer", CHIP_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
                               con_cb_renderer, NULL);
-    (void)Console_AddVariable("gpu_shadows",  0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
+    (void)Console_AddVariable("gpu_shadows",  SHADOWS_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
                               con_cb_renderer, g_given);
     (void)Console_AddVariable("gpu_light",    (float)GPU_LIGHT_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    /* and those of a screen with depth, as in N2O's port: deep or classic, 0 to 10 */
+    (void)Console_AddVariable("stereo_style", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("stereo_depth", 10.0f, 0.0f, 10.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* PORT DECISION: retail keeps neither Video choice, they are plain globals (0x6bc5d4,
      * 0x444f20). The menu sets the renderer; settings_save copies the choice here. */
     (void)Console_AddVariable("vid_screensize", 6.0f, 0.0f, 6.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
@@ -2442,7 +2451,7 @@ int MNU_Init(void)
     static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
                                    Engine_MenuValue, keys_of, Bind_Get, menu_rebind,
                                    menu_rebind_defaults, EnginePlayers_CdPresent,
-                                   pad_is_keys, no_chip };
+                                   pad_is_keys, no_chip, PAL_Gpu_Only };
 
     Menu_SetHost(&host);
     Menu_Init();

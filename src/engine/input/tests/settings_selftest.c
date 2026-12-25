@@ -166,25 +166,26 @@ static void test_restart(void)
  * depends on a chip, which a test may not have: only what is asked for is looked at.) */
 static void test_command_line(void)
 {
-    g_look = "combined";
+    g_look = "original";
     boot(1);
-    CHECK(Console_GetFloat("gpu_shadows", -1.0f) == 0.0f && Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
-    CHECK(Userdef_Save() >= 0 && !has("gpu_shadows 1"));
+    CHECK(Console_GetFloat("gpu_shadows", -1.0f) == 1.0f && Engine_MenuValue("gpu_shadows", -1.0f) == 0.0f);
+    CHECK(Userdef_Save() >= 0 && !has("gpu_shadows 0"));
     quit();
     g_look = NULL;
     boot(1);                              /* the next run knows nothing of it */
-    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 0.0f);
+    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f && Console_GetFloat("gpu_light", -1.0f) == 1.0f);
+    CHECK(Console_GetFloat("gpu_renderer", -1.0f) == 1.0f);
     quit();
-    g_look = "original";
+    g_look = "combined";
     boot(1);
-    (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), 1.0f);     /* as the menu does */
-    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
-    CHECK(Userdef_Save() == 1 && has("gpu_shadows 1"));
+    (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), 0.0f);     /* as the menu does */
+    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 0.0f);
+    CHECK(Userdef_Save() == 1 && has("gpu_shadows 0"));
     quit();
     boot(1);                              /* the command line first, for this run */
-    CHECK(Console_GetFloat("gpu_shadows", -1.0f) == 1.0f && Engine_MenuValue("gpu_shadows", -1.0f) == 0.0f);
-    (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), 1.0f);     /* the same value, but chosen */
-    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
+    CHECK(Console_GetFloat("gpu_shadows", -1.0f) == 0.0f && Engine_MenuValue("gpu_shadows", -1.0f) == 1.0f);
+    (void)Console_SetFloat(Console_FindVariable("gpu_shadows"), 0.0f);     /* the same value, but chosen */
+    CHECK(Engine_MenuValue("gpu_shadows", -1.0f) == 0.0f);
     quit();
     g_look = NULL;
     (void)remove(USERDEF_FILE);

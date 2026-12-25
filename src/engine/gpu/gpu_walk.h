@@ -38,4 +38,8 @@ int GpuWalk_Faces(const Map *map, const GpuTree *tree, const Ren_View *view, con
 /* For the view of the last walk: 0 = this box is off the screen. */
 int GpuWalk_Visible(const float mins[3], const float maxs[3]);
 
+/* How far one sees from `from` along `along` (in its lengths) until a face that is turned this way and drawn; `far` if
+ * there is none before. A face counts as its box, which is exact for upright and level rectangles. */
+float GpuWalk_Ray(const Map *map, const GpuTree *tree, const float from[3], const float along[3], float far);
+
 #endif /* TNP_GPU_WALK_H */

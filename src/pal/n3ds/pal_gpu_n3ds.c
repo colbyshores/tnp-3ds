@@ -30,6 +30,7 @@
 
 extern const u8  gpu_shbin[];
 extern const u32 gpu_shbin_size;
+extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 
 #define W 400
 #define H 240
@@ -38,6 +39,7 @@ extern const u32 gpu_shbin_size;
 #define OVER_H 256
 #define VRAM_SPARE (64u * 1024u)
 #define STAGING    (32u * 1024u)          /* textures go to video memory in pieces of this size */
+#define COMMANDS   (2u * C3D_DEFAULT_CMDBUF_SIZE)        /* for a picture for each eye */
 
 typedef struct { C3D_Tex tex; u8 used, light; } Texture;
 
@@ -65,11 +67,13 @@ static struct {
     int                overW, overH;
     LightEvent         done;
     volatile int       buffer;            /* the picture under way goes to this one, or -1 */
+    volatile int       eyes, copied;      /* it is one for each eye; so many of them are there */
+    int                slider;            /* the console has one */
     u8                *staging;           /* two halves, see to_vram */
     int                half;
     /* for the log */
     u32                pictures;
-    float              draws, most;
+    float              draws, most, longest;       /* the chip's time, and how full its commands' buffer was */
     volatile float     ms;
     u32                least;             /* linear memory that was free at the worst */
 } *G;
@@ -89,8 +93,10 @@ static void on_copied(void *unused)
         return;
     if ((i = G->buffer) < 0)
         return;
-    G->buffer = -1;
-    n3ds_top_ready(i);
+    if (++G->copied < G->eyes)
+        return;                           /* the other eye's is to come */
+    n3ds_top_ready(i, G->eyes > 1);
+    G->buffer = -1;                       /* last: from here on the next picture may begin */
     LightEvent_Signal(&G->done);
 }
 
@@ -101,6 +107,7 @@ void n3ds_gpu_idle(void)
     while (G->buffer >= 0)                /* a chip that hangs does not hang the game */
         if (LightEvent_WaitTimeout(&G->done, 1000000000LL) != 0) {
             PAL_Log("GPU: no answer for a second, picture given up");
+            G->eyes = 1;                  /* who knows what the right eye has */
             on_copied(NULL);
         }
 }
@@ -123,7 +130,7 @@ static void to_vram(void *to, u32 size)
 {
     u8 *from = staging();
 
-    GSPGPU_FlushDataCache(from, size);
+    n3ds_flush(from, size);
     C3D_SyncTextureCopy((u32 *)(void *)from, 0, (u32 *)to, 0, size, 8);
     G->half ^= 1;
 }
@@ -214,6 +221,8 @@ static int start(void)
     G->texture[PAL_GPU_TEXTURES - 1].used = 1;
     memset(white, 255, sizeof white);
     memcpy(G->texture[PAL_GPU_TEXTURES - 1].tex.data, white, sizeof white);
+    n3ds_flush(G->texture[0].tex.data, G->texture[0].tex.size);
+    n3ds_flush(G->texture[PAL_GPU_TEXTURES - 1].tex.data, sizeof white);
     G->shown = (u8 *)calloc(OVER_W, OVER_H);
     G->staging = (u8 *)linearAlloc(2u * STAGING);
     return G->shown != NULL && G->staging != NULL;
@@ -231,7 +240,7 @@ int PAL_Gpu_Open(void)
     G->buffer = -1;
     G->least = 0xffffffffu;
     LightEvent_Init(&G->done, RESET_ONESHOT);
-    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+    if (!C3D_Init(COMMANDS)) {
         free(G);
         G = NULL;
         return 0;
@@ -243,6 +252,15 @@ int PAL_Gpu_Open(void)
         PAL_Log("GPU: cannot be used, not enough memory");
         PAL_Gpu_Close();
         return 0;
+    }
+    {   /* a 2DS has no slider, whatever it says */
+        u8 model = CFG_MODEL_3DS;
+
+        if (R_SUCCEEDED(cfguInit())) {
+            CFGU_GetSystemModel(&model);
+            cfguExit();
+        }
+        G->slider = model != CFG_MODEL_2DS && model != CFG_MODEL_N2DSXL;
     }
     snprintf(line, sizeof line, "GPU: PICA200, %lu KB of video memory and %lu KB of linear memory free",
              (u32)vramSpaceFree() / 1024u, (u32)linearSpaceFree() / 1024u);
@@ -263,7 +281,8 @@ void PAL_Gpu_Close(void)
         snprintf(line, sizeof line, "GPU: %lu pictures, the chip took %.1f ms on average, %.1f at most", G->pictures,
                  (double)(G->draws / (float)G->pictures), (double)G->most);
         PAL_Log(line);
-        snprintf(line, sizeof line, "GPU: at least %lu KB of linear memory were free", G->least / 1024u);
+        snprintf(line, sizeof line, "GPU: at least %lu KB of linear memory were free, commands took %.0f %% of their room",
+                 G->least / 1024u, (double)(G->longest * 100.0f));
         PAL_Log(line);
     }
     gspSetEventCallback(GSPGPU_EVENT_PPF, NULL, NULL, false);
@@ -300,6 +319,7 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->lights = LIGHTS;
     out->bytes = (int)(vramSpaceFree() + linearSpaceFree());
     out->ms = G->ms;
+    out->depth = G->slider && n3ds_top_right(2) != NULL ? osGet3DSliderState() : 0.0f;
     return 1;
 }
 
@@ -343,7 +363,7 @@ int PAL_Gpu_Texture(int w, int h, int mips, unsigned flags)
         C3D_Tex *tex = &G->texture[t].tex;
 
         C3D_TexSetFilter(tex, GPU_LINEAR, GPU_LINEAR);
-        C3D_TexSetFilterMipmap(tex, mips > 1 ? GPU_LINEAR : GPU_NEAREST);
+        C3D_TexSetFilterMipmap(tex, GPU_NEAREST);
         C3D_TexSetWrap(tex, flags & PAL_GPU_CLAMP_U ? GPU_CLAMP_TO_EDGE : GPU_REPEAT,
                        flags & PAL_GPU_CLAMP_V ? GPU_CLAMP_TO_EDGE : GPU_REPEAT);
     }
@@ -378,7 +398,7 @@ void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint
     to = (u8 *)C3D_Tex2DGetImagePtr(tex, mip, &size);
     if (!in_vram(to)) {
         texels_5551((u16 *)(void *)to, pixels, w, h, color);
-        GSPGPU_FlushDataCache(to, size);
+        n3ds_flush(to, size);
         return;
     }
     /* So many rows of tiles at a time as go into the staging buffer. The first ones in memory are the last rows. */
@@ -418,7 +438,7 @@ int PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey)
     to = (u8 *)tex->data;
     if (!in_vram(to)) {
         texels_8(to, grey, w, h);
-        GSPGPU_FlushDataCache(to, tex->size);
+        n3ds_flush(to, tex->size);
         return t;
     }
     rows = (int)(STAGING / (u32)w) & ~7;
@@ -450,6 +470,7 @@ int PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n)
     if (G->lasting == NULL)
         return 0;
     memcpy(G->lasting, v, (size_t)n * sizeof *v);
+    n3ds_flush(G->lasting, (u32)((size_t)n * sizeof *v));
     return 1;
 }
 
@@ -592,6 +613,8 @@ static void corners(const void *from)
     BufInfo_Add(b, from, sizeof (pal_gpu_vertex), 4, 0x3210);
 }
 
+/* Not the chip's early depth test, though it would save a tenth: on the console it left out far faces that are in sight,
+ * and with evenly spread depths a good part of the picture. */
 static void state(int blend)
 {
     C3D_AlphaTest(blend != PAL_GPU_SOLID, GPU_GREATER, blend == PAL_GPU_CUT ? 127 : 0);
@@ -602,18 +625,14 @@ static void state(int blend)
         C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
 }
 
-/* The picture over everything, sideways like everything on this screen. */
-static void lay_over(const pal_gpu_picture *p)
+/* The picture over everything: its texels and the corners of its square, for both eyes. */
+static void make_over(const pal_gpu_picture *p)
 {
-    static const float   none[3] = { 0.0f, 0.0f, 0.0f };
-    static const float   axis[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
-    static const u16     quad[6] = { 0, 1, 2, 0, 2, 3 };
-    static const pal_gpu_draw plain = { .blend = PAL_GPU_CUT, .model = PAL_GPU_PLAIN };
-    pal_gpu_vertex      *v = G->vertex[G->side] + PAL_GPU_VERTICES;
-    u16                 *to = G->index[G->side] + PAL_GPU_INDICES;
-    const float          u = (float)p->overWidth / OVER_W, t = (float)p->overHeight / OVER_H;
-    u16                  color[256];
-    int                  i, k, all;
+    static const u16 quad[6] = { 0, 1, 2, 0, 2, 3 };
+    pal_gpu_vertex  *v = G->vertex[G->side] + PAL_GPU_VERTICES;
+    const float      u = (float)p->overWidth / OVER_W, t = (float)p->overHeight / OVER_H;
+    u16              color[256];
+    int              i, k, all;
 
     for (i = 0; i < 256; i++) {
         const u8 c[4] = { p->overPalette[i * 3], p->overPalette[i * 3 + 1], p->overPalette[i * 3 + 2], i == 0 ? 0 : 255 };
@@ -624,8 +643,9 @@ static void lay_over(const pal_gpu_picture *p)
     memcpy(G->overColor, color, sizeof color);
     G->overW = p->overWidth;
     G->overH = p->overHeight;
-    (void)texels_renew((u16 *)G->texture[0].tex.data, OVER_W, OVER_H, p->over, G->shown, p->overWidth, p->overHeight,
-                       color, all);
+    if (texels_renew((u16 *)G->texture[0].tex.data, OVER_W, OVER_H, p->over, G->shown, p->overWidth, p->overHeight,
+                     color, all) != 0)
+        n3ds_flush(G->texture[0].tex.data, G->texture[0].tex.size);
     for (i = 0; i < 4; i++) {
         const int right = i == 1 || i == 2, low = i >= 2;
 
@@ -637,7 +657,16 @@ static void lay_over(const pal_gpu_picture *p)
         for (k = 0; k < 4; k++)
             v[i].rgba[k] = 255;
     }
-    memcpy(to, quad, sizeof quad);
+    memcpy(G->index[G->side] + PAL_GPU_INDICES, quad, sizeof quad);
+}
+
+/* All that its square wants, sideways like everything on this screen. */
+static void set_over(const pal_gpu_picture *p)
+{
+    static const float   none[3] = { 0.0f, 0.0f, 0.0f };
+    static const float   axis[3][3] = { { 1.0f, 0.0f, 0.0f }, { 0.0f, -1.0f, 0.0f }, { 0.0f, 0.0f, 0.0f } };
+    static const pal_gpu_draw plain = { .blend = PAL_GPU_CUT, .model = PAL_GPU_PLAIN };
+
     row(G->uEye, none, 0.0f, 0.0f);
     row(G->uClip[0], axis[1], 1.0f, 0.0f);                /* the panel's rows are our columns */
     row(G->uClip[1], axis[0], -1.0f, 0.0f);
@@ -649,27 +678,49 @@ static void lay_over(const pal_gpu_picture *p)
     state(PAL_GPU_CUT);
     C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
     C3D_TexBind(0, &G->texture[0].tex);
-    corners(v);
-    C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, to);
+    corners(G->vertex[G->side] + PAL_GPU_VERTICES);
 }
 
-/* On the second core if there is one: everything from the end of the wait to the start of the chip. */
-static void draw(void *unused)
+static void one_draw(const pal_gpu_picture *p, const pal_gpu_draw *d, const pal_gpu_draw *was)
 {
-    const pal_gpu_picture *p = &G->picture;
-    const float a = p->near / (p->far - p->near), b = -p->near * p->far / (p->far - p->near);
-    int         i, buffer = -1, had = -1;
-    unsigned    lit = 0u;
-    float       ms;
+    if (was == NULL || was->lasting != d->lasting)
+        corners(d->lasting ? G->lasting : G->vertex[G->side]);
+    if (was == NULL || was->lights != d->lights)
+        lamps(p, d->lights);
+    if (was == NULL || was->model != d->model || !was->light != !d->light || !was->lights != !d->lights)
+        stages(p, d, d->lights != 0u);
+    if (was == NULL || was->blend != d->blend)
+        state(d->blend);
+    if (was == NULL || was->texture != d->texture)
+        C3D_TexBind(0, &G->texture[d->texture != 0 ? d->texture : PAL_GPU_TEXTURES - 1].tex);
+    if (d->light != 0 && (was == NULL || was->light != d->light))
+        C3D_TexBind(1, &G->texture[d->light].tex);
+    if (was == NULL || was->shift[0] != d->shift[0] || was->shift[1] != d->shift[1])
+        C3D_FVUnifSet(GPU_VERTEX_SHADER, G->uShift, d->shift[0], d->shift[1], 0.0f, 0.0f);
+    C3D_DrawElements(GPU_TRIANGLES, d->count, C3D_UNSIGNED_SHORT, G->index[G->side] + d->first);
+}
 
-    (void)unused;
-    if (!C3D_FrameBegin(0))
-        return;
-    G->ms = ms = C3D_GetDrawingTime();
-    if (G->pictures++ > 0u) {
-        G->draws += ms;
-        G->most = ms > G->most ? ms : G->most;
-    }
+static const pal_gpu_draw *next_draw(const pal_gpu_picture *p, const pal_gpu_draw *d)
+{
+    for (; d < p->draw + p->draws; d++)
+        if (!d->lasting || G->lasting != NULL)
+            return d;
+    return NULL;
+}
+
+/* The picture's eye, moved `aside` to the right. The planes of both eyes meet the screen's in the same place, so what
+ * lies there is seen alike by both, and nothing is turned. Only clipx knows of it: the rest is as for the middle.
+ * Returns the first draw, which it has made. */
+static const pal_gpu_draw *begin_eye(const pal_gpu_picture *p, float aside)
+{
+    const float a = p->near / (p->far - p->near), b = -p->near * p->far / (p->far - p->near);
+    const float turn = aside != 0.0f ? aside / p->focus : 0.0f;
+    const pal_gpu_draw *first = next_draw(p, p->draw);
+    float       across[3];
+    int         i;
+
+    for (i = 0; i < 3; i++)
+        across[i] = p->right[i] + turn * p->forward[i];
     C3D_RenderTargetClear(G->target, C3D_CLEAR_ALL, 0x000000ff, 0);
     C3D_FrameDrawOn(G->target);
     C3D_BindProgram(&G->program);
@@ -680,46 +731,102 @@ static void draw(void *unused)
     /* The near plane is -w, the far one 0. The panel lies on its side. */
     row(G->uEye, p->eye, 1.0f, 0.0f);
     row(G->uClip[0], p->up, p->scale[1], 0.0f);
-    row(G->uClip[1], p->right, -p->scale[0], 0.0f);
+    row(G->uClip[1], across, -p->scale[0], p->scale[0] * aside);
     row(G->uClip[2], p->forward, a, b);
     row(G->uClip[3], p->forward, 1.0f, 0.0f);
-    for (i = 0; i < p->draws; i++) {
-        const pal_gpu_draw *d = &p->draw[i], *was = i > 0 ? d - 1 : NULL;
-        const int           t = d->texture != 0 ? d->texture : PAL_GPU_TEXTURES - 1;
+    if (first != NULL)
+        one_draw(p, first, NULL);         /* with everything that was set here */
+    return first;
+}
 
-        if (d->lasting && G->lasting == NULL)
-            continue;
-        if (buffer != d->lasting) {
-            buffer = d->lasting;
-            corners(d->lasting ? G->lasting : G->vertex[G->side]);
-        }
-        if (d->lights != lit) {
-            lit = d->lights;
-            lamps(p, lit);
-        }
-        if (was == NULL || was->model != d->model || !was->light != !d->light ||
-            !was->lights != !d->lights)
-            stages(p, d, lit != 0u);
-        if (was == NULL || was->blend != d->blend)
-            state(d->blend);
-        if (had != t)
-            C3D_TexBind(0, &G->texture[had = t].tex);
-        if (d->light != 0 && (was == NULL || was->light != d->light))
-            C3D_TexBind(1, &G->texture[d->light].tex);
-        if (was == NULL || was->shift[0] != d->shift[0] || was->shift[1] != d->shift[1])
-            C3D_FVUnifSet(GPU_VERTEX_SHADER, G->uShift, d->shift[0], d->shift[1], 0.0f, 0.0f);
-        C3D_DrawElements(GPU_TRIANGLES, d->count, C3D_UNSIGNED_SHORT, G->index[G->side] + d->first);
+/* Everything after that. It relies on nothing but what the first draw has set, so its commands are right for the other
+ * eye as well and are copied for it (as in N2O's port): that costs next to nothing. */
+static void rest_of_eye(const pal_gpu_picture *p, const pal_gpu_draw *was, int over)
+{
+    const pal_gpu_draw *d;
+
+    for (; was != NULL && (d = next_draw(p, was + 1)) != NULL; was = d)
+        one_draw(p, d, was);
+    if (over) {
+        set_over(p);
+        C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, G->index[G->side] + PAL_GPU_INDICES);
     }
-    if (p->over != NULL && p->overWidth <= OVER_W && p->overHeight <= OVER_H && p->overWidth % 8 == 0 && p->overHeight % 8 == 0)
-        lay_over(p);
-    G->buffer = i = n3ds_top_take();
-    C3D_SyncDisplayTransfer((u32 *)G->target->frameBuf.colorBuf, GX_BUFFER_DIM(H, W), (u32 *)n3ds_top_buffer(i),
-                            GX_BUFFER_DIM(H, W),
-                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
-                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
-    C3D_FrameEnd(0);
+}
+
+static u32 *written(void)
+{
+    u32 *at, used;
+
+    GPUCMD_GetBuffer(&at, NULL, &used);
+    return at + used;
+}
+
+/* Is there room for so many more commands? Too many stop the program without a word. */
+static int room(ptrdiff_t words)
+{
+    u32 size, used;
+
+    GPUCMD_GetBuffer(NULL, &size, &used);
+    return used + (u32)words + 4096u < size;                 /* and for what begins an eye */
+}
+
+/* On the second core if there is one: everything from the end of the wait to the start of the chip. */
+static void draw(void *unused)
+{
+    const pal_gpu_picture *p = &G->picture;
+    const int eyes = p->apart > 0.0f && p->focus > 0.0f && n3ds_top_right(2) != NULL ? 2 : 1;
+    const int over = p->over != NULL && p->overWidth <= OVER_W && p->overHeight <= OVER_H && p->overWidth % 8 == 0 &&
+                     p->overHeight % 8 == 0;
+    const u32 *from = NULL, *to = NULL;
+    int        i, n;
+    float     ms;
+
+    (void)unused;
+    if (!C3D_FrameBegin(0))
+        return;
+    G->ms = ms = C3D_GetDrawingTime();
+    if (G->pictures++ > 0u) {
+        G->draws += ms;
+        G->most = ms > G->most ? ms : G->most;
+    }
+    if (over)
+        make_over(p);
+    i = n3ds_top_take();
+    G->eyes = eyes;
+    G->copied = 0;
+    G->buffer = i;
+    for (n = 0; n < eyes; n++) {
+        const float         side = eyes < 2 ? 0.0f : n == 0 ? -1.0f : 1.0f;      /* the left one first */
+        const pal_gpu_draw *first;
+
+        if (n == 1 && !room(to - from)) {
+            G->eyes = 1;                  /* no room for the other eye: this picture is flat */
+            break;
+        }
+        first = begin_eye(p, side * p->apart);
+        if (n == 0) {
+            from = written();
+            rest_of_eye(p, first, over);
+            to = written();
+        } else if (first == NULL) {
+            rest_of_eye(p, first, over);
+        } else {
+            GPUCMD_AddRawCommands(from, (u32)(to - from));
+            /* citro3d knows nothing of these. What it takes for the state now is set anew by the next picture's first
+             * draw, but for the lights: it writes which of them are on only when that differs from what it knows. */
+            set_over(p);
+            G->env.flags |= C3DF_LightEnv_LCDirty;
+        }
+        G->longest = C3D_GetCmdBufUsage() > G->longest ? C3D_GetCmdBufUsage() : G->longest;
+        C3D_SyncDisplayTransfer((u32 *)G->target->frameBuf.colorBuf, GX_BUFFER_DIM(H, W),
+                                (u32 *)(n == 0 ? n3ds_top_buffer(i) : n3ds_top_right(i)), GX_BUFFER_DIM(H, W),
+                                GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+                                    GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
+                                    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
+    }
+    n3ds_flush((const void *)__ctru_linear_heap, __ctru_linear_heap_size);
+    C3D_FrameEnd(GX_CMDLIST_FLUSH);
 }
 
 void PAL_Gpu_Wait(void)
@@ -773,3 +880,5 @@ int PAL_Gpu_ReadPixels(uint8_t *rgb, int w, int h)
         }
     return 1;
 }
+
+int PAL_Gpu_Only(void) { return 1; }

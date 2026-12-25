@@ -202,3 +202,69 @@ int GpuWalk_Faces(const Map *map, const GpuTree *tree, const Ren_View *view, con
         visit(0, (1u << PLANES) - 1u, (1u << lights) - 1u);
     return W.count;
 }
+
+typedef struct { const Map *map; const GpuNode *node; const float *from, *along; int deep; } Ray;
+
+static int on_a_face(const Ray *r, const GpuNode *n, int side, float t)
+{
+    const MapFace *f = &r->map->faces[n->first[side]];
+    int            left, k;
+
+    for (left = n->count[side]; left > 0; left--, f++) {
+        if ((f->flags & WORLD_EMIT_SKIP_MASK) != 0u || f->textureId == WORLD_NO_TEXTURE)
+            continue;
+        for (k = 0; k < 3; k++) {
+            const float x = r->from[k] + r->along[k] * t;
+
+            if (x < f->mins[k] - 1.0f || x > f->maxs[k] + 1.0f)
+                break;
+        }
+        if (k == 3)
+            return 1;
+    }
+    return 0;
+}
+
+/* The piece from t0 to t1 of the ray, near to far; -1 = nothing is in its way. */
+static float ray(Ray *r, int node, float t0, float t1)
+{
+    const GpuNode *n;
+    float          a, slope, d0, d1, t, hit;
+    int            behind;
+
+    if (node < 0 || r->deep >= DEEP)
+        return -1.0f;
+    n = &r->node[node];
+    a = n->normal[0] * r->from[0] + n->normal[1] * r->from[1] + n->normal[2] * r->from[2] - n->dist;
+    slope = n->normal[0] * r->along[0] + n->normal[1] * r->along[1] + n->normal[2] * r->along[2];
+    d0 = a + slope * t0;
+    d1 = a + slope * t1;
+    r->deep++;
+    if (n->plane == 0u || (d0 >= 0.0f) == (d1 >= 0.0f)) {
+        hit = -1.0f;
+        if (n->plane == 0u || d0 >= 0.0f)
+            hit = ray(r, n->front, t0, t1);
+        if (n->plane == 0u || d0 < 0.0f) {
+            t = ray(r, n->back, t0, t1);
+            hit = hit < 0.0f || (t >= 0.0f && t < hit) ? t : hit;
+        }
+    } else {
+        behind = d0 < 0.0f;
+        t = t0 + (t1 - t0) * d0 / (d0 - d1);
+        hit = ray(r, behind ? n->back : n->front, t0, t);
+        if (hit < 0.0f && on_a_face(r, n, behind, t))
+            hit = t;
+        if (hit < 0.0f)
+            hit = ray(r, behind ? n->front : n->back, t, t1);
+    }
+    r->deep--;
+    return hit;
+}
+
+float GpuWalk_Ray(const Map *map, const GpuTree *tree, const float from[3], const float along[3], float far)
+{
+    Ray   r = { map, tree->node, from, along, 0 };
+    float hit = tree->count > 0 ? ray(&r, 0, 0.0f, far) : -1.0f;
+
+    return hit < 0.0f ? far : hit;
+}

@@ -3,6 +3,7 @@
  *
  * Provenance: spec-derived (GPL v2 posture), addresses cited where used.
  */
+#include "gpu/gpu_scene.h"
 #include "engine_flic.h"
 
 #include <math.h>
@@ -498,6 +499,9 @@ static void picture_draw(uint8_t *fb)
             memcpy(fb + y * SCREEN_W, f.pixels + y * SCREEN_W, SCREEN_W);
 }
 
+static uint8_t *g_overChip;                     /* the last picture's, when the chip has drawn it */
+uint8_t *Engine_FlicOver(void) { return g_overChip; }
+
 int Engine_FlicAttract(float dt)
 {
     static uint8_t fb[SCREEN_W * SCREEN_H], over[SCREEN_W * SCREEN_H];
@@ -506,9 +510,15 @@ int Engine_FlicAttract(float dt)
 
     if (Q.wantLoop)
         loop_start();
+    g_overChip = NULL;
     if (Q.behind == CMD)
         return 0;
+    Engine_FollowRenderer();                    /* the menu over it may have chosen; before anything is drawn */
+    if (Gpu_On())
+        PAL_Gpu_Wait();                         /* the last picture may still be read from there */
     if (Q.behind == DEMO) {
+        if (Gpu_On())
+            g_overChip = fb;
         if (!EngineDemo_Draw(fb, dt))
             behind_end();                       /* the queue goes on in the next frame */
     } else {
@@ -524,7 +534,7 @@ int Engine_FlicAttract(float dt)
     }
     if (ConsoleUI_IsOpen())
         (void)ConsoleUI_Draw(fb, SCREEN_W, SCREEN_H, ConsoleUI_Font(), 0, 15);
-    if (PAL_Video_GetFramebuffer(&dst, &stride, &h) == PAL_OK && dst != NULL && stride >= SCREEN_W)
+    if (g_overChip == NULL && PAL_Video_GetFramebuffer(&dst, &stride, &h) == PAL_OK && dst != NULL && stride >= SCREEN_W)
         for (i = 0; i < h && i < SCREEN_H; i++)
             memcpy(dst + (size_t)i * (size_t)stride, fb + i * SCREEN_W, SCREEN_W);
     return 1;

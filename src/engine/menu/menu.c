@@ -135,16 +135,16 @@ static const menu_item k_audio[] = {
 static const char *const k_blit[] = { "AUTO", "ON", "OFF" };
 /*
  * PORT DECISION: Video Modes. Retail fills this screen with the modes that the machine's cards offer, the
- * software ones and those that begin with "D3D" (0x40d080). Here the choice is who draws, and with the
- * chip two things about its light (docs/GPU-RENDERER.md, 3). The items write archived variables.
+ * software ones and those that begin with "D3D" (0x40d080). Here the choice is who draws. Two things about the
+ * chip's light (docs/GPU-RENDERER.md, 3) are in Video itself, after retail's items. All three write archived
+ * variables. On a machine that has only the chip's pictures (host.chipOnly) there is nothing to choose, and what
+ * is about the software's picture is left out as well; instead it has the two of its screen's depth.
  */
 static const char *const k_renderer[] = { "SOFTWARE", "3D CARD" };
-static const char *const k_shadows[] = { "1998", "FINE" };
-static const char *const k_light[] = { "1998", "BRIGHT" };
+static const char *const k_shadows[] = { "ORIGINAL", "FINE" };
+static const char *const k_light[] = { "ORIGINAL", "BRIGHT" };
 static const menu_item k_modes[] = {
-    CHC("Renderer", "gpu_renderer", 1, k_renderer, 0),
-    CHC("Shadows",  "gpu_shadows",  1, k_shadows, 0),
-    CHC("Light",    "gpu_light",    1, k_light, 0),
+    CHC("Renderer", "gpu_renderer", 1, k_renderer, 1),
     ACT("Back", "")
 };
 static const menu_item k_video[] = {
@@ -154,6 +154,19 @@ static const menu_item k_video[] = {
     SLD("Contrast",         "CONTRAST",   0.0f, 1.0f, 0.5f),
     CHC("Screen Size",   "", 6, NULL,    0),
     CHC("Blit Overlays", "", 2, k_blit, 0),
+    CHC("Light",         "gpu_light",   1, k_light, 1),
+    CHC("Shadows",       "gpu_shadows", 1, k_shadows, 1),
+    ACT("Back", "")
+};
+static const char *const k_style[] = { "CLASSIC", "DEEP" };
+static const menu_item k_video_chip[] = {
+    CHC("Light",            "gpu_light",    1, k_light, 1),
+    CHC("Shadows",          "gpu_shadows",  1, k_shadows, 1),
+    CHC("3D Style",         "stereo_style", 1, k_style, 1),
+    CHC("3D Depth",         "stereo_depth", 10, NULL, 10),
+    SLD("Gamma Correction", "GAMMA",      0.3f, 1.0f, 0.8f),
+    SLD("Brightness",       "BRIGHTNESS", 0.0f, 1.0f, 0.5f),
+    SLD("Contrast",         "CONTRAST",   0.0f, 1.0f, 0.5f),
     ACT("Back", "")
 };
 
@@ -230,7 +243,10 @@ static uint8_t    *g_cells;             /* g_font's glyphs on their 8x8 cells */
 static float v_controls[NELEMS(k_controls)];
 static float v_audio[NELEMS(k_audio)];
 static float v_video[NELEMS(k_video)];
+static float v_video_chip[NELEMS(k_video_chip)];
 static float v_modes[NELEMS(k_modes)];
+
+static int chip_only(void) { return g_host.chipOnly != NULL && g_host.chipOnly(); }
 
 static const menu_item *items(int *count)
 {
@@ -241,7 +257,9 @@ static const menu_item *items(int *count)
     case MENU_OPTIONS:  *count = NELEMS(k_opts);    return k_opts;
     case MENU_CONTROLS: *count = NELEMS(k_controls); return k_controls;
     case MENU_AUDIO:    *count = NELEMS(k_audio);   return k_audio;
-    case MENU_VIDEO:    *count = NELEMS(k_video);   return k_video;
+    case MENU_VIDEO:
+        *count = chip_only() ? NELEMS(k_video_chip) : NELEMS(k_video);
+        return chip_only() ? k_video_chip : k_video;
     case MENU_MODES:    *count = NELEMS(k_modes);   return k_modes;
     case MENU_SAVE:     *count = SAVE_ROWS;         return g_slot;
     case MENU_LOAD:     *count = LOAD_ROWS;         return g_slot;
@@ -255,7 +273,9 @@ static float *screen_values(int *count)
     switch (g_screen) {
     case MENU_CONTROLS: *count = NELEMS(k_controls); return v_controls;
     case MENU_AUDIO:    *count = NELEMS(k_audio);    return v_audio;
-    case MENU_VIDEO:    *count = NELEMS(k_video);    return v_video;
+    case MENU_VIDEO:
+        *count = chip_only() ? NELEMS(k_video_chip) : NELEMS(k_video);
+        return chip_only() ? v_video_chip : v_video;
     case MENU_MODES:    *count = NELEMS(k_modes);    return v_modes;
     default:            *count = 0; return NULL;
     }
@@ -273,6 +293,7 @@ static void seed_values(void)
     seed_screen(k_controls, v_controls, NELEMS(k_controls));
     seed_screen(k_audio, v_audio, NELEMS(k_audio));
     seed_screen(k_video, v_video, NELEMS(k_video));
+    seed_screen(k_video_chip, v_video_chip, NELEMS(k_video_chip));
     seed_screen(k_modes, v_modes, NELEMS(k_modes));
 }
 
@@ -590,8 +611,12 @@ const char *Menu_ItemNote(int index)
         return "The pad is always on: see Remap Controls";
     if (g_screen == MENU_MODES && index == 0 && v_modes[0] != 0.0f && g_host.noChip != NULL && g_host.noChip())
         return "There is none: the software draws";
-    if (g_screen == MENU_MODES && (index == 1 || index == 2) && v_modes[0] == 0.0f)
-        return "This is for the 3D card";
+    if (g_screen == MENU_VIDEO && (strncmp(v[index].cmd, "gpu_", 4) == 0 || strncmp(v[index].cmd, "stereo_", 7) == 0) &&
+        g_host.noChip != NULL && g_host.noChip())
+        return "There is none: the software draws";
+    if (g_screen == MENU_VIDEO && strncmp(v[index].cmd, "gpu_", 4) == 0 && !chip_only() &&
+        g_host.value != NULL && g_host.value("gpu_renderer", 1.0f) == 0.0f)
+        return "This is for the 3D card: see Video Modes";
     if (g_screen == MENU_MULTI && index < 2)
         return "Network games are not in this port";
     if (g_screen == MENU_REMAP && v[index].type == 5 && v[index].cmd[0] == '\0')
@@ -650,7 +675,7 @@ static void entry_set(const char *s)
 }
 
 int Menu_Selected(void) { return g_sel; }
-int Menu_OnVideoScreen(void) { return g_screen == MENU_VIDEO; }
+int Menu_OnVideoScreen(void) { return g_screen == MENU_VIDEO && !chip_only(); }
 
 int Menu_ItemType(int index)
 {
@@ -757,6 +782,8 @@ static void activate_value_item(const menu_item *it)
         set_pending(it->cmd, 1);
     else if (it->type == 0 && it->cmd[0] != '\0')
         set_pending(it->cmd, 0);
+    else if (it->type == 4 && it->cmd[0] != '\0' && it->hi == 1.0f)      /* PORT DECISION: one of two, so a switch */
+        Menu_Adjust(Menu_ItemValue(g_sel) > 0.0f ? -1 : 1);
 }
 
 /* Retail reads the variables themselves; the lane's copies follow them here. */
@@ -875,11 +902,12 @@ static void activate(void)
         break;
     case MENU_VIDEO:
         if (g_sel == n - 1) { g_screen = MENU_OPTIONS; g_sel = 2; }   /* Back */
-        else if (g_sel == 0) g_screen = MENU_MODES;
+        else if (g_sel == 0 && !chip_only()) g_screen = MENU_MODES;
         else if (v != NULL) activate_value_item(&v[g_sel]);
         break;
     case MENU_MODES:
         if (g_sel == n - 1) { g_screen = MENU_VIDEO; g_sel = 0; }     /* Back */
+        else if (v != NULL) activate_value_item(&v[g_sel]);
         break;
     default:
         break;

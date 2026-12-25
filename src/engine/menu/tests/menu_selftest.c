@@ -39,11 +39,14 @@ static int g_ingame;
 static int host_in_game(void) { return g_ingame; }
 static const char *g_title = "Crown Plaza";
 static const char *host_title(void) { return g_title; }
+static float g_chip;                        /* what gpu_renderer says */
+static int g_only;                          /* a machine that has only the chip */
+static int host_only(void) { return g_only; }
 static int g_none;                          /* no 3D card */
 static int host_none(void) { return g_none; }
 static float host_value(const char *cvar, float d)
 {
-    return strcmp(cvar, "MIDI_VOLUME") == 0 ? 0.1f : strcmp(cvar, "gpu_renderer") == 0 ? 0.0f : d;
+    return strcmp(cvar, "MIDI_VOLUME") == 0 ? 0.1f : strcmp(cvar, "gpu_renderer") == 0 ? g_chip : d;
 }
 static int  g_reset;
 static char g_bound[40];
@@ -88,7 +91,7 @@ static int note_is_drawn(void)
 static void test_save_load(void)
 {
     static const MenuHost host = { host_in_game, host_slot, host_title, host_value, NULL,
-                                   host_on, host_bind, host_reset, host_cd, NULL, host_none };
+                                   host_on, host_bind, host_reset, host_cd, NULL, host_none, host_only };
 
     Menu_SetHost(&host);
     g_ingame = 0;
@@ -179,36 +182,61 @@ static void test_save_load(void)
     (void)Menu_TakePendingCommand();
     g_cd = 0;
     Menu_Back(); Menu_Move(1); Menu_Activate();
-    check(strcmp(Menu_Title(), "VIDEO") == 0 && !Menu_ItemGreyed(0), "video modes");
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_ItemCount() == 9 && !Menu_ItemGreyed(0), "video");
+    check(Menu_ItemGreyed(6) && Menu_ItemGreyed(7) && Menu_ItemNote(6)[0] != '\0',
+          "the software draws: nothing to choose about the chip's light");
     Menu_Activate();
-    check(strcmp(Menu_Title(), "VIDEO MODES") == 0 && Menu_ItemCount() == 4 && Menu_Selected() == 0,
-          "who draws, two things about its light, Back");
-    check(!Menu_ItemGreyed(0) && Menu_ItemGreyed(1) && Menu_ItemGreyed(2) && Menu_ItemNote(1)[0] != '\0',
-          "software: nothing to choose about the chip's light");
+    check(strcmp(Menu_Title(), "VIDEO MODES") == 0 && Menu_ItemCount() == 2 && Menu_Selected() == 0, "who draws, Back");
     Menu_Adjust(-1);
     check(Menu_PendingCommand()[0] == '\0', "nothing before the first");
     Menu_Adjust(1);
     check(strcmp(Menu_PendingCommand(), "gpu_renderer 1") == 0 && Menu_PendingType() == 4, "the chip draws");
     (void)Menu_TakePendingCommand();
-    check(!Menu_ItemGreyed(1) && !Menu_ItemGreyed(2), "now there is");
     check(Menu_ItemNote(0)[0] == '\0' && !note_is_drawn(), "nothing to say about the card");
     g_none = 1;                             /* there is none: said, but the choice can be taken back */
     check(Menu_ItemNote(0)[0] != '\0' && !Menu_ItemGreyed(0), "no card");
     check(note_is_drawn(), "and the picture says so");
-    Menu_Adjust(-1);
+    Menu_Activate();                        /* Enter goes back and forth between two */
     check(strcmp(Menu_PendingCommand(), "gpu_renderer 0") == 0 && Menu_ItemNote(0)[0] == '\0', "software again");
-    Menu_Adjust(1);
+    Menu_Activate();
+    check(strcmp(Menu_PendingCommand(), "gpu_renderer 1") == 0, "and the chip");
     (void)Menu_TakePendingCommand();
     g_none = 0;
-    Menu_Move(2);
-    Menu_Adjust(1);
-    check(strcmp(Menu_PendingCommand(), "gpu_light 1") == 0, "bright");
-    (void)Menu_TakePendingCommand();
     Menu_Refresh();
-    check(Menu_ItemValue(0) == 0.0f && Menu_ItemValue(2) == 1.0f && Menu_ItemGreyed(2),
-          "the variable counts: there was no chip");
+    check(Menu_ItemValue(0) == 0.0f, "the variable counts: there was no chip");
     Menu_Back();
     check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_Selected() == 0, "back to where it was opened");
+    g_chip = 1.0f;                          /* now the variable says so */
+    check(!Menu_ItemGreyed(6) && !Menu_ItemGreyed(7), "now there is");
+    Menu_Move(6);
+    check(strcmp(Menu_ItemName(6), "Light") == 0 && Menu_ItemValue(6) == 1.0f, "Light, bright from the start");
+    Menu_Activate();
+    check(strcmp(Menu_PendingCommand(), "gpu_light 0") == 0, "as the original's");
+    Menu_Activate();
+    check(strcmp(Menu_PendingCommand(), "gpu_light 1") == 0, "bright");
+    Menu_Adjust(1);
+    check(Menu_PendingCommand()[0] == '\0', "nothing after the last");
+    g_only = 1;                             /* a machine with nothing but the chip: no choice of who draws */
+    Menu_Open(); Menu_Move(4); Menu_Activate(); Menu_Move(2); Menu_Activate();
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_ItemCount() == 8 && !Menu_OnVideoScreen(), "a list of its own");
+    check(strcmp(Menu_ItemName(0), "Light") == 0 && !Menu_ItemGreyed(0) && !Menu_ItemGreyed(1), "Light first");
+    Menu_Activate();
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && strcmp(Menu_PendingCommand(), "gpu_light 0") == 0, "Enter is the switch, not Video Modes");
+    (void)Menu_TakePendingCommand();
+    check(strcmp(Menu_ItemName(2), "3D Style") == 0 && Menu_ItemValue(2) == 1.0f && strcmp(value_text(2), "DEEP") == 0 &&
+          strcmp(Menu_ItemName(3), "3D Depth") == 0 && Menu_ItemValue(3) == 10.0f, "deep, and as much as there is");
+    Menu_Move(3); Menu_Activate();
+    check(Menu_PendingCommand()[0] == '\0', "eleven steps are no switch");
+    Menu_Adjust(-1);
+    check(strcmp(Menu_PendingCommand(), "stereo_depth 9") == 0, "less depth");
+    (void)Menu_TakePendingCommand();
+    g_none = 1;
+    check(Menu_ItemGreyed(0) && Menu_ItemGreyed(3) && !Menu_ItemGreyed(4), "no chip: said here, there is no Video Modes");
+    g_none = 0;
+    Menu_Move(4); Menu_Activate();
+    check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 2, "Back");
+    g_only = 0;
+    g_chip = 0.0f;
     Menu_Open(); Menu_Move(2);
 
     Menu_Move(1); Menu_Activate();
@@ -352,7 +380,7 @@ int main(void)
     Menu_Move(4); Menu_Activate();         /* Options */
     Menu_Move(2); Menu_Activate();         /* Video */
     check(Menu_IsOpen() && strcmp(Menu_Title(), "VIDEO") == 0 &&
-          Menu_ItemCount() == 7, "video submenu opens (6 record items + Back)");
+          Menu_ItemCount() == 9, "video submenu opens (6 record items, two of the port, Back)");
     check(strcmp(Menu_ItemName(0), "Video Modes") == 0 &&
           strcmp(Menu_ItemName(1), "Gamma Correction") == 0 &&
           strcmp(Menu_ItemName(2), "Brightness") == 0 &&
@@ -381,9 +409,9 @@ int main(void)
           nearly(hi, 2.0f) && nearly(step, 1.0f),
           "Blit Overlays choice is index [0, 2]");
     check(!Menu_ItemValueSet(0, &lo, &hi, &step), "a submenu entry has no value set");
-    check(!Menu_ItemValueSet(6, &lo, &hi, &step), "Back has no value set");
+    check(!Menu_ItemValueSet(8, &lo, &hi, &step), "Back has no value set");
     check(Menu_ItemType(1) == 2 && Menu_ItemType(4) == 4 && Menu_ItemType(5) == 4 &&
-          Menu_ItemType(0) == 0 && Menu_ItemType(6) == 0,
+          Menu_ItemType(0) == 0 && Menu_ItemType(6) == 4 && Menu_ItemType(7) == 4 && Menu_ItemType(8) == 0,
           "video item types (menu-ui.md 2.4)");
 
     /* retail cvar defaults seed the lane's values (menu-values.md 3.1) */
@@ -457,7 +485,7 @@ int main(void)
 
     /* values survive leaving and re-entering a screen (retail keeps them in cvars) */
     Menu_Activate();                       /* Video */
-    check(Menu_ItemCount() == 7 && nearly(Menu_ItemValue(1), 0.45f),
+    check(Menu_ItemCount() == 9 && nearly(Menu_ItemValue(1), 0.45f),
           "slider values persist across screens");
     Menu_Back(); Menu_Back();
 

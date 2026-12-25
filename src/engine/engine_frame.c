@@ -975,6 +975,14 @@ static void phase_render(void)
         }
     }
 
+    if (Gpu_On() && pslot >= 0 && Entity_IsLive(Engine_EntityPool(), pslot)) {
+        float o[3];
+
+        Entity_GetOrigin(Entity_ConstAt(Engine_EntityPool(), pslot), o);
+        Gpu_SetFocus(sqrtf((o[0] - cam.origin[0]) * (o[0] - cam.origin[0]) + (o[1] - cam.origin[1]) * (o[1] - cam.origin[1]) +
+                           (o[2] - cam.origin[2]) * (o[2] - cam.origin[2])));
+    }
+
     /* Rasterise the world at the centred sub-rect size (render_w x render_h,
      * FUN_00486670 :116321-116330): the world is rendered at reduced resolution
      * and placed 1:1 in the surface centre -- NO resampling (the sub-rect is a 1:1
@@ -1358,8 +1366,8 @@ void Engine_Frame(void)
         return;
     }
     if (Engine_FlicAttract((float)fr.frame_time)) {     /* a recording, with the menu over it */
+        g_over = Engine_FlicOver();       /* the recording as the chip has drawn it, with this over it; or NULL */
         Engine_UpdateSubsystems();
-        Engine_FollowRenderer();          /* the menu over it may choose; the recording itself is drawn by the software */
         Engine_FollowPowers(EngineDemo_Stat() != NULL ? EngineDemo_Stat()->flags : 0u);
         was = Prof_Enter(PROF_PRESENT);
         Engine_ApplyPalette(0);

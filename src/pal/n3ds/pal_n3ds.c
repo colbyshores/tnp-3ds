@@ -323,21 +323,43 @@ static struct {
     LightLock  lock;
     LightEvent room;                     /* a ready picture has been sent */
     Pace       pace;
-    u16       *buffer[3];
+    u16       *buffer[3], *right[3];     /* for both eyes or the left, and for the right */
+    int        deep[3];                  /* there is a picture for each eye */
     int        newest;                   /* the last one that was finished, -1 = none */
     unsigned   bank;                     /* the system keeps two; it is given the other one each time */
     int        up;
 } top;
 
+/* Measured on an Old 3DS: the graphics service takes 0.8 to 2 ms for one of these, however little it is, and several
+ * times that when the game keeps its core busy; the kernel itself 0.01 to 0.07 ms, up to all of the memory. The
+ * second way is open to programs that Luma's loader has started (it has the port hb:ldr), not to an installed one. */
+static int g_direct;
+
+static void flush_open(void)
+{
+    Handle h;
+
+    g_direct = envIsHomebrew() && R_SUCCEEDED(svcConnectToPort(&h, "hb:ldr"));
+    if (g_direct)
+        svcCloseHandle(h);
+}
+
+void n3ds_flush(const void *p, u32 size)
+{
+    if (!g_direct || R_FAILED(svcFlushProcessDataCache(CUR_PROCESS_HANDLE, (u32)p, size)))
+        GSPGPU_FlushDataCache(p, size);
+}
+
 /* The mode gfxPresentFramebuffer uses for a buffer in linear memory without the 3D effect. */
 #define TOP_MODE (GSP_RGB565_OES | BIT(6) | BIT(8))
+#define TOP_MODE_DEEP (GSP_RGB565_OES | BIT(5) | BIT(8))         /* and with it */
 
 /* With top.lock held. */
 static void top_send(int i)
 {
     top.bank ^= 1u;
-    gspPresentBuffer(GSP_SCREEN_TOP, top.bank, top.buffer[i], top.buffer[i],
-                     TOP_H * sizeof (u16), TOP_MODE);
+    gspPresentBuffer(GSP_SCREEN_TOP, top.bank, top.buffer[i], top.deep[i] ? top.right[i] : top.buffer[i],
+                     TOP_H * sizeof (u16), top.deep[i] ? TOP_MODE_DEEP : TOP_MODE);
 }
 
 /* In libctru's event thread, at every refresh. */
@@ -357,6 +379,8 @@ static void on_refresh(void *unused)
 
 static void top_open(void)
 {
+    int i;
+
     LightLock_Init(&top.lock);
     LightEvent_Init(&top.room, RESET_ONESHOT);
     /* libctru's two, and one more */
@@ -367,7 +391,9 @@ static void top_open(void)
     if (top.buffer[2] == NULL)
         svcBreak(USERBREAK_PANIC);       /* the first thing taken of 4 MB */
     memset(top.buffer[2], 0, TOP_W * TOP_H * sizeof (u16));
-    GSPGPU_FlushDataCache(top.buffer[2], TOP_W * TOP_H * sizeof (u16));
+    n3ds_flush(top.buffer[2], TOP_W * TOP_H * sizeof (u16));
+    for (i = 0; i < 3; i++)
+        top.right[i] = (u16 *)linearAlloc(TOP_W * TOP_H * sizeof (u16));     /* without them it stays flat */
 }
 
 /* After consoleInit, which swaps the buffers of both screens once more: the second one is on. */
@@ -452,6 +478,7 @@ pal_result PAL_Init(void)
     mkdir("sdmc:/3ds/tnp", 0777);
     log_open();
     gfxInit(GSP_RGB565_OES, GSP_RGB565_OES, false);
+    flush_open();
     top_open();
     consoleInit(GFX_BOTTOM, &g_bottom);
     top_start();
@@ -459,6 +486,13 @@ pal_result PAL_Init(void)
     if (isNew)
         osSetSpeedupEnable(true);        /* 804 MHz + L2 where the hardware has it */
     printf("Take No Prisoners\n%s 3DS\n", isNew ? "New" : "Old");
+    {
+        char line[96];
+
+        snprintf(line, sizeof line, "PAL: %s 3DS, heap %lu KB, linear heap %lu KB", isNew ? "New" : "Old", envGetHeapSize() / 1024u,
+                 envGetLinearHeapSize() / 1024u);
+        PAL_Log(line);
+    }
     gfxFlushBuffers();
     helper_start();
     return PAL_OK;
@@ -466,6 +500,8 @@ pal_result PAL_Init(void)
 
 void PAL_Shutdown(void)
 {
+    int i;
+
     PAL_Gpu_Close();                     /* nothing when the engine has done it; not so after a fatal error */
     helper_stop();
     if (g_up) {
@@ -483,6 +519,10 @@ void PAL_Shutdown(void)
         gfxExit();
         linearFree(top.buffer[2]);       /* it may have been on the screen until now */
         top.buffer[2] = NULL;
+        for (i = 0; i < 3; i++) {
+            linearFree(top.right[i]);
+            top.right[i] = NULL;
+        }
     }
     g_up = 0;
 }
@@ -680,11 +720,8 @@ static void present(void *unused)
             memcpy(out, &pair, sizeof pair);
         }
     }
-    GSPGPU_FlushDataCache(dst, TOP_W * TOP_H * sizeof *dst);
-    LightLock_Lock(&top.lock);
-    top.newest = buffer;
-    pace_ready(&top.pace, buffer);
-    LightLock_Unlock(&top.lock);
+    n3ds_flush(dst, TOP_W * TOP_H * sizeof *dst);
+    n3ds_top_ready(buffer, 0);
 }
 
 #define BOTTOM_W 320
@@ -707,7 +744,7 @@ pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
     for (x = 0; x < w; x++, dst += TOP_H)
         for (y = 0; y < h; y++)
             dst[TOP_H - 1 - y] = vid.pal[src[y * w + x]];
-    GSPGPU_FlushDataCache(dst - BOTTOM_W * TOP_H, BOTTOM_W * TOP_H * sizeof *dst);
+    n3ds_flush(dst - BOTTOM_W * TOP_H, BOTTOM_W * TOP_H * sizeof *dst);
     return PAL_OK;
 }
 
@@ -726,6 +763,11 @@ static void system_turn(void)
 /* For pal_gpu_n3ds.c */
 void n3ds_top_turn(void) { system_turn(); }
 u16 *n3ds_top_buffer(int i) { return top.buffer[i]; }
+/* All three or none: a picture may go to any of them. */
+u16 *n3ds_top_right(int i)
+{
+    return top.right[0] != NULL && top.right[1] != NULL && top.right[2] != NULL ? top.right[i] : NULL;
+}
 
 int n3ds_top_take(void)
 {
@@ -739,9 +781,10 @@ int n3ds_top_take(void)
 
 u16 *n3ds_top_newest(void) { return top.newest >= 0 ? top.buffer[top.newest] : NULL; }
 
-void n3ds_top_ready(int i)
+void n3ds_top_ready(int i, int deep)
 {
     LightLock_Lock(&top.lock);
+    top.deep[i] = deep;
     top.newest = i;
     pace_ready(&top.pace, i);
     LightLock_Unlock(&top.lock);

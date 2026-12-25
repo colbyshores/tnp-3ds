@@ -15,7 +15,7 @@
 #include "gpu_light.h"
 
 /* What "Light" in the menu starts with (the variable gpu_light): 0 = as the 3D mode of 1998, 1 = bright. */
-#define GPU_LIGHT_START 0
+#define GPU_LIGHT_START 1
 
 /* The static light (docs/GPU-RENDERER.md, 3). */
 enum { GPU_LOOK_ORIGINAL, GPU_LOOK_COMBINED, GPU_LOOKS };
@@ -35,6 +35,11 @@ void Gpu_SetGreenOnly(int on);
 /* PORT DECISION: the view was made for a screen of 4:3. On a wider one (3DS, 5:3) things keep their shape
  * and the picture shows more at both sides. */
 void Gpu_FitView(Ren_View *view);
+/* Before a picture: how far the camera is from whom it follows. A console that shows depth (pal_gpu_info.depth) has
+ * the glass of its screen near there. */
+void Gpu_SetFocus(float distance);
+/* Its kind, 0 = classic, 1 = deep (gpu_scene.c), and how much of it, 0..1; the console's slider works on top. */
+void Gpu_SetDepth(int deep, float amount);
 /* A picture: Gpu_Begin, the others in the order the things are to be drawn in, Gpu_End. `level` tells two
  * maps at the same address apart. `seconds`: the clock of the liquids. */
 void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLight *light, int lights,

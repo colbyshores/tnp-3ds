@@ -82,6 +82,7 @@ typedef struct MenuHost {
     int         (*cdPresent)(void);                          /* CD tracks to play */
     int         (*padIsKeys)(void);                          /* no joystick to switch on */
     int         (*noChip)(void);                             /* the 3D card was asked for and is not there */
+    int         (*chipOnly)(void);                           /* this machine's pictures are the chip's */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 void Menu_Refresh(void);     /* read the variables of the open screen again */
@@ -163,7 +164,7 @@ const char *Menu_Title(void);
 int         Menu_ItemCount(void);
 const char *Menu_ItemName(int index);
 int         Menu_Selected(void);
-int         Menu_OnVideoScreen(void);   /* 1 while the Video submenu is shown */
+int         Menu_OnVideoScreen(void);   /* 1 while Video is shown and has retail's items */
 int         Menu_Skill(void);       /* 0..3 after a Single Player start */
 const TextFont *Menu_Font(void);    /* loaded scifnt.sfd, or NULL */
 
