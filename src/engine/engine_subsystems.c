@@ -1820,7 +1820,7 @@ int Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows, float time)
 
     memset(&in, 0, sizeof in);
     in.pdd = EnginePlayers_Pdd();
-    in.stat = Engine_StatState();
+    in.stat = EngineDemo_Stat() != NULL ? EngineDemo_Stat() : Engine_StatState();
     in.scripts = g_scripts_rpc;
     in.provide = Hud_DefaultGlyphProvider;
     in.level = g_level_name;

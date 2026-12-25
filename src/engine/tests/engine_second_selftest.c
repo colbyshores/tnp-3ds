@@ -343,12 +343,22 @@ static void test_menu(void)
     Menu_Close();
 }
 
+/* Which section the PDD shows: its right column of tabs, which does not blink. */
+static uint32_t tabs(void)
+{
+    uint32_t h = 0u;
+    int      x, y;
+    for (y = LOWER_TOP + 44; y < LOWER_TOP + 124; y++)
+        for (x = 268; x < W; x++) h = h * 31u + g_picture[y * W + x];
+    return h;
+}
+
 static void test_exit(void)
 {
     static const int offer[2] = { 2, 3 };
     const int       *levels;
     int              selected = -1, first;
-    uint32_t         a;
+    uint32_t         a, t;
 
     EngineLevel_OfferChoice(offer, 2);
     still(3);
@@ -356,6 +366,9 @@ static void test_exit(void)
     Console_StuffCmd("sb_toggle1", 0); still(4); CHECK(lit(3));
     a = page();
     touch(B_MAP, B_ROW); CHECK(lit(3));                 /* one has to choose */
+    t = tabs();
+    EnginePlayers_Pdd()->openSection = PDD_LINK; still(6);       /* and no script takes the choice away */
+    CHECK(tabs() == t && EnginePlayers_Pdd()->openSection == -1);
     touch(120, 185); still(6);
     CHECK(EngineLevel_Choices(&levels, &selected) == 2 && selected != first && page() != a);
     touch(290, 185); still(3);                          /* "Stay" */

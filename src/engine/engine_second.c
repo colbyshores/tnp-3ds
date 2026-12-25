@@ -137,8 +137,6 @@ static LowerInput lower_input(void)
     in.user = NULL;
     in.place = S.place;
     in.first = S.view.first;
-    if (Lower_FieldAt(&in, (LowerPage) S.view.page, 12, LOWER_TOP + 4) < 0)
-        in.first = S.view.first = 0;      /* so many are not there any more */
     return in;
 }
 
@@ -383,12 +381,14 @@ static void draw_data(void)
 
 static void draw_carried(void)
 {
-    const LowerInput in = lower_input();
+    LowerInput       in = lower_input();
     const uint32_t   h = stat_hash(2166136261u, in.stat);
 
     if (S.drawn && h == S.page)
         return;
     S.page = h;
+    if (Lower_FieldAt(&in, (LowerPage) S.view.page, 12, LOWER_TOP + 4) < 0)
+        in.first = S.view.first = 0;      /* so many are not there any more */
     if (in.stat != NULL)
         S.list = *in.stat;
     else
@@ -422,7 +422,7 @@ static void follow_player(void)
     S.me.at[0] = o[0];
     S.me.at[1] = o[1];
     S.me.yaw = S.me.up = a[0];
-    if (EngineCamera_View(eye, &yaw, &pitch, &roll))
+    if (EngineDemo_Stat() == NULL && EngineCamera_View(eye, &yaw, &pitch, &roll))
         S.me.up = yaw / DEGREES;
     S.mapNew |= Automap_Step(Engine_Map(), Engine_MapSerial(), o);
 }
@@ -456,8 +456,10 @@ void Engine_SecondScreen(void)
     S.place = i > 0 ? World_LevelTitle(i) : name;
     S.view.level = hash(2166136261u, name, strlen(name));
     if (pdd->openSection >= 0 && pdd->openSection < PDD_SECTIONS) {      /* a script opens a page, or an exit does */
-        S.view.page = LOWER_DATA;
-        S.view.section = pdd->openSection;
+        if (S.was.choosing == 0 || S.view.choosing == 0) {             /* but not over the choice */
+            S.view.page = LOWER_DATA;
+            S.view.section = pdd->openSection;
+        }
         pdd->openSection = -1;            /* the keys stay with the game */
     }
     if (S.view.choosing > 0 && S.was.choosing == 0) {                    /* where to is chosen on the area map */
