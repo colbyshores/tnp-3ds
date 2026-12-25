@@ -112,9 +112,12 @@ void n3ds_gpu_idle(void)
         if (LightEvent_WaitTimeout(&G->done, 1000000000LL) != 0) {
             const u32 ms = (u32)((svcGetSystemTick() - from) / (SYSCLOCK_ARM11 / 1000));
 
+            if (G->buffer < 0)
+                break;
             if (ms < 900u) {              /* Measured: it says "timeout" at once, twice in a thousand pictures in 3D */
                 G->early++;
                 G->earliest = ms > G->earliest ? ms : G->earliest;
+                svcSleepThread(100000LL); /* should it say so again and again */
                 continue;
             }
             PAL_Log("GPU: no answer for a second, picture given up");

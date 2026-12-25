@@ -456,9 +456,11 @@ static void top_wait(void)
         LightLock_Lock(&top.lock);
         full = top.pace.period > 1u && pace_full(&top.pace);
         LightLock_Unlock(&top.lock);
-        if (full && LightEvent_WaitTimeout(&top.room, 100000000LL) != 0 &&
-            svcGetSystemTick() - from > SYSCLOCK_ARM11 / 12)        /* it can say so at once, see n3ds_gpu_idle */
-            break;
+        if (full && LightEvent_WaitTimeout(&top.room, 100000000LL) != 0) {
+            if (svcGetSystemTick() - from > SYSCLOCK_ARM11 / 12)
+                break;
+            svcSleepThread(100000LL);     /* it can say so at once, see n3ds_gpu_idle */
+        }
     }
 }
 
