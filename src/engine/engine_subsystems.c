@@ -92,6 +92,7 @@
 #include "engine_players.h"
 #include "engine_second.h"
 #include "engine_level.h"
+#include "engine_net.h"
 #include "hud/hud_pdd.h"
 #include "hud/hud_text.h"
 #include "save/save.h"
@@ -811,6 +812,7 @@ static int engine_destroy_entity(void *user, int entityIndex)
 /* The slot is already free here: World_DestroyActor did what needs a live actor. */
 static void engine_entity_gone(void *user, int slot)
 {
+    EngineCamera_ActorGone(slot);
     World_ClearMessages(&g_world, slot);
     Clactors_EntityDestroyObserver(user, slot);
 }
@@ -819,6 +821,14 @@ static void engine_entity_born(void *user, const Entity *entity, int slot)
 {
     Clactors_EntitySpawnObserver(user, entity, slot);
     WorldEffects_OnSpawn(slot);
+    EngineNet_Born(slot);
+}
+
+/* What a script makes heard here, others may hear at their machines. */
+static int engine_sound(void *user, int entityIndex, int soundIndex, int mode)
+{
+    EngineNet_Sound(entityIndex, soundIndex, mode);
+    return EngineAudio_SoundProvider(user, entityIndex, soundIndex, mode);
 }
 
 int ENT_Init(void)
@@ -1050,18 +1060,23 @@ struct EntityPool *Engine_EntityPool(void)
  * replaced by whatever entity reuses the slot. */
 static int g_player_slot = -1;
 
-/* Player-record seam for the pcode handicap/assassin prims: the port has one
- * local player at g_player_slot, mapped to player index 0. */
+/* Player-record seam for the pcode handicap/assassin prims: the player at this machine is at
+ * g_player_slot, also before he has a record; the others are in the table. */
 static int engine_player_index(void *user, int entityIndex)
 {
+    int i;
+
     (void)user;
-    return (g_player_slot >= 0 && entityIndex == g_player_slot) ? 0 : -1;
+    if (g_player_slot >= 0 && entityIndex == g_player_slot)
+        return EnginePlayers_Local();
+    i = World_PlayerForEntity(EnginePlayers_Table(), entityIndex);
+    return i == EnginePlayers_Local() ? -1 : i;         /* what he was before has gone */
 }
 
 static int engine_handicap(void *user, int playerIndex)
 {
     (void)user;
-    return playerIndex == 0 ? (int)Console_GetFloat("RULE_HANDICAP", 0.0f) : 0;
+    return EnginePlayers_Handicap(playerIndex);
 }
 
 int Engine_FindPlayerSlot(void)
@@ -1089,19 +1104,28 @@ int Engine_FindPlayerSlot(void)
 static int Engine_SpawnPlayerEntity(void)
 {
     WorldStartSpot spot;
-    int            slot;
 
     if (!g_world_up || g_map == NULL)
         return -1;
     if (World_PickStartSpot(&spot) == 0)
         PAL_Log("PLAYER: map has no usable start spot: using the origin");
+    return Engine_SpawnPlayerActor(&spot, EnginePlayers_Local());
+}
 
+int Engine_SpawnPlayerActor(const WorldStartSpot *at, int player)
+{
+    const WorldStartSpot spot = *at;
+    int                  slot;
+
+    if (!g_world_up || g_map == NULL)
+        return -1;
     slot = Entity_Spawn(&g_entity_pool, spot.x, spot.y, spot.z, spot.yaw, 0.0f, 0.0f);
     if (slot < 0) {
         PAL_Log("PLAYER: could not spawn the player entity");
         return -1;
     }
-    g_player_slot = slot;
+    if (player == EnginePlayers_Local())
+        g_player_slot = slot;
 
     {
         Entity  *pe = Entity_At(&g_entity_pool, slot);
@@ -1113,9 +1137,12 @@ static int Engine_SpawnPlayerEntity(void)
             flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
             flags |= 0x04000000u;
             Entity_SetRaw(pe, ENTITY_O_FLAGS / 4u, flags);
-            Entity_SetInt(pe, ENTITY_O_SPAWNER / 4u, -1);
+            Entity_SetInt(pe, ENTITY_O_SPAWNER / 4u, -1 - player);
         }
-        EnginePlayers_OnPlayerSpawned(slot);
+        if (player == EnginePlayers_Local())
+            EnginePlayers_OnPlayerSpawned(slot);        /* and joins him, the first time */
+        else
+            EnginePlayers_OnSpawned(player, slot);
         rc = World_RunService(&g_world, slot, "player_spawn");
         if (pe != NULL) {
             flags = Entity_GetRaw(pe, ENTITY_O_FLAGS / 4u);
@@ -1186,6 +1213,13 @@ void Engine_UpdateStatState(void)
     EntityPool *pool = Engine_EntityPool();
     int         slot = Engine_FindPlayerSlot();
 
+    if (EngineNet_Joined()) {           /* what he has is known at the host */
+        g_stat_populated = EngineNet_Stat() != NULL;
+        if (g_stat_populated)
+            g_stat_state = *EngineNet_Stat();
+        Hud_Icons_SetStat(g_stat_populated ? &g_stat_state : NULL);
+        return;
+    }
     if (pool != NULL && slot >= 0 && Entity_IsLive(pool, slot)) {
         if (g_net_up) {
             SizeBuf     sb;
@@ -1337,6 +1371,13 @@ static void engine_sync_naturals(void)
  * unchanged, is not passed on, and gets scaled a second time. */
 void Engine_ShareNaturals(void) { engine_sync_naturals(); }
 
+/* All of them, for a machine on which no level was spawned: who has joined a network game. */
+void Engine_ReadyNaturals(void)
+{
+    engine_register_rule_cvars();
+    engine_sync_naturals();
+}
+
 /* Publish the player's command block and designate the actor whose PlayerThink the
  * next World_Tick runs (World_BeginFrame, retail SV_RunServerThink 0x44d930). */
 void Engine_RunPlayerThink(float dt)
@@ -1357,6 +1398,7 @@ void Engine_RunPlayerThink(float dt)
     /* Slot 0 is as good as any: the allocator wraps round to it (0x401460), and a level one
      * comes back to is full enough for that. */
     g_world.playerSlot = g_scripts_rpc != NULL ? slot : -1;
+    g_world.playersThink = g_scripts_rpc != NULL && EnginePlayers_Others() ? EnginePlayers_Think : NULL;
 }
 
 /* Everything bound to the CURRENT map: script spawn/key-value providers and mover
@@ -1631,7 +1673,7 @@ int AUD_Init(void)
     if (!audio_ok)
         return ENGINE_OK;
     EngineAudio_SetEntityPool(Engine_EntityPool());
-    PcodePrims_SetSoundProvider(EngineAudio_SoundProvider, NULL);
+    PcodePrims_SetSoundProvider(engine_sound, NULL);
     PAL_Log("AUD: mixer up (11025 Hz, 31 voices), entity sound provider wired");
     return ENGINE_OK;
 }
@@ -1974,6 +2016,14 @@ static void con_cmd_speedtoggle(int argc, char **argv)          /* 0x43c750 */
                                                       : "AutoRun Deactivated", 3.0f, 0xfe);
 }
 
+static void inventory_key(InventoryKey key)
+{
+    if (EngineNet_Joined())
+        EngineNet_Key(key);
+    else
+        (void)Inventory_Key(&g_world, Engine_FindPlayerSlot(), key);
+}
+
 static void con_cmd_impulse(int argc, char **argv)              /* 0x43c830, 0x43b090 */
 {
     int n = 0, i;
@@ -1985,7 +2035,7 @@ static void con_cmd_impulse(int argc, char **argv)              /* 0x43c830, 0x4
     for (i = 0; argv[1][i] >= '0' && argv[1][i] <= '9' && n < 100000; i++)
         n = n * 10 + (argv[1][i] - '0');
     if (n >= INVENTORY_PREV_ITEM)
-        (void)Inventory_Key(&g_world, Engine_FindPlayerSlot(), (InventoryKey)n);
+        inventory_key((InventoryKey)n);
     else
         Input_Impulse(n);
 }
@@ -2006,7 +2056,7 @@ static void con_cmd_inventory(int argc, char **argv)
         return;
     for (i = 0; i < sizeof k_inventory / sizeof k_inventory[0]; i++)
         if (EngineLevel_SameName(k_inventory[i].name, argv[0]))
-            (void)Inventory_Key(&g_world, Engine_FindPlayerSlot(), k_inventory[i].key);
+            inventory_key(k_inventory[i].key);
 }
 
 static void con_cmd_togglepdd(int argc, char **argv)

@@ -1091,6 +1091,29 @@ static void test_bounds_and_decode(void)
     rc = run(&vm, &a, 0);
     expect_fault(&vm, rc, F_STEPS);
 
+    /* and where the original's cap is: 19999 instructions run, one more does not (jumps to the next one, then a RET) */
+    {
+        static uint8_t line[3 * 20000 + 2];
+        int            n;
+
+        asm_reset(&a);
+        mark = asm_jump(&a, I_JMP);
+        asm_link(&a, mark, 2, asm_here(&a));
+        for (n = 19998; n <= 19999; n++) {
+            for (i = 0; i < n; i++)
+                memcpy(line + 3 * i, a.code, 3);
+            line[3 * n] = I_RET;
+            line[3 * n + 1] = 0;
+            PcodeVm_Init(&vm);
+            vm.maxSteps = PCVM_RETAIL_STEPS;
+            rc = PcodeVm_Execute(&vm, line, (size_t)(3 * n + 2), 0);
+            if (n == 19998)
+                expect_clean(&vm, rc);
+            else
+                expect_fault(&vm, rc, F_STEPS);
+        }
+    }
+
     /* branch target outside the buffer */
     asm_reset(&a);
     mark = asm_jump(&a, I_JMP);

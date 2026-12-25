@@ -306,7 +306,7 @@ static int play_step(uint8_t *fb, float dt, int log, int chip)
 }
 
 /* The recording is over: what its player had goes, what the game's own one has comes back. */
-static void own_powers(void) { Engine_FollowPowers(EnginePlayers_Table()->p[0].powers); }
+static void own_powers(void) { Engine_FollowPowers(EnginePlayers_Table()->p[EnginePlayers_Local()].powers); }
 
 static void play_frame(int frame, float dt)
 {

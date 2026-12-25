@@ -29,7 +29,7 @@ What matches retail, how that is known and what is missing: `docs/CONFORMANCE.md
 | All tests in one command | done: 54 suites | `tools/run_tests.sh` |
 | 3DS | two processors, either renderer, even pictures. **On a real Old 3DS** the whole recorded game with the chip: 21.7 ms in the median, loads up to 8.9 s; the software renderer 54 ms in COMPANY | `PORT-3DS.md`, `HARDWARE-TEST.md`, `two-cores.md`, `pacing.md` |
 | Playing it through | **done on Recruit, menu to ending, recorded keys only**; every level but KAW1 to KAW3. Harder skills: recorded through 5 levels on Mercenary, 2 on Commando, 1 on Legionnaire; the bot dies after that | `tools/playthrough/README.md` |
-| Multiplayer | missing | `CONFORMANCE.md` |
+| Multiplayer | playable from the command line on the PC; menu and 3DS measurements missing | `MULTIPLAYER.md` |
 
 ---
 

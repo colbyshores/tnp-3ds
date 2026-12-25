@@ -80,6 +80,7 @@
  * like PC_Interpret's callers, which pass frameBase = 0
  * (e.g. PC_Con_RunService: PC_Interpret(routineAddr + 1 + objectBase, 0)). */
 #define PC_FRAME_MAX          16
+#define PCVM_RETAIL_STEPS     19999   /* PC_Interpret 0x455a40 ends a routine here: "Runaway Loop in routine" */
 #define PC_LOCALS_PER_FRAME    4   /* default window when no locals count is declared */
 
 /* Tags match the engine's per-slot tags (rcc-pcode.md, loader-validation §6.1). */
@@ -217,6 +218,7 @@ typedef struct {
     size_t     resumePc;
     int        frameDepth;
     int        localsBase;
+    int        maxSteps;         /* instructions in one run at most; 0 = the port's own cap */
     /* Bound .RPC object (NULL until PcodeVm_BindObject). When set, I_PUSHS
      * resolves its string index against the object's string table (Object_String)
      * and pushes a real PCV_STRING, and a CALL whose target is a negative code

@@ -38,13 +38,13 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 | Camera | Retail (start view) | heights, ceilings and death view not compared |
 | Input, key bindings | Audited (partly), Self | default keys differ from retail on purpose |
 | Console, settings | Audited (partly), Self | the `+%%name` forms are missing |
-| Menu | Audited, Self | multiplayer's Host Game and Join Game are greyed out |
+| Menu | Audited, Self | multiplayer's Host Game and Join Game are greyed out; network games start from the command line |
 | Saved games | Self | own format; retail saves cannot be read |
 | PDD | Audited (partly), Self | pictures do not move; no comparison with retail |
 | Sound effects | Audited, Self | never compared with recorded retail sound |
 | Music | Self | the synthesiser's instruments are the port's own |
 | Cutscenes, demo loop | Pictures and sound equal to ffmpeg's; rest Audited, Self | - |
-| Network, recordings | Retail (reading), Self (rest) | multiplayer play does not exist |
+| Network, recordings | Retail (reading), Self (rest) | network games: from the command line only, tried between PC processes; not compatible with the original |
 | PAL, desktop | Self | only Linux was built |
 | PAL, 3DS | Self (emulator, console) | recorded keys on an Old 3DS to the ending; no play by hand on record |
 | Asset tools | Retail | lighting simpler than FACIFY's; no MnuGen |
@@ -54,7 +54,7 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 
 Nothing is known that stops the single-player game on Recruit. Open:
 
-1. **No multiplayer.**
+1. **Multiplayer only from the command line or console** (`docs/MULTIPLAYER.md`); the menu for it is missing, and it has not been played on a 3DS.
 2. **Names over players** are not drawn by the 3D-card renderer. Only network games have them.
 3. **Scripts:** operators on strings, bit operators on floats, and POP and CALL with other types stop a
    script, where retail goes on with the bare value. No shipped script was found that does this
@@ -361,8 +361,11 @@ silent during one.
 **Matches.** All three recordings decode to the last byte, by two decoders that agree on all 232,515
 actor records compared (on `9fcedc9`). They play back in the port, also across a level change
 (tested with DEMO1 and DEMO2 joined).
-**Gaps.** There is no multiplayer game: no hosting, joining or other players. DirectPlay and IPX are
-gone; a UDP link exists (`--netudp`) and is tested only against itself. Recording is not possible.
+**Network games.** The port's own protocol over ENet (`docs/MULTIPLAYER.md`); the rules are the original's scripts. Tested between
+processes on one PC, also with lost and late packets: joining late, leaving, level changes, a host that quits or dies
+(`engine_net_match.py`, `engine_net_selftest.c`). Kill at Will was tested most; of the other five kinds only Strike Force was run
+through the network, and briefly.
+**Gaps.** DirectPlay and IPX are gone, so the original program cannot join. Recording is not possible.
 All findings of `demo-parity.md` and `level-players-camera.md` are fixed, refuted or accepted as limits of the
 method (their second Resolution tables).
 **Not verified.** Any exchange with the original program.

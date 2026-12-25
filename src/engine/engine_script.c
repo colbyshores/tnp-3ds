@@ -9,6 +9,8 @@
 
 #include "console/console.h"
 #include "engine_camera.h"
+#include "engine_level.h"
+#include "engine_players.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "input/bind.h"
@@ -253,6 +255,16 @@ static void log_state(int frame)
              (double)a[0], pool != NULL ? (unsigned)EntityPool_LiveCount(pool) : 0u,
              (double)World_Time(Engine_World()));
     PAL_Log(line);
+    for (s = 0; EngineLevel_NetGame() != 0 && s < ENGINE_PLAYERS_MAX; s++) {
+        const WorldPlayer *p = &EnginePlayers_Table()->p[s];
+
+        if (!p->active || !Entity_IsLive(pool, p->entity))
+            continue;
+        Entity_GetOrigin(Entity_ConstAt(pool, p->entity), o);
+        snprintf(line, sizeof line, "PLAYER f%d %d %s slot=%d hp=%d score=%d pos=%.0f,%.0f,%.0f", frame, s, p->name, p->entity,
+                 (int)Entity_Health(Entity_ConstAt(pool, p->entity)), p->score, (double)o[0], (double)o[1], (double)o[2]);
+        PAL_Log(line);
+    }
     {
         float c[3], yaw, pitch, roll;
         if (EngineCamera_View(c, &yaw, &pitch, &roll)) {

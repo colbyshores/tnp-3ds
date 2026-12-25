@@ -38,9 +38,11 @@
  */
 #include "engine_flic.h"
 #include "engine_frame.h"
+#include "engine_bots.h"
 #include "engine_camera.h"
 #include "engine_demo.h"
 #include "engine_level.h"
+#include "engine_net.h"
 #include "engine_players.h"
 #include "engine_prof.h"
 #include "engine_script.h"
@@ -670,6 +672,11 @@ static void phase_input(void)
                 Engine_RequestQuit();
             }
         }
+        if (EngineLevel_NetGame() && !EngineNet_Joined()) {     /* nobody waits for whoever is in the menu */
+            publish_player_commands(1);
+            publish_audio_listener();
+            Input_ResetMouse();
+        }
         return;                       /* the menu owns input while open */
     }
     if (EngineLevel_IsFrozen()) {     /* choosing an exit: the keys pick a level */
@@ -682,7 +689,10 @@ static void phase_input(void)
     /* Input phase owns the player intent: the entity update (World_Tick) that
      * follows applies it through the motion/physics hook. */
     Input_Frame(Engine_EntityPool(), Engine_FindPlayerSlot(), (float)fr.frame_time);
-    publish_player_commands(0);
+    if (EngineNet_Joined())
+        EngineNet_ReadInput();
+    else
+        publish_player_commands(0);
     publish_audio_listener();
 }
 
@@ -701,7 +711,7 @@ static void phase_client_update(void) { }
  * tick driver over the caller-set / pinned spawn-time entries it can resolve.
  * World_Tick is fault-isolating and a no-op on an empty pool, so this is safe
  * headless and with no pack. */
-static void phase_server_update(void)
+static void server_update(void)
 {
     World *w = Engine_World();
     static char level[32];
@@ -717,8 +727,16 @@ static void phase_server_update(void)
      * until the player leaves the menu (START/close). Subsystem updates below
      * still run so the console frame ring and audio stay responsive. */
     EngineLevel_Frame();              /* the safe point for a pending level change */
-    if (Menu_IsOpen() || EngineLevel_IsFrozen())
+    if (EngineNet_Joined()) {         /* another machine runs it */
+        EngineNet_ClientFrame((float)fr.frame_time);
+        Scene_SetAnimTime(World_Time(w));
         return;
+    }
+    EngineNet_NewLevel();
+    EngineBots_AtExit();
+    if ((Menu_IsOpen() && !EngineLevel_NetGame()) || EngineLevel_IsFrozen())
+        return;
+    EngineBots_Frame((float)fr.frame_time);
     if (g_start_frames > 0) {
         g_start_frames--;
         if (g_fixed_step > 0.0)
@@ -735,10 +753,17 @@ static void phase_server_update(void)
         Prof_Leave(was);
         was = Prof_Enter(PROF_EFFECTS);
         WorldEffects_Tick((float)fr.frame_time);
+        EngineLevel_Rules();
         Prof_Leave(was);
     }
     if (w != NULL)
         Scene_SetAnimTime(World_Time(w));
+}
+
+static void phase_server_update(void)
+{
+    server_update();
+    EngineNet_After((float)fr.frame_time);     /* also when the world stands still */
 }
 
 /* VID service pair VID_FlipFrame 0x47e630 / VID_ClearPaletteCache 0x4848e0
@@ -999,7 +1024,7 @@ static void phase_render(void)
         if (rw > LIVE_W) rw = LIVE_W;
         if (rh > LIVE_H) rh = LIVE_H;
 
-        const int gpu = Gpu_On(), still = Menu_IsOpen();
+        const int gpu = Gpu_On(), still = Menu_IsOpen(), stands = still && !EngineLevel_NetGame();
         const int full = gpu || (rw == LIVE_W && rh == LIVE_H);      /* no border: draw it in place */
         /* the PDD's panel over the picture has black in it */
         const int later = full && may_leave();
@@ -1012,10 +1037,10 @@ static void phase_render(void)
             memset(g_unfinished[0].over, 0, sizeof g_unfinished[0].over);
             g_over = (uint8_t *)g_unfinished[0].over;
         }
-        Scene_RunPictures(still ? 0.0f : (float)fr.frame_time);   /* 0x486a67: with every picture of the world */
+        Scene_RunPictures(stands ? 0.0f : (float)fr.frame_time);   /* 0x486a67: with every picture of the world */
         Engine_SyncClactors();
         /* 0x48bd30 runs just before the picture, with the client's time step (DAT_006bc684). */
-        (void)Ren_ParticleThink(Engine_Particles(), still ? 0.0f :
+        (void)Ren_ParticleThink(Engine_Particles(), stands ? 0.0f :
                                 fr.frame_time > 0.1 ? 0.1f
                                 : fr.frame_time >= 0.0 ? (float)fr.frame_time : 0.0f);
         Scene_SetParticles(Engine_Particles());
@@ -1352,6 +1377,7 @@ void Engine_Frame(void)
         profile_frame();
         return;                       /* a recording was played instead of the game */
     }
+    EngineNet_Before((float)fr.frame_time);
     phase_demo_cmds();
     phase_tic_pump();
     was = Prof_Enter(PROF_INPUT);
@@ -1387,15 +1413,15 @@ void Engine_Frame(void)
     /* Advance the follow-camera POSITION spring once per frame, after the world
      * tick so it reads the player's post-tick origin, then publish the listener
      * and render against the same cached eye origin. */
-    if (!EngineLevel_IsFrozen() && !Menu_IsOpen())
+    if (!EngineLevel_IsFrozen() && (!Menu_IsOpen() || EngineLevel_NetGame()) && !EngineNet_Joined())
         EngineCamera_Frame(Input_CameraBits());
-    if (EngineCamera_Slot() < 0)      /* no script object: the old formula stands in */
+    if (EngineCamera_Slot() < 0 && !EngineNet_Joined())     /* no script object: the old formula stands in */
         camera_follow_step();
 
     /* Run the camera actor (synthesized entity angles) and mirror them into the
      * console player's CLACTORS record (the entity->CLACTORS hop), after the
      * position follow. phase_render reads the record back via COPY_ONLY. */
-    if (EngineCamera_Slot() < 0)
+    if (EngineCamera_Slot() < 0 && !EngineNet_Joined())
         camera_actor_step();
 
     /* Re-publish the listener after the world tick so the 10 Hz audio refresh
@@ -1403,7 +1429,7 @@ void Engine_Frame(void)
      * pre-tick publish still covers sounds started inside the tick). */
     publish_audio_listener();
 
-    Engine_FollowPowers(EnginePlayers_Table()->p[0].powers);
+    Engine_FollowPowers(EnginePlayers_Table()->p[EnginePlayers_Local()].powers);
 
     /* Rebuild the player STATINFO snapshot from the post-tick entity so the HUD
      * (phase_render) reads health/ammo/armor from the live stat state. */

@@ -32,14 +32,23 @@
  *          The first case is real: RIVER and TRANSIT say "cathedral", the map is
  *          CATHEDRA.
  *
+ *   PD-EL9 A network game: everybody's things are carried to the next level, as in retail. The limits are
+ *          retail's (0x47d750), and "use" ends the game that reached one (0x43d520). `reload` starts the
+ *          level over: retail's scripts never ask for it in such a game.
+ *
  * Provenance: spec-derived (GPL v2 posture), see engine_level.h.
  */
 #include "gpu/gpu_scene.h"
 #include "scene/scene.h"
 #include "engine_level.h"
+#include "engine_bots.h"
 #include "engine_camera.h"
 #include "engine_flic.h"
+#include "engine_net.h"
 
+#include <stdio.h>
+#include <math.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "console/console.h"
@@ -120,13 +129,21 @@ static struct {
     Request          request;
     char             target[NAME_CAP];
     int              choice[CHOICES_MAX], choices, selected;
+    int              chooser;           /* the player who was asked */
+    EngineNetRules   net, next;         /* .type 0 = the game for one; next: of the `map` that was asked for */
+    float            scoreTold, timeTold;       /* the limits the players know of */
+    double           endedAt;
     int              disconnected;
+    int              client;            /* the game runs at another machine (engine_net.c) */
     int              slot;              /* REQ_LOAD */
     int              saving, saveSlot;  /* waits beside any request, and goes first */
     char             description[SAVE_DESC_MAX];
     SaveLevel       *saves[SAVE_LEVELS_MAX];
     SaveRespawn      respawn;
 } L;
+
+static void request(Request req, const char *name);
+static void tell(const char *text);
 
 /* ---- small helpers --------------------------------------------------------- */
 
@@ -179,6 +196,8 @@ static int is_player(const Entity *e)
 }
 
 /* Waiting at an exit for the player's answer. */
+static int chooses(void) { return L.chooser == EnginePlayers_Local(); }
+
 static int at_exit(void)
 {
     return L.state == ENGINE_LEVEL_GOTO || L.state == ENGINE_LEVEL_CHOICE;
@@ -216,6 +235,9 @@ static void text_show(void)
         int         n = World_LevelForName(L.target);
         text_line("Leave for:", "", 0xfe);
         text_line("> ", n > 0 ? World_LevelTitle(n) : L.target, 0xff);
+    } else if (L.state == ENGINE_LEVEL_CHOICE && !chooses()) {
+        text_line("Waiting for", "", 0xfe);
+        text_line("", EnginePlayers_Table()->p[L.chooser].name, 0xff);
     } else if (L.state == ENGINE_LEVEL_CHOICE) {
         if (L.choices < HUD_CENTERPRINT_SLOTS)
             text_line("Leave for:", "", 0xfe);
@@ -441,6 +463,9 @@ static void destroy_players(World *w, EntityPool *pool)
             destroy_tree(w, pool, slot);
 }
 
+void EngineLevel_DestroyTree(int slot)
+{ destroy_tree(Engine_World(), Engine_EntityPool(), slot); }
+
 /* Give a carried process a home in the new level. */
 static void process_attach(World *w, Entity *e, int slot, const CarriedActor *a)
 {
@@ -495,8 +520,8 @@ static int actor_recreate(World *w, EntityPool *pool, const CarriedActor *a,
     return slot;
 }
 
-/* The flags and links P_SpawnPlayer 0x44d790 puts on the actor of player record 0. */
-static void player_adopt(EntityPool *pool, int slot)
+/* The flags and links P_SpawnPlayer 0x44d790 puts on the actor of player record `player`. */
+static void adopt(EntityPool *pool, int slot, int player)
 {
     Entity  *e = Entity_At(pool, slot);
     uint32_t flags = (uint32_t)geti(e, O_FLAGS);
@@ -505,11 +530,16 @@ static void player_adopt(EntityPool *pool, int slot)
      * 0x47d390 releases it once the client is in. Local play does both at once. */
     seti(e, O_FLAGS, (int32_t)(((flags | FL_PLAYER) & ~0xa0u) | 4u));
     seti(e, O_FLAGS2, (int32_t)((uint32_t)geti(e, O_FLAGS2) & ~0x4000u));
-    seti(e, O_OWNER, -1);
-    Engine_SetPlayerSlot(slot);
-    EnginePlayers_OnPlayerSpawned(slot);
+    seti(e, O_OWNER, -1 - player);
+    if (player == EnginePlayers_Local()) {
+        Engine_SetPlayerSlot(slot);
+        EnginePlayers_OnPlayerSpawned(slot);
+    } else {
+        EnginePlayers_OnSpawned(player, slot);
+    }
     EngineCamera_Spawn(slot);          /* CAM_Init: last step of P_SpawnPlayer */
 }
+static void player_adopt(EntityPool *pool, int slot) { adopt(pool, slot, EnginePlayers_Local()); }
 
 /* Give a loaded game its player and camera back exactly as they were: player_adopt marks
  * the actor as if it had just arrived, which would raise a dead player. */
@@ -531,7 +561,7 @@ static void player_restore(EntityPool *pool, const SaveGame *g)
 }
 
 static int carry_recreate(World *w, EntityPool *pool, const Carried *c,
-                          const WorldStartSpot *spot)
+                          const WorldStartSpot *spot, int who)
 {
     float at[3] = { spot->x, spot->y, spot->z };
     int   player = actor_recreate(w, pool, &c->player, at, spot->yaw);
@@ -539,7 +569,7 @@ static int carry_recreate(World *w, EntityPool *pool, const Carried *c,
 
     if (player < 0)
         return NO_ACTOR;
-    player_adopt(pool, player);
+    adopt(pool, player, who);
     for (l = 0; l < CARRY_LISTS; l++) {
         int prev = player;
 
@@ -661,6 +691,9 @@ static char g_from[NAME_CAP];           /* the level the player came here from *
 static void respawn_take(World *w, EntityPool *pool)
 {
     Save_LevelFree(L.respawn.level);
+    L.respawn.level = NULL;
+    if (L.net.type != 0)
+        return;                                         /* nobody is reloaded there */
     L.respawn.level = save_take(w, pool);
     copy_name(L.respawn.from, g_from);
     L.respawn.player = Engine_FindPlayerSlot();
@@ -805,7 +838,9 @@ static void run_post_services(World *w)
 static void do_warp(World *w, EntityPool *pool, const char *target)
 {
     char           from[NAME_CAP];
-    Carried       *c;
+    Carried       *c, *other[ENGINE_PLAYERS_MAX];
+    const int      local = EnginePlayers_Local();
+    int            i;
     SaveLevel    **slot;
     WorldStartSpot spot;
     int            player = Engine_FindPlayerSlot();
@@ -823,6 +858,16 @@ static void do_warp(World *w, EntityPool *pool, const char *target)
     (void)World_RunService(w, 0, "outrageLeaveLevelCallback");
     if (player >= 0 && live(pool, player) != NULL)
         carry_capture(w, pool, player, c);
+    for (i = 0; i < ENGINE_PLAYERS_MAX; i++) {          /* the others; for whom there is no memory starts afresh */
+        const int slot = EnginePlayers_Table()->p[i].entity;
+
+        other[i] = NULL;
+        if (i == local || live(pool, slot) == NULL || !EnginePlayers_Table()->p[i].active)
+            continue;
+        if ((other[i] = (Carried *)PAL_Mem_Alloc(sizeof *other[i])) != NULL)
+            carry_capture(w, pool, slot, other[i]);
+        EngineCamera_Remove(i);
+    }
     destroy_players(w, pool);
     memcpy(c->globals, w->vm.globals, sizeof c->globals);
 
@@ -839,9 +884,15 @@ static void do_warp(World *w, EntityPool *pool, const char *target)
         destroy_players(w, pool);
         arrival_spot(from, &spot);
         if (c->present)
-            (void)carry_recreate(w, pool, c, &spot);
+            (void)carry_recreate(w, pool, c, &spot, local);
         else
             (void)player_create(w, pool, &spot);
+        for (i = 0; i < ENGINE_PLAYERS_MAX; i++)
+            if (other[i] != NULL) {
+                arrival_spot(from, &spot);
+                (void)carry_recreate(w, pool, other[i], &spot, i);
+            }
+        EnginePlayers_SpawnOthers();
         memcpy(w->vm.globals, c->globals, sizeof c->globals);
         /* A level seen for the first time has run these once already, before the
          * globals came back. Retail runs them again too. */
@@ -850,11 +901,163 @@ static void do_warp(World *w, EntityPool *pool, const char *target)
         note("entered ", Engine_LevelName());
     }
     carry_free(c);
+    for (i = 0; i < ENGINE_PLAYERS_MAX; i++)
+        carry_free(other[i]);
+}
+
+static void set_rule(const char *name, float value)
+{
+    ConsoleCvar *v = Console_FindVariable(name);
+
+    if (v == NULL)
+        v = Console_AddVariable(name, value, 0.0f, 256.0f, 0, NULL, NULL);
+    if (v != NULL)
+        (void)Console_SetFloat(v, value);
+}
+
+/* ---- the rules of network games ---------------------------------------------- */
+
+int EngineLevel_NetGame(void) { return L.net.type; }
+
+void EngineLevel_NetDefaults(EngineNetRules *r, int type)
+{
+    memset(r, 0, sizeof *r);
+    r->type = type;
+    r->monsters = type == 2;
+    r->respawn = 1;
+    r->maxPlayers = ENGINE_PLAYERS_MAX;
+    r->skill = -1;
+}
+
+/* Whole numbers a player can mean; what is no number is no limit. */
+static float limit_within(float v) { return v > 0.0f ? v < 9999.0f ? floorf(v * 10.0f) / 10.0f : 9999.0f : 0.0f; }
+
+/* What Host Options sets (0x443950); type 0: what `map` sets for one player (0x4815e0). */
+static void rules_apply(World *w, const EngineNetRules *r)
+{
+    static const EngineNetRules one = { 0, 1, 0, 0, ENGINE_PLAYERS_MAX, -1, 0.0f, 0.0f };
+
+    r = r->type != 0 ? r : &one;
+    if (r->type == 0) {
+        EnginePlayers_LeaveAll();
+        EngineBots_Want(0);
+    }
+    L.net = *r;
+    L.net.scoreLimit = limit_within(r->scoreLimit);
+    L.net.timeLimit = limit_within(r->timeLimit);
+    r = &L.net;
+    set_rule("rule_netgame", (float)r->type);
+    set_rule("rule_monsters", (float)r->monsters);
+    set_rule("rule_respawn", (float)r->respawn);
+    set_rule("rule_teammode", (float)r->teams);
+    set_rule("rule_maxplayers", (float)r->maxPlayers);
+    set_rule("rule_scorelimit", r->scoreLimit);
+    set_rule("rule_timelimit", r->timeLimit);
+    if (r->skill >= 0)
+        set_rule("RULE_SKILL", (float)r->skill);
+    L.scoreTold = L.timeTold = 0.0f;                    /* the registered defaults, as retail starts */
+    EnginePlayers_Table()->teamplay = r->teams != 0;
+    Hud_Effects_SetTeamplay(r->teams != 0);
+    (void)w;
+    Engine_ShareNaturals();                             /* the _pre services read them */
+}
+
+int EngineLevel_HostGame(const char *mapName, const EngineNetRules *r)
+{
+    const float was = Console_GetFloat("rule_netgame", 0.0f);
+    int         fits;
+
+    if (r->type < 1 || r->type > 6)
+        return 0;
+    set_rule("rule_netgame", (float)r->type);           /* what the map is asked for */
+    fits = EnginePlayers_LevelAvailable(mapName);
+    set_rule("rule_netgame", was);
+    if (!fits)
+        return 0;
+    request(REQ_MAP, mapName);
+    L.next = *r;
+    return 1;
+}
+
+/* The best five, in the lines at the top. PORT DECISION: retail draws a table (0x4357a0). */
+static void scores_show(void)
+{
+    const WorldPlayers *wp = EnginePlayers_Table();
+    unsigned            told = 0u;
+    int                 line, i;
+
+    text_clear();
+    for (line = 0; line < HUD_CENTERPRINT_SLOTS; line++) {
+        char words[32];
+        int  best = -1;
+
+        for (i = 0; i < ENGINE_PLAYERS_MAX; i++)
+            if (wp->p[i].active && (told >> i & 1u) == 0u && (best < 0 || wp->p[i].score > wp->p[best].score))
+                best = i;
+        if (best < 0)
+            break;
+        told |= 1u << best;
+        snprintf(words, sizeof words, "%-15.15s %5d", wp->p[best].name, (int)(int16_t)wp->p[best].score);
+        text_line("", words, best == EnginePlayers_Local() ? 0xff : 0xfe);
+    }
+}
+
+static void ended(void)
+{
+    L.state = ENGINE_LEVEL_ENDED;
+    L.endedAt = Engine_TotalTime();
+    if (Menu_IsOpen())                                  /* the scores first; and "use" there is not meant for them */
+        Menu_Close();
+    scores_show();
+}
+
+static void game_over(World *w)
+{
+    (void)World_RunService(w, 0, "netgame_end");        /* 0x478d60 */
+    ended();
+    note("the game is over: ", Engine_LevelName());
+    EnginePlayers_TellGameOver();
+}
+
+static void limit_told(float now, float *told, const char *words, const char *off)
+{
+    char line[64];
+
+    if (now == *told)
+        return;
+    *told = now;
+    snprintf(line, sizeof line, words, (int)now);
+    EnginePlayers_Tell(3.0f, 0xff, 3, now > 0.0f ? line : off);
+}
+
+void EngineLevel_Rules(void)
+{
+    World *w = Engine_World();
+    float  mode = (float)L.net.type, time, score;
+    int    over;
+
+    if (L.net.type == 0 || w == NULL || L.state != ENGINE_LEVEL_RUNNING || L.disconnected || L.request != REQ_NONE)
+        return;
+    if (World_QueryService(w, "netgame_isCompetitive", mode, 0.0f, 0.0f, 0.0f) == 0)
+        return;
+    time = Console_GetFloat("rule_timelimit", 0.0f);
+    limit_told(time, &L.timeTold, "New timelimit: %d mins\n", "Timelimit disabled\n");
+    if (time > 0.0f && time * 60.0f + EnginePlayers_Table()->p[EnginePlayers_Local()].enterTime < World_Time(w)) {
+        game_over(w);
+        return;
+    }
+    over = World_QueryService(w, "net_applyScoreRules", mode, 0.0f, 0.0f, 0.0f);
+    score = Console_GetFloat("rule_scorelimit", 0.0f);
+    limit_told(score, &L.scoreTold, "New Score Limit:\n%d kills", "Score limit disabled");
+    if (score > 0.0f && over != 0)
+        game_over(w);
 }
 
 /* `map`, 0x4815e0: forget everything and start a game. */
 static void do_map(World *w, EntityPool *pool, const char *name)
 {
+    if (L.next.type != L.net.type || L.next.type != 0)
+        rules_apply(w, &L.next);
     if (!EnginePlayers_LevelAvailable(name)) {
         PAL_Log("Not a valid map");
         if (L.disconnected)
@@ -873,6 +1076,10 @@ static void do_map(World *w, EntityPool *pool, const char *name)
     (void)Engine_SpawnWorldEntities();
     if (Engine_FindPlayerSlot() >= 0)
         EnginePlayers_OnPlayerSpawned(Engine_FindPlayerSlot());
+    if (L.net.type != 0) {
+        (void)World_QueryService(w, "netgame_welcome", (float)Engine_FindPlayerSlot(), 0.0f, 0.0f, 0.0f);
+        EnginePlayers_SpawnOthers();
+    }
     respawn_take(w, pool);
     if (Menu_IsOpen())
         Menu_Close();
@@ -884,7 +1091,8 @@ static void do_reload(World *w, EntityPool *pool)
 {
     const SaveRespawn *r = &L.respawn;
 
-    if (r->level == NULL) {
+    if (r->level == NULL) {                             /* always so in a network game */
+        L.next = L.net;
         do_map(w, pool, Engine_LevelName());
         return;
     }
@@ -901,16 +1109,6 @@ static void do_reload(World *w, EntityPool *pool)
     *EnginePlayers_Pdd() = r->pdd;
     pdd_shut();
     note("reloaded ", Engine_LevelName());
-}
-
-static void set_rule(const char *name, float value)
-{
-    ConsoleCvar *v = Console_FindVariable(name);
-
-    if (v == NULL)
-        v = Console_AddVariable(name, value, 0.0f, 256.0f, 0, NULL, NULL);
-    if (v != NULL)
-        (void)Console_SetFloat(v, value);
 }
 
 /* ---- saved games ------------------------------------------------------------ */
@@ -1090,6 +1288,10 @@ void EngineLevel_Save(int slot, const char *description)
         PAL_Log("No game server!");             /* 0x473a80 */
         return;
     }
+    if (L.net.type != 0) {
+        tell("No saved games in a network game");
+        return;
+    }
     if (slot < SAVE_SLOT_FIRST || slot > SAVE_SLOT_QUICK) {
         PAL_Log("LEVEL: no such save slot");
         return;
@@ -1106,9 +1308,76 @@ void EngineLevel_Load(int slot)
         PAL_Log("LEVEL: a level change is under way, not loading");
         return;
     }
+    if (L.net.type != 0 && !L.disconnected) {
+        tell("No saved games in a network game");
+        return;
+    }
     L.request = REQ_LOAD;
     L.slot = slot;
 }
+
+/* ---- a game at another machine (engine_net.c) -------------------------------- */
+
+int EngineLevel_Follow(const char *mapName, int type)
+{
+    World *w = Engine_World();
+
+    saves_forget();
+    text_clear();
+    L.request = REQ_NONE;
+    L.saving = 0;
+    L.state = ENGINE_LEVEL_RUNNING;
+    EnginePlayers_PddReset();
+    Hud_PddReset();
+    if (w == NULL || !swap_map(w, mapName))
+        return 0;
+    memset(&L.net, 0, sizeof L.net);
+    L.net.type = type;
+    L.disconnected = 0;
+    L.client = 1;
+    if (Menu_IsOpen())
+        Menu_Close();
+    return 1;
+}
+
+void EngineLevel_FollowState(EngineLevelState state, int chooser, const int *levels, int count)
+{
+    if (!L.client)
+        return;
+    if (state == ENGINE_LEVEL_ENDED) {
+        ended();
+    } else if (state == ENGINE_LEVEL_CHOICE) {
+        EngineLevel_OfferTo(chooser, levels, count);
+    } else if (L.state != ENGINE_LEVEL_RUNNING) {
+        L.state = ENGINE_LEVEL_RUNNING;
+        text_clear();
+    }
+}
+
+void EngineLevel_FollowNoMore(void)
+{
+    static const EngineNetRules one;
+
+    if (!L.client)
+        return;
+    L.client = 0;
+    L.net = one;
+    L.disconnected = 1;
+    L.state = ENGINE_LEVEL_RUNNING;
+    text_clear();
+}
+
+int EngineLevel_Asked(const int **levels, int *count)
+{
+    if (L.state != ENGINE_LEVEL_CHOICE)
+        return -1;
+    *levels = L.choice;
+    *count = L.choices;
+    return L.chooser;
+}
+
+const EngineNetRules *EngineLevel_NetRules(void) { return &L.net; }
+double EngineLevel_EndedAt(void) { return L.endedAt; }
 
 int EngineLevel_InGame(void) { return Engine_Map() != NULL && !L.disconnected; }
 
@@ -1122,6 +1391,21 @@ void EngineLevel_Frame(void)
     EnginePlayers_Frame((float)Engine_FrameTime());
     if (w == NULL || pool == NULL || w->msg.running)
         return;
+    if (L.client) {                     /* the levels change at the host; a game of one's own ends this one */
+        if (req == REQ_NONE)
+            return;
+        if (req == REQ_WARP || req == REQ_RELOAD) {
+            L.request = REQ_NONE;
+            return;
+        }
+        EngineNet_Stop();
+    }
+    if (L.disconnected && L.net.type != 0 && req != REQ_MAP) {      /* the network game is over; not while a script runs */
+        static const EngineNetRules one;
+
+        L.next = one;
+        rules_apply(w, &one);
+    }
     if (L.saving) {                     /* before the level is left, and with the offer of */
         L.saving = 0;                   /* an exit still on screen */
         do_save(w, pool);
@@ -1132,7 +1416,7 @@ void EngineLevel_Frame(void)
         req = L.request;
     }
     if (req == REQ_NONE) {
-        if (L.respawn.level == NULL && Engine_Map() != NULL && !L.disconnected &&
+        if (L.respawn.level == NULL && L.net.type == 0 && Engine_Map() != NULL && !L.disconnected &&
             Engine_FindPlayerSlot() >= 0)
             respawn_take(w, pool);      /* PD-EL3: the level the engine booted into */
         return;
@@ -1161,7 +1445,7 @@ EngineLevelState EngineLevel_State(void) { return L.state; }
 
 int EngineLevel_IsFrozen(void)
 {
-    return at_exit() || L.disconnected || L.request != REQ_NONE;
+    return at_exit() || L.state == ENGINE_LEVEL_ENDED || L.disconnected || L.request != REQ_NONE;
 }
 
 static void request(Request req, const char *name)
@@ -1170,7 +1454,26 @@ static void request(Request req, const char *name)
     copy_name(L.target, name);
 }
 
-void EngineLevel_OfferChoice(const int *levels, int count)
+void EngineLevel_OfferChoice(const int *levels, int count) { EngineLevel_OfferTo(EnginePlayers_Local(), levels, count); }
+
+void EngineLevel_Answer(int player, int level)
+{
+    int i;
+
+    if (L.state != ENGINE_LEVEL_CHOICE || player != L.chooser || player == EnginePlayers_Local() || L.request != REQ_NONE)
+        return;                         /* the first answer counts */
+    for (i = 0; i < L.choices; i++)
+        if (L.choice[i] == level) {
+            L.selected = i;
+            EngineLevel_Accept();
+            return;
+        }
+    EngineLevel_Cancel();
+}
+
+void EngineLevel_PlayerGone(int player) { EngineLevel_Answer(player, -1); }
+
+void EngineLevel_OfferTo(int player, const int *levels, int count)
 {
     int         valid[CHOICES_MAX] = { 0 }, i, n = 0;
     const char *name;
@@ -1180,8 +1483,9 @@ void EngineLevel_OfferChoice(const int *levels, int count)
         if (name != NULL && name[0] != '\0')
             valid[n++] = levels[i];
     }
-    if (n == 0)
+    if (n == 0 || player < 0 || player >= ENGINE_PLAYERS_MAX)
         return;                         /* an offer already on screen stays */
+    L.chooser = player;
     memcpy(L.choice, valid, sizeof L.choice);
     L.choices = n;
     L.selected = L.choices - 1;
@@ -1198,6 +1502,16 @@ void EngineLevel_OfferGoto(const char *mapName)
 
 void EngineLevel_Accept(void)
 {
+    if (L.request != REQ_NONE)
+        return;
+    if (L.client && at_exit()) {
+        const int level = L.choice[L.selected];
+
+        L.state = ENGINE_LEVEL_RUNNING;
+        text_clear();
+        EngineNet_Answer(level);
+        return;
+    }
     if (L.state == ENGINE_LEVEL_CHOICE)
         request(REQ_WARP, World_LevelName(L.choice[L.selected]));
     else if (L.state == ENGINE_LEVEL_GOTO)
@@ -1208,6 +1522,8 @@ void EngineLevel_Cancel(void)
 {
     if (!at_exit() || L.request != REQ_NONE)
         return;
+    if (L.client)
+        EngineNet_Answer(-1);
     L.state = ENGINE_LEVEL_RUNNING;
     EnginePlayers_Pdd()->openSection = -1;
     text_clear();
@@ -1223,7 +1539,7 @@ void EngineLevel_Select(int delta)
 
 int EngineLevel_Choices(const int **levels, int *selected)
 {
-    if (L.state != ENGINE_LEVEL_CHOICE)
+    if (L.state != ENGINE_LEVEL_CHOICE || !chooses())
         return 0;
     *levels = L.choice;
     *selected = L.selected;
@@ -1232,13 +1548,21 @@ int EngineLevel_Choices(const int **levels, int *selected)
 
 int EngineLevel_Selected(void)
 {
-    return L.state == ENGINE_LEVEL_CHOICE ? L.choice[L.selected] : -1;
+    return L.state == ENGINE_LEVEL_CHOICE && chooses() ? L.choice[L.selected] : -1;
 }
 
 int EngineLevel_MenuAction(int action)
 {
+    if (L.state == ENGINE_LEVEL_ENDED) {                /* the scores stay for two seconds at least */
+        if ((action == INPUT_MENU_BACK || (action == INPUT_MENU_ACTIVATE && !L.client)) &&
+            Engine_TotalTime() > L.endedAt + 2.0)       /* who has joined stays for the next one, unless he goes back */
+            stop_playing();
+        return 1;
+    }
     if (!at_exit())
         return 0;
+    if (L.state == ENGINE_LEVEL_CHOICE && !chooses())
+        return 1;
     if (action == INPUT_MENU_UP || action == INPUT_MENU_LEFT)
         EngineLevel_Select(-1);
     else if (action == INPUT_MENU_DOWN || action == INPUT_MENU_RIGHT)
@@ -1250,8 +1574,11 @@ int EngineLevel_MenuAction(int action)
     return 1;
 }
 
+static void next_is_for_one(void) { memset(&L.next, 0, sizeof L.next); }
+
 void EngineLevel_NewGame(void)
 {
+    next_is_for_one();
     request(REQ_MAP, EnginePlayers_LevelAvailable(FIRST_LEVEL) ? FIRST_LEVEL
                                                                : Engine_LevelName());
 }
@@ -1272,8 +1599,23 @@ static void cmd_map(int argc, char **argv)
 {
     if (argc < 2)
         PAL_Log("usage:  MAP <mapname>");
-    else
+    else {
+        next_is_for_one();
         request(REQ_MAP, argv[1]);
+    }
+}
+
+static void cmd_hostmap(int argc, char **argv)
+{
+    EngineNetRules r;
+
+    EngineLevel_NetDefaults(&r, argc > 2 && argv[2][0] >= '1' && argv[2][0] <= '6' ? argv[2][0] - '0' : 1);
+    if (argc > 3) r.scoreLimit = (float)strtod(argv[3], NULL);
+    if (argc > 4) r.timeLimit = (float)strtod(argv[4], NULL);
+    if (argc < 2)
+        PAL_Log("usage:  HOSTMAP <mapname> [type 1..6] [score limit] [minutes]");
+    else if (!EngineLevel_HostGame(argv[1], &r))
+        PAL_Log("Not a map for this type of game");
 }
 
 static void cmd_reload(int argc, char **argv)
@@ -1281,6 +1623,14 @@ static void cmd_reload(int argc, char **argv)
     (void)argc; (void)argv;
     if (Engine_Map() != NULL && !L.disconnected)
         L.request = REQ_RELOAD;
+}
+
+static void cmd_bots(int argc, char **argv)
+{
+    if (argc < 2)
+        PAL_Log("usage:  BOTS <how many>");
+    else
+        EngineBots_Want(argv[1][0] >= '0' && argv[1][0] <= '9' && argv[1][1] == '\0' ? argv[1][0] - '0' : 0);
 }
 
 static int slot_arg(const char *s)
@@ -1368,6 +1718,7 @@ void EngineLevel_Init(void)
 {
     static const struct { const char *name; ConsoleCmdFn fn; } cmds[] = {
         { "WARPTO", cmd_warpto },             { "map", cmd_map },
+        { "hostmap", cmd_hostmap },           { "bots", cmd_bots },
         { "reload", cmd_reload },             { "disconnect", cmd_disconnect },
         { "endingflics", cmd_endingflics },   { "queuedemoloop", cmd_queuedemoloop },
         { "con_off", cmd_con_off },           { "midiunpause", cmd_midiunpause },
@@ -1386,6 +1737,10 @@ void EngineLevel_Init(void)
     set_rule("rule_netgame", 0.0f);
     set_rule("rule_respawn", 0.0f);
     set_rule("rule_monsters", 1.0f);
+    memset(&L.net, 0, sizeof L.net);
+    next_is_for_one();
+    L.chooser = 0;
+    L.client = 0;
     L.state = ENGINE_LEVEL_RUNNING;
     L.request = REQ_NONE;
     L.saving = 0;

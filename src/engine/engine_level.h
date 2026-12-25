@@ -14,7 +14,8 @@
 typedef enum EngineLevelState {
     ENGINE_LEVEL_RUNNING = 1,
     ENGINE_LEVEL_GOTO    = 2,    /* one destination, waiting for accept/cancel */
-    ENGINE_LEVEL_CHOICE  = 3     /* up to five destinations to choose from     */
+    ENGINE_LEVEL_CHOICE  = 3,    /* up to five destinations to choose from     */
+    ENGINE_LEVEL_ENDED   = 4     /* a network game reached its limit: the scores are up */
 } EngineLevelState;
 
 /* Register the console commands (WARPTO, map, reload, disconnect, endingflics, the
@@ -34,6 +35,50 @@ int EngineLevel_IsFrozen(void);
 /* Script requests (prims transition and spawnLevel). */
 void EngineLevel_OfferChoice(const int *levels, int count);
 void EngineLevel_OfferGoto(const char *mapName);
+
+/* A choice for one of several players: everybody waits for him. Who does not play at this machine answers with
+ * EngineLevel_Answer: a level number that was offered, or -1 to stay. */
+void EngineLevel_OfferTo(int player, const int *levels, int count);
+void EngineLevel_Answer(int player, int level);
+void EngineLevel_PlayerGone(int player);    /* he will not answer any more */
+
+/* ---- network games: the rules, on the machine that runs the game ---------- */
+
+typedef struct EngineNetRules {
+    int   type;                 /* rule_netgame: 1 kill at will, 2 strike force, 3 assassin, 4 arsenal, 5 capture the
+                                 * crystal, 6 stockpile */
+    int   monsters, respawn;    /* "Zoners", "Respawning" of Host Options */
+    int   teams, maxPlayers;
+    int   skill;                /* 0..3, -1 = as it is */
+    float scoreLimit, timeLimit;        /* minutes; 0 = none */
+} EngineNetRules;
+
+/* The usual rules of a type. */
+void EngineLevel_NetDefaults(EngineNetRules *r, int type);
+/* Start such a game at the next EngineLevel_Frame; who has joined stays. Returns 0 when the map has none of the type. */
+int  EngineLevel_HostGame(const char *mapName, const EngineNetRules *r);
+/* The type being played, 0 = the game for one. No pause then, no saved games, no `reload`. */
+int  EngineLevel_NetGame(void);
+/* After each simulated frame: score and time limit (0x47d750). */
+void EngineLevel_Rules(void);
+
+const EngineNetRules *EngineLevel_NetRules(void);       /* of the game being played */
+double EngineLevel_EndedAt(void);           /* Engine_TotalTime when ENGINE_LEVEL_ENDED began */
+/* Who is asked at an exit, and for which levels; -1 = nobody. */
+int  EngineLevel_Asked(const int **levels, int *count);
+
+/* ---- a game that runs at another machine (engine_net.c) ------------------- */
+
+/* Its map, with no actors on it; a game of one's own is given up. 0 = it cannot be loaded. From then on answers at an
+ * exit go to EngineNet_Answer, and `map` or a saved game leaves the network game. */
+int  EngineLevel_Follow(const char *mapName, int type);
+/* What the host's game is doing. `chooser` and the levels only with ENGINE_LEVEL_CHOICE. */
+void EngineLevel_FollowState(EngineLevelState state, int chooser, const int *levels, int count);
+/* It is over here: no game, as after `disconnect`. */
+void EngineLevel_FollowNoMore(void);
+
+/* An actor goes with everything it carries (Actor_Destroy 0x402660). */
+void EngineLevel_DestroyTree(int slot);
 
 /* Player's answer. They do nothing while the level is running. */
 void EngineLevel_Accept(void);

@@ -208,7 +208,11 @@
  *          on a big-endian host too.
  *   PD-V10 stack discipline: `sp` is the number of live slots, 0..PC_STACK_MAX,
  *          and every push/pop is guarded. A runaway is capped at PCVM_MAX_STEPS
- *          instructions rather than hanging.
+ *          instructions rather than hanging, or at vm->maxSteps. The original
+ *          gives a routine up after 19999 (PCVM_RETAIL_STEPS) and goes on; here
+ *          only player_leave gets that number, because some scripts of the
+ *          single-player game run longer than that in the port (calcWeaponTargAng,
+ *          outrageLeaveLevelCallback); whether they do in the original is open.
  *   PD-V11 variable operand encoding. Every EX/DP/ALT/INC/DEC opcode carries a
  *          single operand byte (opcodes.c: all of 35..102 are *[v_1] / *[m_1],
  *          width 1). For the G/L scopes that byte is the slot index into
@@ -1720,11 +1724,13 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
     size_t            target;
     size_t            codeBase = 0;
     int               steps;
+    int               most;
     int               truth;
 
     if (vm == NULL) {
         return PCVM_NULL_ARG;
     }
+    most = vm->maxSteps > 0 ? vm->maxSteps : PCVM_MAX_STEPS;
     vm->fault = PCVM_OK;
     vm->suspended = 0;
     if (code == NULL || len == 0 || entryPc >= len) {
@@ -1764,7 +1770,7 @@ static int vm_run(PcodeVm *vm, const uint8_t *code, size_t len, size_t entryPc,
         vm->sp = 0;
     }
 
-    for (steps = 0; steps < PCVM_MAX_STEPS; steps++) {
+    for (steps = 0; steps < most; steps++) {
         /*
          * Pcode_DecodeOne bounds-checks pc, the opcode byte and the whole
          * operand, so every code[pc + 1 + k] read below is inside the buffer.

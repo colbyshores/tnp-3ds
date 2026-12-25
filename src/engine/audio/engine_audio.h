@@ -155,6 +155,11 @@ void EngineAudio_Update(void);
  * pan for every positional voice from the emitter's current origin. */
 void EngineAudio_RefreshPositions(void);
 
+/* What the host of a network game asks: does the sound go on until it is stopped; does the server send one that is
+ * made at `at` to a player at `ear` (0x476190)? */
+int  EngineAudio_SoundLoops(int soundIndex);
+int  EngineAudio_Reaches(int soundIndex, const float at[3], const float ear[3]);
+
 /* PcodePrimSoundFn-compatible provider. Returns the mixer voice (>= 1) when a
  * sound started/restarted, else 0. `mode` is PCODE_PRIM_SOUND_PLAY/FORCE/STOP. */
 int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,

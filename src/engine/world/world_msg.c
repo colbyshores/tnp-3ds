@@ -228,7 +228,9 @@ void World_BeginFrame(World *w, float dt)
     nat_store(w, w->msg.natTime, w->time);
     nat_store(w, w->msg.natFrame, dt);
     /* SV_RunServerThink 0x44d930 runs ahead of the actor sweep, on the same clock. */
-    if (w->playerSlot >= 0 && Entity_IsLive(w->pool, w->playerSlot))
+    if (w->playersThink != NULL)
+        w->playersThink(w);
+    else if (w->playerSlot >= 0 && Entity_IsLive(w->pool, w->playerSlot))
         (void)World_RunService(w, w->playerSlot, "PlayerThink");
 }
 
@@ -426,19 +428,13 @@ int World_PumpEntity(World *w, int slot)
     return live;
 }
 
-static int run_service(World *w, int slot, const char *service)
+static int run_code(World *w, int slot, uint32_t codeAddr)
 {
-    const ObjectEntry *svc;
-    const uint8_t     *code;
-    size_t             len, pc;
-    int                rc;
+    const uint8_t *code;
+    size_t         len, pc;
+    int            rc;
 
-    if (w == NULL || w->pool == NULL || service == NULL)
-        return WORLD_ERR_ARG;
-    if (w->object == NULL)
-        return WORLD_ERR_NOOBJ;
-    svc = Object_FindService(w->object, service);
-    if (svc == NULL || !World_ResolveCode(w, svc->codeAddr, &code, &len, &pc))
+    if (!World_ResolveCode(w, codeAddr, &code, &len, &pc))
         return WORLD_ERR_NOTFOUND;
     if (w->msg.running) {
         /* The shared VM is mid-run (an engine hook fired from inside a script):
@@ -465,6 +461,31 @@ static int run_service(World *w, int slot, const char *service)
     w->stats.runs++;
     if (rc != 0)
         World_RecordFault(w, slot, rc);
+    return rc;
+}
+
+static int run_service(World *w, int slot, const char *service)
+{
+    const ObjectEntry *svc;
+
+    if (w == NULL || w->pool == NULL || service == NULL)
+        return WORLD_ERR_ARG;
+    if (w->object == NULL)
+        return WORLD_ERR_NOOBJ;
+    svc = Object_FindService(w->object, service);
+    return svc != NULL ? run_code(w, slot, svc->codeAddr) : WORLD_ERR_NOTFOUND;
+}
+
+int World_RunRoutine(World *w, int slot, const char *routine)
+{
+    const ObjectEntry *r = w != NULL && w->object != NULL ? Object_FindRoutine(w->object, routine) : NULL;
+    int                was, rc;
+
+    if (r == NULL || w->pool == NULL)
+        return WORLD_ERR_NOTFOUND;
+    was = Prof_Enter(PROF_SCRIPTS);
+    rc = run_code(w, slot, r->codeAddr);
+    Prof_Leave(was);
     return rc;
 }
 

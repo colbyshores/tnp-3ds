@@ -120,6 +120,7 @@ static struct {
     WorldEffectsStats stats;
     int               brushesDone;  /* they moved in this frame's World_Tick       */
 } S;
+static WorldEffectsTap g_tap;       /* outlives the level */
 
 /* ---- entity access ------------------------------------------------------ */
 
@@ -1197,6 +1198,8 @@ static void cb_particle(void *user, const PcodeParticleRequest *r)
         pos[i] = wire_short(r->pos[i]);
         vec[i] = (kind == 0) ? 0.0f : (kind == 1) ? wire_short(r->vec[i]) : r->vec[i];
     }
+    if (g_tap != NULL)
+        g_tap(type, r->sub & 0xff, pos, r->f, kind, vec);
     S.stats.particleRequests++;
     S.stats.particleByType[type]++;
     if (S.particles == NULL)
@@ -1658,6 +1661,8 @@ static int install_map(Map *map)
     }
     return 0;
 }
+
+void WorldEffects_SetTap(WorldEffectsTap tap) { g_tap = tap; }
 
 int WorldEffects_Install(World *world, Map *map, EntityPool *pool,
                          Ren_ParticlePool *particles)

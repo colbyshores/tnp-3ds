@@ -91,6 +91,11 @@ int  WorldEffects_MergePolyFaces(const struct Map *map, const float eye[3],
  * order, the others as they come. For the view of World_CullView. */
 int  WorldEffects_PolyFaces(const struct Map *map, const float eye[3], void *worldFaces, int max);
 
+/* Whoever else is to know of every particle effect the scripts start, with what Ren_ParticleSpawn gets; NULL = nobody.
+ * Called while scripts run. */
+typedef void (*WorldEffectsTap)(int type, int sub, const float pos[3], float f, int kind, const float vec[3]);
+void WorldEffects_SetTap(WorldEffectsTap tap);
+
 const WorldEffectsStats *WorldEffects_Stats(void);
 
 #endif /* TNP_WORLD_EFFECTS_H */

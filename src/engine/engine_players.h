@@ -2,8 +2,9 @@
  * engine_players.h — the engine's player table and the host side of the PLAYER prims.
  *
  * Owns the WorldPlayers table, implements every PcodePlayerProvider callback
- * (pcode/prims_player.h) and keeps what those callbacks produce for the player: the
- * PDD page store, the camera target and the music.
+ * (pcode/prims_player.h) and keeps what those callbacks produce for the player at this
+ * machine: the PDD page store, the camera target and the music. What they produce for the
+ * others goes to EnginePlayersRemote.
  *
  * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in
  * engine_players.c.
@@ -20,6 +21,78 @@
  * world, the script object, the console and the resource layer are up. Idempotent. */
 void EnginePlayers_Init(void);
 void EnginePlayers_Shutdown(void);
+
+/* ---- several players (docs/MULTIPLAYER.md) -------------------------------- */
+
+#define ENGINE_PLAYERS_MAX 8              /* PORT DECISION: retail has room for 33 */
+
+struct World;
+struct Entity;
+
+/* What a player's machine says he does. The host makes the scripts' p_Cmd* of it, with the speeds and rules
+ * of its own (0x43d520). */
+typedef struct EngineCommand {
+    float    forward, side, vertical;     /* -1..1, held until the next command */
+    float    turn;                        /* radians, a positive one adds to the yaw; added up until it is used. The
+                                           * scripts let a turn begin slowly (TurnAccelerate) */
+    float    angle;                       /* the yaw itself instead, held (p_CmdPlayerAngle, retail's record +0x40); 0 = none:
+                                           * who faces 0 says 2 pi */
+    unsigned flags;                       /* INPUT_CMD_*, held */
+    unsigned camera;                      /* INPUT_CAMERA_*; what is no LOOK is used once */
+    int      impulse;                     /* used once, 0 = none */
+    int      aim;                         /* InputAim, used once */
+} EngineCommand;
+
+/* The place in the table of the player at this machine: his are the view, the HUD, the sounds, the input. */
+int  EnginePlayers_Local(void);
+void EnginePlayers_SetLocal(int player);
+/* 1 = somebody else plays too. */
+int  EnginePlayers_Others(void);
+
+/* Somebody joins the running level: a record, a start spot, an actor and a camera. The netgame's rules decide (team,
+ * how many). Between frames only, never from a script. Returns his place, or -1 and the reason in *why (may be NULL).
+ * He is in the game at once; EnginePlayers_SetReady(player, 0) hides and freezes him until his machine has
+ * loaded the level (0x44d790, 0x47d390). */
+int  EnginePlayers_Join(const char *name, int team, int handicap, const char **why);
+void EnginePlayers_SetReady(int player, int ready);
+/* He goes, with his actor, his things and his camera (0x44d8c0). */
+void EnginePlayers_Leave(int player);
+void EnginePlayers_LeaveAll(void);        /* all but the one at this machine */
+
+void EnginePlayers_SetCommand(int player, const EngineCommand *c);
+unsigned EnginePlayers_TakeCameraBits(int player);
+/* A command as the scripts' p_Cmd* variables, for whoever runs a player's scripts himself (engine_net.c on a joining
+ * machine): into the world, for the player with this actor. speeds: the host's in_ForwardSpeed, in_SideSpeed,
+ * in_SpeedModifier, in_VerticalSpeed. */
+void EnginePlayers_LoadCommand(struct World *w, const EngineCommand *c, const struct Entity *actor, const float speeds[4]);
+/* The keys only know "next one": so on until `kind` (a bit of NetStatState's masks) is in hand. 0 = he does not have
+ * it, 1 = it was there already. */
+int  EnginePlayers_Choose(int actorSlot, int weapon, uint32_t kind);
+int  EnginePlayers_Handicap(int player);
+void EnginePlayers_Think(struct World *w);        /* World.playersThink */
+
+/* A level begins: actors for everybody but the player at this machine, who has his already. */
+void EnginePlayers_SpawnOthers(void);
+/* The actor of `player` is in `entitySlot`. */
+void EnginePlayers_OnSpawned(int player, int entitySlot);
+
+/* What the scripts do for players at other machines. player: his place in the table, PRIMS_PLAYER_ALL = all of them.
+ * Any member may be NULL. Called while scripts run: only take note. */
+typedef struct EnginePlayersRemote {
+    void *user;
+    void (*text)(void *user, int player, float time, int flags, int channel, const char *text);
+    void (*literal)(void *user, const char *commands);              /* for everybody's console */
+    void (*score)(void *user, int player, int score);               /* to everybody */
+    void (*download)(void *user, int section, int page);            /* a PDD page, to everybody */
+    void (*openPdd)(void *user, int player, int section);
+    void (*music)(void *user, int song);
+    void (*offerLevels)(void *user, int player, const int *levels, int count);   /* EngineLevel_Answer */
+    void (*gameOver)(void *user);
+} EnginePlayersRemote;
+void EnginePlayers_SetRemote(const EnginePlayersRemote *r);          /* NULL = nobody */
+void EnginePlayers_TellGameOver(void);
+/* Words of the engine's own for everybody (0x478b70). */
+void EnginePlayers_Tell(float time, int flags, int channel, const char *text);
 
 /* The level's entities are about to be replaced: forget entity slots, zero scores. */
 void EnginePlayers_OnLevelReset(void);

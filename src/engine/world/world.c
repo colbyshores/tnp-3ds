@@ -101,6 +101,7 @@ void World_Init(World *world, EntityPool *pool, const PcodeObject *object)
     world->budget = 0;       /* unlimited */
     world->stats.lastFaultSlot = -1;   /* no fault has happened yet */
     world->playerSlot = -1;
+    world->playersThink = NULL;
     if (object != NULL) {
         PcodeVm_BindObject(&world->vm, object);
     }

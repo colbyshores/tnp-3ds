@@ -16,6 +16,7 @@
 #include "engine_demo.h"
 #include "engine_frame.h"
 #include "engine_level.h"
+#include "engine_net.h"
 #include "engine_players.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
@@ -28,7 +29,6 @@
 #include "input/input.h"
 #include "input/inventory.h"
 #include "menu/menu.h"
-#include "net/stat_live.h"
 #include "pal.h"
 #include "render/video_sink.h"
 #include "text/text.h"
@@ -39,8 +39,7 @@ enum {
     MENU_TURN = 2,
     MENU_TOP = 20,                        /* the menu has 200 rows, as on its own screen */
     PDD_ROW = LOWER_TOP, KEYS_ROW = PDD_ROW + HUD_PDD_H,
-    GAUGE_W = 67, GAUGE_X = 260,          /* the weapon's corner, the item's corner */
-    STEPS = 40                            /* through a list, at most */
+    GAUGE_W = 67, GAUGE_X = 260           /* the weapon's corner, the item's corner */
 };
 #define DATA_EVERY  2.0                   /* seconds; looked at, and drawn if it differs */
 #define DATA_AT_EXIT 0.25                 /* the markers blink there */
@@ -149,28 +148,18 @@ void Engine_SecondMouse(int dx, int dy, int buttons)
         Input_HandleMouse(dx, dy, buttons);
 }
 
-/* The keys only know "next one": so on until the one that was under the finger is in hand. */
+/* The one that was under the finger; an item that is in hand already is used. */
 static void take(int weapon, int i)
 {
-    const NetStatState *s = Engine_StatState();
-    const int           slot = Engine_FindPlayerSlot(), kind = weapon ? S.list.weaponList[i] : S.list.itemList[i];
-    const int           lit = weapon ? S.list.currentWeaponIndex : S.list.currentItemIndex;
-    NetStatState        now;
-    int                 k, at;
+    const int      slot = Engine_FindPlayerSlot();
+    const uint32_t kind = (uint32_t) (weapon ? S.list.weaponList[i] : S.list.itemList[i]);
+    const int      use = !weapon && i == S.list.currentItemIndex;
 
-    if (s == NULL || slot < 0)
+    if (Engine_StatState() == NULL || slot < 0)
         return;
-    for (k = 0; k < STEPS; k++) {
-        now = *s;
-        NetStat_SnapshotFromPlayer(&now, Engine_EntityPool(), slot);
-        if (((weapon ? now.weaponMask : now.itemMask) & (uint32_t) kind) == 0u)
-            return;                       /* not there any more */
-        at = weapon ? now.currentWeaponIndex : now.currentItemIndex;
-        if (at >= 0 && (weapon ? now.weaponList[at] : now.itemList[at]) == kind)
-            break;
-        (void) Inventory_Key(Engine_World(), slot, weapon ? INVENTORY_NEXT_WEAPON : INVENTORY_NEXT_ITEM);
-    }
-    if (!weapon && k == 0 && i == lit)
+    if (EngineNet_Joined())
+        EngineNet_Choose(weapon, kind, use);
+    else if (EnginePlayers_Choose(slot, weapon, kind) == 1 && use)
         (void) Inventory_Key(Engine_World(), slot, INVENTORY_USE_ITEM);
 }
 

@@ -37,7 +37,7 @@ skipped.
 | Wall and floor textures | ETC1 and ETC1A4 from packs in `sdmc:/3ds/tnp/Textures/`: `Original.pak`, the game's own (8 MB), and `HD.pak`, remade ones. Options, Video: Textures "Original" or "HD". Up to 256 texels a side on an Old 3DS, 512 on a New one, smaller where memory does not reach, first for what covers least of the map. Without packs the game's own files, 16 bits a texel | The owner's wish. A quarter of the memory; the chip is not faster for it (measured: its time goes into pixels, neither into texels nor into geometry). `tools/hd/README.md` |
 | Sound | The sound chip (DSP) does the work: 21 of its voices play the effects, 8-bit samples as the game has them, at twice the desktop's level for the small speakers | Costs the processors nothing. The first version mixed in software at half the level, and the owner could hardly hear the effects. Needs the console's `dspfirm.cdc`; without it the game runs silent |
 | Cutscenes | Played from the original `.AVI` files (`src/pal/common/avi.c`) | The decoder equals ffmpeg's output on all 14 movies, checked on the desktop |
-| Networking | Not available | Single player only |
+| Networking | ENet over the socket service, started only for a network game (`docs/MULTIPLAYER.md`). `--host` and `--join` in the arguments; no menu yet | The link alone was tried on an Old 3DS; a game, its cost and the lower screen in it were not |
 
 ## Memory
 

@@ -334,6 +334,7 @@ typedef struct World {
      * skip (0x402b80); NULL = none. Receives the level clock. */
     int               (*animate)(int slot, float now);
     int                 playerSlot;     /* actor that runs PlayerThink, -1 = none (slot 0 is a slot) */
+    void              (*playersThink)(struct World *w);     /* several players: it runs all of theirs; else NULL */
 } World;
 
 /* Driver-detected fault codes (negative: never collide with the VM's PCVM_*). */

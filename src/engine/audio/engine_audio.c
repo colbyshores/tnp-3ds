@@ -483,6 +483,22 @@ static int sound_event(int entityIndex, int soundIndex, int mode, const float *p
     return 0;
 }
 
+int EngineAudio_SoundLoops(int soundIndex)
+{
+    if (g_snd_count == 0)
+        load_sound_table();
+    return soundIndex >= 0 && soundIndex < g_snd_count && (g_snd_params[soundIndex][2] & 1u) != 0u;
+}
+
+int EngineAudio_Reaches(int soundIndex, const float at[3], const float ear[3])
+{
+    const float distance = fabsf(at[0] - ear[0]) + fabsf(at[1] - ear[1]) + fabsf(at[2] - ear[2]);
+
+    if (EngineAudio_SoundLoops(soundIndex) && (int)g_snd_params[soundIndex][0] != ENGINE_AUDIO_BACKGROUND)
+        return 1;
+    return powf(distance, g_snd_pow) <= ENGINE_AUDIO_REACH;
+}
+
 int EngineAudio_SoundProvider(void *user, int entityIndex, int soundIndex,
                               int mode)
 {

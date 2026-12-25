@@ -146,6 +146,7 @@ void Engine_RunPlayerThink(float dt);
 
 /* After World_Tick: hand the natural variables that scripts wrote back to the console. */
 void Engine_ShareNaturals(void);
+void Engine_ReadyNaturals(void);          /* also the first time, without a level having been spawned */
 
 /* Upload the palette through GAMMA/BRIGHTNESS/CONTRAST; without `force` only when one
  * of them changed. */
@@ -182,6 +183,11 @@ void        Engine_SetPlayerSlot(int slot);
  * the last result without rescanning. */
 int Engine_FindPlayerSlot(void);
 int Engine_PlayerSlot(void);
+
+/* P_SpawnPlayer 0x44d790 and the client's entering 0x47d390 at once, for the place `player` of the table: an actor
+ * at the spot, player_spawn, a camera. Returns its slot, -1 = no free actor. */
+struct WorldStartSpot;
+int Engine_SpawnPlayerActor(const struct WorldStartSpot *at, int player);
 
 /* The live player STATINFO snapshot, built from the player entity by
  * NetStat_SnapshotFromPlayer (the FUN_0047b850 mapping). Engine_UpdateStatState

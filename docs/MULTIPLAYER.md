@@ -1,7 +1,9 @@
 # Multiplayer: design
 
-Status 2026-12-25: step 1 is done, also on a real Old 3DS over Wi-Fi (`research/notes/verification/net-link.md`); nothing can be played yet. The owner's wish: network games 3DS with 3DS and 3DS with PC, as in
-their N2O and Forsaken ports.
+Status 2026-12-25: steps 1 to 4 are done on the PC: a game can be hosted and joined from the command line or the console, between
+machines or on one. Step 1 also ran on a real Old 3DS over Wi-Fi (`research/notes/verification/net-link.md`); a game has not run there yet.
+The menu (step 5) and the measurements on the 3DS (step 6) are missing. The owner's wish: network games 3DS with 3DS and 3DS with PC,
+as in their N2O and Forsaken ports.
 
 ## What the original gives us
 
@@ -25,6 +27,7 @@ their N2O and Forsaken ports.
 | ND-7 | Everything from the network is hostile until checked: lengths, slots, numbers that are not finite. |
 | ND-8 | A game is found by a broadcast in the local network, or by typing the address, on the 3DS with its keyboard. |
 | ND-9 | No pause and no saved games in a network game; a menu opens over the running game. |
+| ND-10 | After the end of a game the scores stay, and the next game starts by itself after 15 seconds when others are there. |
 
 ## Steps, each with its tests and an independent check
 
@@ -33,14 +36,65 @@ their N2O and Forsaken ports.
    Tested on one machine with several bots, without a network.
 3. The host's stream and the client's picture of it. Tested with two processes on one PC, with lost and late packets.
 4. The client's own player at once, corrections, sounds and effects.
+   (1 to 4: done.)
 5. Menu: Host Game (type, map, limits), Join Game, players and score; also on the lower screen.
 6. 3DS: cost of the host and of the client on an Old 3DS; a PC against the console, each as host; the console against the emulator.
 
 Two consoles against each other can only be tried when two are at hand.
 
+## Playing it
+
+The options stand beside the usual ones (packs, renderer, `--frames N` to end); on the 3DS they come from the arguments file.
+
+| Command line | |
+|---|---|
+| `--host MAP` | run a game on this map (`KAW1` to `KAW3` are made for it), with `--game 1..6`, `--players N`, `--score N`, `--minutes N`, `--bots N` |
+| `--join A.B.C.D` | play in one; `--bot` lets the computer play this player |
+| `--name NAME`, `--port N` | both sides; without: "Player" (kept in the settings), UDP 27150 |
+| `--local` | only this machine; a silent peer is given up after 5 seconds |
+| `--net-bad LOSS DELAY VARY`, `--net-trace` | for tests: loss in percent, milliseconds; a line for every player in every frame |
+
+Console: `host MAP [game] [score] [minutes]`, `connect A.B.C.D`, `disconnect`, `name`. A line `NET:` comes every second and `NET END:` at the end.
+
+## The messages
+
+`src/engine/net/net_message.h` and `net_state.h` have the layouts, `engine_net_local.h` the events.
+
+| Message | Way | Reliable | What |
+|---|---|---|---|
+| HELLO, WELCOME | to the host, back | yes | protocol and checksums, name; his number. Refused: dropped with a reason |
+| LEVEL, READY | to the client, back | yes | map, rules, the host's four speeds; loaded. Until then his actor is not in play, and nobody waits for him |
+| INPUT | to the host | no | every frame: his last commands (up to four, against loss) and which states he has |
+| STATE | to the client | no | where the actors are, as the difference from a confirmed state |
+| OWN | to the client | no | every frame: his own actor exactly, with the number of the last command in it |
+| ASK | to the host | yes | the answer at an exit, a key of the inventory, a weapon or an item chosen |
+| EVENTS | to the client | yes | with the time they belong to: sounds, particles, texts, players and points, his camera and status bar, his own actor's script variables, PDD, exit pages, music, end of the game |
+
+The client's own player: each frame's command runs the game's own movement script and the port's mover on a private copy of the actor, and
+goes to the host with a number. When OWN comes, the copy starts from there and the commands the host has not seen run again; what is
+left as a difference is faded out. The camera is the host's, moved and turned by as much as the player is ahead.
+
+## Limits
+
+- Moved at once: walking, crouching, swimming, floating. Not: a dead player, vehicles, and whatever a script holds; these are seen after
+  the way to the host and back. So are the player's own shots.
+- Lifts and doors under the player are drawn in the past while he is in the present; on a bad line he is corrected there most.
+- When a level is loaded by the host, everybody loads; whoever is slower comes in later. A movie at the host would stop
+  his game for everybody; none was seen to start in a network game.
+- The scores at the end are lines of text, no table.
+- At an exit everybody waits for the player who chooses, without a time limit; whoever wants to join meanwhile is turned away after
+  20 seconds. Computer players stay in the level at once.
+- When a player leaves a Strike Force game, what he carries is lost: the original's script for handing it on never ends and is given up,
+  as the original's interpreter did (`net-players.md`, Resolution).
+- Nothing is encrypted, and there is no password: whoever reaches the port can join.
+
+Measured on one PC, 60 frames a second: other players are drawn within 0.1 unit of where the host had them, also with 5 % loss and
+40 to 50 ms delay; the own player is 0.3 units off on a good line, 1 to 4 on that bad one (62 at the worst). About 11 KB a second go to
+each client and 5 come back.
+
 ## Known risks
 
 - An Old 3DS as host carries the whole simulation, which already takes most of a picture's time in the largest levels. How many
   players it can host is measured in step 6, not promised here.
-- About 40 places in the engine ask for "the" player (`Engine_FindPlayerSlot`). Step 2 goes through all of them.
+- About 40 places in the engine ask for "the" player (`Engine_FindPlayerSlot`). Step 2 went through all of them.
 - A PC that hosts must let UDP 27150 and 27151 in; many firewalls do not. A game hosted on a 3DS has no such trouble.

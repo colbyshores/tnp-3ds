@@ -32,8 +32,10 @@
  */
 #include "engine.h"
 
+#include "engine_bots.h"
 #include "engine_flic.h"
 #include "engine_frame.h"
+#include "engine_net.h"
 #include <string.h>
 #include "input/input.h"
 #include "console/console.h"
@@ -507,6 +509,11 @@ static void eng_usage(const char *prog)
     PAL_Log("                 without --frames the menu and the demo loop follow, else the program ends");
     PAL_Log("  --demo-follow <file.dem>  simulate --map along a recording (see engine_demo.h)");
     PAL_Log("  --demo-state <file>       write every actor's state each frame");
+    PAL_Log("  --bots <n>   kill at will on --map against n (0..7) players the computer plays; other games:");
+    PAL_Log("                 +hostmap <map> <type 1..6> [score limit] [minutes]");
+    PAL_Log("  --host <map>  run a network game: --game <1..6> --players <n> --score <n> --minutes <n> --bots <n>");
+    PAL_Log("  --join <a.b.c.d>  play in one; --bot: the computer plays here. Both: --name <name> --port <n>;");
+    PAL_Log("                 for tests --local, --net-trace, --net-bad <loss %> <delay ms> <varies ms>");
     PAL_Log("  --netudp <local-port> <peer-host:peer-port>");
     PAL_Log("                 drive the net layer over a UDP peer instead of the local");
     PAL_Log("                 loopback: bind local-port (0 = ephemeral) and send to the");
@@ -577,8 +584,9 @@ int Engine_Main(int argc, char **argv)
     /* --netudp <local-port> <peer-host:peer-port>: select the UDP peer transport
      * over the default loopback. Parsed here, applied after subsystems init. The
      * peer is stored split so Engine_NetUseUdp gets host + port directly. */
-    int   demo_option, flic_option;
+    int   demo_option, flic_option, net_option;
     int   netudp_requested = 0;
+    long  bots = -1;                    /* --bots */
     int   netudp_local_port = 0;
     int   netudp_peer_port = 0;
     char  netudp_peer_host[64];
@@ -640,6 +648,17 @@ int Engine_Main(int argc, char **argv)
             netudp_local_port = (int)lp;
             netudp_requested = 1;
             i += 2;
+        } else if ((net_option = EngineNet_Option(argc, argv, &i)) != 0) {
+            if (net_option < 0) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+        } else if (eng_streq(argv[i], "--bots")) {
+            if (i + 1 >= argc || !eng_parse_long(argv[i + 1], &bots) || bots < 0 || bots >= ENGINE_PLAYERS_MAX) {
+                eng_usage(argv[0]);
+                return 2;
+            }
+            i++;
         } else if (eng_streq(argv[i], "--anim-time")) {
             float v;
             if (i + 1 >= argc || !eng_parse_float(argv[i + 1], &v)) {
@@ -1121,12 +1140,21 @@ int Engine_Main(int argc, char **argv)
      * entities to tick. No-op without a map; a missing script object only skips
      * binding. The per-frame tick is the World_Tick hookup in engine_frame.c. */
     {
-        int  spawned;
+        int  spawned, net;
         EngineLevel_Init();
         EnginePlayers_Init();
-        spawned = EngineDemo_Begin() ? 0 : Engine_SpawnWorldEntities();
+        EngineNet_Init();
+        net = EngineNet_Begin();
+        spawned = net || EngineDemo_Begin() ? 0 : Engine_SpawnWorldEntities();
         char msg[96];
         int  p = 0;
+        if (bots >= 0) {
+            EngineNetRules rules;
+            EngineLevel_NetDefaults(&rules, 1);
+            EngineBots_Want((int)bots);
+            if (!net && !EngineLevel_HostGame(Engine_LevelName(), &rules))
+                PAL_Log("--bots: this map is not for kill at will");
+        }
         p = eng_put_str(msg, p, "world: ", 32);
         p = eng_put_uint(msg, p, (unsigned)spawned);
         p = eng_put_str(msg, p, " entit", 32);
@@ -1178,7 +1206,7 @@ int Engine_Main(int argc, char **argv)
     for (f = 0; f < frames && !Engine_QuitRequested(); f++) {
         double start = PAL_Time_Seconds();
         Engine_Frame();
-        if (!EngineScript_Active() || Config_Get()->show_window) {   /* nobody watches a test */
+        if (!EngineScript_Active() || Config_Get()->show_window || EngineNet_Active()) {        /* nobody watches a test */
             long ms = (long)((ENGINE_TARGET_FRAME_SEC - (PAL_Time_Seconds() - start)) * 1000.0);
             if (ms > 0)
                 PAL_Time_Sleep((unsigned int)ms);
@@ -1189,6 +1217,7 @@ int Engine_Main(int argc, char **argv)
 
     /* Sys_Shutdown 0x481be0 analogue: reverse-order teardown, then the PAL's
      * own teardown (pal.h §0 PAL_Shutdown). */
+    EngineNet_Shutdown();
     EngineDemo_Shutdown();
     EnginePlayers_Shutdown();
     EngineLevel_Shutdown();

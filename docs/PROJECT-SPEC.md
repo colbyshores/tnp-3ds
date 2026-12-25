@@ -381,7 +381,7 @@ Work happens on `phase3-gameplay`. Details per subsystem: `docs/CONFORMANCE.md`.
 | Item | State |
 |---|---|
 | 3.2.1 platform layer | done for desktop and 3DS, movies included; CD music on the desktop only |
-| 3.2.2 subsystems | all present except multiplayer. Two renderers: software (the default) and one for a graphics chip, OpenGL or PICA200, with the coloured light of the original's 3D mode (`docs/GPU-RENDERER.md`) |
+| 3.2.2 subsystems | all present; multiplayer from the command line only. Two renderers: software (the default) and one for a graphics chip, OpenGL or PICA200, with the coloured light of the original's 3D mode (`docs/GPU-RENDERER.md`) |
 | 3.2.3 differential tests | done against the three shipped recordings (`research/notes/PARITY-REPORT.md`): level start, slot numbers, speeds, timing. The running original's 3D mode was compared by its pictures at five places, 0.7 to 1.4 of 255 off (`docs/GPU-RENDERER.md`, 7; the captures: `research/notes/analysis/d3d-mode.md`). No golden traces from the running original |
 | 3.2.4 asset tools | done except the 3ds Max exporter and MnuGen (`tools/assets/README.md`) |
 | 3.2.5 known defects | done: `snd_wav16` and `--no-map-check`, corrected by default |
