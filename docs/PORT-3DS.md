@@ -222,8 +222,8 @@ of actors, three times as much as other levels; since `f565ffc` it is 3 ms (whol
 the mean over the whole game is about 26 ms instead of 28. The longest frames are level loads (up to 5.6 s, emulated card).
 The largest heap was not logged.
 
-**New 3DS:** not measured. The first start on one, on 2026-12-24, crashed (Memory, above). The repaired program starts in the emulator set to
-New 3DS; from a real one there is no word yet.
+**New 3DS:** not measured. The first start on one, on 2026-12-24, crashed (Memory, above). The repaired program (`ec298f6` but for two repairs
+of the 3D picture) runs there: "runs fine", the owner, the same night. No figures yet.
 
 ## Not tested on a console yet
 

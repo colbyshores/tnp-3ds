@@ -2,7 +2,7 @@
 
 For whoever holds the console. It must be able to start homebrew. The speed runs of the earlier edition are done: on 2026-12-24
 an Old 3DS played the whole recorded game by itself, with the graphics chip (`PORT-3DS.md`, Performance). What is left needs
-eyes, ears and hands, about 20 minutes. A **New 3DS** is of special interest: its first start failed on 2026-12-24, and the repair has not been seen on one.
+eyes, ears and hands, about 20 minutes. On a **New 3DS** the game starts and runs since the night of 2026-12-24; what is asked below has not been answered for either console.
 
 ## 1. Copy
 
