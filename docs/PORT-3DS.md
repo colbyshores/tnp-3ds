@@ -1,8 +1,8 @@
 # Nintendo 3DS port — decisions, controls, budgets
 
-Status of commit `8650fa3`, 2026-12-23. Everything here is measured or marked as not yet done; tables name the
-commit and the renderer they were measured with.
-Verified in the Azahar emulator only; **no run on console hardware has happened yet**.
+Status of commit `1c05d92`, 2026-12-24. Everything here is measured or marked as not yet done; tables name the
+commit, the renderer and the machine they were measured with.
+**Runs on a real Old 3DS since 2026-12-24**: the whole recorded game, menu to ending, with the 3D card. No play by hand is on record yet.
 
 ## Build and install
 
@@ -24,8 +24,8 @@ skipped.
 
 | Topic | Decision | Why |
 |---|---|---|
-| Renderer | Two. **Software** on the ARM11, into the engine's 8-bit frame: the default and the reference. **3D card** on the graphics chip (PICA200, citro3d): Options, Video, Video Modes, or `--renderer gpu` | In the one pose compared with retail the software's lit floor agrees within one colour level (`CONFORMANCE.md`). The chip takes the drawing off the processor and shows the original's 3D mode; what it does itself has not been timed on a console (`GPU-RENDERER.md`) |
-| Second processor | The system's core draws bands of rows, turns the finished picture into the panel's colours beside the next frame, and mixes sound (`src/pal/common/jobs.c`) | An Old 3DS lends up to 80 % of it. The port asks for 80, 50, then 30 %; without it the game does everything itself. Pictures are the same either way (`two-cores.md`) |
+| Renderer | Two. **Software** on the ARM11, into the engine's 8-bit frame: the default and the reference. **3D card** on the graphics chip (PICA200, citro3d): Options, Video, Video Modes, or `--renderer gpu` | In the one pose compared with retail the software's lit floor agrees within one colour level (`CONFORMANCE.md`). The chip takes the drawing off the processor and shows the original's 3D mode; on a console it is twice as fast as the software (Performance) |
+| Second processor | The system's core draws bands of rows, turns the finished picture into the panel's colours beside the next frame, and mixes sound (`src/pal/common/jobs.c`). With the 3D card it hands the picture to the chip and then prepares the next one's faces while the game does the actors (`console-two-cores.md`) | An Old 3DS lends up to 80 % of it. The port asks for 80, 50, then 30 %; without it the game does everything itself. While a level is read it is content with 30: the card's service runs on that core, and a read takes 26 ms beside 80 %, 11 beside 30 (`console-speed.md`). Pictures are the same either way (`two-cores.md`) |
 | Pace | In an ordinary game a picture stays for two refreshes, 30 a second, and for three when the next one is late, 20 a second. Test runs with `--profile` or a script go as fast as they come | Even steps look calmer than a rate that jumps (`src/pal/n3ds/pace.h`, `pacing.md`) |
 | Coloured light | With the 3D card only: `--look original` as in 1998 (starts so), or `combined` with the light maps' shadows; Light "Bright" is a port decision. At most 8 moving lights for a draw, the strongest | The original has it only on a 3D card, too |
 | Resolution | Software: 320x200, scaled at present to the full 400x240 top screen (x1.25 by x1.2). 3D card: 400x240 directly, with more to see at both sides; status bar and menus still 320x200, scaled | Within 4 % of uniform, no bars, and all pinned HUD coordinates stay valid |
@@ -53,30 +53,20 @@ Light is baked at most 64K texels per frame (`SCENE_BAKE_BUDGET`); a coarser mip
 the fine one is ready (software renderer). The values are in `src/pal/n3ds/Makefile` and `main_n3ds.c`,
 the main zone's in `src/engine/config/config.h`.
 
-**3D card**, 3D-card renderer on `8650fa3`, look "combined", emulated, each level started by itself (runs 1 and 6 of `HARDWARE-TEST.md`):
+**3D card, on the console**, `1c05d92`, look "combined", the whole recorded game (27 level starts, 17 levels):
 
-| | COMPANY | DOWNTOWN |
-|---|--:|--:|
-| Video memory free after loading | 965 KB | **53 KB** |
-| Linear memory free after loading | 9709 KB | 7354 KB |
-| Least linear memory free during the run | 6946 KB | 5874 KB |
-
-DOWNTOWN has the most textures. What finds no room in video memory goes to linear memory. Over the whole
-game less linear memory stays free than here (4,257 KB, see Performance).
+| | Least free |
+|---|--:|
+| Heap (47.9 MB of it) | 7.5 MB |
+| Linear memory | 3.1 MB |
+| Video memory | 53 KB (DOWNTOWN, ZOO); what finds no room goes to linear memory |
 
 **Software renderer**, on `ad3479f`, when the linear heap was 4 MB, measured in the emulator with a build that writes
 the heap's size in front of every log line. Largest heap, in million bytes: MISSION 27.4, ZOO 26.9, DOWNTOWN 26.6, GENERATE 25.4, KAW1 24.7 (200 frames with movement
 and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2, and the linear heap now 14.7. That makes about
 49 at most, of the 67 million that 64 MB are. The other maps were not measured.
 
-**Both.** With the 3D card the whole recorded game used up to 37 MB of the heap on an earlier build, about 54 MB with the
-rest. **The emulator gives the program more than an Old 3DS has**, so it cannot show that the memory is enough.
-
-From the start of the program until everything is loaded: 1.6 s (KAW1) to 4.3 s (DOWNTOWN) on these maps,
-emulated. How fast a real card is, is unknown.
-
-*Open:* free memory on a real Old 3DS, as `.3dsx` and as `.cia`, with both renderers; memory during a cutscene; a session of
-an hour.
+*Open:* free memory as `.cia` and with the software renderer; memory during a cutscene.
 
 ## Controls
 
@@ -112,12 +102,53 @@ most every two seconds and only if its data differ (`Engine_SecondScreen`).
 
 ## Performance
 
-Azahar, set to Old 3DS. Milliseconds per frame; the target of 30 frames per second is 33.3.
+Milliseconds per picture; the target of 30 pictures per second is 33.3.
 
-**What these figures are worth.** As far as known the emulator has no model of the caches and puts no limit
-on the second processor, which a real console does; this was not checked for this document. Sound is off unless said otherwise. So a console can be slower, and
-nobody knows by how much. **It does not model the graphics chip's time either.** Figures for the 3D card are the processor's
-part only and no frame rate; the line `GPU: ... the chip took` in a log from the emulator means nothing.
+### On a real Old 3DS
+
+`1c05d92` unless another commit is named, 3D card, look "combined", with sound. The whole game is
+`tools/playthrough/routes/ending_recruit.keys`, 64,500 pictures, as fast as they come. The script counters at the end are
+those of the desktop run (760,394 routine runs, 353,009 messages), no script fault, no failed allocation.
+
+| The whole game | `8650fa3` | `1c05d92` |
+|---|--:|--:|
+| Stretches of 60 pictures without a load: median | 37.2 | **21.7** |
+| ... nine of ten are under | 51.3 | 28.9 |
+| ... the slowest | 89.6 | 47.1 |
+| ... over 33.3 | 765 of 1035 | 35 of 1045 |
+| Longest level load, seconds | 18.4 | 8.9 |
+| The chip itself, mean and most | 9.1, 24.0 | 9.2, 22.3 |
+
+About 12 ms of each picture in the first column were the test's own: it searched the key script from the beginning every time.
+By level, mean and slowest stretch: DOME 15, 26; PROVING 19, 23; CATHEDRA 20, 27; NUCLEAR 20, 24;
+ZOO 20, 22; COLOSSUS 20, 28; PRISON 21, 27; ILABS 22, 31; MDEPOT 22, 27; GENERATE 22, 30; TRANSIT 23, 34; DOWNTOWN 24, 30; BAMC 25, 31;
+MCC 25, 34; COMPANY 26, 44; CAMPUS 27, 31; MISSION 27, 47. The slow places are fights with 130 to 180 sprites and many particles in view.
+
+| Four places in COMPANY, 1381 pictures | `8650fa3`: mean, slowest stretch | `1c05d92` |
+|---|--:|--:|
+| 3D card, "combined" | 32.4, 47.0 | 27.1, 34.6 |
+| 3D card, "original" | 31.3, 45.2 | not measured |
+| Software renderer | 53.6, 78.6 | 53.1, 76.8 |
+
+**At a player's pace** (30 a second): a minute standing in COMPANY, 1792 of 1799 pictures stayed for exactly two refreshes. **Pictures:**
+the chip's are the emulator's but for rounding (mean difference 0.7 and 1.2 of 255 at two moments in COMPANY); the status bar, stretched from
+320 to 400 columns, takes the other neighbour in some columns.
+
+**A level load** (COMPANY from the start of the program, before and after the reads were changed): 14.4 and 7.0 s; sprite sheets 3.9 and 0.95 of it, textures
+4.3 and 1.1, light textures 1.3 both. The card answers a request after 3 to 7 ms and then gives about 10 MB a second; one that does not begin on a block of
+512 bytes costs 4 ms more. Now and then a card that is being written to stops for 0.7 to 3.8 s, and the game waits when it wants to read then: seen in 4 of 11 short
+runs with a write every second, on a card that had taken dozens of programs that day, and never in the two last runs of the whole game. The log is therefore written
+every ten seconds only (`958e855`): one pause of 0.18 s in six runs. That is too few to be sure.
+
+**What the emulator hides.** The same build took 14.5 ms in COMPANY in Azahar and 32.4 on the console. What waits for memory is the difference:
+a walk through the BSP 2.6 against 8.7 ms, floors under sprites 0.7 against 4.5. So the figures below compare builds with each other, no more.
+
+### In the emulator
+
+Azahar, set to Old 3DS.
+
+Sound is off unless said otherwise. **It does not model the graphics chip's time either:** the line `GPU: ... the chip took` in a log
+from the emulator means nothing.
 
 **3D card, commit `8650fa3`,** look "combined":
 
@@ -189,29 +220,25 @@ of actors, three times as much as other levels; since `f565ffc` it is 3 ms (whol
 the mean over the whole game is about 26 ms instead of 28. The longest frames are level loads (up to 5.6 s, emulated card).
 The largest heap was not logged.
 
-**Old 3DS hardware:** no figures. **New 3DS:** not measured.
+**New 3DS:** not measured.
 
-## Never tested on a console
+## Not tested on a console yet
 
-There has been no run on hardware at all. In particular nobody knows:
+All runs there were recorded keys; the lid was closed, but the test console keeps running then. What needs a person at the console (`HARDWARE-TEST.md`):
 
-- **the graphics chip**: how long it takes for a picture, whether textures in two kinds of memory work side by side, its
-  unit for light, how it reports that it is done, and whether the pictures are right at all;
-- the even pictures: whether 30 and 20 a second hold and look calm;
-- the frame times, what the caches cost, and how much of the second processor the system gives;
-- **sound**: effects, music and the sound of movies through the real DSP and a real `dspfirm.cdc`;
+- **sound**: it plays through the real DSP without an error in the log, but nobody has listened;
 - leaving through the **HOME** menu, sleep mode, and returning from either;
-- the **D-pad** and the combinations with SELECT;
+- the **D-pad**, the combinations with SELECT, the Circle Pad's dead zone, the touch screen's tabs;
+- saving and loading, and a write to the card that is cut short;
+- **movies** (their files were not on that card), and the software renderer over a whole game;
 - the **crash handler** and the log's last lines (simulated in the emulator only);
-- the speed of the **SD card**: loading a level, reading a movie, writing the log and a saved game;
-- a write to the card that is cut short (the recovery of settings and saves is tested on the desktop only);
-- the touch screen's tabs, the Circle Pad's dead zone, the `.cia`.
+- the `.cia`.
 
 ## Exit criteria of Phase 4 (PROJECT-SPEC 4.4)
 
 | Criterion | State |
 |---|---|
-| A demo level playable on Old 3DS hardware at a stable target framerate, memory budget met | **Open** until there is real hardware. In the emulator five levels run at 20 to 31 ms on average with the software renderer (`ad3479f`), with 4 to 32 % of the frames over 33 ms. With the 3D card the processor needs about half of that, and the chip's own time is unknown. The memory budget holds by calculation |
+| A demo level playable on Old 3DS hardware at a stable target framerate, memory budget met | Measured with recorded keys and the 3D card, **it holds**: the 17 levels of the recording run on an Old 3DS at 15 to 27 ms on average, 97 % of all stretches within 33.3, memory to spare. (Not measured there: RIVER, MALL, SEWER, KAW1 to KAW3.) With the software renderer it is not: 53 ms at the four places in COMPANY. To be confirmed by playing |
 | No bundled assets; works on the user's copy | Met. The packs are read as they are, there is no packer |
-| Both screens used without breaking the original's meaning | Done, tested in the emulator |
+| Both screens used without breaking the original's meaning | Done, tested in the emulator; both screens' pictures fetched from the console |
 | Every substitution documented | Met: the table of decisions above |

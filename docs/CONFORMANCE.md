@@ -1,6 +1,6 @@
 # Conformance report
 
-State of commit `8650fa3`, 2026-12-23. One section per subsystem (PROJECT-SPEC 3.3). Every claim names
+State of commit `8650fa3`, 2026-12-23; the lines on a real console are of `1c05d92`, 2026-12-24. One section per subsystem (PROJECT-SPEC 3.3). Every claim names
 its evidence. What nobody checked is listed as such.
 
 † = measured on `8650fa3`, most of it by its test run. ‡ = measured on `ad3479f`, earlier the same day, and not
@@ -27,7 +27,7 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 | Maps | Retail | - |
 | Collision | Audited | last-bit equality with x87 never checked |
 | Renderer, software (default) | Retail (one frame), Audited | see-through faces, liquids and moving lights never compared with a picture of retail's software mode |
-| Renderer, 3D card (OpenGL, PICA200) | Retail (static light at five places), Audited | names over players, 2D and the screen flash not measured on the original; never run on a console |
+| Renderer, 3D card (OpenGL, PICA200) | Retail (static light at five places), Audited | names over players, 2D and the screen flash not measured on the original |
 | Scene, visibility | Self | - |
 | Sprites, HUD | Retail (one frame), Audited | - |
 | Particles, actor effects | Audited, Self | never compared with a retail picture |
@@ -46,7 +46,7 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 | Cutscenes, demo loop | Pictures and sound equal to ffmpeg's; rest Audited, Self | - |
 | Network, recordings | Retail (reading), Self (rest) | multiplayer play does not exist |
 | PAL, desktop | Self | only Linux was built |
-| PAL, 3DS | Self (emulator) | never run on a console |
+| PAL, 3DS | Self (emulator, console) | recorded keys on an Old 3DS to the ending; no play by hand on record |
 | Asset tools | Retail | lighting simpler than FACIFY's; no MnuGen |
 | Played through | Self (bot) | every level but KAW1 to KAW3, on Recruit; no harder skill played to the end |
 
@@ -63,8 +63,8 @@ Nothing is known that stops the single-player game on Recruit. Open:
    not known (`level-start.md`).
 5. `world_realtest` ends without an error although its scripts fail in it, because it lacks what the engine
    provides. `tools/run_tests.sh` does not run it.
-6. **Graphics chip of the 3DS:** two answers to audit findings wait for a console, textures that lie in two kinds of
-   memory (`gpu-chip.md`, M4; the test program `tu1` tries it), and how the chip reports that it is done (`gpu-step-fixes.md`, V4).
+6. **Graphics chip of the 3DS:** settled on 2026-12-24 by the whole recorded game on a real console: textures lie in two kinds of
+   memory side by side (`gpu-chip.md`, M4), and no picture had to be given up for want of the chip's answer (`gpu-step-fixes.md`, V4).
 
 Not checked by a second model: the answers to the findings of `lights-particles.md` and `actor-effects.md`, and the
 last answers to the reviews of the 3D-card renderer (`gpu-step-fixes.md`). Some of these fixes have no test; the notes say which.
@@ -85,12 +85,13 @@ a player in actor slot 0 stood still (`3da466b`); brushes moved after the actors
 
 | What | Result |
 |---|---|
-| `PACKS=TC tools/run_tests.sh` on a clean export | 51 suites, 50 pass, none skipped†. `provenance` needs git and fails in an export; in the repository it passes†. Two suites for the bot's tools were added later and pass |
+| `PACKS=TC tools/run_tests.sh` on a clean export | 51 suites, 50 pass, none skipped†. `provenance` needs git and fails in an export; in the repository it passes†. Three suites were added since; on `1c05d92` in the repository 54 of 54 pass |
 | `routes/ending_recruit.keys` on the plain engine | 64,500 frames; 27 level starts, 17 levels, `faults=0`† |
 | `routes/ending_recruit_flics.keys`, movies on | 80,000 frames; 66,097 of them outside movies; all six end movies in full, then the demo loop, `faults=0`† |
 | `routes/mission_sewer.keys` | 23,300 frames; 15 level starts, ends in NUCLEAR, `faults=0`† |
 | `routes/river_mall.keys` | 65,400 frames; 12 level starts, ends in TRANSIT, `faults=0`† |
-| 3DS build of this commit in the emulator, 3D-card renderer | times in `PORT-3DS.md`† |
+| 3DS build in the emulator, 3D-card renderer | times in `PORT-3DS.md`† |
+| 3DS build of `1c05d92` on a real Old 3DS, `routes/ending_recruit.keys` | 64,500 frames to the ending, script counters equal to the desktop's, `faults=0`; times in `PORT-3DS.md` |
 | `demo_parity.py` on all three recordings | 405 of 408 actors equal; details below‡ |
 | 23 maps, 200 frames with movement and fire | `faults=0`, `dropped=0` on every map‡ |
 | `assettool verify` on both packs, `vpktool repack` | see Asset tools; both packs come back byte for byte‡ |
@@ -371,7 +372,7 @@ method (their second Resolution tables).
 **Not verified.** Windows and macOS builds. Sound latency. The window's size and full screen on more
 than one monitor.
 
-## PAL, 3DS — Self (emulator)
+## PAL, 3DS — Self (emulator, console)
 
 **Matches.** The engine sources of this commit build unmodified and run in the Azahar emulator set to Old
 3DS†, with either renderer. The second processor and the caches were audited (`two-cores.md`, `day-fixes.md`), and so were
@@ -380,7 +381,9 @@ there (`see-through-faces.md`,
 F-08).
 The sound mixer starts and runs when the emulator is given a stand-in for the DSP firmware‡; nobody
 listened to it for this report.
-**Not verified.** Anything on a real console. The list is in `PORT-3DS.md`.
+**On a real Old 3DS** (`1c05d92`, 2026-12-24): the recorded game runs to its ending with the desktop's script counters; the chip's pictures
+are the emulator's but for rounding. `console-two-cores.md`, `console-speed.md`, `console-fixes.md`.
+**Not verified.** What needs a person at the console: sound by ear, HOME and sleep, buttons and touch, movies. The list is in `PORT-3DS.md`.
 
 ## Asset tools — Retail
 

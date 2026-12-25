@@ -2,9 +2,9 @@
 
 **Project:** `tnp-3ds` — evidence-backed reconstruction of *Take No Prisoners* (Raven Software, 1997, Vampire Engine) with a long-term view toward a 3DS port.
 **Spec version:** 3 (v2 added the retrokit workflow and Phase 1 detail; v3 adds Phases 2–4).
-**Last updated:** 2026-12-23 (status lines only)
+**Last updated:** 2026-12-24 (status lines only)
 **Location:** `docs/PROJECT-SPEC.md`
-**Phase plan:** **4 phases.** Phase 1 research and source recovery (**complete**), Phase 2 decompilation and structural reconstruction (closed for the port's needs), Phase 3 portable engine reimplementation (**in progress**, `CONFORMANCE.md`), Phase 4 Nintendo 3DS port (**started**, `PORT-3DS.md`). The licensing decision (§3.1) was made on 2026-11-30, the renderer decision (§4.2) on 2026-12-22: software; on 2026-12-23 the owner asked for a second renderer on the graphics chip with coloured light, beside the software one (done but for real hardware, `GPU-RENDERER.md`).
+**Phase plan:** **4 phases.** Phase 1 research and source recovery (**complete**), Phase 2 decompilation and structural reconstruction (closed for the port's needs), Phase 3 portable engine reimplementation (**in progress**, `CONFORMANCE.md`), Phase 4 Nintendo 3DS port (**started**, `PORT-3DS.md`). The licensing decision (§3.1) was made on 2026-11-30, the renderer decision (§4.2) on 2026-12-22: software; on 2026-12-23 the owner asked for a second renderer on the graphics chip with coloured light, beside the software one (done, and run on real hardware on 2026-12-24, `GPU-RENDERER.md`).
 
 ---
 
@@ -387,8 +387,8 @@ Work happens on `phase3-gameplay`. Details per subsystem: `docs/CONFORMANCE.md`.
 | 3.2.5 known defects | done: `snd_wav16` and `--no-map-check`, corrected by default |
 | 3.3 conformance report | `docs/CONFORMANCE.md` |
 | 3.4 exit criteria | **open**: the first one asks for completion with replay parity. Completion is shown: recorded keys play the game from the menu to its ending on Recruit, and all three levels of the shipped recordings to an exit; only the three KAW maps were not played. Parity over whole levels is not, and cannot be proven with the shipped recordings: they are about 90 s long and hold no keys. Whether parity at level start, in speeds and in timing is enough is for the project's owner to say. The other three are met, see the table at the end of the report |
-| 4.2 port | runs in the emulator, not yet on a console; target 33.3 ms per frame. Software renderer: mean 20 to 31 ms in five levels (`ad3479f`). With the graphics chip: 14.5 ms in COMPANY and 11.2 in DOWNTOWN (`8650fa3`), without the chip's own time, which the emulator does not model (`docs/PORT-3DS.md`). What to try on a console: `docs/HARDWARE-TEST.md` |
-| 4.4 exit criteria | **open** until there is real hardware: the first one asks for a level on an Old 3DS |
+| 4.2 port | runs on a real Old 3DS (`1c05d92`): the whole recorded game with the graphics chip, 21.7 ms per picture in the median, 97 % of all stretches within the target of 33.3 (`docs/PORT-3DS.md`). The software renderer needs 54 ms there. What still wants a person at the console: `docs/HARDWARE-TEST.md` |
+| 4.4 exit criteria | the first one, a level on an Old 3DS at a stable rate and within memory: measured with recorded keys and the graphics chip, it holds in all 17 levels of the recording; to be confirmed by hand |
 
 ### Completed
 - REA disabled in project Kilo config; retrokit selected and its workflow/docs reviewed.
@@ -471,8 +471,8 @@ Final agent pass added:
 
 ## Next Move
 
-**2026-12-23:** the next steps are the open items at the top of `docs/CONFORMANCE.md`, then a finished
-level (3.4) and the first run on a console (4.4). The list below is the plan of 2026-11-29.
+**2026-12-24:** the next steps are playing by hand on the console (`docs/HARDWARE-TEST.md`), the owner's word on criterion 3.4, and the open
+items at the top of `docs/CONFORMANCE.md`. The list below is the plan of 2026-11-29.
 
 Phase 1 is complete (`research/notes/VAMPIRE-ENGINE-RESEARCH-REPORT.md`). Phase 2 begins on `retrokit`:
 

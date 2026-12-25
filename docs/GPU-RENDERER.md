@@ -114,7 +114,7 @@ gamma table, then `texel * L / 255`. Texels and overlay without gamma, as in ret
 | Textures with mips, 16 bit (5551) | 5.9 MB | DOWNTOWN; all made at level start |
 | Light textures, 8 bit | 2 MB | 1.4 million samples (MDEPOT) in two of 1024 x 1024; none in the "original" look |
 | Corners that stay | 1.6 MB | 59465 (CAMPUS), 28 bytes each |
-| Sprite pictures, 16 bit | 2 MB | the oldest go when there is no room |
+| Sprite pictures, 16 bit | 4 MB | the oldest go when there is no room; with 2 MB MISSION made seven anew for every picture |
 | Two pictures' own corners and indices, overlay, commands | 1.9 MB | |
 | Colour and depth, 400 x 240 | 0.8 MB | video memory |
 
@@ -132,8 +132,11 @@ only when the one before it is over.
 
 ## 6. What it costs on the Old 3DS
 
+**On a real one**, `1c05d92`, the whole recorded game: 21.7 ms a picture in the median; the chip itself takes 9.2 on average and 22.3 at most, beside
+the game. All figures, and what the emulator hides: `PORT-3DS.md`, Performance. The table below is older and from the emulator.
+
 Milliseconds a picture in Azahar with an earlier build (`5df780a`; `8650fa3` in `PORT-3DS.md`), at the four places of `spots` on each map, standing and turning while shooting. **The game's
-processor only: Azahar does not model the chip's time**, so this is no frame rate. Real hardware has to tell. The log says at
+processor only: Azahar does not model the chip's time**, so this is no frame rate. The log says at
 the end how long the chip took; in the emulator that number means nothing.
 
 | | Software: mean, worst | GPU, combined: mean, worst |
@@ -158,7 +161,8 @@ read again twice a picture, only for its size. The size is kept now, and finding
 | 3DS against desktop | 2.8 to 2.9 of 255, nearly all of it the panel's 5-6-5 bits; straight line for gamma |
 | Done | world, brushes, liquids, sprites, shadows, particles, lines, moving lights, overlay, menus, both looks |
 | Not measured on the original | names over players, 2D by quads, a separate screen flash (none was found in its code) |
-| Open | names over players (network games only); real hardware, there above all the chip's time and textures in two kinds of memory (`gpu-chip.md`, M4) |
+| On a real Old 3DS | the same pictures as in the emulator but for rounding; textures in both kinds of memory work side by side (`gpu-chip.md`, M4) |
+| Open | names over players (network games only) |
 
 Tests without a GPU: `gpu/tests/gpu_light_selftest.c` (stretch, triangles, light, hue and brightness, places in the light
 textures), `gpu/tests/gpu_scene_selftest.c` (a chip that only writes down what it is given: every face once, with the right

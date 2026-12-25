@@ -18,7 +18,7 @@ What matches retail, how that is known and what is missing: `docs/CONFORMANCE.md
 | Key bindings, working options, saved settings | done, two audits resolved | `menu-options-bindings.md`, `menu-fixes-round2.md` |
 | Playback of retail recordings, demo loop | done | `demo-parity.md`, `engine_demo_selftest` |
 | Software renderer (default) | done with see-through faces, liquids, moving lights and glowing lightmaps, IR goggles, remote monitors; compared with retail in one view | `see-through-faces.md`, `lights-particles.md` |
-| 3D-card renderer (OpenGL, PICA200) | done with the original's coloured light; compared with the original's 3D mode at five places; names over players missing; no console run | `GPU-RENDERER.md`, `analysis/d3d-mode.md`, `gpu-*.md`, `d3d-*.md` |
+| 3D-card renderer (OpenGL, PICA200) | done with the original's coloured light; compared with the original's 3D mode at five places; names over players missing; on a real Old 3DS the whole recorded game | `GPU-RENDERER.md`, `analysis/d3d-mode.md`, `gpu-*.md`, `d3d-*.md` |
 | Particles, flames, lasers, smoke | done; never compared with a retail picture | `lights-particles.md`, `actor-effects.md` |
 | Camera | done; the start view equals retail's | `CONFORMANCE.md` |
 | Sound, music, CD tracks | done, sound priorities included; never compared with retail by ear | `audio-*.md`, `lights-particles.md` |
@@ -26,8 +26,8 @@ What matches retail, how that is known and what is missing: `docs/CONFORMANCE.md
 | Authoring tools, pack codec | done except MnuGen and the 3ds Max exporter | `authoring-tools.md`, `rle-codec-similarity.md`, `level-tools-similarity.md` |
 | Known original defects (3.2.5) | done, switchable | `CONFORMANCE.md`, Maps and Sound effects |
 | Provenance per file (3.4) | done: 442 files | `tools/provenance_check.py` |
-| All tests in one command | done: 53 suites | `tools/run_tests.sh` |
-| 3DS | two processors, either renderer, even pictures. Emulated: software 20 to 31 ms per frame in five levels, with the chip 14.5 in COMPANY without the chip's own time; no console run | `PORT-3DS.md`, `HARDWARE-TEST.md`, `two-cores.md`, `pacing.md` |
+| All tests in one command | done: 54 suites | `tools/run_tests.sh` |
+| 3DS | two processors, either renderer, even pictures. **On a real Old 3DS** the whole recorded game with the chip: 21.7 ms in the median, loads up to 8.9 s; the software renderer 54 ms in COMPANY | `PORT-3DS.md`, `HARDWARE-TEST.md`, `two-cores.md`, `pacing.md` |
 | Playing it through | **done on Recruit, menu to ending, recorded keys only**; every level but KAW1 to KAW3. Harder skills: recorded through 5 levels on Mercenary, 2 on Commando, 1 on Legionnaire; the bot dies after that | `tools/playthrough/README.md` |
 | Multiplayer | missing | `CONFORMANCE.md` |
 
@@ -325,6 +325,12 @@ Independent deepseek audits of the previously coordinator-only renderer work:
 
 ## Log
 
+- 2026-12-24 — **On a real Old 3DS.** The recorded game ran to its ending at the first try, with the desktop's script counters, but at
+  37 ms a picture (12 of them the test's own) and with loads of up to 18 s; the emulator had promised 19 and 7. Made faster by what the console showed (`1c05d92`): faces on the
+  second core beside the actors, tree and faces close together in memory, short lists for floors, more room for sprite pictures,
+  reads that begin on the card's blocks, and the system's core given back while a level is read. Now 21.7 ms and 8.9 s. Reviews:
+  `console-two-cores.md`, `console-speed.md`, `console-fixes.md`; one of them found that a door could count as standing still.
+  Open: 3.4 for replay parity over whole levels, playing by hand on the console, the later levels on the harder skills.
 - 2026-12-23 (night) — **A second renderer with the original's coloured light, and every level but KAW played.** The original's 3D
   mode was run and measured (`7ea068f`, `45ee1ca`), and the 3D-card renderer made from that for OpenGL and the 3DS (`5df780a`; menu
   `30ff42a`; reviews resolved up to `8650fa3`). Even pictures on the 3DS, 30 a second and 20 when late (`bfa8523`); cheaper pushes
