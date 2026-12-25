@@ -31,6 +31,7 @@
 
 #include "../pal.h"
 #include "../common/jobs.h"
+#include "pal_n3ds_net.h"
 #include "pal_n3ds_audio.h"
 #include "pal_n3ds_gpu.h"
 
@@ -267,7 +268,8 @@ int N3ds_SecondCore;
  * the card takes 26 ms, with 30 % 11. So whoever reads a lot between two pictures, as when a level is loaded, gives
  * the share back until the next one. All of this, and so PAL_FS_Read, is for the thread that runs the game. */
 #define SHARE_READING 30u
-static struct { u32 share; int requests, less; } g_core;
+#define SHARE_NET     45u               /* pal_n3ds_net.c */
+static struct { u32 share, alone; int requests, less; } g_core;      /* alone: without a network */
 
 static void reading(void)
 {
@@ -280,6 +282,16 @@ static void reading_over(void)
     if (g_core.less && R_SUCCEEDED(APT_SetAppCpuTimeLimit(g_core.share)))
         g_core.less = 0;                  /* else again with the next picture */
     g_core.requests = 0;
+}
+
+void N3ds_NetShare(int on)
+{
+    if (!N3ds_SecondCore)
+        return;
+    g_core.share = on && g_core.alone > SHARE_NET ? SHARE_NET : g_core.alone;
+    g_core.less = 0;
+    if (R_FAILED(APT_SetAppCpuTimeLimit(g_core.share)))
+        PAL_Log("PAL: the second core's share stays as it is");
 }
 
 static void helper_main(void *arg) { (void)arg; jobs_run(); }
@@ -295,7 +307,7 @@ static void helper_start(void)
             break;
     if (i < sizeof share / sizeof share[0]) {
         N3ds_SecondCore = 1;
-        g_core.share = share[i];
+        g_core.share = g_core.alone = share[i];
         jobs_start();
         g_helper = threadCreate(helper_main, NULL, 128 * 1024, 0x30, 1, false);     /* the walk through the BSP goes deep */
         if (g_helper == NULL)

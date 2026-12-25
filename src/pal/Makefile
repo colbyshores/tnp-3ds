@@ -23,7 +23,7 @@ CSTD    := -std=c11
 WARN    := -Wall -Wextra -Wno-unused-parameter
 # _DEFAULT_SOURCE exposes POSIX + BSD symbols (open, lseek, opendir, socket, ...)
 # that -std=c11 would otherwise hide.
-CPPBASE := -D_DEFAULT_SOURCE -I.
+CPPBASE := -D_DEFAULT_SOURCE -I. -I../third_party/enet/include
 
 PKGCONFIG ?= pkg-config
 
@@ -52,7 +52,9 @@ endif
 endif
 
 SRCS := $(wildcard desktop/*.c) $(wildcard common/*.c)
-OBJS := $(SRCS:.c=.o)
+# ENet, unmodified: with what this system has, and without our warnings.
+ENET := $(wildcard ../third_party/enet/*.c)
+OBJS := $(SRCS:.c=.o) $(ENET:.c=.o)
 LIB  := libpal.a
 
 CFLAGS  := $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA)
@@ -67,6 +69,9 @@ $(LIB): $(OBJS)
 HEADERS := $(wildcard common/*.h desktop/*.h)
 common/%.o: common/%.c pal.h $(HEADERS)
 	$(CC) $(CFLAGS) -O2 -c $< -o $@
+
+../third_party/enet/%.o: ../third_party/enet/%.c $(wildcard ../third_party/enet/include/enet/*.h)
+	$(CC) -std=gnu11 -w -O2 -DHAS_POLL -DHAS_SOCKLEN_T -DHAS_FCNTL -DHAS_MSGHDR_FLAGS -I../third_party/enet/include -c $< -o $@
 
 desktop/%.o: desktop/%.c pal.h $(HEADERS)
 	$(CC) $(CFLAGS) -c $< -o $@

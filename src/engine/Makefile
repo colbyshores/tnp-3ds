@@ -41,7 +41,7 @@ MIXER_LIBS := $(shell $(PKGCONFIG) --libs SDL2_mixer 2>/dev/null)
 LDLIBS     := $(SDL2_LIBS) $(MIXER_LIBS) -lm
 
 SRCS := $(filter-out tests/%,$(wildcard *.c) $(wildcard */*.c)) $(wildcard render/view/*.c render/world/*.c render/project/*.c render/munge/*.c render/sprite/*.c)
-INCS := -I. -Irender -Iresource -Izone -Imap -Itex -I../asset -Irender/view -Irender/world -Irender/project
+INCS := -I. -Irender -Iresource -Izone -Imap -Itex -I../asset -Irender/view -Irender/world -Irender/project -I../third_party/enet/include
 OBJS := $(SRCS:.c=.o)
 BIN  := tnp_engine
 
@@ -71,7 +71,7 @@ run: $(BIN)
 	./$(BIN) --frames 3
 
 # Engine-internal prefixes plus the C runtime the engine may use.
-BOUNDARY_OK := ^(Save_|Automap_|Lower_|Bind_|Inventory_|Userdef_|primi_|memchr|strcspn|strspn|strtod|strtof|strrchr|strstr|memcmp|__[a-z]+_chk|sincosf|Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strcat|strchr|snprintf|lrintf|llrint|PAL_|Resource_|Zone_|Gpu_|GpuWalk_|GpuLight_|GpuAtlas_|GpuPack_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldCollide_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|EngineScript_|EngineCamera_|EngineDemo_|Demo_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|fmod|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)
+BOUNDARY_OK := ^(Save_|Automap_|Lower_|Bind_|Inventory_|Userdef_|primi_|memchr|strcspn|strspn|strtod|strtof|strrchr|strstr|memcmp|__[a-z]+_chk|sincosf|Engine_|EngineAudio_|Audio_|Input_|Console_|ConsoleUI_|Text_|Menu_|Clactors_|Config_|Hud_|Anim_|Object_|Entity_|Phys_|EntityPool_|PcodeVm|PcodePrim|Pcode_|Msg_|Net|enet_protocol_command_size|enet_(host|peer|packet|list|time)_|Camera_|memset|strcmp|strncmp|strlen|memcpy|memmove|strncpy|strncat|strcat|strchr|snprintf|lrintf|llrint|PAL_|Resource_|Zone_|Gpu_|GpuWalk_|GpuLight_|GpuAtlas_|GpuPack_|vpk_|Map_|Munge_|Ren_|Scene_|Tex_|Trace_|View_|World_|WorldCollide_|WorldEffects_|WorldQuery_|EnginePlayers_|EngineLevel_|EngineScript_|EngineCamera_|EngineBots_|EngineDemo_|Demo_|Proj_|Seq_|Sprite_|getenv|atexit|cosf|sinf|sqrtf|tanf|atan2f|fabsf|fmod|floorf|ceilf|powf|fmodf|acosf|asinf|atanf|expf|logf|__stack_chk|_GLOBAL_OFFSET)
 
 boundary: $(OBJS)
 	@echo "engine-object undefined symbols:"; \

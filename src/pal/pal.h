@@ -895,6 +895,32 @@ int PAL_UDP_AddrPort(const pal_udp_addr *addr);
 int PAL_UDP_AddrEqual(const pal_udp_addr *a, const pal_udp_addr *b);
 
 /* ------------------------------------------------------------------ */
+/* 8c. The network of a network game (docs/MULTIPLAYER.md)             */
+/* ------------------------------------------------------------------ */
+
+/* The engine talks to the other machines through ENet (src/third_party/enet), whose sockets are the
+ * backend's: ENet's own on the desktop, pal_n3ds_net.c on the 3DS. Nothing here waits. */
+
+/* 1 = there is a network and its sockets can be used, also when it was started before. On the 3DS this lends the
+ * console's socket service a megabyte until PAL_NetStop, which comes after every socket is closed. */
+int  PAL_NetStart(void);
+void PAL_NetStop(void);
+/* This machine's address in the local network, 0 = it has none. */
+int  PAL_NetAddress(uint8_t ip[4]);
+
+/* The addresses that reach everybody in each network this machine is in; how many. (255.255.255.255 leaves a PC by one
+ * of its networks only, and did not arrive at a 3DS.) */
+int  PAL_NetEverybody(uint8_t ip[][4], int max);
+
+/* Datagrams to everybody in the local network. `port`: listen there; 0 = only send. local: 127.0.0.1 only, for tests.
+ * Returns a handle, -1 = not possible. Receive: bytes and the sender, 0 = nothing; what is longer than `cap` is
+ * passed over. */
+int  PAL_NetFindOpen(int port, int local);
+void PAL_NetFindClose(int find);
+void PAL_NetFindSend(int find, int port, int local, const void *data, int size);
+int  PAL_NetFindReceive(int find, void *data, int cap, uint8_t ip[4]);
+
+/* ------------------------------------------------------------------ */
 /* 9. AVI cutscene playback (AVIFIL32 / MSVFW32)                       */
 /* ------------------------------------------------------------------ */
 

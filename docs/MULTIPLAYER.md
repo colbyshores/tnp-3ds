@@ -1,6 +1,6 @@
 # Multiplayer: design
 
-Status 2026-12-25: design; nothing of it can be played yet. The owner's wish: network games 3DS with 3DS and 3DS with PC, as in
+Status 2026-12-25: step 1 is done, also on a real Old 3DS over Wi-Fi (`research/notes/verification/net-link.md`); nothing can be played yet. The owner's wish: network games 3DS with 3DS and 3DS with PC, as in
 their N2O and Forsaken ports.
 
 ## What the original gives us
@@ -43,3 +43,4 @@ Two consoles against each other can only be tried when two are at hand.
 - An Old 3DS as host carries the whole simulation, which already takes most of a picture's time in the largest levels. How many
   players it can host is measured in step 6, not promised here.
 - About 40 places in the engine ask for "the" player (`Engine_FindPlayerSlot`). Step 2 goes through all of them.
+- A PC that hosts must let UDP 27150 and 27151 in; many firewalls do not. A game hosted on a 3DS has no such trouble.

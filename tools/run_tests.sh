@@ -18,7 +18,7 @@ SDL=$(pkg-config --libs sdl2 SDL2_mixer 2>/dev/null)
 { make -s -C "$W/src/pal" -j$J && make -s -C "$W/src/asset" -j$J && make -s -C "$W/src/engine" -j$J CPPFLAGS="$CF" all libengine.a &&
   make -s -C "$W/tools/assets" -j$J; } > "$W/log/build.log" 2>&1 || { echo "BAD build"; grep -E "error|undefined" "$W/log/build.log" | head; exit 1; }
 RCC=$R/research/sources/rtsource/rcc-freeze; E=$W/src/engine; ENG="$W/src/engine/tnp_engine"
-LINK="cc $CF -I$E -I$W/src/pal -I$W/src/asset $(for d in render resource zone map tex render/view render/world render/project; do printf -- "-I$E/$d "; done)"; LIBS="$E/libengine.a $W/src/asset/libasset.a $W/src/pal/libpal.a $SDL -lm"
+LINK="cc $CF -I$E -I$W/src/pal -I$W/src/asset $(for d in render resource zone map tex render/view render/world render/project; do printf -- "-I$E/$d "; done)-I$W/src/third_party/enet/include"; LIBS="$E/libengine.a $W/src/asset/libasset.a $W/src/pal/libpal.a $SDL -lm"
 # name | needs packs (p), a recording (d), two (D), movies (m) | command, run in src/engine
 cat > "$W/list" <<L
 anim||make -s -C anim/tests check VPK=$T
@@ -32,6 +32,7 @@ input||make -s -C input/tests test
 map|p|make -s -C map/tests check VPK=$M
 menu||make -s -C menu/tests test
 net||make -s -C net/tests test
+net-link||$LINK -D_DEFAULT_SOURCE net/tests/net_link_selftest.c $LIBS -o $W/netlink && $W/netlink
 pcode-values||make -s -C pcode/tests check RCCDIR=$RCC
 pcode-object||make -s -C pcode/tests -f Makefile.object check RCCDIR=$RCC
 pcode-prims||make -s -C pcode/tests -f Makefile.prims check RCCDIR=$RCC

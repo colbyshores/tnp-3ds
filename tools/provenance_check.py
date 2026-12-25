@@ -22,6 +22,9 @@ with one of these classes; the first one named counts.
 The older block "Licensing posture ... GPL v2 derivative ... specification only" counts as
 spec-derived, "Original code" at the start of a sentence as original.
 
+src/third_party/ is not ours and says so by itself: each folder there needs a LICENSE and a
+SHA256SUMS, and its files must be exactly those.
+
 --list prints the class of every file.
 The check reads what a file claims. It cannot know whether the claim is true.
 
@@ -29,12 +32,14 @@ Provenance: original.
 """
 import argparse
 import collections
+import hashlib
 import pathlib
 import re
 import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+THIRD_PARTY = ROOT / "src" / "third_party"
 SUFFIXES = {".c", ".h", ".inc", ".s", ".S", ".py", ".sh", ".rsf", ".mk"}
 CLASSES = ("original", "spec-derived", "GPL-derived", "source-derived")
 
@@ -53,7 +58,27 @@ def source_files():
         ["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "src", "tools"],
         cwd=ROOT, check=True, stdout=subprocess.PIPE).stdout.decode()
     files = {ROOT / name for name in out.split("\0") if name}
-    return sorted(f for f in files if is_source(f) and f.is_file())
+    return sorted(f for f in files if is_source(f) and f.is_file() and THIRD_PARTY not in f.parents)
+
+
+def third_party():
+    """What is wrong with the sources of others: (problems, files)."""
+    bad, count = [], 0
+    for d in sorted(p for p in THIRD_PARTY.glob("*") if p.is_dir()):
+        sums = d / "SHA256SUMS"
+        if not (d / "LICENSE").is_file() or not sums.is_file():
+            bad.append(f"{d.relative_to(ROOT)}: no LICENSE or no SHA256SUMS")
+            continue
+        listed = {name: digest for digest, name in (line.split(None, 1) for line in sums.read_text().splitlines() if line.strip())}
+        count += len(listed)
+        for name, digest in listed.items():
+            f = d / name
+            if not f.is_file() or hashlib.sha256(f.read_bytes()).hexdigest() != digest:
+                bad.append(f"{f.relative_to(ROOT)}: not as listed in SHA256SUMS")
+        for f in d.rglob("*"):
+            if f.is_file() and is_source(f) and str(f.relative_to(d)) not in listed:
+                bad.append(f"{f.relative_to(ROOT)}: not listed in SHA256SUMS")
+    return bad, count
 
 
 def header(text, path):
@@ -105,11 +130,15 @@ def main():
     for f, kind in found.items():
         if kind == "source-derived":
             print(f"  open licence question: {f.relative_to(ROOT)}")
+    bad, others = third_party()
+    print(f"provenance: {others} files of others, {len(bad)} not as they came")
+    for line in bad:
+        print(f"  {line}")
     missing = [f for f, kind in found.items() if kind is None]
     if missing and not args.list:
         for f in missing:
             print(f"  no statement: {f.relative_to(ROOT)}")
-    return 1 if missing else 0
+    return 1 if missing or bad else 0
 
 
 if __name__ == "__main__":
