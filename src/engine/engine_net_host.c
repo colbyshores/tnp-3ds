@@ -24,6 +24,7 @@
 
 #include "audio/engine_audio.h"
 #include "console/console.h"
+#include "engine_bots.h"
 #include "engine_camera.h"
 #include "engine_frame.h"
 #include "engine_players.h"
@@ -43,6 +44,7 @@
 
 #define QUIET       0.4                 /* s without a command: he lets go of everything */
 #define HELLO_MOST  6.0                 /* s from meeting to HELLO */
+#define READY_MOST  45.0                /* s to load a level; the link gives up a silent one before */
 #define ROOM_MOST   20.0                /* s he waits for a level that is just beginning */
 #define AGAIN       15.0                /* s after the end the next game begins (ND-10) */
 #define BODY_EVERY  0.1                 /* s between changes that can wait */
@@ -54,7 +56,7 @@
 
 typedef struct Guest {
     int           there, hello, player, ready;          /* player: -1 = not in the game yet */
-    double        since, heard;
+    double        since, heard, named;  /* named: when he was told of the level */
     NetMsgHello   who;
     uint32_t      input;                /* number of his newest command */
     EngineCommand held;
@@ -315,12 +317,12 @@ void NetHost_Close(void)
     H = NULL;
 }
 
-int NetHost_Players(void)
+int NetHost_People(void)
 {
     int i, n = 0;
 
     for (i = 0; i < ENGINE_PLAYERS_MAX; i++)
-        n += EnginePlayers_Table()->p[i].active != 0;
+        n += EnginePlayers_Table()->p[i].active && !EngineBots_Is(i);
     return n;
 }
 
@@ -388,6 +390,7 @@ static void level_send(Guest *g)
     m.rule[NETRULE_VERTICAL] = Console_GetFloat("in_VerticalSpeed", 80.0f);
     snprintf(m.name, sizeof m.name, "%.15s", Engine_LevelName());
     g->ready = 0;
+    g->named = PAL_Time_Seconds();
     g->evSize[0] = g->evSize[1] = 0;
     EnginePlayers_SetReady(g->player, 0);
     NetStateHost_Leave(&H->state, (int)(g - H->g));
@@ -448,6 +451,8 @@ static void let_in(Guest *g)
     }
     name_him(g);
     g->player = EnginePlayers_Join(g->who.name, g->who.team, 0, &why);
+    if (g->player < 0 && strncmp(why, "In transition", 13) != 0 && EngineBots_MakeRoom())
+        g->player = EnginePlayers_Join(g->who.name, g->who.team, 0, &why);
     if (g->player < 0) {
         PAL_Log(why);
         if (strncmp(why, "In transition", 13) != 0)
@@ -643,8 +648,11 @@ void NetHost_Commands(double now)
                 throw_out(g, NETGONE_NONSENSE);
             continue;
         }
-        if (!g->ready)
+        if (!g->ready) {                /* he keeps a place from somebody else */
+            if (now > g->named + (NetG.local ? READY_MOST / 3.0 : READY_MOST))
+                throw_out(g, NETGONE_SLOW);
             continue;
+        }
         if (now > g->heard + QUIET) {
             g->held.forward = g->held.side = g->held.vertical = 0.0f;
             g->held.flags = 0u;

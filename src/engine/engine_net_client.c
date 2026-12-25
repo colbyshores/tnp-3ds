@@ -38,6 +38,7 @@
 #include "hud/hud_effects.h"
 #include "hud/hud_statbar.h"
 #include "input/input.h"
+#include "menu/menu.h"
 #include "net/entity_delta.h"
 #include "net/sizebuf.h"
 #include "net/stat.h"
@@ -79,6 +80,8 @@ static struct Client {
     int            alive, running;
     NetStatState   stat;
     uint8_t        was[ENTITY_MAX_SLOTS];       /* there is something in the engine's pool */
+    int16_t        brush[ENTITY_MAX_SLOTS];     /* the brush it is, -1 = none */
+    int            again[NETYOU_PARTS + 1], agains;     /* slots where the engine's pool has been moved ahead of the states */
 
     struct {
         int       known, valid;         /* a whole BODY has come; it is moved here */
@@ -115,9 +118,12 @@ static void actors_clear(void)
 {
     int i;
 
-    for (i = 0; i < ENTITY_MAX_SLOTS; i++)
+    for (i = 0; i < ENTITY_MAX_SLOTS; i++) {
         NetEntityDelta_Defaults(&N->pool.slots[i]);
+        N->brush[i] = -1;
+    }
     memset(N->was, 0, sizeof N->was);
+    N->agains = 0;
     Engine_SetPlayerSlot(-1);
 }
 
@@ -155,6 +161,19 @@ void NetClient_Close(void)
 
 int NetClient_InLevel(void) { return N != NULL && N->level; }
 
+void NetClient_Tell(const char *what, const char *of)
+{
+    char line[96];
+
+    if (N == NULL || N->level)
+        return;
+    if (of != NULL)
+        snprintf(line, sizeof line, "%s\n%s", what, of);
+    else
+        snprintf(line, sizeof line, "%s\n%d.%d.%d.%d", what, NetG.ip[0], NetG.ip[1], NetG.ip[2], NetG.ip[3]);
+    Menu_Tell(line, 1, 0);
+}
+
 void NetClient_Met(void)
 {
     NetMsgHello m;
@@ -165,6 +184,7 @@ void NetClient_Met(void)
     m.scripts = EngineNet_ScriptsSum();
     snprintf(m.name, sizeof m.name, "%.15s", Console_GetString("name", "Player"));
     (void)EngineNet_Send(0, out, NetMsg_WriteHello(out, &m), 1);
+    NetClient_Tell("The host answers", "Waiting to come in");
     PAL_Log("NET: the host answers");
 }
 
@@ -179,8 +199,15 @@ void NetClient_Load(void)
 
     if (!N->named || !N->welcome)
         return;
+    if (!N->level && N->named < 3) {    /* a picture that says so, on both screens, before it takes a while */
+        const int i = World_LevelForName(m.name);
+
+        if (N->named++ == 1)
+            NetClient_Tell("Loading", i > 0 ? World_LevelTitle(i) : m.name);
+        return;
+    }
     N->named = 0;
-    N->level = 0;
+    N->level = 1;                       /* also when it cannot be loaded: then all of it is cleared away */
     for (v = 0; v <= AUDIO_MAX_VOICES; v++)
         Audio_Stop(v);
     EnginePlayers_PlaySong(0);
@@ -191,11 +218,9 @@ void NetClient_Load(void)
     r.epoch = m.epoch;
     r.map = EngineNet_MapSum();
     if (r.map != m.map) {
-        N->level = 1;                   /* so that it is cleared away */
         EngineNet_Over(EngineNet_Reason(NETGONE_MAP));
         return;
     }
-    N->level = 1;
     N->running = 1;
     N->slot = N->camera = -1;
     N->follows = N->alive = N->seen = N->parts = 0;
@@ -382,6 +407,27 @@ static void word_in(int i, uint32_t v, uint32_t mask)
     memcpy(N->own.e.bytes + i * 4, &now, 4);
 }
 
+/* Whether the movement can count with these: what it reads as a number is one, sizes are those of an actor. Members that
+ * it does not read hold other things in a player (0x110, a brush's middle, counts up from -4 there). */
+static int body_ok(const Entity *e)
+{
+    static const uint16_t number[] = {
+        ENTITY_O_ANIM_END, ENTITY_O_SPEED, 0x14, 0x18, ENTITY_O_NEXT_THINK,
+        ENTITY_O_ORIGIN_X, ENTITY_O_ORIGIN_Y, ENTITY_O_ORIGIN_Z, ENTITY_O_VELOCITY_X, ENTITY_O_VELOCITY_Y, ENTITY_O_VELOCITY_Z,
+        0x80, 0x84, 0x88, 0x8c, 0x90, 0x94, ENTITY_O_YAW, ENTITY_O_PITCH, ENTITY_O_ROLL,
+        ENTITY_O_RADIUS, ENTITY_O_HEIGHT, ENTITY_O_E4, ENTITY_O_MASS, ENTITY_O_HSCALE, ENTITY_O_VSCALE, 0x16c, ENTITY_O_ANIM_SPEED
+    };
+    const float r = Entity_GetFloat(e, ENTITY_O_RADIUS / 4u), h = Entity_GetFloat(e, ENTITY_O_HEIGHT / 4u);
+    size_t      i;
+
+    for (i = 0; i < sizeof number / sizeof number[0]; i++)
+        if (!number_ok(Entity_GetFloat(e, number[i] / 4u)))
+            return 0;
+    return r >= 0.0f && r <= 4096.0f && h >= 0.0f && h <= 4096.0f &&
+           fabsf(Entity_GetFloat(e, ENTITY_O_YAW / 4u)) < 1000.0f && fabsf(Entity_GetFloat(e, ENTITY_O_PITCH / 4u)) < 1000.0f &&
+           fabsf(Entity_GetFloat(e, ENTITY_O_ROLL / 4u)) < 1000.0f;
+}
+
 static void ev_body(SizeBuf *b)
 {
     const int kind = Msg_ReadByte(b), n = Msg_ReadByte(b);
@@ -396,8 +442,11 @@ static void ev_body(SizeBuf *b)
             return;
         }
         memcpy(N->own.e.bytes, w, sizeof w);
+        Entity_SetRaw(&N->own.e, 0x1acu / 4u, 0u);      /* messages and a suspended script: places in the host's lists */
+        Entity_SetRaw(&N->own.e, ENTITY_O_PCSAV / 4u, 0u);
+        N->own.known = body_ok(&N->own.e) && Entity_IsPresent(&N->own.e);
+        b->underread |= !N->own.known;
         N->own.body = (unsigned)kind & 15u;
-        N->own.known = 1;
         N->own.valid = 0;               /* the next OWN says where he is */
         memset(N->own.smooth, 0, sizeof N->own.smooth);
         return;
@@ -412,6 +461,10 @@ static void ev_body(SizeBuf *b)
         }
         if (N->own.known)
             word_in(at, v, EngineNet_BodyMask(at));
+    }
+    if (N->own.known && !(body_ok(&N->own.e) && Entity_IsPresent(&N->own.e))) {
+        N->own.known = N->own.valid = 0;        /* he is shown as the host has him, until there is a whole one again */
+        b->underread = 1;
     }
 }
 
@@ -530,6 +583,10 @@ void NetClient_Data(const uint8_t *data, int size)
         NetMsgWelcome m;
 
         if (NetMsg_ReadWelcome(data, size, &m) && m.client < ENGINE_PLAYERS_MAX) {
+            if (m.protocol != NET_LINK_PROTOCOL || m.scripts != EngineNet_ScriptsSum()) {
+                EngineNet_Over(EngineNet_Reason(m.protocol != NET_LINK_PROTOCOL ? NET_LINK_VERSION : NETGONE_SCRIPTS));
+                return;
+            }
             N->welcome = 1;
             N->place = m.client;
         }
@@ -571,19 +628,28 @@ void NetClient_Data(const uint8_t *data, int size)
 
 /* ---- his own player ------------------------------------------------------------------------------------ */
 
-/* The routine that moves him now, if it is one that needs nothing but him and the map; else NULL. */
-static const char *control(void)
+/* The routine that moves him now, if it is one that needs nothing but him and the map; else 0. */
+static uint32_t control(void)
 {
     static const char *const known[] = { "PlayerControl", "CrouchControl", "PlayerNoGravControl", "PlayerFloatControl",
                                          "PlayerSwimControl" };
-    const PcodeObject       *o = Engine_Scripts();
-    const ObjectEntry       *r = o != NULL ? Object_FindRoutineByAddr(o, (uint32_t)Entity_GetInt(&N->own.e, O_CONTROL / 4u)) : NULL;
-    size_t                   i;
+    static const PcodeObject *of;       /* the last answer: the routines are hundreds, and it hardly changes */
+    static uint32_t           asked, answer;
+    const PcodeObject        *o = Engine_Scripts();
+    const uint32_t            addr = Entity_GetRaw(&N->own.e, O_CONTROL / 4u);
+    const ObjectEntry        *r;
+    size_t                    i;
 
+    if (o == of && addr == asked)
+        return answer;
+    of = o;
+    asked = addr;
+    answer = 0u;
+    r = o != NULL ? Object_FindRoutineByAddr(o, addr) : NULL;
     for (i = 0; r != NULL && i < sizeof known / sizeof known[0]; i++)
         if (strcmp(r->name, known[i]) == 0)
-            return known[i];
-    return NULL;
+            answer = addr;
+    return answer;
 }
 
 /* The host has had the player there after command host.input; where was he here? */
@@ -622,12 +688,14 @@ static void compare(void)
                  (double)k->speed[1], (double)k->speed[2]);
         PAL_Log(line);
     }
-    NetG.all.off += (double)far;
-    NetG.second.off += (double)far;
-    NetG.all.offs++;
-    NetG.second.offs++;
-    if ((double)far > NetG.all.offMost) NetG.all.offMost = (double)far;
-    if ((double)far > NetG.second.offMost) NetG.second.offMost = (double)far;
+    if (far <= 3.0f * FAR) {            /* else he came back to life elsewhere, and the word of it is still on its way */
+        NetG.all.off += (double)far;
+        NetG.second.off += (double)far;
+        NetG.all.offs++;
+        NetG.second.offs++;
+        if ((double)far > NetG.all.offMost) NetG.all.offMost = (double)far;
+        if ((double)far > NetG.second.offMost) NetG.second.offMost = (double)far;
+    }
     /* The host uses a command a part of a frame earlier or later than it was made here: up to 15 units at full run mean
      * nothing. What lasts, and what is more, is taken in, faster the more it is. */
     part = far > FAR ? 1.0f : far > 48.0f ? 0.5f : far > 16.0f ? 0.2f : 0.08f;
@@ -658,7 +726,7 @@ static void compare(void)
 }
 
 /* One frame of his movement, as SV_RunServerThink and the actor's motion do it at the host. */
-static void step(const EngineCommand *c, const char *routine, float dt)
+static void step(const EngineCommand *c, uint32_t routine, float dt)
 {
     World *w = Engine_World();
     Entity *e = Entity_At(Engine_EntityPool(), N->slot);
@@ -756,28 +824,50 @@ static void command_send(const EngineCommand *c, float dt, int ahead)
 /* ---- the picture --------------------------------------------------------------------------------------------- */
 
 /* The states' actors into the engine's pool, in the form the drawing, the sounds and the mover read (engine_demo.c does
- * the same with a recording's). */
+ * the same with a recording's). Only those that have changed, and those that were moved ahead of the states for the last
+ * picture: on a 3DS every actor that is touched costs forty misses of its cache. */
+static int actor_show(int slot)         /* 1 = another brush than before, or one no more */
+{
+    const Entity *from = &N->pool.slots[slot];
+    Entity       *to = &Engine_EntityPool()->slots[slot];
+    const int     there = Entity_IsPresent(from);
+    const int16_t brush = there && Entity_HasFlag(from, ENTITY_FLAG_POLYOBJ) ? (int16_t)Entity_GetInt(from, ENTITY_O_UNION_08 / 4u) : -1;
+    const int     other = brush != N->brush[slot];
+
+    if (!there && !N->was[slot])
+        return 0;
+    Engine_EntityPool()->liveCount += (uint32_t)there - N->was[slot];
+    N->was[slot] = (uint8_t)there;
+    N->brush[slot] = brush;
+    Clactors_FromWire(Engine_Clactors(), slot, from);
+    Clactors_ToEntity(Engine_Clactors(), slot, to);
+    Clactors_SyncEntity(Engine_Clactors(), to, slot);
+    return other;
+}
+
 static void actors_show(void)
 {
-    ClactorsArray *cl = Engine_Clactors();
-    EntityPool    *view = Engine_EntityPool();
-    WorldPlayers  *wp = EnginePlayers_Table();
-    int            slot, i;
+    WorldPlayers *wp = EnginePlayers_Table();
+    EntityPool   *view = Engine_EntityPool();
+    uint16_t     *list = N->state.drawn;
+    int           n = NetStateClient_Show(&N->state, &N->pool), i, all = 0;
 
-    view->liveCount = 0;
-    for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
-        const int there = Entity_IsPresent(&N->pool.slots[slot]);
-
-        if (!there && !N->was[slot])
-            continue;
-        N->was[slot] = (uint8_t)there;
-        Clactors_FromWire(cl, slot, &N->pool.slots[slot]);
-        Clactors_ToEntity(cl, slot, &view->slots[slot]);
-        view->liveCount += (uint32_t)there;
-    }
+    for (i = 0; i < N->agains; i++)     /* one may be there twice */
+        if (n < ENTITY_MAX_SLOTS)
+            list[n++] = (uint16_t)N->again[i];
+    N->agains = 0;
+    for (i = 0; i < n; i++)
+        all |= actor_show(list[i]);
+    WorldEffects_Follow(list, n, all);  /* brushes follow their actors, nothing moves */
     for (i = 0; i < ENGINE_PLAYERS_MAX; i++)            /* the states say nothing of health */
         if (wp->p[i].active && slot_ok(wp->p[i].entity) && N->was[wp->p[i].entity])
             Entity_SetHealth(&view->slots[wp->p[i].entity], wp->p[i].flags & 1u ? 100 : 0);
+}
+
+static void ahead_of(int slot)          /* it is to be put back before the next picture */
+{
+    if (N->agains < (int)(sizeof N->again / sizeof N->again[0]))
+        N->again[N->agains++] = slot;
 }
 
 /* What is fixed to him, as far as he is ahead of the states and turned by as much. */
@@ -799,6 +889,7 @@ static void parts_show(const float ahead[3], float turn)
         Entity_GetOrigin(&N->pool.slots[N->part[i]], o);
         o[0] -= p[0];
         o[1] -= p[1];
+        ahead_of(N->part[i]);
         Entity_SetOrigin(e, p[0] + ahead[0] + c * o[0] - s * o[1], p[1] + ahead[1] + s * o[0] + c * o[1], o[2] + ahead[2]);
         Entity_SetFloat(e, ENTITY_O_YAW / 4u, Entity_GetFloat(&N->pool.slots[N->part[i]], ENTITY_O_YAW / 4u) + turn);
     }
@@ -869,7 +960,7 @@ void EngineNet_ClientFrame(float dt)
 {
     World        *w = Engine_World();
     EngineCommand c;
-    const char   *routine;
+    uint32_t      routine;
     float         ahead[3] = { 0.0f, 0.0f, 0.0f }, turn = 0.0f;
     const double  began = PAL_Time_Seconds();
     int           moves;
@@ -877,13 +968,11 @@ void EngineNet_ClientFrame(float dt)
     if (N == NULL || !N->level || w == NULL)
         return;
     N->shown = NetStateClient_Clock(&N->state, EngineNet_Ms());
-    (void)NetStateClient_Show(&N->state, &N->pool);
     actors_show();
     w->time = N->own.host.time != 0u ? N->own.host.clock + (float)(EngineNet_Ms() - N->own.hostAt) * 0.001f : (float)N->shown * 0.001f;
     due();
     if (!N->level)
         return;
-    WorldEffects_Tick(0.0f);            /* brushes follow their actors, nothing moves */
     Engine_SetPlayerSlot(N->slot >= 0 && Entity_IsLive(Engine_EntityPool(), N->slot) ? N->slot : -1);
 
     memset(&c, 0, sizeof c);
@@ -908,12 +997,13 @@ void EngineNet_ClientFrame(float dt)
     if (N->own.fresh)
         compare();
     routine = N->own.known && N->own.valid && N->alive && N->running && N->slot >= 0 &&
-              (Entity_GetRaw(&N->own.e, ENTITY_O_PCSAV_FLAG / 4u) & 0x4000u) == 0u ? control() : NULL;
-    moves = routine != NULL;
+              (Entity_GetRaw(&N->own.e, ENTITY_O_PCSAV_FLAG / 4u) & 0x4000u) == 0u ? control() : 0u;
+    moves = routine != 0u;
     N->input++;
     if (moves) {
         Kept *k = &N->own.kept[N->input % KEPT];
 
+        ahead_of(N->slot);
         step(&c, routine, dt > 0.1f ? 0.1f : dt);
         moves = N->own.known;
         k->number = N->input;

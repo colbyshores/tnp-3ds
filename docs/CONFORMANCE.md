@@ -38,13 +38,13 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 | Camera | Retail (start view) | heights, ceilings and death view not compared |
 | Input, key bindings | Audited (partly), Self | default keys differ from retail on purpose |
 | Console, settings | Audited (partly), Self | the `+%%name` forms are missing |
-| Menu | Audited, Self | multiplayer's Host Game and Join Game are greyed out; network games start from the command line |
+| Menu | Audited, Self | multiplayer's Choose Game and Host Options are one screen, without teams, handicap and skill |
 | Saved games | Self | own format; retail saves cannot be read |
 | PDD | Audited (partly), Self | pictures do not move; no comparison with retail |
 | Sound effects | Audited, Self | never compared with recorded retail sound |
 | Music | Self | the synthesiser's instruments are the port's own |
 | Cutscenes, demo loop | Pictures and sound equal to ffmpeg's; rest Audited, Self | - |
-| Network, recordings | Retail (reading), Self (rest) | network games: from the command line only, tried between PC processes; not compatible with the original |
+| Network, recordings | Retail (reading), Self (rest) | network games: tried between PC processes and with an Old 3DS over Wi-Fi; not compatible with the original |
 | PAL, desktop | Self | only Linux was built |
 | PAL, 3DS | Self (emulator, console) | recorded keys on an Old 3DS to the ending; no play by hand on record |
 | Asset tools | Retail | lighting simpler than FACIFY's; no MnuGen |
@@ -54,7 +54,8 @@ A subsystem usually has parts in several classes. The rating in a heading is for
 
 Nothing is known that stops the single-player game on Recruit. Open:
 
-1. **Multiplayer only from the command line or console** (`docs/MULTIPLAYER.md`); the menu for it is missing, and it has not been played on a 3DS.
+1. **Multiplayer:** teams, handicap and the other rules of Host Options cannot be chosen; of the six games only Kill at Will was tested at length
+   (`docs/MULTIPLAYER.md`).
 2. **Names over players** are not drawn by the 3D-card renderer. Only network games have them.
 3. **Scripts:** operators on strings, bit operators on floats, and POP and CALL with other types stop a
    script, where retail goes on with the bare value. No shipped script was found that does this
@@ -301,7 +302,7 @@ no longer retail's `userdef.cfg` (which is read once).
 
 **Matches.** Order, texts, ranges and steps of the items (`menu-values.md`, `save-menu-pdd.md`);
 153 checks†. Volume, mouse, joystick and the sensitivities work; keys can be remapped.
-**Gaps.** Multiplayer opens, but its Host Game and Join Game are greyed out. CD entries are too when no tracks are there.
+**Gaps.** Host Options lacks Zoners, Skill, Handicap, Team Play, Team and Respawning. CD entries are greyed out when no tracks are there.
 **Port decision.** Video Modes offers the renderer and its light instead of screen modes. Without a 3D chip the choice is
 kept and a line says that there is none.
 **Not verified.** The look against the captured retail menu pictures.

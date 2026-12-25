@@ -620,6 +620,8 @@ static void phase_input(void)
 
     if (Menu_IsOpen()) {
         InputMenuAction a;
+
+        Menu_Frame();
         while ((a = Input_TakeMenuAction()) != INPUT_MENU_NONE) {
             int was_video = Menu_OnVideoScreen();
             if (a == INPUT_MENU_UP)            Menu_Move(-1);
@@ -728,7 +730,10 @@ static void server_update(void)
      * still run so the console frame ring and audio stay responsive. */
     EngineLevel_Frame();              /* the safe point for a pending level change */
     if (EngineNet_Joined()) {         /* another machine runs it */
+        int was = Prof_Enter(PROF_NET);
+
         EngineNet_ClientFrame((float)fr.frame_time);
+        Prof_Leave(was);
         Scene_SetAnimTime(World_Time(w));
         return;
     }
@@ -762,8 +767,12 @@ static void server_update(void)
 
 static void phase_server_update(void)
 {
+    int was;
+
     server_update();
+    was = Prof_Enter(PROF_NET);
     EngineNet_After((float)fr.frame_time);     /* also when the world stands still */
+    Prof_Leave(was);
 }
 
 /* VID service pair VID_FlipFrame 0x47e630 / VID_ClearPaletteCache 0x4848e0
@@ -1038,7 +1047,8 @@ static void phase_render(void)
             g_over = (uint8_t *)g_unfinished[0].over;
         }
         Scene_RunPictures(stands ? 0.0f : (float)fr.frame_time);   /* 0x486a67: with every picture of the world */
-        Engine_SyncClactors();
+        if (!EngineNet_Joined())            /* there it is done with each actor that changes */
+            Engine_SyncClactors();
         /* 0x48bd30 runs just before the picture, with the client's time step (DAT_006bc684). */
         (void)Ren_ParticleThink(Engine_Particles(), stands ? 0.0f :
                                 fr.frame_time > 0.1 ? 0.1f
@@ -1259,7 +1269,7 @@ static void profile_line(const char *what, const double *sec, const unsigned *ca
 {
     static const char *const name[PROF_COUNT] = {
         "other", "input", "scripts", "motion", "effects", "query", "walk", "faces",
-        "bake", "spans", "sprites", "hud", "present"
+        "bake", "spans", "sprites", "hud", "present", "net", "wait"
     };
     char   line[400];
     size_t at;
@@ -1377,7 +1387,9 @@ void Engine_Frame(void)
         profile_frame();
         return;                       /* a recording was played instead of the game */
     }
+    was = Prof_Enter(PROF_NET);
     EngineNet_Before((float)fr.frame_time);
+    Prof_Leave(was);
     phase_demo_cmds();
     phase_tic_pump();
     was = Prof_Enter(PROF_INPUT);

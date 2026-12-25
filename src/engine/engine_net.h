@@ -9,11 +9,14 @@
  *   --name NAME           --port N   --local (only this machine, for tests)
  *   --net-bad LOSS DELAY VARY        for tests: what arrives is lost (%), late (ms) and uneven (ms)
  *   --net-trace           a line for every player in every frame, to compare two machines
- * Console: host MAP [game] [score] [minutes], connect A.B.C.D, disconnect, name.
+ * Console: host MAP [game] [score] [minutes] [computer players], connect A.B.C.D [port], disconnect, name.
+ * Kept in the settings: name, net_address (the last one), and what Host Game was set to: host_game, host_map, host_score,
+ * host_minutes, host_bots.
  */
 #ifndef TNP_ENGINE_NET_H
 #define TNP_ENGINE_NET_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #include "engine_level.h"
@@ -21,6 +24,7 @@
 
 struct NetStatState;
 
+void EngineNet_Variables(void);         /* those that are kept; before the settings are read */
 void EngineNet_Init(void);              /* after EnginePlayers_Init */
 void EngineNet_Shutdown(void);
 
@@ -37,6 +41,7 @@ void EngineNet_Stop(void);
 
 int  EngineNet_Joined(void);            /* 1 = the game on the screen runs at another machine */
 int  EngineNet_Active(void);            /* 1 = host or joined, or about to be */
+int  EngineNet_RealTime(void);          /* 1 = that, or --local: a script plays at the clock's pace, too */
 
 /* ---- for the frame (engine_frame.c) ---------------------------------------- */
 
@@ -70,5 +75,13 @@ typedef struct EngineNetGame {
 #define ENGINE_NET_GAMES 8
 void EngineNet_Look(int on);            /* listen for them, or no more */
 int  EngineNet_Games(const EngineNetGame **list);       /* heard of within the last five seconds */
+/* For the menu (MenuHost): the i-th of them in words, and as `connect` takes it. 0 = there is none. */
+int  EngineNet_GameText(int i, char *line, size_t cap, char *more, size_t moreCap);
+int  EngineNet_GameWhere(int i, char *out, size_t cap);
+int  EngineNet_LookWorks(void);         /* 0 = there is no network to look in */
+/* A connection that has not led into a game yet is given up; any other goes on. */
+void EngineNet_Cancel(void);
+/* The game that runs here goes on for one alone: the guests are told so, before the time it takes to load. */
+void EngineNet_PlayAlone(void);
 
 #endif /* TNP_ENGINE_NET_H */

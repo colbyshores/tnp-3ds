@@ -65,7 +65,7 @@ avi||cc $CF -g -fsanitize=address,undefined ../pal/tests/avi_selftest.c ../pal/c
 avi-ffmpeg|m|cc $CF ../pal/tests/avi_dump.c ../pal/common/avi.c -o $W/avi_dump && python3 -I ../pal/tests/avi_ffmpeg.py $W/avi_dump $A
 levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && $W/level $T $M
 net-match|p|python3 -I tests/engine_net_match.py $ENG $T $M $W/netmatch
-net-both|p|$LINK -D_DEFAULT_SOURCE -Wl,--wrap=NetLink_Send tests/engine_net_selftest.c $LIBS -o $W/netboth && mkdir -p $W/save12 && cd $W/save12 && set -o pipefail && $W/netboth $T $M 2>&1 | grep -av 'INFO: '
+net-both|p|$LINK -D_DEFAULT_SOURCE -Wl,--wrap=NetLink_Send,--wrap=PAL_Time_Seconds tests/engine_net_selftest.c $LIBS -o $W/netboth && mkdir -p $W/save12 && cd $W/save12 && set -o pipefail && $W/netboth $T $M 2>&1 | grep -av 'INFO: '
 netgame|p|$LINK tests/engine_netgame_selftest.c $LIBS -o $W/netgame && mkdir -p $W/save10 && cd $W/save10 && set -o pipefail && $W/netgame $T $M 2>&1 | grep -av 'INFO: '
 flics|p|$LINK -Wl,--wrap=PAL_Video_SetPalette tests/engine_flic_selftest.c $LIBS -o $W/flics && mkdir -p $W/save5 && cd $W/save5 && set -o pipefail && $W/flics $T $M 2>&1 | grep -av 'INFO: frame'
 demo-loop|D|$LINK tests/engine_demo_selftest.c $LIBS -o $W/dloop && mkdir -p $W/save6 && cd $W/save6 && set -o pipefail && $W/dloop $T $M $P 2>&1 | grep -av 'INFO: frame'

@@ -358,13 +358,43 @@ static unsigned level_flags(const char *mapName)
     return flags;
 }
 
+static const unsigned k_mode_bit[7] = { 0x40, 1, 2, 4, 8, 0x10, 0x20 };
+
+/* What the original's maps say (level_flags); reading all of them, 45 MB, only for the menu would take too long on a 3DS.
+ * The three that were made for it first. engine_level_selftest.c compares this with the maps. */
+static const struct { const char *name; unsigned modes; } k_arena[] = {
+    { "KAW1", 0x3d }, { "KAW2", 0x3d }, { "KAW3", 0x3f }, { "COMPANY", 0x1f }, { "PRISON", 0x3b }, { "DOWNTOWN", 0x0b },
+    { "TRANSIT", 0x3f }, { "SEWER", 0x3f }, { "ZOO", 0x3f }, { "NUCLEAR", 0x3f }, { "MDEPOT", 0x3f }, { "BAMC", 0x0f },
+    { "MCC", 0x3f }, { "CAMPUS", 0x0f }, { "RIVER", 0x0b }, { "MALL", 0x3f }, { "MISSION", 0x3f }, { "CATHEDRA", 0x3f },
+    { "ILABS", 0x3f }, { "PROVING", 0x1b }, { "COLOSSUS", 0x0f }, { "DOME", 0x0f }, { "GENERATE", 0x0b }
+};
+
+const char *EnginePlayers_Arena(int game, int i)
+{
+    static signed char there[sizeof k_arena / sizeof k_arena[0]];       /* 0 = not looked yet */
+    size_t             k;
+
+    for (k = 0; game >= 1 && game <= 6 && k < sizeof k_arena / sizeof k_arena[0]; k++) {
+        if ((k_arena[k].modes & k_mode_bit[game]) == 0u)
+            continue;
+        if (there[k] == 0) {
+            char path[32];
+
+            snprintf(path, sizeof path, "MAPS\\%s.VBM", k_arena[k].name);
+            there[k] = Resource_Exists(path) ? 1 : -1;
+        }
+        if (there[k] > 0 && i-- == 0)
+            return k_arena[k].name;
+    }
+    return NULL;
+}
+
 int EnginePlayers_LevelAvailable(const char *mapName)
 {
-    static const unsigned bit[7] = { 0x40, 1, 2, 4, 8, 0x10, 0x20 };
     unsigned f = level_flags(mapName);
     int      mode = Console_GetInt("rule_netgame", 0);
 
-    return (f & 0x80u) != 0u && (f & (mode >= 0 && mode < 7 ? bit[mode] : 1u)) != 0u;
+    return (f & 0x80u) != 0u && (f & (mode >= 0 && mode < 7 ? k_mode_bit[mode] : 1u)) != 0u;
 }
 
 /* ---- provider -------------------------------------------------------------- */

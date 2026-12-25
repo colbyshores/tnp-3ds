@@ -133,6 +133,8 @@ static struct {
     EngineNetRules   net, next;         /* .type 0 = the game for one; next: of the `map` that was asked for */
     float            scoreTold, timeTold;       /* the limits the players know of */
     double           endedAt;
+    double           askedAt, stayedAt;         /* an exit was offered; he let the time for it pass */
+    int              askedLeft, stayed;         /* the seconds that are shown; that player */
     int              disconnected;
     int              client;            /* the game runs at another machine (engine_net.c) */
     int              slot;              /* REQ_LOAD */
@@ -226,21 +228,37 @@ static void text_line(const char *prefix, const char *text, int flags)
     Hud_Effects_PushCenterprint(line, 1.0e9f, flags);
 }
 
+/* PORT DECISION: at an exit all players wait for the one who chooses, but not for ever. */
+#define CHOICE_MOST 30.0                /* s; then he stays */
+#define CHOICE_REST 10.0                /* s until he is asked again */
+
+static int others_wait(void) { return L.net.type != 0 && (L.client || EnginePlayers_Others()); }
+
+int EngineLevel_ChoiceLeft(void)
+{
+    const double left = L.askedAt + CHOICE_MOST - Engine_TotalTime();
+
+    return !at_exit() || !others_wait() ? 0 : left > 1.0 ? (int)left : 1;
+}
+
 static void text_show(void)
 {
-    int i;
+    char left[24] = "";
+    int  i;
 
+    if (EngineLevel_ChoiceLeft() > 0)
+        snprintf(left, sizeof left, " (%d)", EngineLevel_ChoiceLeft());
     text_clear();
     if (L.state == ENGINE_LEVEL_GOTO) {
         int         n = World_LevelForName(L.target);
-        text_line("Leave for:", "", 0xfe);
+        text_line("Leave for:", left, 0xfe);
         text_line("> ", n > 0 ? World_LevelTitle(n) : L.target, 0xff);
     } else if (L.state == ENGINE_LEVEL_CHOICE && !chooses()) {
-        text_line("Waiting for", "", 0xfe);
+        text_line("Waiting for", left, 0xfe);
         text_line("", EnginePlayers_Table()->p[L.chooser].name, 0xff);
     } else if (L.state == ENGINE_LEVEL_CHOICE) {
         if (L.choices < HUD_CENTERPRINT_SLOTS)
-            text_line("Leave for:", "", 0xfe);
+            text_line("Leave for:", left, 0xfe);
         for (i = 0; i < L.choices; i++)
             text_line(i == L.selected ? "> " : "  ", World_LevelTitle(L.choice[i]),
                       i == L.selected ? 0xff : 0xfe);
@@ -979,36 +997,43 @@ int EngineLevel_HostGame(const char *mapName, const EngineNetRules *r)
     return 1;
 }
 
-/* The best five, in the lines at the top. PORT DECISION: retail draws a table (0x4357a0). */
-static void scores_show(void)
-{
-    const WorldPlayers *wp = EnginePlayers_Table();
-    unsigned            told = 0u;
-    int                 line, i;
-
-    text_clear();
-    for (line = 0; line < HUD_CENTERPRINT_SLOTS; line++) {
-        char words[32];
-        int  best = -1;
-
-        for (i = 0; i < ENGINE_PLAYERS_MAX; i++)
-            if (wp->p[i].active && (told >> i & 1u) == 0u && (best < 0 || wp->p[i].score > wp->p[best].score))
-                best = i;
-        if (best < 0)
-            break;
-        told |= 1u << best;
-        snprintf(words, sizeof words, "%-15.15s %5d", wp->p[best].name, (int)(int16_t)wp->p[best].score);
-        text_line("", words, best == EnginePlayers_Local() ? 0xff : 0xfe);
-    }
-}
-
 static void ended(void)
 {
     L.state = ENGINE_LEVEL_ENDED;
     L.endedAt = Engine_TotalTime();
     if (Menu_IsOpen())                                  /* the scores first; and "use" there is not meant for them */
         Menu_Close();
-    scores_show();
+    text_clear();                                       /* 0x421150; the table of the scores is the HUD's (hud_scores.c) */
+    text_line("End of game", "", 0xfe);
+    text_line(L.client ? "The next one follows" : "Hit USE to continue", "", 0xff);
+}
+
+/* Once a frame while an exit is on the screen. The one who has joined only counts along: the host decides. */
+static void choice_wait(void)
+{
+    char line[64];
+
+    if (!at_exit() || !others_wait() || L.request != REQ_NONE)
+        return;
+    if (!L.client && Engine_TotalTime() > L.askedAt + CHOICE_MOST) {
+        const int player = L.state == ENGINE_LEVEL_CHOICE ? L.chooser : EnginePlayers_Local();
+
+        L.stayed = player;
+        L.stayedAt = Engine_TotalTime();
+        EngineLevel_Cancel();
+        snprintf(line, sizeof line, "%.15s stays here", EnginePlayers_Table()->p[player].name);
+        EnginePlayers_Tell(3.0f, 0xfe, 1, line);
+    } else if (EngineLevel_ChoiceLeft() != L.askedLeft) {
+        L.askedLeft = EngineLevel_ChoiceLeft();
+        text_show();
+    }
+}
+
+static int has_stayed(int player)
+{
+    const double since = Engine_TotalTime() - L.stayedAt;
+
+    return L.net.type != 0 && !L.client && player == L.stayed && since >= 0.0 && since < CHOICE_REST;
 }
 
 static void game_over(World *w)
@@ -1391,6 +1416,9 @@ void EngineLevel_Frame(void)
     EnginePlayers_Frame((float)Engine_FrameTime());
     if (w == NULL || pool == NULL || w->msg.running)
         return;
+    choice_wait();
+    if (L.net.type != 0 && !L.client && L.request == REQ_MAP && L.next.type == 0)
+        EngineNet_PlayAlone();          /* those who have joined are told, not left standing */
     if (L.client) {                     /* the levels change at the host; a game of one's own ends this one */
         if (req == REQ_NONE)
             return;
@@ -1483,8 +1511,9 @@ void EngineLevel_OfferTo(int player, const int *levels, int count)
         if (name != NULL && name[0] != '\0')
             valid[n++] = levels[i];
     }
-    if (n == 0 || player < 0 || player >= ENGINE_PLAYERS_MAX)
+    if (n == 0 || player < 0 || player >= ENGINE_PLAYERS_MAX || has_stayed(player))
         return;                         /* an offer already on screen stays */
+    L.askedAt = Engine_TotalTime();
     L.chooser = player;
     memcpy(L.choice, valid, sizeof L.choice);
     L.choices = n;
@@ -1495,7 +1524,10 @@ void EngineLevel_OfferTo(int player, const int *levels, int count)
 
 void EngineLevel_OfferGoto(const char *mapName)
 {
+    if (has_stayed(EnginePlayers_Local()))
+        return;
     copy_name(L.target, mapName);
+    L.askedAt = Engine_TotalTime();
     L.state = ENGINE_LEVEL_GOTO;
     text_show();
 }
@@ -1679,6 +1711,7 @@ static void cmd_disconnect(int argc, char **argv)
 {
     (void)argc; (void)argv;
     PAL_Log("Disconnecting....");
+    EngineNet_Cancel();
     stop_playing();
 }
 
@@ -1741,6 +1774,7 @@ void EngineLevel_Init(void)
     next_is_for_one();
     L.chooser = 0;
     L.client = 0;
+    L.stayed = -1;
     L.state = ENGINE_LEVEL_RUNNING;
     L.request = REQ_NONE;
     L.saving = 0;

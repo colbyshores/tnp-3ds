@@ -1585,6 +1585,47 @@ void WorldEffects_Tick(float dt)
     grid_upkeep();
 }
 
+/* Who is in the grid is the host's to say: his flag came with the actor. Here only the order of linking is kept. */
+static void grid_follow(int slot)
+{
+    Entity *e = live(slot);
+
+    if (e == NULL) {
+        S.wasLive[slot] = 0u;
+        return;
+    }
+    if (Entity_HasFlag(e, F_SUBACTOR))
+        Entity_AndFlags(e, ~ENTITY_FLAG_GRID_LINKED);
+    else if (Entity_HasFlag(e, ENTITY_FLAG_GRID_LINKED) && S.pool->linkedAt[slot] <= S.linkClock &&
+             (!S.wasLive[slot] || getf(e, ENTITY_O_ORIGIN_X) != S.lastPos[slot][0] || getf(e, ENTITY_O_ORIGIN_Y) != S.lastPos[slot][1]))
+        Entity_Linked(S.pool, slot);
+    grid_note(slot, e);
+}
+
+void WorldEffects_Follow(const uint16_t *slot, int count, int all)
+{
+    int i;
+
+    if (S.pool == NULL)
+        return;
+    if (all) {
+        brushes_move(0.0f);
+        for (i = 0; i < ENTITY_MAX_SLOTS; i++)
+            grid_follow(i);
+    }
+    for (i = 0; i < count && !all; i++) {
+        Entity *e = live(slot[i]);
+        Poly   *p = e != NULL ? poly_of(e, NULL) : NULL;
+
+        if (p != NULL && p->owner == (int)slot[i]) {
+            poly_link(e, 0);
+            poly_texture(e);
+        }
+        grid_follow(slot[i]);
+    }
+    S.linkClock = S.pool->linkClock;
+}
+
 const WorldEffectsStats *WorldEffects_Stats(void) { return &S.stats; }
 
 void WorldEffects_Uninstall(void)

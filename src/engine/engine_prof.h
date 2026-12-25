@@ -16,7 +16,7 @@
 #define TNP_ENGINE_PROF_H
 
 enum {
-    PROF_OTHER,                 /* between the marks: console, camera, audio, net, log */
+    PROF_OTHER,                 /* between the marks: console, camera, audio, log */
     PROF_INPUT,
     PROF_SCRIPTS,               /* message pump + VM */
     PROF_MOTION,                /* World_Tick minus scripts, animation and queries     */
@@ -29,6 +29,8 @@ enum {
     PROF_SPRITES,               /* props, actors, particles                            */
     PROF_HUD,
     PROF_PRESENT,
+    PROF_NET,                   /* a network game, without the scripts it runs          */
+    PROF_WAIT,                  /* for the second core, in the middle of a picture      */
     PROF_COUNT
 };
 

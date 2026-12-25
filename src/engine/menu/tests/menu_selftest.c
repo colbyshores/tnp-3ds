@@ -167,8 +167,8 @@ static void test_save_load(void)
     Menu_Activate(); Menu_CaptureCancel();
     check(!Menu_Capturing() && strcmp(Menu_Title(), "REMAP CONTROLS") == 0, "Escape gives up");
     Menu_Move(28); Menu_Activate();
-    check(Menu_ItemGreyed(29) && !Menu_Capturing(), "Scores has nothing to do here");
-    Menu_Back();
+    check(!Menu_ItemGreyed(29) && Menu_Capturing(), "Scores is bound like the others");
+    Menu_Back(); Menu_Back();
     check(strcmp(Menu_Title(), "CONTROLS") == 0, "back to Controls");
     /* What this machine cannot have is grey, says why, and cannot be changed. */
     Menu_Back(); Menu_Move(1); Menu_Activate(); Menu_Move(2);
@@ -261,6 +261,127 @@ static void test_save_load(void)
     Menu_Close();
 }
 
+/* ---- network games ---- */
+
+static const char *const k_maps[] = { "KAW1", "KAW3", "SEWER" };
+static int  g_playing, g_up = 1, g_games, g_board;
+static char g_vmap[16] = "KAW3", g_vname[16] = "Ann", g_vaddress[16], g_wrote[32];
+static void net_text(const char *v, char *out, size_t cap)
+{ snprintf(out, cap, "%s", strcmp(v, "host_map") == 0 ? g_vmap : strcmp(v, "name") == 0 ? g_vname : g_vaddress); }
+static int  net_playing(void) { return g_playing; }
+static int  net_map(int game, int i, const char **name, const char **title)
+{
+    if (game == 5) i++;                     /* no KAW1 for this one */
+    *name = i < 3 ? k_maps[i] : NULL;
+    *title = i == 2 ? "Waste Treatment Plant #4" : *name;
+    return i < 3;
+}
+static int  net_game(int i, char *line, size_t cap, char *more, size_t moreCap)
+{ if (i >= g_games) return 0; snprintf(line, cap, "Bob%d  2/8", i); snprintf(more, moreCap, "Kill at will: %d", i); return 1; }
+static int  net_where(int i, char *out, size_t cap) { snprintf(out, cap, "10.0.0.%d 27150", i + 1); return 1; }
+static int  net_up(void) { return g_up; }
+static int  net_board(const char *hint, char *text, size_t cap, int digits)
+{ check(hint[0] != '\0' && cap == 16u && (digits == 0 || digits == 1), "the keyboard is told what it is for"); if (g_board > 0) snprintf(text, cap, "%s", g_wrote); return g_board; }
+static const char *took(void) { return Menu_TakePendingCommand(); }
+
+static void test_net(void)
+{
+    static const MenuHost host = { host_in_game, host_slot, host_title, NULL, NULL, host_on, host_bind, host_reset, host_cd, NULL,
+                                   host_none, host_only, host_hd, net_text, net_playing, net_map, net_game, net_where, net_up, net_board };
+
+    Menu_SetHost(&host);
+    g_ingame = 1;
+    g_board = -1;
+    Menu_Open(); Menu_Move(1); Menu_Activate();
+    check(strcmp(Menu_ItemName(2), "Player Name:") == 0 && !Menu_ItemGreyed(0) && !Menu_ItemGreyed(1), "host, join, name");
+    Menu_Move(2); Menu_Activate();
+    check(Menu_Typing() && strcmp(Menu_EntryText(), "Ann") == 0, "the name there is");
+    type("abel;\"012345678901234567890");
+    check(strcmp(Menu_EntryText(), "Annabel01234567") == 0, "fifteen letters, none that ends a command");
+    Menu_Activate();
+    check(!Menu_Typing() && strcmp(took(), "name \"Annabel01234567\"") == 0 && Menu_ItemCount() == 4, "the new one");
+    Menu_Activate(); Menu_Back();
+    check(!Menu_Typing() && took()[0] == '\0' && strcmp(Menu_Title(), "MULTIPLAYER") == 0, "Escape leaves the old one");
+    g_board = 1; snprintf(g_wrote, sizeof g_wrote, "Cy\"d;quit");
+    Menu_Activate();
+    check(!Menu_Typing() && strcmp(took(), "name \"Cydquit\"") == 0, "from the machine's own keyboard, filtered all the same");
+    g_board = 0;
+    Menu_Activate();
+    check(!Menu_Typing() && took()[0] == '\0', "given up there");
+
+    Menu_Move(2); Menu_Activate();                      /* Host Game */
+    check(strcmp(Menu_Title(), "HOST GAME") == 0 && Menu_ItemCount() == 7 && strcmp(Menu_ItemName(0), "Start") == 0, "host screen");
+    check(strcmp(value_text(1), "Kill at will") == 0 && strcmp(value_text(2), "KAW3") == 0 && strcmp(value_text(3), "20") == 0 &&
+          strcmp(value_text(4), "None") == 0 && strcmp(value_text(5), "2") == 0, "what it starts with");
+    Menu_Move(1); Menu_Adjust(-1);
+    check(took()[0] == '\0', "nothing before the first game");
+    Menu_Adjust(1);
+    check(strcmp(took(), "host_game 2;host_map KAW3") == 0 && Menu_ItemGreyed(3) && Menu_ItemGreyed(4) && !Menu_ItemGreyed(5), "Strike Force has no limits");
+    Menu_Adjust(1); Menu_Adjust(1); Menu_Adjust(1);
+    check(strcmp(took(), "host_game 5;host_map KAW3") == 0 && Menu_ItemValue(2) == 0.0f, "fewer levels, the same one");
+    Menu_Adjust(1); Menu_Activate();
+    check(strcmp(took(), "host_game 1;host_map KAW3") == 0, "Enter goes round");
+    Menu_Move(1); Menu_Adjust(1);
+    check(strcmp(took(), "host_game 1;host_map SEWER") == 0 && strcmp(value_text(2), "Waste Treatment Plant #4") == 0, "the level");
+    snprintf(g_vmap, sizeof g_vmap, "SEWER");
+    Menu_Activate();
+    check(strcmp(took(), "host_game 1;host_map KAW1") == 0, "and round again");
+    snprintf(g_vmap, sizeof g_vmap, "KAW1");
+    Menu_Move(-1); Menu_Adjust(1); Menu_Adjust(1); Menu_Adjust(1); Menu_Adjust(1);
+    check(strcmp(took(), "host_game 5;host_map KAW3") == 0, "a level that this game does not have is another one");
+    Menu_Activate(); Menu_Activate(); (void)took();
+    Menu_Move(2); Menu_Adjust(1);
+    check(strcmp(took(), "host_score 25") == 0, "in steps of five");
+    Menu_Move(1); Menu_Adjust(1);
+    check(strcmp(took(), "host_minutes 5") == 0, "minutes too");
+    Menu_Move(1); Menu_Adjust(1);
+    check(strcmp(took(), "host_bots 3") == 0 && Menu_ItemNote(5)[0] != '\0', "computer players");
+    Menu_Select(0); Menu_Activate();
+    check(!Menu_IsOpen() && strcmp(took(), "host_map KAW1;host KAW1 1 25 5 3") == 0, "Start");
+
+    Menu_Open(); Menu_Move(1); Menu_Activate(); Menu_Move(1);
+    check(!Menu_Looking(), "nobody looks yet");
+    Menu_Activate();
+    check(Menu_Looking() && strcmp(Menu_Title(), "JOIN GAME") == 0 && Menu_ItemCount() == 2 && strcmp(Menu_ItemName(0), "Type an Address") == 0 &&
+          strstr(Menu_ItemNote(0), "Looking") != NULL, "no games yet");
+    g_up = 0;
+    check(strstr(Menu_ItemNote(0), "no network") != NULL, "and no network");
+    g_up = 1; g_games = 2;
+    Menu_Frame();
+    check(Menu_ItemCount() == 4 && Menu_Selected() == 2 && strcmp(Menu_ItemName(1), "Bob1  2/8") == 0, "games appear above the hand");
+    Menu_Move(-1);
+    check(strcmp(Menu_ItemNote(1), "Kill at will: 1") == 0, "what it is");
+    Menu_Activate();
+    check(strcmp(took(), "connect 10.0.0.2 27150") == 0, "join it");
+    g_games = 1; Menu_Frame();
+    check(Menu_ItemCount() == 3 && Menu_Selected() == 1, "a game has gone");
+    g_board = -1;
+    Menu_Activate(); type("19a2.1x68.0.7");
+    check(strcmp(Menu_EntryText(), "192.168.0.7") == 0, "only an address");
+    g_games = 3; Menu_Frame();
+    check(Menu_Typing() && Menu_Selected() == 3, "writing goes on when games appear");
+    Menu_Activate();
+    check(strcmp(took(), "connect 192.168.0.7") == 0, "to that address");
+    Menu_Tell("Connecting to\n192.168.0.7", 1, 0);
+    check(Menu_IsOpen() && !Menu_Looking() && Menu_ItemCount() == 1 && strcmp(Menu_ItemName(0), "Cancel") == 0 && Menu_ItemAt(200, 140) == 0, "it says so");
+    Menu_Back();
+    check(strcmp(took(), "disconnect") == 0 && strcmp(Menu_Title(), "JOIN GAME") == 0, "Escape gives up");
+    Menu_Tell("The game is full", 0, 0); Menu_Activate();
+    check(took()[0] == '\0' && strcmp(Menu_Title(), "JOIN GAME") == 0, "OK leads back");
+    Menu_Tell("There is no network", 0, 1); Menu_Activate();
+    check(strcmp(Menu_Title(), "HOST GAME") == 0, "or to Host Game");
+    Menu_Back(); Menu_Back();
+    g_playing = 1;
+    check(Menu_ItemGreyed(2) && Menu_ItemGreyed(3) && Menu_ItemNote(2)[0] != '\0', "no saved games with others");
+    Menu_Activate();
+    check(Menu_ItemCount() == 2 && strcmp(Menu_ItemName(0), "Leave the Game") == 0, "in a game");
+    Menu_Activate();
+    check(strcmp(took(), "disconnect") == 0 && strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0, "leaving");
+    g_playing = g_games = 0;
+    Menu_SetHost(NULL);
+    Menu_Close();
+}
+
 int main(void)
 {
     uint8_t  blob[4 + 4 * 4 + 4 * (8 + 4)];
@@ -314,10 +435,8 @@ int main(void)
 
     Menu_Open();
     Menu_Move(1); Menu_Activate();         /* Multiplayer */
-    check(Menu_ItemCount() == 3, "multiplayer screen");
-    Menu_Activate();                       /* Host Game parked */
-    check(Menu_IsOpen() && Menu_Selected() == 0, "host is parked");
-    Menu_Move(2); Menu_Activate();         /* Back */
+    check(Menu_ItemCount() == 4, "multiplayer screen");
+    Menu_Move(3); Menu_Activate();         /* Back */
     check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 1,
           "Back returns to the parent item");
 
@@ -575,6 +694,7 @@ int main(void)
     Menu_Back(); Menu_Back();
     Menu_Close();
 
+    test_net();
     test_save_load();
 
     /* drawing */

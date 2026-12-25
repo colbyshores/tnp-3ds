@@ -21,6 +21,7 @@
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "hud/hud_effects.h"
+#include "hud/hud_scores.h"
 #include "input/input.h"
 #include "input/inventory.h"
 #include "menu/menu.h"
@@ -318,6 +319,20 @@ static void test_choice(void)
     CHECK(EngineLevel_IsFrozen());
     EngineLevel_Answer(1, -1);
     CHECK(!EngineLevel_IsFrozen());
+    /* He says nothing: after 30 seconds he stays, and is not asked again at once. */
+    EngineLevel_OfferTo(1, offer, 2);
+    frames(1);
+    CHECK(EngineLevel_ChoiceLeft() >= 29);
+    frames(28 * 30);
+    CHECK(EngineLevel_IsFrozen() && EngineLevel_ChoiceLeft() >= 1 && EngineLevel_ChoiceLeft() <= 2);
+    frames(3 * 30);
+    CHECK(!EngineLevel_IsFrozen() && EngineLevel_ChoiceLeft() == 0);
+    EngineLevel_OfferTo(1, offer, 2);
+    CHECK(!EngineLevel_IsFrozen());
+    frames(10 * 30);
+    EngineLevel_OfferTo(1, offer, 2);
+    CHECK(EngineLevel_IsFrozen());
+    EngineLevel_Answer(1, -1);
     EngineLevel_OfferTo(3, offer, 2);
     CHECK(EngineLevel_IsFrozen());
     EnginePlayers_Leave(3);
@@ -399,6 +414,30 @@ static void test_limits(void)
     CHECK(EngineLevel_State() == ENGINE_LEVEL_RUNNING);
     frames(60);
     CHECK(EngineLevel_State() == ENGINE_LEVEL_ENDED && R.over == 2);
+}
+
+static void test_scores(void)
+{
+    static WorldPlayers wp;
+    static uint8_t      fb[320 * 200];
+    Hud_Score           s[HUD_SCORES_MOST];
+    int                 i;
+
+    World_PlayersInit(&wp);
+    for (i = 0; i < 4; i++) {
+        wp.p[i].active = 1;
+        wp.p[i].score = i == 1 ? 7 : i == 3 ? -2 : 3;
+        snprintf(wp.p[i].name, sizeof wp.p[i].name, "P%d", i);
+    }
+    CHECK(Hud_Scores_List(&wp, 1, 2, s) == 4 && s[0].player == 1 && s[1].player == 0 && s[2].player == 2 && s[3].player == 3);
+    CHECK(s[2].here && strcmp(s[2].name, "[P2]") == 0 && !s[0].hasMore && s[3].points == -2);
+    wp.p[0].score = 3 | 2 << 16;                        /* Arsenal: two numbers in one */
+    wp.p[1].score = -65536;
+    CHECK(Hud_Scores_List(&wp, 4, 0, s) == 4 && s[3].player == 1 && s[3].points == 0 && s[3].more == -1 && s[3].hasMore);
+    CHECK(s[1].player == 0 && s[1].points == 3 && s[1].more == 2);
+    CHECK(Hud_Scores_Signature(&wp, 4, 0) != Hud_Scores_Signature(&wp, 4, 1));
+    CHECK(Hud_Scores_Draw(fb, 320, 200, &wp, 1, 0, "KAW3", Menu_Font()) > 200);
+    CHECK(Hud_Scores_Draw(fb, 320, 200, &wp, 1, 0, "KAW3", NULL) == 0);
 }
 
 static void test_bots(void)
@@ -538,7 +577,7 @@ static void test_review(void)
     Menu_Open();
     Console_StuffCmd("rule_timelimit 0.02", 0);
     frames(60);
-    CHECK(EngineLevel_State() == ENGINE_LEVEL_ENDED && !Menu_IsOpen() && Hud_Effects_CenterprintCount() >= 3);
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_ENDED && !Menu_IsOpen() && Hud_Effects_CenterprintCount() == 2);
 
     /* 1: the player here at another place of the table. */
     EnginePlayers_LeaveAll();
@@ -642,6 +681,7 @@ int main(int argc, char **argv)
     test_warp();
     test_menu_and_saves();
     test_limits();
+    test_scores();
     test_bots();
     test_review();
     EnginePlayers_SetRemote(NULL);

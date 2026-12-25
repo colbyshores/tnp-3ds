@@ -12,7 +12,9 @@
  *   Save Game / Load Game: slots 1..8 (0x4F5BE0, 0x4F7BB8), Load also the quicksave
  *   Credits: TEXT\CREDITS.TXT, scrolled with up/down
  *   Single Player: Recruit / Mercenary / Commando / Legionnaire / Back
- *   Multiplayer: Host Game / Join Game / Back        (parked: netcode)
+ *   Multiplayer: Host Game / Join Game / Player Name / Back; in a network game Leave the Game / Back
+ *     Host Game: Start and what is played (retail's Choose Game and Host Options, 0x4FDB40 and 0x4FFB18, on one screen)
+ *     Join Game: the games found in the network, and an address to type (retail: Choose Session, 0x503AC8)
  *   Options: Controls / Audio / Video / Back
  *     Controls (0x507A78): Remap Controls / Joystick / X,Y JoySensitivity
  *                          / Mouse / X,Y MouseSensitivity / Back
@@ -84,9 +86,26 @@ typedef struct MenuHost {
     int         (*noChip)(void);                             /* the 3D card was asked for and is not there */
     int         (*chipOnly)(void);                           /* this machine's pictures are the chip's */
     int         (*hdPresent)(void);                          /* there is a pack of remade textures */
+    /* Network games. */
+    void        (*text)(const char *cvar, char *out, size_t cap);    /* a variable that holds words */
+    int         (*netPlaying)(void);                         /* a game with others is on */
+    int         (*netMap)(int game, int i, const char **name, const char **title);  /* the i-th map for it; 0 = no more */
+    int         (*netGame)(int i, char *line, size_t cap, char *more, size_t moreCap);      /* the i-th found; 0 = no more */
+    int         (*netWhere)(int i, char *out, size_t cap);   /* its address and port, as `connect` takes them */
+    int         (*netUp)(void);                              /* 0 = there is no network */
+    /* The machine's own keyboard: 1 = `text` is what was written, 0 = given up, -1 = it has none and the keys write. */
+    int         (*keyboard)(const char *hint, char *text, size_t cap, int digits);
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 void Menu_Refresh(void);     /* read the variables of the open screen again */
+
+/* A screen that says something: how a network game is coming about (`waiting`: Cancel gives up, with `disconnect`), or
+ * why there is none (OK leads back, to Join Game or, `host`, to Host Game). Lines are parted by \n. */
+void Menu_Tell(const char *text, int waiting, int host);
+/* 1 while the found games are on the screen: look for them. */
+int  Menu_Looking(void);
+/* Before each picture while the menu is open: the found games come and go. */
+void Menu_Frame(void);
 
 int  Menu_ItemGreyed(int index);
 /* Why a grey item is grey, "" when there is nothing to say. Shown under the list. */

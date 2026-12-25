@@ -118,7 +118,7 @@ int EngineNet_Begin(void)
 {
     if (g_name[0] != '\0')
         set_name(g_name);
-    if (O.join || O.host[0] != '\0')
+    if (O.join || O.host[0] != '\0' || NetG.local)
         Engine_SetFixedStep(0.0);       /* a --script plays in the time all machines have */
     if (O.join) {
         if (!EngineNet_Join(O.ip, NetG.port))
@@ -205,7 +205,9 @@ const char *EngineNet_Reason(uint32_t reason)
     case NETGONE_SCRIPTS:   return "Different TNP.VPK";
     case NETGONE_MAP:       return "Different MAPS.VPK";
     case NETGONE_ENDED:     return "The host has left";
+    case NETGONE_OTHER:     return "The host plays alone now";
     case NETGONE_ACTORS:    return "No room in the level";
+    case NETGONE_SLOW:      return "The level took too long to load";
     default:                return "Thrown out";
     }
 }
@@ -311,7 +313,10 @@ void EngineNet_Pump(void)
             else
                 NetHost_Gone(peer, NetG.link.reason);
         } else if (h == NET_LINK_MET) {
+            NetG.met = 1;
             NetClient_Met();
+        } else if (!NetG.met && NetG.link.reason == NET_LINK_SILENT) {
+            EngineNet_Over("Nobody answers there");
         } else {
             EngineNet_Over(EngineNet_Reason(NetG.link.reason));
         }
@@ -351,13 +356,19 @@ static double g_shouted, g_lined;
 
 static int begin(NetRole role)
 {
+    int up;
+
     EngineNet_Stop();
+    up = PAL_NetStart();                /* before the ear is closed: starting it again takes a 3DS a moment */
+    if (up)
+        g_lookNet = 0;
     EngineNet_Look(0);
-    if (!PAL_NetStart()) {
+    if (!up) {
         PAL_Log("NET: there is no network");
-        Hud_Effects_PushCenterprint("No network", 4.0f, 0xff);
+        Menu_Tell("There is no network", 0, role == NETROLE_HOST);
         return 0;
     }
+    NetG.met = 0;
     bad_clear();
     memset(&NetG.all, 0, sizeof NetG.all);
     memset(&NetG.second, 0, sizeof NetG.second);
@@ -392,17 +403,21 @@ int EngineNet_Join(const uint8_t ip[4], int port)
         NetG.role = NETROLE_NONE;
         PAL_NetStop();
         PAL_Log("NET: cannot connect");
+        Menu_Tell("Cannot connect", 0, 0);
         return 0;
     }
     if (NetG.local)
         NetG.link.silence = 5000;
     NetG.open = 1;
+    memcpy(NetG.ip, ip, sizeof NetG.ip);
     EngineLevel_LeaveGame(0);           /* the menu, until the host's level is there */
+    NetClient_Tell("Connecting to", NULL);
     snprintf(line, sizeof line, "NET: connecting to %d.%d.%d.%d", ip[0], ip[1], ip[2], ip[3]);
     PAL_Log(line);
-    Hud_Effects_PushCenterprint("Connecting...", 8.0f, 0xfe);
     return 1;
 }
+
+static uint32_t g_goodbye = NETGONE_ENDED;
 
 void EngineNet_Stop(void)
 {
@@ -413,7 +428,7 @@ void EngineNet_Stop(void)
     counts_line(1);
     NetG.role = NETROLE_NONE;           /* nothing below comes back here */
     if (NetG.open)
-        NetLink_Close(&NetG.link, role == NETROLE_HOST ? NETGONE_ENDED : NET_LINK_LEFT);
+        NetLink_Close(&NetG.link, role == NETROLE_HOST ? g_goodbye : NET_LINK_LEFT);
     NetG.open = 0;
     if (role == NETROLE_HOST)
         NetHost_Close();
@@ -427,6 +442,21 @@ void EngineNet_Stop(void)
     PAL_Log("NET: stopped");
 }
 
+void EngineNet_PlayAlone(void)
+{
+    if (NetG.role != NETROLE_HOST)
+        return;
+    g_goodbye = NETGONE_OTHER;
+    EngineNet_Stop();
+    g_goodbye = NETGONE_ENDED;
+}
+
+void EngineNet_Cancel(void)
+{
+    if (NetG.role == NETROLE_CLIENT && !NetClient_InLevel())
+        EngineNet_Stop();
+}
+
 void EngineNet_Over(const char *why)
 {
     char line[96];
@@ -435,10 +465,11 @@ void EngineNet_Over(const char *why)
     PAL_Log(line);
     EngineNet_Stop();
     EngineLevel_LeaveGame(0);
-    Hud_Effects_PushCenterprint(why, 6.0f, 0xff);
+    Menu_Tell(why, 0, 0);
 }
 
 int EngineNet_Active(void) { return NetG.role != NETROLE_NONE; }
+int EngineNet_RealTime(void) { return NetG.role != NETROLE_NONE || NetG.local; }
 int EngineNet_Joined(void) { return NetG.role == NETROLE_CLIENT && NetClient_InLevel(); }
 
 /* ---- finding games ----------------------------------------------------------------------------- */
@@ -453,6 +484,8 @@ static void shout(double now)
 
     if (now < g_shouted + 1.0 && now >= g_shouted)
         return;
+    if (NetHost_People() >= EngineLevel_NetRules()->maxPlayers)
+        return;                         /* no room */
     g_shouted = now;
     if (g_shout < 0 && (g_shout = NetFind_Open(0, 0, NetG.local)) < 0)
         return;
@@ -460,7 +493,7 @@ static void shout(double now)
     memcpy(b, k_word, 4);
     b[4] = NET_LINK_PROTOCOL;
     b[5] = (uint8_t)EngineLevel_NetGame();
-    b[6] = (uint8_t)NetHost_Players();
+    b[6] = (uint8_t)NetHost_People();
     b[7] = (uint8_t)EngineLevel_NetRules()->maxPlayers;
     b[8] = (uint8_t)((NetG.port != 0 ? NetG.port : NET_LINK_PORT) & 0xff);
     b[9] = (uint8_t)((NetG.port != 0 ? NetG.port : NET_LINK_PORT) >> 8);
@@ -542,6 +575,46 @@ int EngineNet_Games(const EngineNetGame **list)
     return n;
 }
 
+int EngineNet_GameText(int i, char *line, size_t cap, char *more, size_t moreCap)
+{
+    static const char *const kind[] = { "", "Kill at will", "Strike Force", "Assassin", "Arsenal", "Capture Crystal", "Stockpile" };
+    const EngineNetGame *g;
+    int                  n;
+
+    if (i < 0 || i >= EngineNet_Games(&g))
+        return 0;
+    g += i;
+    n = World_LevelForName(g->map);
+    snprintf(line, cap, "%.15s  %.15s  %d/%d", g->name, g->map, g->players, g->most);
+    snprintf(more, moreCap, "%s: %.31s", kind[g->type], n > 0 ? World_LevelTitle(n) : g->map);
+    return 1;
+}
+
+int EngineNet_GameWhere(int i, char *out, size_t cap)
+{
+    const EngineNetGame *g;
+
+    if (i < 0 || i >= EngineNet_Games(&g))
+        return 0;
+    snprintf(out, cap, "%d.%d.%d.%d %d", g[i].ip[0], g[i].ip[1], g[i].ip[2], g[i].ip[3], g[i].port);
+    return 1;
+}
+
+int EngineNet_LookWorks(void) { return g_look >= 0; }
+
+/* While Join Game is open it listens. Once for each time that is opened: without a network, trying takes a while. */
+static void look_with_menu(void)
+{
+    static int tried;
+    const int  wanted = Menu_Looking() && NetG.role == NETROLE_NONE;
+
+    if (wanted && !tried)
+        EngineNet_Look(1);
+    else if (!wanted && tried)
+        EngineNet_Look(0);
+    tried = wanted;
+}
+
 /* ---- the frame ------------------------------------------------------------------------------------ */
 
 static double g_cost;
@@ -552,6 +625,7 @@ void EngineNet_Before(float dt)
 
     (void)dt;
     g_cost = 0.0;
+    look_with_menu();
     if (NetG.role == NETROLE_NONE)
         return;
     if (NetG.role == NETROLE_HOST && !NetG.open) {
@@ -642,29 +716,53 @@ static void cmd_host(int argc, char **argv)
     int            type = argc > 2 ? whole(argv[2], 6) : 1;
 
     if (argc < 2 || type < 1) {
-        PAL_Log("usage:  HOST <mapname> [game 1..6] [score limit] [minutes]");
+        PAL_Log("usage:  HOST <mapname> [game 1..6] [score limit] [minutes] [computer players]");
         return;
     }
     EngineLevel_NetDefaults(&r, type);
     if (argc > 3) r.scoreLimit = strtof(argv[3], NULL);
     if (argc > 4) r.timeLimit = strtof(argv[4], NULL);
-    (void)EngineNet_Host(argv[1], &r, 0);
+    if (argc > 5) EngineBots_Want(whole(argv[5], ENGINE_PLAYERS_MAX - 1) > 0 ? whole(argv[5], ENGINE_PLAYERS_MAX - 1) : 0);
+    (void)EngineNet_Host(argv[1], &r, NetG.port);
 }
 
 static void cmd_connect(int argc, char **argv)
 {
-    uint8_t ip[4];
+    ConsoleCvar *last = Console_FindVariable("net_address");
+    uint8_t      ip[4];
+    const int    port = argc > 2 ? whole(argv[2], 65535) : 0;
 
-    if (argc < 2 || !address(argv[1], ip))
-        PAL_Log("usage:  CONNECT <a.b.c.d>");
-    else
-        (void)EngineNet_Join(ip, 0);
+    if (argc < 2 || !address(argv[1], ip) || port < 0) {
+        PAL_Log("usage:  CONNECT <a.b.c.d> [port]");
+        Menu_Tell("That is no address", 0, 0);
+        return;
+    }
+    if (last != NULL)
+        (void)Console_SetString(last, argv[1]);
+    (void)EngineNet_Join(ip, port > 0 ? port : NetG.port);
+}
+
+void EngineNet_Variables(void)
+{
+    static const struct { const char *name; float value, least, most; } number[] = {
+        { "host_game", 1.0f, 1.0f, 6.0f }, { "host_score", 20.0f, 0.0f, 9999.0f }, { "host_minutes", 0.0f, 0.0f, 9999.0f },
+        { "host_bots", 2.0f, 0.0f, (float)(ENGINE_PLAYERS_MAX - 1) }
+    };
+    static const char *const words[][2] = { { "name", "Player" }, { "net_address", "" }, { "host_map", "KAW3" } };
+    size_t                   i;
+
+    for (i = 0; i < sizeof words / sizeof words[0]; i++)
+        if (Console_FindVariable(words[i][0]) == NULL)
+            (void)Console_AddStringVariable(words[i][0], words[i][1], CON_FLAG_ARCHIVE, NULL, NULL);
+    for (i = 0; i < sizeof number / sizeof number[0]; i++)
+        if (Console_FindVariable(number[i].name) == NULL)
+            (void)Console_AddVariable(number[i].name, number[i].value, number[i].least, number[i].most, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
+                                      NULL, NULL);
 }
 
 void EngineNet_Init(void)
 {
-    if (Console_FindVariable("name") == NULL)
-        (void)Console_AddStringVariable("name", "Player", CON_FLAG_ARCHIVE, NULL, NULL);
+    EngineNet_Variables();
     if (Console_FindCommand("host") < 0)
         (void)Console_AddCommand("host", cmd_host, 0);
     if (Console_FindCommand("connect") < 0)

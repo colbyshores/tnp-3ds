@@ -11,6 +11,9 @@
 /* So many are to be there: they join a running network game one by one, and leave when there are more. */
 void EngineBots_Want(int count);
 
+/* One of them leaves for good, for a person who wants to play; 0 = there is none. */
+int  EngineBots_MakeRoom(void);
+
 /* Whoever was at this place of the table has left (EnginePlayers_Leave): a person may come next, under any name. */
 void EngineBots_Gone(int player);
 void EngineBots_Reset(void);

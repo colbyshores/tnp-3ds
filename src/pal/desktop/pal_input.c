@@ -194,6 +194,7 @@ void PAL_Input_Pump(void)
 }
 
 int PAL_Input_Touch(int *x, int *y) { (void)x; (void)y; return 0; }
+int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits) { (void)hint; (void)text; (void)cap; (void)digits; return -1; }
 
 int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
 {

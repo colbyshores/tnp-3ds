@@ -144,6 +144,24 @@ static void test_old_version(void)
     (void)remove(USERDEF_FOLDER "/userdef.cfg");
 }
 
+/* What was set for network games is there the next time. */
+static void test_network(void)
+{
+    (void)remove(USERDEF_FILE);
+    boot(1);
+    CHECK(strcmp(Console_GetString("name", ""), "Player") == 0 && Console_GetFloat("host_game", 0.0f) == 1.0f);
+    Console_StuffCmd("name \"Two Words\";net_address 10.0.0.7;host_map SEWER;host_bots 5;host_game 2", 0);
+    Engine_UpdateSubsystems();
+    frames(2);
+    quit();
+    boot(1);
+    CHECK(strcmp(Console_GetString("name", ""), "Two Words") == 0 && strcmp(Console_GetString("net_address", ""), "10.0.0.7") == 0);
+    CHECK(strcmp(Console_GetString("host_map", ""), "SEWER") == 0 && Console_GetFloat("host_bots", 0.0f) == 5.0f &&
+          Console_GetFloat("host_game", 0.0f) == 2.0f && Console_GetFloat("host_score", 0.0f) == 20.0f);
+    quit();
+    (void)remove(USERDEF_FILE);
+}
+
 /* Nothing there: the folder is made. A file in its place: the game runs, and old saved games are still found. */
 static void test_folder(void)
 {
@@ -625,6 +643,7 @@ int main(int argc, char **argv)
           "bind \\\t\t\t\"impulse 85\"\nbind + \"impulse 12\"\n", f);
     fclose(f);
     test_old_version();
+    test_network();
     test_folder();
     test_unreadable();
     test_all();

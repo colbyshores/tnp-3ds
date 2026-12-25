@@ -278,9 +278,13 @@ static void late_empty(void)
 
 static void late_wait(void)
 {
+    int was;
+
     if (g_late == NULL || !g_late->on)
         return;
+    was = Prof_Enter(PROF_WAIT);
     PAL_Jobs_Wait();
+    Prof_Leave(was);
     g_late->before += g_late->items;
     late_empty();
 }
@@ -2528,11 +2532,13 @@ static void row_draw(void)
 /* Wait for what was left to others. */
 static void row_settle(void)
 {
-    int i;
+    int i, was;
 
     if (!g_rows[0].left && !g_rows[1].left)
         return;
+    was = Prof_Enter(PROF_WAIT);
     PAL_Jobs_Settle();
+    Prof_Leave(was);
     for (i = 0; i < 2; i++)
         if (g_rows[i].left) {
             g_rows[i].left = 0;

@@ -94,8 +94,8 @@ int World_PumpEntity(struct World *w, int slot);
  * FROM a script go through World_ScriptRunService (nested VM) instead. */
 int World_RunService(struct World *w, int slot, const char *service);
 
-/* The same for a routine, one that needs no arguments. */
-int World_RunRoutine(struct World *w, int slot, const char *routine);
+/* The same for a routine that needs no arguments, by its address as actors hold it (Object_FindRoutineByAddr). */
+int World_RunRoutine(struct World *w, int slot, uint32_t codeAddr);
 
 /* AMsg* are VM naturals only: the port does not mirror them as console variables.
  * Naturals by name. The value is stored with the natural's declared type (an int

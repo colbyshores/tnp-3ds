@@ -1206,7 +1206,7 @@ int Engine_Main(int argc, char **argv)
     for (f = 0; f < frames && !Engine_QuitRequested(); f++) {
         double start = PAL_Time_Seconds();
         Engine_Frame();
-        if (!EngineScript_Active() || Config_Get()->show_window || EngineNet_Active()) {        /* nobody watches a test */
+        if (!EngineScript_Active() || Config_Get()->show_window || EngineNet_RealTime()) {      /* nobody watches a test */
             long ms = (long)((ENGINE_TARGET_FRAME_SEC - (PAL_Time_Seconds() - start)) * 1000.0);
             if (ms > 0)
                 PAL_Time_Sleep((unsigned int)ms);

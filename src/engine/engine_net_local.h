@@ -15,7 +15,7 @@
 typedef enum { NETROLE_NONE, NETROLE_HOST, NETROLE_CLIENT } NetRole;
 
 /* Why somebody goes, over the wire; behind the link's own reasons. */
-enum { NETGONE_FULL = NET_LINK_REASONS, NETGONE_SCRIPTS, NETGONE_MAP, NETGONE_ENDED, NETGONE_NONSENSE, NETGONE_ACTORS };
+enum { NETGONE_FULL = NET_LINK_REASONS, NETGONE_SCRIPTS, NETGONE_MAP, NETGONE_ENDED, NETGONE_NONSENSE, NETGONE_ACTORS, NETGONE_SLOW, NETGONE_OTHER };
 
 /* The kinds of events, each a byte in front of its content. */
 enum { NETEV_SOUND = 1, NETEV_PARTICLE, NETEV_TEXT, NETEV_PLAYERS, NETEV_YOU, NETEV_STAT, NETEV_BODY, NETEV_PDD, NETEV_PAGE,
@@ -47,6 +47,8 @@ typedef struct NetGame {
     NetRole   role;
     int       open;                     /* the link is */
     int       port, local, bot, trace;
+    int       met;                      /* the client: the host has answered */
+    uint8_t   ip[4];
     NetLink   link;
     NetCounts all, second;              /* since the beginning, and since the last line */
     double    begun;
@@ -70,7 +72,7 @@ void NetHost_Data(int peer, const uint8_t *data, int size);
 void NetHost_Commands(double now);
 void NetHost_NewLevel(void);
 void NetHost_After(float dt);
-int  NetHost_Players(void);
+int  NetHost_People(void);              /* players that are no computer's */
 void NetHost_Sound(int slot, int sound, int mode);
 void NetHost_Born(int slot);
 void NetHost_Line(char *out, int cap);
@@ -83,6 +85,7 @@ void NetClient_Met(void);
 void NetClient_Data(const uint8_t *data, int size);
 int  NetClient_InLevel(void);
 void NetClient_Load(void);              /* the level the host has named, when there is one */
+void NetClient_Tell(const char *what, const char *of);  /* in the menu, while he waits */
 void NetClient_Line(char *out, int cap);
 
 #endif /* TNP_ENGINE_NET_LOCAL_H */

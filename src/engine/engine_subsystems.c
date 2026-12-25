@@ -94,6 +94,7 @@
 #include "engine_level.h"
 #include "engine_net.h"
 #include "hud/hud_pdd.h"
+#include "hud/hud_scores.h"
 #include "hud/hud_text.h"
 #include "save/save.h"
 #include "world/world_players.h"
@@ -1853,6 +1854,17 @@ static void con_cmd_sb_toggle2(int argc, char **argv)
         Hud_ToggleItemlist();
 }
 
+/* ShowScore, 0x418500: 0 shows it, 1 hides it, nothing turns it over; only in a game with others. */
+static void con_cmd_showscore(int argc, char **argv)
+{
+    const int now = Hud_Scores_Shown();
+
+    if (EngineLevel_NetGame() == 0)
+        return;
+    if (!Engine_SecondScores())
+        Hud_Scores_Show(argc < 2 ? !now : argv[1][0] == '0');
+}
+
 /* ---- menu, PDD and the keys that belong to neither the game nor the console ---- */
 
 /* The PDD panel into the first panelRows rows of any index-8 buffer (hud_pdd.h). */
@@ -1871,6 +1883,12 @@ int Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows, float time)
     return Hud_PddDraw(fb, w, h, panelRows, &in);
 }
 
+static const char *menu_level_title(void)
+{
+    int n = World_LevelForName(g_level_name);
+    return n > 0 ? World_LevelTitle(n) : g_level_name;
+}
+
 /* The status bar, over the PDD while that is open (0x41c1e0: overlays 100..104). */
 static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
 {
@@ -1886,6 +1904,9 @@ static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
                         (170 + 10 * i) * h / HUD_VIRT_H, help[i], Menu_Font(), -1);
     /* The centreprint overlay (99) lies under the PDD (100). */
     Hud_Text_SetFont(n > 0 ? NULL : Menu_Font(), -1);
+    if (EngineLevel_NetGame() != 0 && !Engine_HasSecondScreen() && !Menu_IsOpen() &&
+        (EngineLevel_State() == ENGINE_LEVEL_ENDED || Hud_Scores_Shown()))
+        n += Hud_Scores_Draw(fb, w, h, EnginePlayers_Table(), EngineLevel_NetGame(), EnginePlayers_Local(), menu_level_title(), Menu_Font());
     /* A recording has its own player's numbers; there is no other player then. */
     return n + Hud_DrawStatbar(fb, w, h, EngineDemo_Stat() != NULL ? EngineDemo_Stat()
                                                                      : Engine_StatState(), g_scripts_rpc,
@@ -1900,12 +1921,6 @@ static int menu_slot_text(int slot, char *out, size_t cap)
         return 0;
     snprintf(out, cap, "%s", info.description);
     return 1;
-}
-
-static const char *menu_level_title(void)
-{
-    int n = World_LevelForName(g_level_name);
-    return n > 0 ? World_LevelTitle(n) : g_level_name;
 }
 
 static void engine_char(int c) { Menu_TypeChar(c); }
@@ -2283,6 +2298,7 @@ int CON_Init(void)
     /* Retail: CON_AddCommand("sb_toggle1", FUN_0041d9b0, 0) in SB_LoadGraphics. */
     (void)Console_AddCommand("sb_toggle1", con_cmd_sb_toggle1, 0);
     (void)Console_AddCommand("sb_toggle2", con_cmd_sb_toggle2, 0);
+    (void)Console_AddCommand("showscore", con_cmd_showscore, 0);
     Console_SetExecReader(engine_exec_reader, NULL);
     con_register_input();
 
@@ -2379,6 +2395,7 @@ int CON_Init(void)
     (void)Console_AddVariable("vid_blitoverlays", 0.0f, 0.0f, 2.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
                               con_cb_blit_overlays, NULL);
     (void)Console_AddStringVariable("teamname", "Muties", 0, NULL, NULL);
+    EngineNet_Variables();
     (void)Console_AddVariable("team", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
     (void)Console_AddVariable("teamcolor", 0.0f, 0.0f, 31.0f, 0, NULL, NULL);
     PcodePrims_SetHandicapProvider(engine_handicap, NULL);
@@ -2413,12 +2430,29 @@ static void CON_Update(void)
 static int no_chip(void) { return g_noChip; }
 static int pad_is_keys(void) { return PAL_Input_Gamepad(0, NULL, NULL) == 2; }
 
+static void menu_text(const char *cvar, char *out, size_t cap)
+{ snprintf(out, cap, "%s", Console_GetString(cvar, "")); }
+
+static int menu_net_playing(void) { return EngineLevel_NetGame() != 0 && EngineLevel_InGame(); }
+
+static int menu_net_map(int game, int i, const char **name, const char **title)
+{
+    int n;
+
+    *name = EnginePlayers_Arena(game, i);
+    n = World_LevelForName(*name);
+    *title = n > 0 ? World_LevelTitle(n) : *name;
+    return *name != NULL;
+}
+
 int MNU_Init(void)
 {
     static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
                                    Engine_MenuValue, keys_of, Bind_Get, menu_rebind,
                                    menu_rebind_defaults, EnginePlayers_CdPresent,
-                                   pad_is_keys, no_chip, PAL_Gpu_Only, hd_present };
+                                   pad_is_keys, no_chip, PAL_Gpu_Only, hd_present,
+                                   menu_text, menu_net_playing, menu_net_map, EngineNet_GameText, EngineNet_GameWhere,
+                                   EngineNet_LookWorks, PAL_Input_Keyboard };
 
     Menu_SetHost(&host);
     Menu_Init();

@@ -528,6 +528,25 @@ static void test_provider(void)
     PcodeValue    a[3], ret;
 
     CHECK(EnginePlayers_LevelAvailable("COMPANY") && !EnginePlayers_LevelAvailable("NOPE"));
+    /* The menu's table of the maps says what the maps say, and knows all of them. */
+    {
+        ConsoleCvar *mode = Console_FindVariable("rule_netgame");
+        const float  was = Console_CvarValue(mode);
+        int          game, i, n;
+
+        for (game = 1; game <= 6; game++) {
+            const char *name;
+            int         have = 0;
+
+            (void)Console_SetFloat(mode, (float)game);
+            for (n = 0; (name = EnginePlayers_Arena(game, n)) != NULL; n++) CHECK(EnginePlayers_LevelAvailable(name));
+            for (i = 1; i < WORLD_LEVEL_COUNT; i++) have += EnginePlayers_LevelAvailable(World_LevelName(i));
+            have += EnginePlayers_LevelAvailable("KAW1") + EnginePlayers_LevelAvailable("KAW2") + EnginePlayers_LevelAvailable("KAW3");
+            CHECK(n == have && n > 5);
+        }
+        CHECK(EnginePlayers_Arena(0, 0) == NULL && EnginePlayers_Arena(7, 0) == NULL);
+        (void)Console_SetFloat(mode, was);
+    }
     memset(a, 0, sizeof a);
     a[0].tag = PCV_ENTITY; a[0].v.i = p;
     a[1].tag = PCV_INT; a[1].v.i = 1;

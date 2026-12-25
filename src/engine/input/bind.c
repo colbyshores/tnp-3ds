@@ -72,7 +72,8 @@ typedef struct { int slot; const char *cmd; } Pair;
     { PAL_KEY_PAGEDOWN, "+aimup" },   { PAL_KEY_END, "aimcenter" }, \
     { PAL_KEY_DELETE, "+aimdown" },   { PAL_KEY_MOUSE1, "+attack" }, \
     { PAL_KEY_MOUSE2, "+forward" },   { PAL_KEY_MOUSE3, "+jump" }, \
-    { PAL_KEY_V, "speedtoggle" },     { PAL_KEY_P, "sb_togglepdd" }
+    { PAL_KEY_V, "speedtoggle" },     { PAL_KEY_P, "sb_togglepdd" }, \
+    { PAL_KEY_F1, "showscore" }
 
 static const Pair k_default[] = {
     { PAL_KEY_W, "+forward" },        { PAL_KEY_S, "+backward" },

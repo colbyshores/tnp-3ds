@@ -3,7 +3,7 @@
 
 usage: engine_net_match.py ENGINE TNP.VPK MAPS.VPK WORKDIR [test...]
 What each machine drew is compared with what the host had at that moment (--net-trace, the clock of the host's states).
-The tests run two at a time and take about 40 seconds. Exit status 1 on any failure.
+The tests run two at a time and take about a minute. Exit status 1 on any failure.
 
 Provenance: original.
 """
@@ -141,6 +141,36 @@ def t_levels(test, port):
     compare(test, th, ta, "Ann", 500)
 
 
+def t_alone(test, port):
+    host = Machine(test, "Host", 700, ["--host", "KAW3", "--port", port], "380 cmd map KAW1\n")
+    check(test, host.wait_for("open to others", 15), "the host does not open")
+    a = Machine(test, "Ann", 600, ["--join", "127.0.0.1", "--bot", "--port", port])
+    ta, th = a.end(test), host.end(test)
+    check(test, "in the level KAW3" in ta and "over: The host plays alone now" in ta, "Ann was not told that he plays alone")
+
+
+def keys(at, *names):
+    """Those keys one after the other from frame `at` on."""
+    return "".join("%d tap %s\n" % (at + 6 * i, k) for i, k in enumerate(names))
+
+
+def t_menu(test, port):
+    """Alone, before the others: it takes the first game that is found."""
+    host = Machine(test, "Host", 1000, ["--menu", "--port", port], keys(20, "down", "enter", "enter", "enter"))
+    check(test, host.wait_for("open to others", 15), "Host Game does not start one")
+    a = Machine(test, "Ann", 700, ["--menu"],
+                keys(20, "down", "enter", "down", "enter") + keys(150, "up", "enter") + keys(560, "esc", "down", "enter", "enter"))
+    ta, th = a.end(test), host.end(test)
+    check(test, "in the level KAW3" in ta, "Ann did not get in by the menu")
+    check(test, {"Host", "Bishop", "Mack", "Ann"} == set(scores(ta.split("NET END")[0])), "Ann sees %s" % scores(ta))
+    check(test, "NET END: role=client" in ta and "Ann left the game" in th, "Leave the Game does not")
+
+
+def t_nobody(test, port):
+    a = Machine(test, "Ann", 500, ["--join", "127.0.0.1", "--bot", "--port", port])
+    check(test, "over: Nobody answers there" in a.end(test), "nobody there, and she was not told")
+
+
 def t_lost(test, port):
     host = Machine(test, "Host", 1000, ["--host", "KAW3", "--port", port])
     check(test, host.wait_for("open to others", 15), "the host does not open")
@@ -166,13 +196,15 @@ def t_end(test, port):
     check(test, ta.count("in the level KAW3") >= 2, "the next game did not begin for Ann")
 
 
-TESTS = {"match": t_match, "levels": t_levels, "lost": t_lost, "end": t_end}
+TESTS = {"menu": t_menu, "match": t_match, "levels": t_levels, "lost": t_lost, "end": t_end, "alone": t_alone, "nobody": t_nobody}
 
 
 def main():
     names = sys.argv[5:] or list(TESTS)
+    if "menu" in names:
+        t_menu("menu", str(PORT + 100))
     with ThreadPoolExecutor(2) as pool:
-        jobs = [pool.submit(TESTS[n], n, str(PORT + i * 2)) for i, n in enumerate(names)]
+        jobs = [pool.submit(TESTS[n], n, str(PORT + i * 2)) for i, n in enumerate(names) if n != "menu"]
         for j in jobs:
             j.result()
     print("engine_net_match: %d tests, %d failures" % (len(names), len(FAILS)))

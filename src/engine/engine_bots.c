@@ -181,6 +181,19 @@ void EngineBots_TurnAway(int player)
     }
 }
 
+int EngineBots_MakeRoom(void)
+{
+    int i;
+
+    for (i = ENGINE_PLAYERS_MAX - 1; i >= 0; i--)
+        if (EngineBots_Is(i)) {
+            B.want = B.want > 0 ? B.want - 1 : 0;
+            EnginePlayers_Leave(i);
+            return 1;
+        }
+    return 0;
+}
+
 void EngineBots_AtExit(void)
 {
     int i;

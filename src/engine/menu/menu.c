@@ -25,7 +25,10 @@ typedef enum {
     MENU_SAVE,
     MENU_LOAD,
     MENU_CREDITS,
-    MENU_REMAP
+    MENU_REMAP,
+    MENU_HOST,
+    MENU_JOIN,
+    MENU_TOLD
 } menu_screen;
 
 /*
@@ -58,6 +61,8 @@ typedef struct {
 #define PARK(nm)             { nm, "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f }
 #define TOG(nm, c)           { nm, c, 1, 0.0f, 0.0f, 0.0f, NULL, 0.0f }
 #define SLD(nm, c, l, h, d)  { nm, c, 2, l, h, 0.05f, NULL, d }
+#define SPN(nm, c, n, st, d) { nm, c, 6, 0.0f, (float)(n), (float)(st), NULL, (float)(d) }
+#define TXT(nm, c)           { nm, c, 3, 0.0f, 0.0f, 0.0f, NULL, 0.0f }
 #define CHC(nm, c, n, ch, d) { nm, c, 4, 0.0f, (float)(n), 1.0f, ch, (float)(d) }
 
 static const menu_item k_main[] = {
@@ -79,6 +84,29 @@ static const menu_item k_skill[] = {
 static const menu_item k_multi[] = {
     { "Host Game", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
     { "Join Game", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
+    TXT("Player Name:", "name"),
+    ACT("Back", "")
+};
+static const menu_item k_multi_in[] = { ACT("Leave the Game", "disconnect"), ACT("Back", "") };
+/*
+ * PORT DECISION: one screen for what retail asks on two, Choose Game (0x4FDB40, MENU.TXT 29..34) and Host Options
+ * (0x4FFB18), in its order: Start, Level, Play Until twice. Left out: Zoners, Skill, Handicap, Team Play, Respawning (they
+ * keep the usual rules of the game that is chosen) and the host's name. New: computer players. Its steps are the pad's:
+ * retail counts by ones up to 1000. Enter on a choice takes the next one.
+ */
+static const char *const k_games[] = { "", "Kill at will", "Strike Force", "Assassin", "Arsenal", "Capture Crystal", "Stockpile" };
+static const char *const k_aims[] = {   /* MENU.TXT 118..123 */
+    "", "Kill Anything that moves", "Cooperate with other players", "Assassinate your target",
+    "Kill with each weapon to score", "Capture the opponents crystal", "Bring crystals to base to score"
+};
+enum { HOST_START, HOST_GAME, HOST_MAP, HOST_SCORE, HOST_MINUTES, HOST_BOTS, HOST_BACK, HOST_ROWS };
+static const menu_item k_hosting[HOST_ROWS] = {
+    ACT("Start", ""),
+    { "Game:", "host_game", 4, 1.0f, 6.0f, 1.0f, k_games, 1.0f },
+    { "Level:", "", 4, 0.0f, 0.0f, 1.0f, NULL, 0.0f },
+    SPN("Play Until (score):", "host_score", 100, 5, 20),
+    SPN("Play Until (minutes):", "host_minutes", 60, 5, 0),
+    SPN("Computer Players:", "host_bots", 7, 1, 2),
     ACT("Back", "")
 };
 /* Options (menu-ui.md §2.5, 0x505AA0): three submenu items in retail order,
@@ -201,7 +229,7 @@ static const menu_item k_remap[] = {
     BND("Camera Mid", "+midcamera"),        BND("Camera Down", "+lowercamera"),
     BND("Camera Mode", "looktoggle"),       BND("Aim Up", "+aimup"),
     BND("Aim Center", "aimcenter"),         BND("Aim Down", "+aimdown"),
-    BND("Scores", ""),                      BND("PDD", "sb_togglepdd"),
+    BND("Scores", "showscore"),                      BND("PDD", "sb_togglepdd"),
     BND("Use Medkit", "impulse 76"),        BND("Detonator", "impulse 85"),
     BND("Quick Save", "quicksave"),         BND("Quick Load", "quickload")
 };
@@ -228,6 +256,17 @@ static int    g_creditCount, g_creditTop;
 
 static menu_screen g_screen = MENU_CLOSED;
 static int         g_sel;
+
+#define FOUND_ROWS 6
+static menu_item   g_hosting[HOST_ROWS];        /* k_hosting with the levels there are for the game */
+static menu_item   g_join[FOUND_ROWS + 2];      /* the found games, the address, Back */
+static char        g_found[FOUND_ROWS][48], g_foundMore[FOUND_ROWS][64];
+static int         g_founds;
+static char        g_told[160];                 /* MENU_TOLD */
+static int         g_toldWaits;
+static menu_screen g_toldBack;
+static size_t      g_entryMost;                 /* letters that fit; only digits and dots */
+static int         g_entryDigits;
 static int         g_skill;
 static MenuAction  g_action;
 static char        g_pending_cmd[96];
@@ -248,15 +287,24 @@ static float v_audio[NELEMS(k_audio)];
 static float v_video[NELEMS(k_video)];
 static float v_video_chip[NELEMS(k_video_chip)];
 static float v_modes[NELEMS(k_modes)];
+static float v_hosting[HOST_ROWS];
 
 static int chip_only(void) { return g_host.chipOnly != NULL && g_host.chipOnly(); }
+static int playing(void) { return g_host.netPlaying != NULL && g_host.netPlaying(); }
+
+static const menu_item k_told[] = { ACT("Cancel", ""), ACT("OK", "") };
 
 static const menu_item *items(int *count)
 {
     switch (g_screen) {
     case MENU_MAIN:     *count = NELEMS(k_main);    return k_main;
     case MENU_SKILL:    *count = NELEMS(k_skill);   return k_skill;
-    case MENU_MULTI:    *count = NELEMS(k_multi);   return k_multi;
+    case MENU_MULTI:
+        *count = playing() ? NELEMS(k_multi_in) : NELEMS(k_multi);
+        return playing() ? k_multi_in : k_multi;
+    case MENU_HOST:     *count = HOST_ROWS;         return g_hosting;
+    case MENU_JOIN:     *count = g_founds + 2;      return g_join;
+    case MENU_TOLD:     *count = 1;                 return g_toldWaits ? &k_told[0] : &k_told[1];
     case MENU_OPTIONS:  *count = NELEMS(k_opts);    return k_opts;
     case MENU_CONTROLS: *count = NELEMS(k_controls); return k_controls;
     case MENU_AUDIO:    *count = NELEMS(k_audio);   return k_audio;
@@ -280,6 +328,7 @@ static float *screen_values(int *count)
         *count = chip_only() ? NELEMS(k_video_chip) : NELEMS(k_video);
         return chip_only() ? v_video_chip : v_video;
     case MENU_MODES:    *count = NELEMS(k_modes);    return v_modes;
+    case MENU_HOST:     *count = HOST_ROWS;          return v_hosting;
     default:            *count = 0; return NULL;
     }
 }
@@ -298,6 +347,8 @@ static void seed_values(void)
     seed_screen(k_video, v_video, NELEMS(k_video));
     seed_screen(k_video_chip, v_video_chip, NELEMS(k_video_chip));
     seed_screen(k_modes, v_modes, NELEMS(k_modes));
+    seed_screen(k_hosting, v_hosting, HOST_ROWS);
+    memcpy(g_hosting, k_hosting, sizeof g_hosting);
 }
 
 static void set_pending(const char *cmd, int type)
@@ -389,6 +440,33 @@ static int glyph_blit(uint8_t *fb, int w, int h, const TextGlyph *g, int x, int 
     return n;
 }
 
+/* PORT: menufont.sfd has no full stop and no underline, which addresses and the place to write at need. Both are drawn
+ * in the colour of its letters. */
+#define SIGN_W 8
+static int is_sign(char c) { return c == '.' || c == '_'; }
+
+static int sign_blit(uint8_t *fb, int w, int h, char c, const TextFont *f, int x, int y, float scale)
+{
+    const int        letter = 'I' - f->firstChar, wide = (int)((c == '.' ? 3.0f : 8.0f) * scale + 0.5f), high = (int)(3.0f * scale + 0.5f);
+    const TextGlyph *g = letter >= 0 && letter < f->count ? &f->glyphs[letter] : NULL;
+    uint8_t          ink = 0u;
+    int              i, k, n = 0;
+
+    for (i = 0; g != NULL && i < g->width && ink == 0u; i++)    /* from the middle: the edge is dark */
+        ink = g->pixels[g->height / 2 * g->width + (g->width / 2 + i) % g->width];
+    if (ink == 0u)
+        return 0;
+    x += (int)(c == '.' ? 2.5f * scale : 2.0f * scale);       /* the letters reach two over their place */
+    y += (int)(((float)(g->height - g->originY) - 4.0f) * scale);
+    for (k = 0; k < high; k++)
+        for (i = 0; i < wide; i++)
+            if (x + i >= 0 && x + i < w && y + k >= 0 && y + k < h) {
+                fb[(y + k) * w + x + i] = ink;
+                n++;
+            }
+    return n;
+}
+
 /* DR_DrawFont 0x438f10, flags 1|2|8: centred on x, a glyph advances by its width plus
  * the given -2 (one wider than that when it is under two pixels), a space by 6. */
 static int big_text(uint8_t *fb, int w, int h, int x, int y, const char *s,
@@ -404,9 +482,13 @@ static int big_text(uint8_t *fb, int w, int h, int x, int y, const char *s,
             int              c = (unsigned char)s[i] - f->firstChar, adv = 6;
             const TextGlyph *g = c >= 0 && c < f->count ? &f->glyphs[c] : NULL;
 
-            if (g != NULL && s[i] != ' ' && s[i] != '|')
+            if (is_sign(s[i]))
+                adv = SIGN_W;
+            else if (g != NULL && s[i] != ' ' && s[i] != '|')
                 adv = g->width - 2 + (g->width < 2);
-            if (pass == 1 && g != NULL)
+            if (pass == 1 && is_sign(s[i]))
+                n += sign_blit(fb, w, h, s[i], f, (int)pen, y, scale);
+            else if (pass == 1 && g != NULL)
                 n += glyph_blit(fb, w, h, g, (int)pen, y, scale);
             pen += (float)adv * scale;
         }
@@ -421,7 +503,7 @@ static int big_width(const char *s, const TextFont *f, float scale)
 
     for (i = 0; s[i] != '\0'; i++) {
         int c = (unsigned char)s[i] - f->firstChar;
-        pen += (float)(c > 0 && c < f->count ? f->glyphs[c].width - 2 + (f->glyphs[c].width < 2) : 6) * scale;
+        pen += (float)(is_sign(s[i]) ? SIGN_W : c > 0 && c < f->count ? f->glyphs[c].width - 2 + (f->glyphs[c].width < 2) : 6) * scale;
     }
     return (int)pen;
 }
@@ -486,6 +568,87 @@ static void credits_load(void)
     Resource_Free(file);
 }
 
+static void text_of(const char *cvar, char *out, size_t cap)
+{
+    out[0] = '\0';
+    if (g_host.text != NULL)
+        g_host.text(cvar, out, cap);
+}
+
+static const char *map_of(int i, const char **title)
+{
+    const char *name = NULL;
+
+    *title = NULL;
+    return g_host.netMap != NULL && i >= 0 && g_host.netMap((int)v_hosting[HOST_GAME], i, &name, title) ? name : NULL;
+}
+
+/* The levels for the game that is chosen, with the one of the variable, or the first when it does not have this game. */
+static void hosting_fill(void)
+{
+    char        was[16];
+    const char *name, *title;
+    int         i, n;
+
+    memcpy(g_hosting, k_hosting, sizeof g_hosting);
+    text_of("host_map", was, sizeof was);
+    v_hosting[HOST_MAP] = 0.0f;
+    for (n = 0; (name = map_of(n, &title)) != NULL; n++) {
+        for (i = 0; was[i] != '\0' && name[i] == was[i]; i++)
+            ;
+        if (was[i] == '\0' && name[i] == '\0')
+            v_hosting[HOST_MAP] = (float)n;
+    }
+    g_hosting[HOST_MAP].hi = (float)(n > 1 ? n - 1 : 0);
+}
+
+/* The rows stay under the hand: whoever is at the address stays there when a game appears above it. */
+static void join_fill(void)
+{
+    const int was = g_founds;
+    char      address[16];
+    int       i, n = 0;
+
+    while (n < FOUND_ROWS && g_host.netGame != NULL &&
+           g_host.netGame(n, g_found[n], sizeof g_found[n], g_foundMore[n], sizeof g_foundMore[n]))
+        n++;
+    memset(g_join, 0, sizeof g_join);
+    for (i = 0; i < n; i++)
+        g_join[i].name = g_found[i];
+    text_of("net_address", address, sizeof address);
+    g_join[n].name = address[0] != '\0' || g_typing ? "Address:" : "Type an Address";
+    g_join[n].cmd = "net_address";
+    g_join[n].type = 3;
+    g_join[n + 1].name = "Back";
+    g_join[n].choices = g_join[n + 1].choices = NULL;
+    g_join[n + 1].cmd = "";
+    for (i = 0; i < n; i++)
+        g_join[i].cmd = "";
+    g_founds = n;
+    if (g_sel >= was && n != was)
+        g_sel += n - was;
+    else if (g_sel < was && g_sel >= n)
+        g_sel = n;
+}
+
+int Menu_Looking(void) { return g_screen == MENU_JOIN; }
+
+void Menu_Frame(void)
+{
+    if (g_screen == MENU_JOIN)
+        join_fill();
+}
+
+void Menu_Tell(const char *text, int waiting, int host)
+{
+    snprintf(g_told, sizeof g_told, "%s", text);
+    g_toldWaits = waiting;
+    g_toldBack = host ? MENU_HOST : MENU_JOIN;
+    g_screen = MENU_TOLD;
+    g_sel = 0;
+    g_typing = g_capture = 0;
+}
+
 static void open_screen(menu_screen s)
 {
     g_screen = s;
@@ -496,6 +659,10 @@ static void open_screen(menu_screen s)
     if (s == MENU_CREDITS) {
         credits_load();
         g_creditTop = 0;
+    }
+    if (s == MENU_JOIN) {
+        g_founds = 0;
+        join_fill();
     }
 }
 
@@ -565,6 +732,9 @@ const char *Menu_Title(void)
     case MENU_LOAD:     return "LOAD GAME";
     case MENU_CREDITS:  return "CREDITS";
     case MENU_REMAP:    return "REMAP CONTROLS";
+    case MENU_HOST:     return "HOST GAME";
+    case MENU_JOIN:     return "JOIN GAME";
+    case MENU_TOLD:     return "MULTIPLAYER";
     default:            return "";
     }
 }
@@ -588,7 +758,11 @@ const char *Menu_ItemName(int index)
 int Menu_ItemGreyed(int index)
 {
     if (g_screen == MENU_MAIN)
-        return index == MAIN_SAVE && !in_game();
+        return (index == MAIN_SAVE && !in_game()) || ((index == MAIN_SAVE || index == MAIN_LOAD) && playing());
+    if (g_screen == MENU_HOST)
+        return (index == HOST_SCORE || index == HOST_MINUTES) && v_hosting[HOST_GAME] == 2.0f;
+    if (g_screen == MENU_MULTI || g_screen == MENU_JOIN || g_screen == MENU_TOLD)
+        return 0;
     if (g_screen == MENU_SAVE)
         return !in_game();
     if (g_screen == MENU_LOAD)
@@ -622,10 +796,21 @@ const char *Menu_ItemNote(int index)
         return "This is for the 3D card: see Video Modes";
     if (g_screen == MENU_VIDEO && strcmp(v[index].cmd, "gpu_textures") == 0 && (g_host.hdPresent == NULL || !g_host.hdPresent()))
         return "No Textures/HD.pak: these are the original's";
-    if (g_screen == MENU_MULTI && index < 2)
-        return "Network games are not in this port";
-    if (g_screen == MENU_REMAP && v[index].type == 5 && v[index].cmd[0] == '\0')
-        return "Scores are for network games";
+    if (g_screen == MENU_MAIN && (index == MAIN_SAVE || index == MAIN_LOAD) && playing())
+        return "Not in a game with others";
+    if (g_screen == MENU_HOST)
+        return Menu_ItemGreyed(index)  ? "Strike Force ends with the mission"
+               : index == HOST_START   ? "Others find it under Join Game"
+               : index == HOST_GAME    ? k_aims[(int)v_hosting[HOST_GAME]]
+               : index == HOST_BOTS    ? "They make room for whoever joins"
+                                       : "";
+    if (g_screen == MENU_JOIN) {
+        if (index < g_founds)
+            return g_foundMore[index];
+        return g_host.netUp != NULL && !g_host.netUp() ? "There is no network"
+               : g_founds == 0                         ? "Looking for games in the network..."
+                                                       : "";
+    }
     return "";
 }
 
@@ -665,7 +850,9 @@ void Menu_TypeChar(int c)
     if (c == 8 || c == 127) {
         if (n > 0u)
             g_entry[n - 1u] = '\0';
-    } else if (c >= ' ' && c < 127 && c != '"' && c != ';' && n < ENTRY_MAX) {
+    } else if (g_entryDigits && (c < '0' || c > '9') && c != '.') {
+        return;
+    } else if (c >= ' ' && c < 127 && c != '"' && c != ';' && n < g_entryMost) {
         g_entry[n] = (char)c;       /* '"' and ';' would end the console command */
         g_entry[n + 1u] = '\0';
     }
@@ -677,6 +864,35 @@ static void entry_set(const char *s)
     g_entry[0] = '\0';
     for (; *s != '\0'; s++)
         Menu_TypeChar((unsigned char)*s);
+}
+
+static void entry_begin(const char *s, size_t most, int digits)
+{
+    g_typing = 1;
+    g_entryMost = most;
+    g_entryDigits = digits;
+    entry_set(s);
+}
+
+/* A variable's words: 1 = they are in g_entry, new; 0 = they are being written, or stay as they were. */
+static int entry_done(const char *cvar, const char *hint, size_t most, int digits)
+{
+    char text[ENTRY_MAX + 1];
+    int  k;
+
+    if (g_typing) {
+        g_typing = 0;
+        return 1;
+    }
+    text_of(cvar, text, sizeof text);
+    k = g_host.keyboard != NULL ? g_host.keyboard(hint, text, most + 1u, digits) : -1;
+    if (k == 0)
+        return 0;
+    entry_begin(text, most, digits);
+    if (k < 0)
+        return 0;
+    g_typing = 0;
+    return 1;
 }
 
 int Menu_Selected(void) { return g_sel; }
@@ -696,7 +912,7 @@ int Menu_ItemValueSet(int index, float *lo, float *hi, float *step)
 
     if (v == NULL || index < 0 || index >= n)
         return 0;
-    if ((v[index].type != 2 && v[index].type != 4) || !(v[index].lo < v[index].hi))
+    if ((v[index].type != 2 && v[index].type != 4 && v[index].type != 6) || !(v[index].lo < v[index].hi))
         return 0;
     if (lo != NULL)
         *lo = v[index].lo;
@@ -726,7 +942,7 @@ int Menu_SetItemValue(int index, float value)
 
     if (v == NULL || vals == NULL || vn != n || index < 0 || index >= n)
         return 0;
-    if ((v[index].type != 2 && v[index].type != 4) || !(v[index].lo < v[index].hi))
+    if ((v[index].type != 2 && v[index].type != 4 && v[index].type != 6) || !(v[index].lo < v[index].hi))
         return 0;
     if (value < v[index].lo) value = v[index].lo;
     if (value > v[index].hi) value = v[index].hi;
@@ -746,6 +962,19 @@ int Menu_ItemValueText(int index, char *out, int outsz)
     if (v == NULL || vals == NULL || vn != n || index < 0 || index >= n)
         return 0;
 
+    if (g_screen == MENU_HOST && index == HOST_MAP) {
+        const char *title, *name = map_of((int)vals[index], &title);
+
+        snprintf(out, (size_t)outsz, "%s", name == NULL ? "None" : title != NULL ? title : name);
+        return 1;
+    }
+    if (v[index].type == 6) {
+        if (vals[index] > 0.0f)
+            snprintf(out, (size_t)outsz, "%d", (int)vals[index]);
+        else
+            snprintf(out, (size_t)outsz, "None");
+        return 1;
+    }
     if (v[index].type == 4 && v[index].lo < v[index].hi) {
         int idx = (int)vals[index];
         if (v[index].choices != NULL && idx >= 0 && idx <= (int)v[index].hi)
@@ -799,8 +1028,10 @@ static void values_sync(void)
     float           *vals = screen_values(&vn);
 
     for (i = 0; g_host.value != NULL && vals != NULL && i < n && i < vn; i++)
-        if ((v[i].type == 2 || v[i].type == 4) && v[i].cmd[0] != '\0')
+        if ((v[i].type == 2 || v[i].type == 4 || v[i].type == 6) && v[i].cmd[0] != '\0')
             (void)Menu_SetItemValue(i, g_host.value(v[i].cmd, vals[i]));
+    if (g_screen == MENU_HOST)
+        hosting_fill();
 }
 
 void Menu_Refresh(void) { values_sync(); }
@@ -849,8 +1080,7 @@ static void activate(void)
         if (Menu_ItemGreyed(g_sel))
             break;
         if (!g_typing) {                /* a used slot offers its old text for editing */
-            g_typing = 1;
-            entry_set(g_slotUsed[g_sel] ? g_slotText[g_sel] : "");
+            entry_begin(g_slotUsed[g_sel] ? g_slotText[g_sel] : "", ENTRY_MAX, 0);
         } else {                        /* 0x443550: no text means the level's title */
             char buf[64];
             if (g_entry[0] == '\0' && g_host.levelTitle != NULL)
@@ -888,8 +1118,62 @@ static void activate(void)
         }
         break;
     case MENU_MULTI:
-        if (g_sel == 2) { g_screen = MENU_MAIN; g_sel = MAIN_MULTI; }
-        break;                       /* Host/Join parked until netcode */
+        if (g_sel == n - 1) { g_screen = MENU_MAIN; g_sel = MAIN_MULTI; }
+        else if (playing()) {
+            open_screen(MENU_MAIN);
+            set_pending(k_multi_in[0].cmd, 0);
+        }
+        else if (g_sel == 0) open_screen(MENU_HOST);
+        else if (g_sel == 1) open_screen(MENU_JOIN);
+        else if (entry_done("name", "Player Name", 15u, 0) && g_entry[0] != '\0') {
+            char buf[64];
+
+            snprintf(buf, sizeof buf, "name \"%s\"", g_entry);
+            set_pending(buf, 0);
+        }
+        break;
+    case MENU_HOST:
+        if (g_sel == HOST_BACK) { g_screen = MENU_MULTI; g_sel = 0; }
+        else if (g_sel == HOST_START) {
+            const char *title, *name = map_of((int)v_hosting[HOST_MAP], &title);
+            const int   ends = v_hosting[HOST_GAME] != 2.0f;
+            char        buf[80];
+
+            if (name == NULL)
+                break;
+            snprintf(buf, sizeof buf, "host_map %.15s;host %.15s %d %d %d %d", name, name, (int)v_hosting[HOST_GAME],
+                     ends ? (int)v_hosting[HOST_SCORE] : 0, ends ? (int)v_hosting[HOST_MINUTES] : 0, (int)v_hosting[HOST_BOTS]);
+            set_pending(buf, 0);
+            Menu_Close();
+        }
+        else if (v_hosting[g_sel] < g_hosting[g_sel].hi) Menu_Adjust(1);
+        else if (g_hosting[g_sel].lo < g_hosting[g_sel].hi) {       /* round again */
+            v_hosting[g_sel] = g_hosting[g_sel].lo + g_hosting[g_sel].step;
+            Menu_Adjust(-1);
+        }
+        break;
+    case MENU_JOIN:
+        if (g_sel == n - 1) { g_screen = MENU_MULTI; g_sel = 1; }
+        else if (g_sel < g_founds) {
+            char where[32], buf[48];
+
+            if (g_host.netWhere != NULL && g_host.netWhere(g_sel, where, sizeof where)) {
+                snprintf(buf, sizeof buf, "connect %s", where);
+                set_pending(buf, 0);
+            }
+        }
+        else if (entry_done("net_address", "Address of the host, as 192.168.0.10", 15u, 1) && g_entry[0] != '\0') {
+            char buf[48];
+
+            snprintf(buf, sizeof buf, "connect %s", g_entry);
+            set_pending(buf, 0);
+        }
+        break;
+    case MENU_TOLD:
+        if (g_toldWaits)
+            set_pending("disconnect", 0);
+        open_screen(g_toldBack);
+        break;
     case MENU_OPTIONS:
         if (g_sel == 0) { g_screen = MENU_CONTROLS; g_sel = 0; }
         else if (g_sel == 1) { g_screen = MENU_AUDIO; g_sel = 0; }
@@ -966,9 +1250,9 @@ void Menu_Adjust(int delta)
         g_pending_has_value = 1;
         return;
     }
-    if (v[i].type == 4 && v[i].lo < v[i].hi) {
+    if ((v[i].type == 4 || v[i].type == 6) && v[i].lo < v[i].hi) {
         int idx = (int)vals[i];
-        int lo = (int)v[i].lo, hi = (int)v[i].hi;
+        int lo = (int)v[i].lo, hi = (int)v[i].hi, by = (int)v[i].step;
         /* Retail clamps the index at both ends and does not wrap
          * (MNU_Responder :55494, :55600; the sound gate at :55514/:55620
          * confirms it). The sink is the item callback, not a cvar, so no
@@ -976,11 +1260,11 @@ void Menu_Adjust(int delta)
         if (dir < 0) {
             if (idx <= lo)
                 return;
-            idx--;
+            idx = idx - by > lo ? idx - by : lo;
         } else {
             if (idx >= hi)
                 return;
-            idx++;
+            idx = idx + by < hi ? idx + by : hi;
         }
         vals[i] = (float)idx;
         if (v[i].cmd[0] != '\0') {        /* the port's own: a variable */
@@ -988,6 +1272,17 @@ void Menu_Adjust(int delta)
 
             snprintf(buf, sizeof(buf), "%s %d", v[i].cmd, idx);
             set_pending(buf, 4);
+        }
+        if (g_screen == MENU_HOST && (i == HOST_GAME || i == HOST_MAP)) {
+            const char *title, *name;
+            char        buf[64];
+
+            if (i == HOST_GAME)
+                hosting_fill();         /* not every level has every game */
+            if ((name = map_of((int)v_hosting[HOST_MAP], &title)) != NULL) {
+                snprintf(buf, sizeof buf, "host_game %d;host_map %.15s", (int)v_hosting[HOST_GAME], name);
+                set_pending(buf, 4);
+            }
         }
     }
 }
@@ -1040,6 +1335,9 @@ void Menu_Back(void)
     case MENU_AUDIO:    g_screen = MENU_OPTIONS; g_sel = 1; break;
     case MENU_VIDEO:    g_screen = MENU_OPTIONS; g_sel = 2; break;
     case MENU_MODES:    g_screen = MENU_VIDEO;   g_sel = 0; break;
+    case MENU_HOST:     g_screen = MENU_MULTI;   g_sel = 0; break;
+    case MENU_JOIN:     g_screen = MENU_MULTI;   g_sel = 1; break;
+    case MENU_TOLD:     Menu_Activate(); break;
     default:            g_screen = MENU_CLOSED;  break;
     }
 }
@@ -1057,10 +1355,18 @@ static void row_text(int i, char *line, size_t cap)
     char val[32];
 
     if (g_typing && i == g_sel) {
-        snprintf(line, cap, "%s_", g_entry);
+        snprintf(line, cap, "%s%s%s_", g_screen == MENU_SAVE ? "" : Menu_ItemName(i), g_screen == MENU_SAVE ? "" : " ", g_entry);
         return;
     }
     snprintf(line, cap, "%s", Menu_ItemName(i));
+    if (Menu_ItemType(i) == 3 && g_screen != MENU_SAVE) {
+        int n = 0;
+
+        text_of(items(&n)[i].cmd, val, sizeof val);
+        strncat(line, " ", cap - strlen(line) - 1u);
+        strncat(line, val, cap - strlen(line) - 1u);
+        return;
+    }
     if (Menu_ItemType(i) == 1 && g_host.value != NULL) {
         int n = 0;                      /* MENU.TXT 1 and 2 */
         strncat(line, g_host.value(items(&n)[i].cmd, 0.0f) != 0.0f ? ": ON" : ": OFF",
@@ -1137,6 +1443,9 @@ int Menu_ItemAt(int h, int y)
     const int remap = g_screen == MENU_REMAP, step = remap ? 15 * sy : row_step(n, h, sy);
     const int row = y < 54 * sy || y >= 190 * sy || step <= 0 ? -1 : (y - 54 * sy) / step;
 
+    if (g_screen == MENU_TOLD)          /* there is only one */
+        return y < 54 * sy ? -1 : 0;
+
     if (row < 0 || g_screen == MENU_CREDITS || (remap && row >= REMAP_VISIBLE) || row + (remap ? g_remapTop : 0) >= n)
         return -1;
     return row + (remap ? g_remapTop : 0);
@@ -1146,6 +1455,14 @@ void Menu_Select(int index)
 {
     if (index >= 0 && index < Menu_ItemCount() && !g_typing && !g_capture)
         g_sel = index;
+}
+
+/* PORT: a level's whole name can be broader than the screen. */
+static float fitting(const char *line, int w, float scale)
+{
+    const int most = w - 12, wide = big_width(line, &g_art[ART_FONT], scale);
+
+    return wide > most ? scale * (float)most / (float)wide : scale;
 }
 
 /* The retail look, 0x4423a0 (320x200 space, centred): the logo or the title with its
@@ -1175,13 +1492,26 @@ static int draw_art(uint8_t *fb, int w, int h)
     drawn += small_centred(fb, w, h, cx, 190 * sy, Menu_ItemNote(g_sel));     /* mostly why it is grey */
     if (g_screen == MENU_REMAP)
         return drawn + draw_remap(fb, w, h, sy);
+    if (g_screen == MENU_TOLD) {
+        const char *s = g_told;
+
+        for (y = 66 * sy; *s != '\0'; y += 20 * sy) {
+            char         line[64];
+            const size_t len = strcspn(s, "\n");
+
+            snprintf(line, sizeof line, "%.*s", (int)(len < sizeof line ? len : sizeof line - 1u), s);
+            drawn += big_text(fb, w, h, cx, y, line, &g_art[ART_FONT], fitting(line, w, 0.75f));
+            s += len + (s[len] == '\n');
+        }
+        return drawn + big_text(fb, w, h, cx, 140 * sy, Menu_ItemName(0), &g_art[ART_FONT], 1.0f);
+    }
     step = row_step(n, h, sy);
     for (i = 0, y = 54 * sy; i < n; i++, y += step) {
         char line[96];
 
         row_text(i, line, sizeof line);
         drawn += big_text(fb, w, h, cx, y, line, &g_art[Menu_ItemGreyed(i) ? ART_GREY : ART_FONT],
-                          i == g_sel ? 1.0f : 0.75f);
+                          fitting(line, w, i == g_sel ? 1.0f : 0.75f));
     }
     return drawn;
 }
@@ -1202,6 +1532,10 @@ int Menu_Draw(uint8_t *fb, int w, int h, const TextFont *font, int ink)
 
     drawn += Text_Draw(fb, w, h, 16, 12, Menu_Title(), f, ink);
     y = 12 + f->lineHeight + 8;
+    if (g_screen == MENU_TOLD) {
+        drawn += Text_Draw(fb, w, h, 16, y, g_told, f, ink);
+        y += 4 * f->lineHeight;
+    }
     for (i = 0; i < n; i++) {
         char line[96] = "", row[92];
 

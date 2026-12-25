@@ -2,7 +2,7 @@
  * engine_net_selftest.c — both sides of a network game in one process, without a line: what the host sends to a guest is
  * caught and given to the joining side afterwards, whole and damaged. Whole games between processes: engine_net_match.py.
  *
- * Link with -Wl,--wrap=NetLink_Send. Usage: engine_net_selftest TNP.VPK MAPS.VPK. Skips (exit 0) without packs.
+ * Link with -Wl,--wrap=NetLink_Send,--wrap=PAL_Time_Seconds. Usage: engine_net_selftest TNP.VPK MAPS.VPK. Skips (exit 0) without packs.
  * The damaged messages are meant to be run under -fsanitize=address,undefined as well.
  *
  * Provenance: original.
@@ -14,6 +14,7 @@
 
 #include "config/config.h"
 #include "console/console.h"
+#include "engine_bots.h"
 #include "engine_frame.h"
 #include "engine_net_local.h"
 #include "engine_players.h"
@@ -48,6 +49,10 @@ int __wrap_NetLink_Send(NetLink *l, int peer, const void *data, int size, int re
     }
     return 1;
 }
+
+static double g_later;                  /* the clock, put forward */
+double __real_PAL_Time_Seconds(void);
+double __wrap_PAL_Time_Seconds(void) { return __real_PAL_Time_Seconds() + g_later; }
 
 static unsigned g_seed = 1u;
 static unsigned rnd(unsigned n) { g_seed = g_seed * 1103515245u + 12345u; return (g_seed >> 8) % n; }
@@ -213,6 +218,32 @@ static void test_host(void)
     }
     CHECK(W->stats.faults == 0u && isfinite(at(1, 0)) && isfinite(at(1, 2)) && fabsf(at(1, 0)) < 40000.0f);
     CHECK(EnginePlayers_Others());
+
+    /* One comes in and never says that he has the level: his place is wanted. Computer players give theirs up at once. */
+    snprintf(hello.name, sizeof hello.name, "Slow");
+    NetHost_Met(3);
+    NetHost_Data(3, out, NetMsg_WriteHello(out, &hello));
+    frames(2);
+    CHECK(EnginePlayers_Table()->p[2].active && strcmp(EnginePlayers_Table()->p[2].name, "Slow") == 0);
+    g_later += 40.0;
+    frames(2);
+    CHECK(EnginePlayers_Table()->p[2].active);
+    g_later += 10.0;
+    frames(2);
+    CHECK(!EnginePlayers_Table()->p[2].active && EnginePlayers_Table()->p[1].active);
+    EngineBots_Want(ENGINE_PLAYERS_MAX);
+    frames(ENGINE_PLAYERS_MAX + 2);
+    CHECK(EnginePlayers_Table()->p[ENGINE_PLAYERS_MAX - 1].active && EngineBots_Is(ENGINE_PLAYERS_MAX - 1) && NetHost_People() == 2);
+    snprintf(hello.name, sizeof hello.name, "Late");
+    NetHost_Met(3);
+    NetHost_Data(3, out, NetMsg_WriteHello(out, &hello));
+    frames(3);
+    CHECK(strcmp(EnginePlayers_Table()->p[ENGINE_PLAYERS_MAX - 1].name, "Late") == 0 && NetHost_People() == 3 &&
+          !EngineBots_Is(ENGINE_PLAYERS_MAX - 1) && EngineBots_Is(ENGINE_PLAYERS_MAX - 2));
+    EngineBots_Want(0);
+    frames(ENGINE_PLAYERS_MAX);
+    CHECK(NetHost_People() == 3);
+    NetHost_Gone(3, NET_LINK_LEFT);
     NetHost_Gone(0, NET_LINK_LEFT);
     CHECK(!EnginePlayers_Others());
     NetG.open = 0;
@@ -235,12 +266,85 @@ static void give(int from, int to, int damage)
         if (damage > 0 && i % 11 == 0) size = 1 + (int)rnd((unsigned)size);
         NetClient_Data(d, size);
         if (i + 1 == to || g_to[i + 1].frame != g_to[i].frame) {
-            NetClient_Load();
+            for (k = 0; k < 4; k++) if (NetG.role == NETROLE_CLIENT) NetClient_Load();      /* it says so for a picture first */
             if (NetG.role != NETROLE_CLIENT) return;
             PAL_Time_Sleep(damage > 0 ? 0u : 3u);
             frames(1);
         }
     }
+}
+
+/* The first of a kind that the host has sent; -1 = none. */
+static int sent_kind(int kind)
+{
+    int i;
+
+    for (i = 0; i < g_sent && g_to[i].data[0] != kind; i++) ;
+    return i < g_sent ? i : -1;
+}
+
+/* What the review of 2026-12-25 found (research/notes/verification/net-game.md; the numbers are its). */
+static void test_review(void)
+{
+    const int   welcome = sent_kind(NETMSG_WELCOME), hisLevel = sent_kind(NETMSG_LEVEL);
+    uint8_t     out[NET_STATE_BYTES], event[8 + 4 * NETBODY_WORDS];
+    char        line[200];
+    NetMsgLevel level;
+    NetMsgWelcome w;
+    NetMsgEvents e;
+    float       o[3], yaw, pitch, roll;
+    int         i, bad;
+
+    /* 3: a body whose numbers are none. He is refused, and the picture stays one. */
+    CHECK(EngineNet_Joined());
+    for (bad = 0; bad < 4; bad++) {
+        static const int at[4] = { ENTITY_O_YAW / 4, ENTITY_O_RADIUS / 4, ENTITY_O_VELOCITY_X / 4, ENTITY_O_PITCH / 4 };
+        const float      v[4] = { NAN, 1e9f, INFINITY, -NAN };
+        unsigned         was, now;
+
+        NetClient_Line(line, (int)sizeof line);
+        CHECK(sscanf(strstr(line, "nonsense="), "nonsense=%u", &was) == 1);
+        event[0] = NETEV_BODY; event[1] = 0x85; event[2] = NETBODY_WORDS;
+        memcpy(event + 3, Entity_ConstAt(P, Engine_FindPlayerSlot())->bytes, 4 * NETBODY_WORDS);
+        memcpy(event + 3 + 4 * at[bad], &v[bad], 4);
+        e.epoch = g_epoch; e.time = NETEV_AT_ONCE; e.bytes = event; e.size = 3 + 4 * NETBODY_WORDS;
+        NetClient_Data(out, NetMsg_WriteEvents(out, &e));
+        frames(3);
+        NetClient_Line(line, (int)sizeof line);
+        CHECK(sscanf(strstr(line, "nonsense="), "nonsense=%u", &now) == 1 && now == was + 1u);
+        CHECK(EngineNet_View(o, &yaw, &pitch, &roll) && isfinite(yaw) && isfinite(pitch) && isfinite(o[0]) && isfinite(o[2]));
+    }
+
+    /* 1: the host goes to a map that is not here: nothing of his game stays behind. */
+    CHECK(NetMsg_ReadLevel(g_to[hisLevel].data, g_to[hisLevel].size, &level));
+    strcpy(level.name, "ZZZZ");
+    level.epoch++;
+    NetClient_Data(out, NetMsg_WriteLevel(out, &level));
+    for (i = 0; i < 5 && NetG.role == NETROLE_CLIENT; i++) NetClient_Load();
+    CHECK(NetG.role == NETROLE_NONE && !EngineNet_Joined() && Menu_IsOpen() && strcmp(Menu_Title(), "MULTIPLAYER") == 0);
+    frames(2);
+    CHECK(EngineLevel_NetGame() == 0 && !EngineLevel_InGame() && !EnginePlayers_Table()->p[1].active);
+    Menu_Activate();
+    CHECK(strcmp(Menu_Title(), "JOIN GAME") == 0);
+    Menu_Close();
+    EngineLevel_NewGame();
+    frames(5);
+    CHECK(EngineLevel_InGame() && EngineLevel_NetGame() == 0 && Engine_FindPlayerSlot() >= 0);
+
+    /* 4: a host with other scripts, although he let us in. */
+    NetG.role = NETROLE_CLIENT;
+    NetG.open = 1;
+    CHECK(NetClient_Open() == 1);
+    CHECK(NetMsg_ReadWelcome(g_to[welcome].data, g_to[welcome].size, &w));
+    w.scripts++;
+    NetClient_Data(out, NetMsg_WriteWelcome(out, &w));
+    CHECK(NetG.role == NETROLE_NONE && Menu_IsOpen());
+
+    NetG.role = NETROLE_CLIENT;                         /* and again, for what comes behind this */
+    NetG.open = 1;
+    CHECK(NetClient_Open() == 1);
+    give(0, 12, 0);
+    CHECK(EngineNet_Joined());
 }
 
 static void test_client(void)
@@ -269,6 +373,8 @@ static void test_client(void)
     Console_StuffCmd("WARPTO KAW1", 0);                 /* not for him to say */
     frames(3);
     CHECK(EngineNet_Joined() && EngineLevel_SameName(Engine_LevelName(), "KAW3"));
+
+    test_review();
 
     /* Anything at all from a host, again and again from the beginning of the level. */
     for (k = 0; k < 12; k++) {

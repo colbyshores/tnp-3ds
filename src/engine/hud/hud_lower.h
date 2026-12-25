@@ -1,6 +1,6 @@
 /*
  * hud_lower.h - the second screen as Slade's PDD: the original's gauges along its upper edge, below them the live map or
- * a page to choose from, and four buttons. Everything on it can be touched. 320 x 240, made of the game's own art.
+ * a page to choose from, and four buttons, five in a game with others. Everything on it can be touched. 320 x 240, made of the game's own art.
  *
  * Provenance: original layout (PORT DECISION, the owner's: nothing covers the first screen); the art and the gauges are the
  * game's (hud_statbar.h).
@@ -12,6 +12,7 @@
 
 #include "automap.h"
 #include "hud_frames.h"
+#include "world/world_players.h"
 
 #define LOWER_W 320
 #define LOWER_H 240
@@ -20,7 +21,7 @@
 #define LOWER_BOTTOM 200
 #define LOWER_BAR    212                  /* the buttons, down to the edge */
 
-typedef enum { LOWER_MAP, LOWER_WEAPONS, LOWER_ITEMS, LOWER_DATA, LOWER_PAGES } LowerPage;
+typedef enum { LOWER_MAP, LOWER_WEAPONS, LOWER_ITEMS, LOWER_DATA, LOWER_SCORES, LOWER_PAGES } LowerPage;
 
 typedef struct {
     const NetStatState         *stat;     /* NULL = no player */
@@ -29,6 +30,8 @@ typedef struct {
     void                       *user;
     const char                 *place;    /* the level's name */
     int                         first;    /* of the things carried, where the page begins (Lower_More) */
+    int                         game;     /* rule_netgame: with others there is a fifth button, Scores */
+    int                         left;     /* seconds to choose an exit, 0 = no hurry */
 } LowerInput;
 
 /* The pipes around the page, and the buttons with `page` lit. */
@@ -40,6 +43,8 @@ void Lower_DrawGauges(uint8_t *fb, const LowerInput *in, int talking);
 void Lower_DrawChoice(uint8_t *fb, const LowerInput *in, const int *levels, int count, int chosen);
 /* What the player carries, as large fields; the one in hand is lit. */
 void Lower_DrawPage(uint8_t *fb, const LowerInput *in, LowerPage page);
+/* Who has how many points. */
+void Lower_DrawScores(uint8_t *fb, const LowerInput *in, const WorldPlayers *wp, int local);
 /* The player on the map: an arrow at (x, y); angle 0 points to the right, a quarter of a turn up. */
 void Lower_DrawArrow(uint8_t *fb, int x, int y, float angle);
 
@@ -54,7 +59,7 @@ void Lower_DrawText(uint8_t *fb, const LowerInput *in, const char *s, int x, int
 /* What is under a finger. */
 int  Lower_KeyAt(int x, int y, int row);                  /* 0..LOWER_KEYS - 1, or -1 */
 int  Lower_ZoomAt(int x, int y);
-int  Lower_ButtonAt(int x, int y);                        /* a LowerPage, or -1 */
+int  Lower_ButtonAt(const LowerInput *in, int x, int y);  /* a LowerPage, or -1 */
 int  Lower_FieldAt(const LowerInput *in, LowerPage page, int x, int y);        /* its place in the player's list, or -1 */
 #define LOWER_MORE 1000                   /* the field that turns to the next ones, when not all have room */
 int  Lower_More(const LowerInput *in, LowerPage page);    /* `first` of the page after this one, 0 again after the last */

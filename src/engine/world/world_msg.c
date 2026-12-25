@@ -476,15 +476,14 @@ static int run_service(World *w, int slot, const char *service)
     return svc != NULL ? run_code(w, slot, svc->codeAddr) : WORLD_ERR_NOTFOUND;
 }
 
-int World_RunRoutine(World *w, int slot, const char *routine)
+int World_RunRoutine(World *w, int slot, uint32_t codeAddr)
 {
-    const ObjectEntry *r = w != NULL && w->object != NULL ? Object_FindRoutine(w->object, routine) : NULL;
-    int                was, rc;
+    int was, rc;
 
-    if (r == NULL || w->pool == NULL)
+    if (w == NULL || w->pool == NULL || w->object == NULL)
         return WORLD_ERR_NOTFOUND;
     was = Prof_Enter(PROF_SCRIPTS);
-    rc = run_code(w, slot, r->codeAddr);
+    rc = run_code(w, slot, codeAddr);
     Prof_Leave(was);
     return rc;
 }

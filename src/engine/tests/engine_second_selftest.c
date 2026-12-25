@@ -467,6 +467,45 @@ static void test_map(void)
     CHECK(memchr(g_picture + 100 * W + 9, 135, 302) != NULL);
 }
 
+/* A game with others: hosted by touch, a fifth button for the scores, and the scores at its end. */
+static void test_net(void)
+{
+    const char *why = "";
+    uint32_t    map;
+
+    Menu_Open(); still(3);
+    touch(160, ITEM(1)); CHECK(strcmp(Menu_Title(), "MULTIPLAYER") == 0);
+    touch(160, ITEM(0)); CHECK(strcmp(Menu_Title(), "HOST GAME") == 0);
+    touch(260, ITEM(5)); CHECK(Menu_ItemValue(5) == 3.0f && Console_GetFloat("host_bots", 0.0f) == 3.0f);
+    touch(60, ITEM(5));  CHECK(Menu_ItemValue(5) == 2.0f);
+    touch(260, ITEM(1)); CHECK(Menu_ItemValue(1) == 2.0f && Console_GetFloat("host_game", 0.0f) == 2.0f);
+    touch(60, ITEM(1));  CHECK(Menu_ItemValue(1) == 1.0f);
+    Menu_Tell("The game is full", 0, 0); still(3);
+    touch(160, 170); CHECK(strcmp(Menu_Title(), "JOIN GAME") == 0);
+    Menu_Close();
+
+    Console_StuffCmd("hostmap KAW3 1", 0); still(4);
+    CHECK(EngineLevel_NetGame() == 1 && EnginePlayers_Join("Ann", 0, 0, &why) == 1);
+    touch(20, B_ROW); still(6);
+    map = page();
+    touch(290, B_ROW); still(3);
+    CHECK(page() != map && g_picture[(LOWER_BAR + 9) * W + 4 * 64 + 20] == 232);
+    {
+        const uint32_t scores = page();
+
+        EnginePlayers_Table()->p[1].score = 5; still(3);
+        CHECK(page() != scores);
+    }
+    Console_StuffCmd("showscore", 0); still(6);         /* the key turns back to the map */
+    CHECK(lit(0));
+    Console_StuffCmd("rule_timelimit 0.001", 0); still(4);
+    CHECK(EngineLevel_State() == ENGINE_LEVEL_ENDED && g_picture[(LOWER_BAR + 9) * W + 4 * 64 + 20] == 232);
+    EnginePlayers_LeaveAll();
+    EngineLevel_LeaveGame(1);
+    EngineLevel_NewGame(); still(8);
+    CHECK(EngineLevel_NetGame() == 0 && lit(0));        /* four again, and the scores are gone */
+}
+
 static void test_screen(void)
 {
     Engine_SetFixedStep(0.05);
@@ -478,6 +517,7 @@ static void test_screen(void)
     test_more();
     test_exit();
     test_map();
+    test_net();
     CHECK(g_asked == 1);
     /* Ended and begun again, as with another start of the engine. */
     Engine_SecondFree();

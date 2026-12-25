@@ -153,6 +153,7 @@ typedef struct NetStateClient {
     uint8_t      last[ENTITY_MAX_SLOTS];        /* place of the newest in `kept` */
     uint8_t      count[ENTITY_MAX_SLOTS];
     uint8_t      settled[ENTITY_MAX_SLOTS];     /* drawn as it will stay until something comes */
+    uint16_t     drawn[ENTITY_MAX_SLOTS];       /* the slots the last NetStateClient_Show wrote */
     NetStateKept kept[ENTITY_MAX_SLOTS][NET_STATE_KEPT];
 } NetStateClient;
 
@@ -164,7 +165,7 @@ int  NetStateClient_Read(NetStateClient *c, const uint8_t *data, int size, uint3
  * this one are due. */
 uint32_t NetStateClient_Clock(NetStateClient *c, uint32_t own);
 /* The actors at that time, into a pool that holds nothing else; empty slots get NetEntityDelta_Defaults. Returns how many
- * slots were written: those that did not change since the last call are left alone. */
+ * slots were written, their numbers are in `drawn`: those that did not change since the last call are left alone. */
 int  NetStateClient_Show(NetStateClient *c, EntityPool *pool);
 /* One actor as the host has it by the newest word, for the client's own player. 0 = it is not there. */
 int  NetStateClient_Newest(const NetStateClient *c, int slot, Entity *out);

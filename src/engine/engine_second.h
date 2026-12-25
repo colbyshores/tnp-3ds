@@ -18,6 +18,8 @@ void Engine_SecondDark(void);             /* instead of that, while a movie is s
 void Engine_SecondMouse(int dx, int dy, int buttons);
 /* sb_toggle1 and sb_toggle2, the lists that retail lays over the game: 1 = shown there instead. */
 int  Engine_SecondList(int items);
+/* The page with everybody's points comes up, or goes; only in a game with others. 0 = there is no second screen. */
+int  Engine_SecondScores(void);
 void Engine_SecondFree(void);
 
 #endif /* TNP_ENGINE_SECOND_H */

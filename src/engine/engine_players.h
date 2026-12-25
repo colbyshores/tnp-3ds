@@ -111,6 +111,8 @@ int EnginePlayers_CameraTarget(void);
 
 /* Can this map be played in the current rule_netgame mode? (0x4973b0 / 0x444780) */
 int EnginePlayers_LevelAvailable(const char *mapName);
+/* The i-th of the original's maps for this kind of game (1..6), NULL = no more. Reads no map. */
+const char *EnginePlayers_Arena(int game, int i);
 
 /* ---- PDD page store (retail 0x6e58a0 / 0x6e71e0, filled by 0x420ef0) ----- */
 

@@ -25,6 +25,7 @@
 #include "hud/hud_glyphs.h"
 #include "hud/hud_lower.h"
 #include "hud/hud_pdd.h"
+#include "hud/hud_scores.h"
 #include "hud/hud_statbar.h"
 #include "input/input.h"
 #include "input/inventory.h"
@@ -48,7 +49,7 @@ enum {
 #define MARKER_LIT  0.5f                  /* a time at which the area maps show the lit marker */
 
 /* What the picture is of. Another one: everything is drawn again. */
-typedef struct { int menu, page, section, choosing, far, first; uint32_t level; } View;
+typedef struct { int menu, page, section, choosing, far, first, game; uint32_t level; } View;
 
 static struct {
     int      state;                       /* 0 not asked, 1 there, -1 none */
@@ -57,6 +58,7 @@ static struct {
     const char *place;                    /* the level's title */
     int      before, section;             /* the page before an exit was reached, and the PDD's */
     int      dark;                        /* for a movie */
+    int      ended;                       /* a game with others is over */
     NetStatState list;                    /* what the fields on the screen were made of */
     int      drawn;                       /* `was` is on the screen */
     int      finger, taken;               /* it is down; it has pressed something */
@@ -136,6 +138,8 @@ static LowerInput lower_input(void)
     in.user = NULL;
     in.place = S.place;
     in.first = S.view.first;
+    in.game = S.view.game;
+    in.left = EngineLevel_ChoiceLeft();
     return in;
 }
 
@@ -221,8 +225,8 @@ static void turn_to(int page)
 /* 1 = there was something under it. */
 static int press(int x, int y)
 {
-    const int  button = Lower_ButtonAt(x, y);
     LowerInput in = lower_input();
+    const int  button = Lower_ButtonAt(&in, x, y);
     int        field;
 
     in.stat = &S.list;                    /* what they see, which may be a few pictures old */
@@ -245,6 +249,8 @@ static int press(int x, int y)
         return 1;
     case LOWER_DATA:
         return press_data(x, y);
+    case LOWER_SCORES:
+        return 0;
     default:
         field = Lower_FieldAt(&in, (LowerPage) S.view.page, x, y);
         if (field == LOWER_MORE)
@@ -292,7 +298,7 @@ static void draw_gauges(void)
         h = l != NULL ? hash(h, l->text, strlen(l->text) + 1u) : h;
     }
     if (choices > 0)
-        h = hash(hash(h, levels, (size_t) choices * sizeof *levels), &chosen, sizeof chosen);
+        h = hash(hash(hash(h, levels, (size_t) choices * sizeof *levels), &chosen, sizeof chosen), &in.left, sizeof in.left);
     if (h == S.gauges && S.drawn)
         return;
     S.gauges = h;
@@ -392,6 +398,19 @@ static void draw_carried(void)
     changed(LOWER_TOP, LOWER_BOTTOM - 2);
 }
 
+static void draw_scores(void)
+{
+    const LowerInput    in = lower_input();
+    const WorldPlayers *wp = EnginePlayers_Table();
+    const uint32_t      h = Hud_Scores_Signature(wp, in.game, EnginePlayers_Local());
+
+    if (S.drawn && h == S.page)
+        return;
+    S.page = h;
+    Lower_DrawScores(S.fb, &in, wp, EnginePlayers_Local());
+    changed(LOWER_TOP, LOWER_BOTTOM - 2);
+}
+
 static void draw_menu(void)
 {
     const LowerInput in = lower_input();
@@ -435,6 +454,15 @@ int Engine_SecondList(int items)
     return 1;
 }
 
+int Engine_SecondScores(void)
+{
+    if (!Engine_HasSecondScreen())
+        return 0;
+    if (!S.view.menu && S.view.choosing == 0 && S.view.game != 0)
+        turn_to(S.view.page != LOWER_SCORES ? LOWER_SCORES : LOWER_MAP);
+    return 1;
+}
+
 void Engine_SecondScreen(void)
 {
     const char *name = Engine_LevelName();
@@ -447,6 +475,14 @@ void Engine_SecondScreen(void)
     turn = (int) (Engine_FrameCount() % TURN);
     S.view.menu = Menu_IsOpen();
     S.view.choosing = EngineLevel_Choices(&levels, &selected);
+    S.view.game = EngineLevel_InGame() ? EngineLevel_NetGame() : 0;
+    if (S.view.game == 0 && S.view.page == LOWER_SCORES)
+        turn_to(LOWER_MAP);
+    if (EngineLevel_State() == ENGINE_LEVEL_ENDED && !S.ended)
+        turn_to(LOWER_SCORES);            /* once: they may look at something else */
+    else if (EngineLevel_State() != ENGINE_LEVEL_ENDED && S.ended && S.view.page == LOWER_SCORES)
+        turn_to(LOWER_MAP);               /* the next game */
+    S.ended = EngineLevel_State() == ENGINE_LEVEL_ENDED;
     i = World_LevelForName(name);
     S.place = i > 0 ? World_LevelTitle(i) : name;
     S.view.level = hash(2166136261u, name, strlen(name));
@@ -485,6 +521,8 @@ void Engine_SecondScreen(void)
             draw_gauges();
         if (S.view.page == LOWER_DATA)
             draw_data();
+        else if (S.view.page == LOWER_SCORES)
+            draw_scores();
         else if (S.view.page != LOWER_MAP && (!S.drawn || turn == 2))
             draw_carried();
         else if (S.view.page == LOWER_MAP && (!S.drawn || turn == 0))

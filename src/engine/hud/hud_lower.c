@@ -11,6 +11,7 @@
 
 #include "hud_icons.h"
 #include "hud_pdd.h"
+#include "hud_scores.h"
 #include "hud_statbar.h"
 #include "render/sprite/sprite.h"
 #include "world/world_players.h"
@@ -99,9 +100,12 @@ static void text(uint8_t *fb, const LowerInput *in, int font, const char *s, int
 
 void Lower_DrawText(uint8_t *fb, const LowerInput *in, const char *s, int x, int y) { text(fb, in, S_GREEN, s, x, y); }
 
+static int buttons(const LowerInput *in) { return in->game != 0 ? LOWER_PAGES : LOWER_SCORES; }
+
 void Lower_DrawCase(uint8_t *fb, const LowerInput *in, LowerPage page)
 {
-    static const char *const name[LOWER_PAGES] = { "Map", "Weapons", "Items", "Data" };
+    static const char *const name[LOWER_PAGES] = { "Map", "Weapons", "Items", "Data", "Scores" };
+    const int each = LOWER_W / buttons(in);
     Hud_Glyph g;
     int       i;
 
@@ -117,8 +121,8 @@ void Lower_DrawCase(uint8_t *fb, const LowerInput *in, LowerPage page)
         part(fb, &g, 68, 126, 80, 14, 80, LOWER_BOTTOM - 2, 80, 14, 0);
         part(fb, &g, 68, 126, 80, 14, 160, LOWER_BOTTOM - 2, 80, 14, 0);
     }
-    for (i = 0; i < LOWER_PAGES; i++) {   /* a slot of the PDD's left side: its ends, and one column again and again */
-        const int x = i * 80 + 1, y = LOWER_BAR, w = 78, h = LOWER_H - LOWER_BAR;
+    for (i = 0; i < buttons(in); i++) {   /* a slot of the PDD's left side: its ends, and one column again and again */
+        const int x = i * each + 1, y = LOWER_BAR, w = each - 2, h = LOWER_H - LOWER_BAR;
 
         if (sheet(in, S_LEFT, 0, &g) && g.width >= 60 && g.height >= 70) {
             part(fb, &g, 2, 39, 14, h, x, y, 14, h, 1);
@@ -148,9 +152,11 @@ void Lower_DrawChoice(uint8_t *fb, const LowerInput *in, const int *levels, int 
 {
     const int head = count < CHOICE_ROWS, y = (LOWER_TOP - 2 - (count + head) * CHOICE_PITCH) / 2 + 1;
     int       i;
+    char      line[32];
 
+    snprintf(line, sizeof line, in->left > 0 ? "Leave for: (%d)" : "Leave for:", in->left);
     if (head)
-        text(fb, in, S_DULL, "Leave for:", CHOICE_X + CHOICE_W / 2, y);
+        text(fb, in, S_DULL, line, CHOICE_X + CHOICE_W / 2, y);
     for (i = 0; i < count && i < CHOICE_ROWS; i++) {
         const int row = y + (i + head) * CHOICE_PITCH;
 
@@ -181,15 +187,48 @@ int Lower_More(const LowerInput *in, LowerPage page)
     return next < carried(in, page) ? next : 0;
 }
 
+/* The screen's grid, as behind everything of the PDD. */
+static void grid(uint8_t *fb)
+{
+    int x, y;
+
+    for (y = LOWER_TOP; y < LOWER_BOTTOM - 1; y++)
+        for (x = 6; x < LOWER_W - 6; x++)
+            fb[y * LOWER_W + x] = (y - LOWER_TOP) % 8 == 7 || (x - 6) % 8 == 7 ? 128 : INK_BACK;
+}
+
+#define SCORE_W 220
+#define SCORE_H 15
+void Lower_DrawScores(uint8_t *fb, const LowerInput *in, const WorldPlayers *wp, int local)
+{
+    Hud_Score s[HUD_SCORES_MOST];
+    const int x = (LOWER_W - SCORE_W) / 2, n = Hud_Scores_List(wp, in->game, local, s);
+    int       i, y = LOWER_TOP + 8;
+
+    grid(fb);
+    text(fb, in, S_GREEN, Hud_Scores_Game(in->game), LOWER_W / 2, y);
+    for (i = 0, y += 16; i < n && y + SCORE_H < LOWER_BOTTOM; i++, y += SCORE_H + 1) {
+        const int font = s[i].here ? S_GREEN : S_DULL;
+        char      points[24];
+
+        fill(fb, x, y, SCORE_W, SCORE_H, s[i].here ? INK_DARK : INK_BACK);
+        frame(fb, x, y, SCORE_W, SCORE_H, s[i].here ? INK_LIT : INK_DIM);
+        if (s[i].hasMore)
+            snprintf(points, sizeof points, "%d(%d)", s[i].points, s[i].more);
+        else
+            snprintf(points, sizeof points, "%d", s[i].points);
+        text(fb, in, font, wp->p[s[i].player].name, x + 8 + (int) strlen(wp->p[s[i].player].name) * PITCH / 2, y + 4);
+        text(fb, in, font, points, x + SCORE_W - 8 - (int) strlen(points) * PITCH / 2, y + 4);
+    }
+}
+
 void Lower_DrawPage(uint8_t *fb, const LowerInput *in, LowerPage page)
 {
     const NetStatState *s = in->stat;
     const int           guns = page == LOWER_WEAPONS, n = fields(in, page);
     int                 i, x, y;
 
-    for (y = LOWER_TOP; y < LOWER_BOTTOM - 1; y++)        /* the screen's grid, as behind everything of the PDD */
-        for (x = 6; x < LOWER_W - 6; x++)
-            fb[y * LOWER_W + x] = (y - LOWER_TOP) % 8 == 7 || (x - 6) % 8 == 7 ? 128 : INK_BACK;
+    grid(fb);
     if (n == 0)
         text(fb, in, S_DULL, guns ? "No weapons" : "No items", LOWER_W / 2, (LOWER_TOP + LOWER_BOTTOM) / 2);
     for (i = 0; i < n; i++) {
@@ -284,9 +323,9 @@ int Lower_KeyAt(int x, int y, int row)
 int Lower_ZoomAt(int x, int y)            /* a finger is broader than the sign */
 { return x >= ZOOM_X - 6 && x < ZOOM_X + ZOOM_W + 6 && y >= ZOOM_Y - 6 && y < LOWER_BAR - 4; }
 
-int Lower_ButtonAt(int x, int y)
+int Lower_ButtonAt(const LowerInput *in, int x, int y)
 {
-    return y >= LOWER_BAR - 4 && x >= 0 && x < LOWER_W ? x / 80 : -1;
+    return y >= LOWER_BAR - 4 && x >= 0 && x < LOWER_W ? x / (LOWER_W / buttons(in)) : -1;
 }
 
 int Lower_FieldAt(const LowerInput *in, LowerPage page, int x, int y)

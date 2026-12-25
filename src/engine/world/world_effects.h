@@ -69,6 +69,9 @@ void WorldEffects_Relink(int slot);
  * World_Tick, between the scripts and the actors; here only when it did not run before this.
  * dt <= 0 moves nothing but still syncs geometry with the actors. */
 void WorldEffects_Tick(float dt);
+/* The same for a machine that is told where the actors are (engine_net_client.c): only these slots have been written since
+ * the last call. `all`: which brushes there are, or whose they are, has changed as well; then every slot. */
+void WorldEffects_Follow(const uint16_t *slot, int count, int all);
 
 /* SEQ_AdvanceAnimation 0x475c70 for one actor, with the caller's gates included (live,
  * not a polyobj, +0x130 < 5). `now` is the clock the deadlines were written with, i.e.

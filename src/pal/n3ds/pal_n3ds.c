@@ -888,8 +888,8 @@ pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
 }
 
 /* ---- input: buttons in padkeys.h; a drag on the bottom screen is mouse look -------------- *
- * There is no text entry (g_charfn never fires): the console is not reachable, and a saved
- * game gets the level's name.
+ * There are no characters (g_charfn never fires): the console is not reachable, and a saved
+ * game gets the level's name. Names and addresses are written with the system's keyboard.
  */
 #include "padkeys.h"
 static pal_key_fn   g_keyfn;
@@ -943,6 +943,40 @@ int PAL_Input_Touch(int *x, int *y)
     hidTouchRead(&t);
     if (x != NULL) *x = t.px;
     if (y != NULL) *y = t.py;
+    return 1;
+}
+
+/* The keyboard is a program of the system's, which takes both screens. What it was closed with, a touch or a button, is
+ * let go before the game looks again. */
+int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits)
+{
+    SwkbdState  board;
+    SwkbdButton with;
+    char        written[64];
+    int         waited;
+
+    if (text == NULL || cap < 2u || cap > sizeof written)
+        return -1;
+    reading_over();
+    jobs_wait();
+    n3ds_gpu_idle();
+    top_wait();
+    swkbdInit(&board, digits ? SWKBD_TYPE_NUMPAD : SWKBD_TYPE_QWERTY, 2, (int)cap - 1);
+    swkbdSetInitialText(&board, text);
+    swkbdSetHintText(&board, hint);
+    swkbdSetValidation(&board, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    if (digits)
+        swkbdSetNumpadKeys(&board, L'.', 0);
+    with = swkbdInputText(&board, written, sizeof written);     /* on_apt gives the screens back their pictures */
+    for (waited = 0; waited < 120; waited++) {
+        hidScanInput();
+        if (hidKeysHeld() == 0u)
+            break;
+        gspWaitForVBlank();
+    }
+    if (with != SWKBD_BUTTON_CONFIRM)
+        return 0;
+    snprintf(text, cap, "%s", written);
     return 1;
 }
 

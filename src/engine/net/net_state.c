@@ -59,10 +59,11 @@ _Static_assert(sizeof(NetActor) == 64, "compact");
 
 /* ---- an actor and its record -------------------------------------------------------- */
 
-static float    getf(const Entity *e, unsigned off) { return Entity_GetFloat(e, off / 4u); }
-static uint32_t getu(const Entity *e, unsigned off) { return Entity_GetRaw(e, off / 4u); }
-static void     setf(Entity *e, unsigned off, float v) { Entity_SetFloat(e, off / 4u, v); }
-static void     setu(Entity *e, unsigned off, uint32_t v) { Entity_SetRaw(e, off / 4u, v); }
+/* Every actor goes through these two dozen times for each picture: no calls for it. */
+static inline float    getf(const Entity *e, unsigned off) { float v; memcpy(&v, e->bytes + off, 4); return v; }
+static inline uint32_t getu(const Entity *e, unsigned off) { uint32_t v; memcpy(&v, e->bytes + off, 4); return v; }
+static inline void setf(Entity *e, unsigned off, float v) { memcpy(e->bytes + off, &v, 4); }
+static inline void setu(Entity *e, unsigned off, uint32_t v) { memcpy(e->bytes + off, &v, 4); }
 
 /* Rounded and within bounds; what is no number is 0. */
 static int32_t whole(float v, float steps, int32_t least, int32_t most)
@@ -214,7 +215,7 @@ static uint8_t *write_groups(uint8_t *p, const NetActor *a, unsigned g)
 /* Reading never goes past the end: what is not there makes `bad`. */
 typedef struct { const uint8_t *p, *end; int bad; } In;
 
-static unsigned r8(In *in)
+static inline unsigned r8(In *in)
 {
     if (in->p >= in->end) {
         in->bad = 1;
@@ -222,8 +223,30 @@ static unsigned r8(In *in)
     }
     return *in->p++;
 }
-static unsigned r16(In *in) { const unsigned a = r8(in); return a | r8(in) << 8; }
-static uint32_t r32(In *in) { const uint32_t a = r16(in); return a | (uint32_t)r16(in) << 16; }
+static inline unsigned r16(In *in)
+{
+    const uint8_t *p = in->p;
+
+    if (in->end - p < 2) {
+        in->p = in->end;
+        in->bad = 1;
+        return 0u;
+    }
+    in->p = p + 2;
+    return p[0] | (unsigned)p[1] << 8;
+}
+static inline uint32_t r32(In *in)
+{
+    const uint8_t *p = in->p;
+
+    if (in->end - p < 4) {
+        in->p = in->end;
+        in->bad = 1;
+        return 0u;
+    }
+    in->p = p + 4;
+    return p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
 static int32_t  s20(uint32_t v) { return (int32_t)((v & 0xfffffu) ^ 0x80000u) - 0x80000; }
 
 static void read_groups(In *in, NetActor *a, unsigned g)
@@ -842,7 +865,7 @@ int NetStateClient_Show(NetStateClient *c, EntityPool *pool)
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++)
         if (c->count[slot] != 0 && !c->settled[slot]) {
             show(c, slot, &pool->slots[slot]);
-            n++;
+            c->drawn[n++] = (uint16_t)slot;
         }
     return n;
 }

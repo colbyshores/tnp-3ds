@@ -1,9 +1,8 @@
 # Multiplayer: design
 
-Status 2026-12-25: steps 1 to 4 are done on the PC: a game can be hosted and joined from the command line or the console, between
-machines or on one. Step 1 also ran on a real Old 3DS over Wi-Fi (`research/notes/verification/net-link.md`); a game has not run there yet.
-The menu (step 5) and the measurements on the 3DS (step 6) are missing. The owner's wish: network games 3DS with 3DS and 3DS with PC,
-as in their N2O and Forsaken ports.
+Status 2026-12-25: steps 1 to 5 are done. A game is hosted, found and joined from the menu, the command line or the console. Between a PC and
+an Old 3DS it was played over Wi-Fi in both directions (30 pictures a second), before the menu existed; the menu has not been used on
+a 3DS yet. Step 6 is begun. The owner's wish: network games 3DS with 3DS and 3DS with PC, as in their N2O and Forsaken ports.
 
 ## What the original gives us
 
@@ -36,13 +35,27 @@ as in their N2O and Forsaken ports.
    Tested on one machine with several bots, without a network.
 3. The host's stream and the client's picture of it. Tested with two processes on one PC, with lost and late packets.
 4. The client's own player at once, corrections, sounds and effects.
-   (1 to 4: done.)
 5. Menu: Host Game (type, map, limits), Join Game, players and score; also on the lower screen.
+   (1 to 5: done.)
 6. 3DS: cost of the host and of the client on an Old 3DS; a PC against the console, each as host; the console against the emulator.
 
 Two consoles against each other can only be tried when two are at hand.
 
-## Playing it
+## The menu
+
+**Multiplayer** has Host Game, Join Game and Player Name; during a game with others only Leave the Game. Everything works with the keys, the pad
+and, on a 3DS, by touch: the left half of a row takes less, the right half more.
+
+- **Host Game:** Start, the game, the level (only those that have this game, KAW1 to KAW3 first), Play Until score and minutes, computer
+  players. One of these leaves when a person wants to come in and there is no room.
+- **Join Game:** the games found in the local network with the host's name, map and players; or an address. On a 3DS the system's
+  keyboard comes up for that, elsewhere the row is written in. The host announces his game while there is room for a person.
+- What happens is said on a screen of its own: connecting, waiting, loading; then why not, or why it is over.
+- **New Game** at the host asks nothing; the others are told "The host plays alone now" before it loads.
+- **Scores:** a table at the end of a game, and with F1 (`showscore`) during it; on a 3DS a fifth button on the lower screen.
+- Kept in `Save/settings.json`: `name`, `net_address`, `host_game`, `host_map`, `host_score`, `host_minutes`, `host_bots`.
+
+## From the command line
 
 The options stand beside the usual ones (packs, renderer, `--frames N` to end); on the 3DS they come from the arguments file.
 
@@ -54,7 +67,7 @@ The options stand beside the usual ones (packs, renderer, `--frames N` to end); 
 | `--local` | only this machine; a silent peer is given up after 5 seconds |
 | `--net-bad LOSS DELAY VARY`, `--net-trace` | for tests: loss in percent, milliseconds; a line for every player in every frame |
 
-Console: `host MAP [game] [score] [minutes]`, `connect A.B.C.D`, `disconnect`, `name`. A line `NET:` comes every second and `NET END:` at the end.
+Console: `host MAP [game] [score] [minutes] [computer players]`, `connect A.B.C.D [port]`, `disconnect`, `name`, `showscore`. A line `NET:` comes every second and `NET END:` at the end.
 
 ## The messages
 
@@ -81,9 +94,10 @@ left as a difference is faded out. The camera is the host's, moved and turned by
 - Lifts and doors under the player are drawn in the past while he is in the present; on a bad line he is corrected there most.
 - When a level is loaded by the host, everybody loads; whoever is slower comes in later. A movie at the host would stop
   his game for everybody; none was seen to start in a network game.
-- The scores at the end are lines of text, no table.
-- At an exit everybody waits for the player who chooses, without a time limit; whoever wants to join meanwhile is turned away after
-  20 seconds. Computer players stay in the level at once.
+- At an exit everybody waits for the player who chooses, for 30 seconds; then he stays, and is not asked again for 10. Computer players
+  stay at once. Whoever wants to join meanwhile waits up to 20 seconds.
+- Not in the menu: teams, handicap, skill, monsters and respawning (the usual ones of each game are taken).
+- While the 3DS's keyboard is open nothing else runs, so names cannot be changed during a game.
 - When a player leaves a Strike Force game, what he carries is lost: the original's script for handing it on never ends and is given up,
   as the original's interpreter did (`net-players.md`, Resolution).
 - Nothing is encrypted, and there is no password: whoever reaches the port can join.

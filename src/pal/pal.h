@@ -709,6 +709,14 @@ void PAL_Input_Pump(void);
  */
 void PAL_Input_SetGrab(int on);
 
+/*
+ * PAL_Input_Keyboard — let the player write a line with the machine's own keyboard, on a machine that has one of its own to
+ * show (the 3DS). It has the screens until it is done: nothing else goes on. `text` holds what is there already and gets
+ * what was written, up to cap - 1 letters; `digits`: only numbers and dots. 1 = written, 0 = given up, -1 = there is no
+ * such keyboard: the characters come to the handler of PAL_Input_SetCharHandler. Not while a picture is being made.
+ */
+int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits);
+
 /* PAL_Input_Touch — 1 while the second screen is touched, with the position in its
  * pixels; 0 otherwise and on machines without one. */
 int PAL_Input_Touch(int *x, int *y);

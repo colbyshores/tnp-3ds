@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../engine_prof.h"
 #include "../render/view/view.h"
 #include "../render/world/world.h"
 #include "../resource/resource.h"
@@ -1136,10 +1137,14 @@ static int world(WorldFace *face, uint16_t *lights, int n)
 
 void Gpu_Join(void)
 {
+    int was;
+
     if (!P->open)
         return;
+    was = Prof_Enter(PROF_WAIT);
     PAL_Jobs_Reach(1);
     PAL_Jobs_Wait();
+    Prof_Leave(was);
     P->open = P->beside = 0;
     P->stats.faces += P->copied;
     P->stats.triangles += P->copiedTriangles;
