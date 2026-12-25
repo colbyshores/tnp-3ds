@@ -353,6 +353,47 @@ static uint32_t tabs(void)
     return h;
 }
 
+/* The row between the gauges that is lit from end to end, or -1; none of its letters reaches the gauges. */
+static int lit_row(void)
+{
+    int x, y, n;
+
+    for (y = 0; y < LOWER_TOP; y++) {
+        for (x = 68, n = 0; x < 258; x++) n += g_picture[y * W + x] == 232;
+        if (n == 190)
+            return y;
+    }
+    return -1;
+}
+
+/* Five places, one of them with the longest name: 31 letters, of which the game's own lines hold 21. */
+static void test_names(void)
+{
+    static const int offer[5] = { 2, 3, 13, 12, 8 };
+    const int       *levels;
+    int              i, x, y, selected, top = -1, right = 0;
+
+    EngineLevel_OfferChoice(offer, 5);
+    for (i = 0; i < 5; i++) {                           /* all of them, whichever is chosen at first */
+        int row;
+
+        still(6);
+        row = lit_row();
+        CHECK(EngineLevel_Choices(&levels, &selected) == 5 && row >= 0 && row + 7 <= LOWER_TOP - 2);
+        top = i == 0 ? row - selected * 7 : top;
+        CHECK(row == top + selected * 7);
+        if (levels[selected] == 8)
+            for (y = row; y < row + 7; y++)
+                for (x = 68; x < 258; x++)
+                    if (g_picture[y * W + x] != 232 && x > right) right = x;
+        touch(40, 185);                                 /* "Previous" */
+    }
+    CHECK(right >= 163 + 31 * 3 - 6 && right < 258);    /* its last letter is there */
+    EngineLevel_Cancel();
+    still(6);
+    CHECK(lit_row() == -1);
+}
+
 static void test_exit(void)
 {
     static const int offer[2] = { 2, 3 };
@@ -373,6 +414,7 @@ static void test_exit(void)
     CHECK(EngineLevel_Choices(&levels, &selected) == 2 && selected != first && page() != a);
     touch(290, 185); still(3);                          /* "Stay" */
     CHECK(EngineLevel_Choices(&levels, &selected) == 0);
+    test_names();
     CHECK(lit(0));                                      /* and the page from before is back */
 }
 

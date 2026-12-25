@@ -293,19 +293,25 @@ static void draw_gauges(void)
     const LowerInput in = lower_input();
     const int        lines = Hud_Effects_CenterprintCount(), pitch = lines > 4 ? 7 : 8;
     uint32_t         h = stat_hash(2166136261u ^ (uint32_t) (lines * 2 + Hud_MessageLamp()), in.stat);
-    int              i;
+    const int       *levels = NULL;
+    int              i, chosen = 0;
+    const int        choices = EngineLevel_Choices(&levels, &chosen);
 
     for (i = 0; i < lines; i++) {
         const Hud_CenterprintLine *l = Hud_Effects_CenterprintLine(i);
 
         h = l != NULL ? hash(h, l->text, strlen(l->text) + 1u) : h;
     }
+    if (choices > 0)
+        h = hash(hash(h, levels, (size_t) choices * sizeof *levels), &chosen, sizeof chosen);
     if (h == S.gauges && S.drawn)
         return;
     S.gauges = h;
     memset(top, 0, (size_t) LOWER_W * 48);
-    Lower_DrawGauges(top, &in, lines > 0);
-    for (i = 0; i < lines && Menu_Font() != NULL; i++) {      /* as Hud_DrawCenterprint, but in the middle of the strip */
+    Lower_DrawGauges(top, &in, lines > 0 || choices > 0);
+    if (choices > 0)
+        Lower_DrawChoice(top, &in, levels, choices, chosen);
+    for (i = 0; choices == 0 && i < lines && Menu_Font() != NULL; i++) {      /* as Hud_DrawCenterprint, but in the middle of the strip */
         const Hud_CenterprintLine *l = Hud_Effects_CenterprintLine(i);
 
         if (l != NULL)

@@ -35,6 +35,9 @@ typedef struct {
 void Lower_DrawCase(uint8_t *fb, const LowerInput *in, LowerPage page);
 /* The gauges and, between them, what the game has to say; with nothing to say the place's name. */
 void Lower_DrawGauges(uint8_t *fb, const LowerInput *in, int talking);
+/* At an exit, over the gauges' middle: the places to go to by their whole names, which the game's own lines of 23 letters
+ * cut off. */
+void Lower_DrawChoice(uint8_t *fb, const LowerInput *in, const int *levels, int count, int chosen);
 /* What the player carries, as large fields; the one in hand is lit. */
 void Lower_DrawPage(uint8_t *fb, const LowerInput *in, LowerPage page);
 /* The player on the map: an arrow at (x, y); angle 0 points to the right, a quarter of a turn up. */

@@ -13,6 +13,7 @@
 #include "hud_pdd.h"
 #include "hud_statbar.h"
 #include "render/sprite/sprite.h"
+#include "world/world_players.h"
 
 /* VAMPIRE.PAL */
 enum { INK_BACK = 1, INK_DARK = 232, INK_DIM = 234, INK_GREEN = 237, INK_LIT = 238, INK_STEEL = 14, INK_SHADE = 6, INK_LIGHT = 20 };
@@ -24,6 +25,12 @@ static const char *const k_sheet[SHEETS] = {
 #define SHEET_KEY (SPRITE_SHEET_EXTRA + HUD_PDD_KEYS)
 _Static_assert(SHEET_KEY + SHEETS <= SPRITE_SHEET_KEYS, "keys of sheets");
 #define PITCH 6
+
+/* Where to, between the gauges: the longest name has 31 letters. */
+#define CHOICE_X     68
+#define CHOICE_W     190
+#define CHOICE_ROWS  5
+#define CHOICE_PITCH 7
 
 #define FIELDS_ACROSS 3
 #define FIELDS_DOWN   4
@@ -135,6 +142,22 @@ void Lower_DrawGauges(uint8_t *fb, const LowerInput *in, int talking)
     fill(fb, 67, LOWER_TOP - 1, 193, 1, INK_SHADE);
     if (!talking && in->place != NULL)
         text(fb, in, S_DULL, in->place, 163, 15);
+}
+
+void Lower_DrawChoice(uint8_t *fb, const LowerInput *in, const int *levels, int count, int chosen)
+{
+    const int head = count < CHOICE_ROWS, y = (LOWER_TOP - 2 - (count + head) * CHOICE_PITCH) / 2 + 1;
+    int       i;
+
+    if (head)
+        text(fb, in, S_DULL, "Leave for:", CHOICE_X + CHOICE_W / 2, y);
+    for (i = 0; i < count && i < CHOICE_ROWS; i++) {
+        const int row = y + (i + head) * CHOICE_PITCH;
+
+        if (i == chosen)                  /* lit as a button is */
+            fill(fb, CHOICE_X, row - 1, CHOICE_W, CHOICE_PITCH, INK_DARK);
+        text(fb, in, i == chosen ? S_GREEN : S_DULL, World_LevelTitle(levels[i]), CHOICE_X + CHOICE_W / 2, row);
+    }
 }
 
 static int carried(const LowerInput *in, LowerPage page)
