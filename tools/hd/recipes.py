@@ -38,7 +38,7 @@ def route(t):
     """skip | smooth | plain"""
     if t.name in RULES:
         return RULES[t.name][0]
-    return {'liquid': 'smooth', 'light': 'smooth', 'screen': 'smooth', 'none': 'skip'}.get(material(t), 'plain')
+    return {'liquid': 'skip', 'none': 'skip', 'light': 'smooth', 'glass': 'smooth', 'splash': 'smooth', 'plain': 'smooth'}.get(material(t), 'plain')
 
 
 def soft(t):
