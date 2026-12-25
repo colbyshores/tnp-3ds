@@ -1,8 +1,9 @@
 """pack.py - finished pictures into a texture pack for the game (gpu_pack.c has the format).
 
-  pack.py OUT.pak [--top 1024] [--original] [--quality medium|high] [--tone] [name... | @file]
+  pack.py OUT.pak [--top 1024] [--original] [--rest] [--quality medium|high] [--tone] [name... | @file]
 
-Without names: every picture in WORK/done. --original: the game's own textures instead, at their own size. --tone: the tone the
+Without names: every picture in WORK/done. --original: the game's own textures instead, at their own size. --rest: those as well
+where there is no picture yet. --tone: the tone the
 game starts with (Light "Bright", gamma 80) goes into the pictures, for the 3DS, whose chip cannot do it for each texel.
 Needs tex3ds (devkitPro). Encoded pictures are kept in WORK/etc by their content.
 
@@ -75,24 +76,28 @@ def encode(im, alpha, quality):
 
 
 def main():
-    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-3:])       # tex3ds takes all processors it finds
+    os.sched_setaffinity(0, sorted(os.sched_getaffinity(0))[-int(os.environ.get('CORES', 3)):])       # tex3ds takes all processors it finds
     a = sys.argv[1:]
-    out, top, quality, original, tone, names = a.pop(0), 1024, 'medium', False, False, []
+    out, top, quality, original, rest, tone, names = a.pop(0), 1024, 'medium', False, False, False, []
     while a:
         x = a.pop(0)
         if x == '--top': top = int(a.pop(0))
         elif x == '--quality': quality = a.pop(0)
         elif x == '--original': original = True
         elif x == '--tone': tone = True
+        elif x == '--rest': rest = True
         else: names += open(x[1:]).read().split() if x[0] == '@' else [x]
     T = art.load()
     names = names or ([t.name for t in T.values() if t.maps] if original else
                       sorted(os.path.basename(f)[:-4] for f in glob.glob(os.path.join(art.WORK, 'done/*.png'))))
+    made = set() if original else set(names)
+    if rest:
+        names += [t.name for t in T.values() if t.maps and t.name not in made]
     table = tone_table() if tone else np.arange(256, dtype=np.uint8)
 
     def one(n):
         t = T[n]
-        im = recipes.image(t) if original else np.asarray(Image.open(os.path.join(art.WORK, 'done', n + '.png')).convert('RGBA'))
+        im = recipes.image(t) if n not in made else np.asarray(Image.open(os.path.join(art.WORK, 'done', n + '.png')).convert('RGBA'))
         if min(im.shape[:2]) < 8 or any(n & (n - 1) for n in im.shape[:2]):
             return None
         while max(im.shape[:2]) > top and min(im.shape[:2]) > 8:
