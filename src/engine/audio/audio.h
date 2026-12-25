@@ -308,6 +308,8 @@ int Audio_PanFromOffset(float dx, float dy, float listenerYaw);
 
 int  Audio_IsReady(void);
 int  Audio_ActiveVoices(void);
+/* How many there are: the original's 31, or fewer where the machine has fewer (PAL_Audio_Voices). */
+int  Audio_MaxVoices(void);
 int  Audio_IsVoiceActive(int voice);
 int  Audio_VoiceSound(int voice);
 int  Audio_VoiceCentibels(int voice);      /* AUDIO_CB_MIN when voice is free */

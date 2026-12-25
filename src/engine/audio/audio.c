@@ -547,6 +547,8 @@ void Audio_SetMaster(float scalar)
 
 int Audio_IsReady(void) { return aud.ready; }
 
+int Audio_MaxVoices(void) { return aud.maxVoices; }
+
 int Audio_ActiveVoices(void)
 {
     int v, n = 0;

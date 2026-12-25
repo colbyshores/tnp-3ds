@@ -28,7 +28,7 @@
 #define SLOTS     450
 #define INSTANCES 10
 #define CHANNEL   3              /* the effects' first */
-#define CHANNELS  21             /* the engine itself has 31 voices; who finds none is refused, as when all are busy */
+#define CHANNELS  21             /* the original has 31 voices; here the engine counts to 20 and its voice 0 takes the last one */
 #define RATE      22050          /* of the score */
 #define FRAMES    736            /* ~33 ms per buffer */
 #define BUFFERS   3
@@ -126,7 +126,7 @@ static int heard(Voice *v)
     const int c = v->channel - 1;
 
     if (c < 0) return 0;
-    if (*(volatile u8 *)&a.effect[c].status != NDSP_WBUF_DONE) return 1;
+    if (a.effect[c].looping || *(volatile u8 *)&a.effect[c].status != NDSP_WBUF_DONE) return 1;
     a.used[c] = 0;
     v->channel = 0;
     return 0;

@@ -38,6 +38,8 @@
 #include <limits.h>
 #include <math.h>
 
+extern int PAL_Audio_VoicesHere;          /* desktop/pal_audio.c */
+
 static int checks;
 static int failures;
 
@@ -666,6 +668,23 @@ int main(int argc, char **argv)
         for (k = 0; k < 36; k++)
             (void)EngineAudio_SoundProvider(NULL, e[k], -1, PCODE_PRIM_SOUND_STOP);
         check(Audio_ActiveVoices() == 0, "all stopped");
+
+        /* the same rule on a machine with 20 (the 3DS) */
+        EngineAudio_Shutdown();
+        PAL_Audio_VoicesHere = 20;
+        check(EngineAudio_Init() == 0 && Audio_MaxVoices() == 20, "20 voices");
+        EngineAudio_SetListener(0.0f, 0.0f, 0.0f, 0.0f);
+        EngineAudio_SetEntityPool(&pool);
+        for (k = 1; k <= 20; k++)
+            check(PLAY(k, k == 7 ? quiet[0] : plain[k]) == k, "20 emitters, 20 voices");
+        check(PLAY(21, plain[21]) == 7 && Audio_ActiveVoices() == 20, "the background sound gives way");
+        check(PLAY(22, plain[22]) == 0, "nobody else does");
+        check(PLAY(23, one) == 20, "but for a more important one the last voice");
+        EngineAudio_Shutdown();
+        PAL_Audio_VoicesHere = 31;
+        check(EngineAudio_Init() == 0 && Audio_MaxVoices() == 31, "31 again");
+        EngineAudio_SetListener(0.0f, 0.0f, 0.0f, 0.0f);
+        EngineAudio_SetEntityPool(&pool);
 
         /* 5656 units to the power of 1.04 is 7991, 5664 is 8003 */
         Entity_SetOrigin(Entity_At(&pool, e[1]), 5000.0f, -600.0f, 56.0f);

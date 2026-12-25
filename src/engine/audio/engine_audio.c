@@ -304,11 +304,12 @@ static void stop_all_for(int entity)
  * sound is more important, i.e. has the smaller number. */
 static void make_room(int priority)
 {
-    int v = 1;
+    const int most = Audio_MaxVoices();
+    int       v = 1;
 
-    if (Audio_ActiveVoices() < AUDIO_MAX_VOICES)
+    if (Audio_ActiveVoices() < most)
         return;
-    while (v < AUDIO_MAX_VOICES && g_voice_priority[v] != ENGINE_AUDIO_BACKGROUND)
+    while (v < most && g_voice_priority[v] != ENGINE_AUDIO_BACKGROUND)
         v++;
     if (g_voice_priority[v] <= priority)
         return;
