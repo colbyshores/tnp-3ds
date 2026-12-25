@@ -317,6 +317,8 @@ int PAL_Audio_IsPlaying(int slot, int instance)
     return playing;
 }
 
+int PAL_Audio_Voices(void) { return 31; }
+
 void PAL_Audio_SetMasterVolume(float scalar)
 {
     if (scalar < 0.0f) scalar = 0.0f;

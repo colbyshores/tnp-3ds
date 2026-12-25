@@ -383,6 +383,9 @@ void PAL_FpuEndRender(void);
  */
 pal_result PAL_Audio_Init(int rate, int maxVoices);
 void       PAL_Audio_Shutdown(void);
+/* How many effects this machine can play at once; the original had 31. The engine has to know, so that its rule which one
+ * gives way decides, not chance. */
+int        PAL_Audio_Voices(void);
 
 /*
  * PAL_Audio_LoadSound — register a PCM clip in slot `slot` with `instances`

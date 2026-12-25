@@ -361,6 +361,7 @@ audio_result Audio_Init(int rate, int maxVoices)
     rv = (rate > 0) ? rate : 11025;
     mv = (maxVoices > 0 && maxVoices <= AUDIO_MAX_VOICES) ? maxVoices
                                                           : AUDIO_MAX_VOICES;
+    mv = mv < PAL_Audio_Voices() ? mv : PAL_Audio_Voices();
 
     pr = PAL_Audio_Init(rv, mv);
     if (pr != PAL_OK) {

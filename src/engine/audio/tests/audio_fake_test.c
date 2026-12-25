@@ -61,6 +61,8 @@ static void fake_reset(void)
     log_calls = 0;
 }
 
+static int g_voices = 31;
+int PAL_Audio_Voices(void) { return g_voices; }
 pal_result PAL_Audio_Init(int rate, int maxVoices)
 {
     (void)rate; (void)maxVoices;

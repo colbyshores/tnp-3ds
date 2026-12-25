@@ -6,6 +6,10 @@
  * well (pal_n3ds_music.c). Only the .MDS score, for who has no tracks, is made by the processor: a thread on the
  * system's core keeps three buffers full. Voices: 0 the score, 1 a movie, 2 a track, 3 to 23 effects.
  *
+ * The samples are kept in the main heap, all that the game has loaded: 2.9 MB by the end of it. The chip cannot read there,
+ * and in the memory where it can the pictures need every megabyte. So there is one place of fixed size for the effects that
+ * are playing or did lately; what has been quiet the longest makes room.
+ *
  * What the calls promise is as on the desktop: 10 instances per slot, busy = refuse, loop, volume, pan.
  *
  * The DSP needs the console's own firmware dump (sdmc:/3ds/dspfirm.cdc). Without it
@@ -28,16 +32,20 @@
 #define RATE      22050          /* of the score */
 #define FRAMES    736            /* ~33 ms per buffer */
 #define BUFFERS   3
+#define POOL      (1024u * 1024u)         /* the largest effect has 133 KB */
 
 typedef struct { int8_t channel; int cb, pan; } Voice;        /* 0 = it has none, else its number + 1 */
-typedef struct { int8_t *pcm; uint32_t len; int instances; Voice v[INSTANCES]; } Slot;
+typedef struct { int8_t *pcm; uint32_t len, at; int instances, placed; u64 used, stopped; Voice v[INSTANCES]; } Slot;      /* `at` in the pool */
 
 static struct {
     int         dsp, sfx, music, movie, tracks, paused, musicGain;
     float       master;
     uint32_t    rate, bytes, most;       /* of effects in memory */
-    int         refused;
-    u64         hushed;                  /* when an effect was stopped last */
+    int         refused, moved;
+    int8_t     *pool;
+    int16_t     order[SLOTS];            /* the slots that have a place, as they lie */
+    int         placed;
+    u64         hushed;                  /* when the last one was stopped of those that have lost their place */
     Slot       *slot;
     ndspWaveBuf effect[CHANNELS];
     uint8_t     used[CHANNELS];
@@ -124,31 +132,86 @@ static int heard(Voice *v)
     return 0;
 }
 
-static void quiet(Voice *v)
+static void quiet(Slot *sl, Voice *v)
 {
     if (!heard(v)) return;
     ndspChnWaveBufClear(CHANNEL + v->channel - 1);
     a.used[v->channel - 1] = 0;
     v->channel = 0;
-    a.hushed = svcGetSystemTick();
+    sl->stopped = svcGetSystemTick();
 }
 
-/* The chip hears of it with its next frame, and may read the samples until then: before memory is given back. */
+/* The chip hears of it with its next frame, and may read the samples until then: before something else is put there. */
 static void settle(void)
 {
     while (svcGetSystemTick() - a.hushed < SYSCLOCK_ARM11 / 100)
         svcSleepThread(2 * 1000 * 1000);
 }
 
-static void let_go(Slot *sl)
+static int silent(Slot *sl)
 {
     int k;
 
+    for (k = 0; k < sl->instances; k++)
+        if (heard(&sl->v[k])) return 0;
+    return 1;
+}
+
+static void out(int n)                   /* the n-th in the pool; nothing of it may be playing */
+{
+    a.slot[a.order[n]].placed = 0;
+    if (a.slot[a.order[n]].stopped > a.hushed)
+        a.hushed = a.slot[a.order[n]].stopped;
+    memmove(&a.order[n], &a.order[n + 1], (size_t)(--a.placed - n) * sizeof a.order[0]);
+}
+
+/* Where the chip can read it. 0 = everything there is playing. */
+static int place(int slot)
+{
+    Slot *sl = &a.slot[slot];
+    int   n, last;
+
+    sl->used = svcGetSystemTick();
+    if (sl->placed) return 1;
+    for (;;) {
+        uint32_t from = 0u;
+
+        for (n = 0; n <= a.placed; n++) {    /* the first gap that is large enough */
+            const uint32_t to = n < a.placed ? a.slot[a.order[n]].at : POOL;
+
+            if (to - from >= sl->len) {
+                settle();
+                memmove(&a.order[n + 1], &a.order[n], (size_t)(a.placed++ - n) * sizeof a.order[0]);
+                a.order[n] = (int16_t)slot;
+                sl->at = from;
+                sl->placed = 1;
+                memcpy(a.pool + from, sl->pcm, sl->len);
+                DSP_FlushDataCache(a.pool + from, sl->len);
+                a.moved++;
+                return 1;
+            }
+            if (n < a.placed)
+                from = (to + a.slot[a.order[n]].len + 31u) & ~31u;
+        }
+        for (n = 0, last = -1; n < a.placed; n++)
+            if (silent(&a.slot[a.order[n]]) && (last < 0 || a.slot[a.order[n]].used < a.slot[a.order[last]].used))
+                last = n;
+        if (last < 0) return 0;
+        out(last);
+    }
+}
+
+static void let_go(int slot)
+{
+    Slot *sl = &a.slot[slot];
+    int   k, n;
+
     if (sl->pcm == NULL) return;
     for (k = 0; k < sl->instances; k++)
-        quiet(&sl->v[k]);
-    settle();
-    linearFree(sl->pcm);
+        quiet(sl, &sl->v[k]);
+    for (n = 0; n < a.placed; n++)
+        if (a.order[n] == slot) { out(n); break; }
+    free(sl->pcm);
     a.bytes -= sl->len;
     memset(sl, 0, sizeof *sl);
 }
@@ -163,12 +226,20 @@ pal_result PAL_Audio_Init(int rate, int maxVoices)
     r = dsp_up();
     if (r != PAL_OK) return r;
     a.slot = (Slot *)calloc(SLOTS, sizeof *a.slot);
-    if (a.slot == NULL) { dsp_down(); return PAL_ERROR; }
+    a.pool = (int8_t *)linearAlloc(POOL);
+    if (a.slot == NULL || a.pool == NULL) {
+        free(a.slot);
+        linearFree(a.pool);
+        a.slot = NULL;
+        a.pool = NULL;
+        dsp_down();
+        return PAL_ERROR;
+    }
     memset(a.used, 0, sizeof a.used);
     a.rate = (uint32_t)rate;
     a.master = 1.0f;
     a.bytes = a.most = 0u;
-    a.refused = 0;
+    a.refused = a.moved = a.placed = 0;
     a.sfx = 1;
     return PAL_OK;
 }
@@ -181,14 +252,19 @@ void PAL_Audio_Shutdown(void)
     for (i = 0; i < CHANNELS; i++)
         ndspChnWaveBufClear(CHANNEL + i);
     svcSleepThread(10 * 1000 * 1000);
-    for (i = 0; i < SLOTS; i++) linearFree(a.slot[i].pcm);
+    linearFree(a.pool);
+    a.pool = NULL;
+    for (i = 0; i < SLOTS; i++) free(a.slot[i].pcm);
     free(a.slot);
     a.slot = NULL;
     a.sfx = 0;
-    snprintf(line, sizeof line, "AUDIO: %lu KB of effects at the most, %d refused for want of a voice", a.most / 1024u, a.refused);
+    snprintf(line, sizeof line, "AUDIO: %lu KB of effects at the most, %d given to the chip, %d refused", a.most / 1024u, a.moved, a.refused);
     PAL_Log(line);
     dsp_down();
 }
+/* One of the chip's is kept back for the engine's voice 0, which it does not count. */
+int PAL_Audio_Voices(void) { return CHANNELS - 1; }
+
 static Voice *voice(int slot, int k)
 {
     if (!a.sfx || slot < 0 || slot >= SLOTS || k < 0 || k >= a.slot[slot].instances) return NULL;
@@ -202,12 +278,12 @@ pal_result PAL_Audio_LoadSound(int slot, const uint8_t *pcm, size_t len, int ins
     if (!a.sfx || slot < 0 || slot >= SLOTS || pcm == NULL || len == 0 || len > 0xfffff ||
         instances > INSTANCES)
         return PAL_ERROR;
-    to = (int8_t *)linearAlloc(len);
+    if (len > POOL) return PAL_ERROR;
+    to = (int8_t *)malloc(len);
     if (to == NULL) return PAL_ERROR;
     for (i = 0; i < len; i++)
         to[i] = (int8_t)(pcm[i] ^ 0x80u);    /* the chip counts from the middle */
-    DSP_FlushDataCache(to, len);
-    let_go(&a.slot[slot]);
+    let_go(slot);
     a.slot[slot].pcm = to;
     a.slot[slot].len = (uint32_t)len;
     a.slot[slot].instances = instances < 1 ? 1 : instances;
@@ -217,7 +293,7 @@ pal_result PAL_Audio_LoadSound(int slot, const uint8_t *pcm, size_t len, int ins
 }
 void PAL_Audio_FreeSound(int slot)
 {
-    if (a.sfx && slot >= 0 && slot < SLOTS) let_go(&a.slot[slot]);
+    if (a.sfx && slot >= 0 && slot < SLOTS) let_go(slot);
 }
 pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
 {
@@ -236,9 +312,10 @@ pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
         for (c = 0; c < CHANNELS && a.used[c]; c++) ;
         if (c == CHANNELS) { a.refused++; return PAL_ERROR; }
     }
+    if (!place(slot)) { a.refused++; return PAL_ERROR; }
     a.used[c] = 1;
     sl->v[k] = (Voice){ .channel = (int8_t)(c + 1) };
-    a.effect[c] = (ndspWaveBuf){ .data_pcm8 = sl->pcm, .nsamples = sl->len, .looping = loop != 0 };
+    a.effect[c] = (ndspWaveBuf){ .data_pcm8 = a.pool + sl->at, .nsamples = sl->len, .looping = loop != 0 };
     c += CHANNEL;
     ndspChnReset(c);
     ndspChnSetInterp(c, NDSP_INTERP_POLYPHASE);
@@ -252,7 +329,7 @@ pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
 void PAL_Audio_Stop(int slot, int k)
 {
     Voice *v = voice(slot, k);
-    if (v != NULL) quiet(v);
+    if (v != NULL) quiet(&a.slot[slot], v);
 }
 void PAL_Audio_SetVolume(int slot, int k, int cb)
 {
