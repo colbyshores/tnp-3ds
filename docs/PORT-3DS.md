@@ -108,6 +108,16 @@ Milliseconds per picture; the target of 30 pictures per second is 33.3.
 
 ### On a real Old 3DS
 
+**In 3D, paced as in play** (30 a second at most), `0a12bfe`, slider all the way up, the whole recorded game, 64,499 pictures: 62,450 (96.8 %)
+stayed for two refreshes, 1,863 for three, 186 longer. By stretches of 60 pictures the worst are COMPANY (52 ms), TRANSIT (50) and MISSION (49).
+Drawing alone, unpaced: 25.9 ms a picture on average, the chip 14.9. Since then both eyes are drawn into one target: at the four heavy
+places in COMPANY the chip takes 18.1 ms instead of 21.8, and 1,090 of 1,440 pictures are on time instead of 1,069.
+
+Two findings about the console: the system's services get only what is left of the second core, even while the program does not use its share.
+With 80 % lent, each call to the graphics service costs more than a millisecond, so there are as few as possible (one clearing, one list,
+one copy). And `LightEvent_WaitTimeout` can say "timeout" at once.
+
+
 `1c05d92` unless another commit is named, 3D card, look "combined", with sound. The whole game is
 `tools/playthrough/routes/ending_recruit.keys`, 64,500 pictures, as fast as they come. The script counters at the end are
 those of the desktop run (760,394 routine runs, 353,009 messages), no script fault, no failed allocation.

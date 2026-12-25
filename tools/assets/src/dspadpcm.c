@@ -220,12 +220,12 @@ static void DSPEncodeFrame(short pcm[16], int sampleCount, unsigned char out[8],
             scale[i]++; dist[i] = 0; index = 0;
             for (int s = 0; s < sampleCount; s++) {
                 v1 = inS[i][s] * coefs[i][1] + inS[i][s + 1] * coefs[i][0];
-                v2 = ((pcm[s + 2] << 11) - v1) / 2048;
+                v2 = ((pcm[s + 2] * 2048) - v1) / 2048;
                 v3 = v2 > 0 ? (int)((double)v2 / (1 << scale[i]) + 0.4999999f) : (int)((double)v2 / (1 << scale[i]) - 0.4999999f);
                 if (v3 < -8) { if (index < (v3 = -8 - v3)) index = v3; v3 = -8; }
                 else if (v3 > 7) { if (index < (v3 -= 7)) index = v3; v3 = 7; }
                 outS[i][s] = v3;
-                v1 = (v1 + ((v3 * (1 << scale[i])) << 11) + 1024) >> 11;
+                v1 = (v1 + ((v3 * (1 << scale[i])) * 2048) + 1024) >> 11;
                 inS[i][s + 2] = v2 = v1 >= 32767 ? 32767 : v1 <= -32768 ? -32768 : v1;
                 v3 = pcm[s + 2] - v2;
                 dist[i] += (double)v3 * v3;
@@ -238,7 +238,7 @@ static void DSPEncodeFrame(short pcm[16], int sampleCount, unsigned char out[8],
     for (int s = 0; s < sampleCount; s++) pcm[s + 2] = (short)inS[best][s + 2];
     out[0] = (unsigned char)((best << 4) | (scale[best] & 0xF));
     for (int s = sampleCount; s < 14; s++) outS[best][s] = 0;
-    for (int y = 0; y < 7; y++) out[y + 1] = (unsigned char)((outS[best][y * 2] << 4) | (outS[best][y * 2 + 1] & 0xF));
+    for (int y = 0; y < 7; y++) out[y + 1] = (unsigned char)((outS[best][y * 2]  * 16) | (outS[best][y * 2 + 1] & 0xF));
 }
 
 

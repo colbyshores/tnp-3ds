@@ -67,7 +67,7 @@ static struct {
     int                overW, overH;
     LightEvent         done;
     volatile int       buffer;            /* the picture under way goes to this one, or -1 */
-    volatile int       eyes, copied;      /* it is one for each eye; so many of them are there */
+    volatile int       eyes;              /* it is one for each eye */
     int                slider;            /* the console has one */
     u8                *staging;           /* two halves, see to_vram */
     int                half;
@@ -94,8 +94,6 @@ static void on_copied(void *unused)
         return;
     if ((i = G->buffer) < 0)
         return;
-    if (++G->copied < G->eyes)
-        return;                           /* the other eye's is to come */
     n3ds_top_ready(i, G->eyes > 1);
     G->buffer = -1;                       /* last: from here on the next picture may begin */
     LightEvent_Signal(&G->done);
@@ -187,7 +185,10 @@ static int start(void)
     u8                        white[64];
     int                       i;
 
-    G->target = C3D_RenderTargetCreate(H, W, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    /* Room for two eyes, one behind the other: so there is one clearing, one list of commands and one copy for both.
+     * Each of these is a call to the graphics service, for which the chip stands still for more than a millisecond
+     * (measured on an Old 3DS). */
+    G->target = C3D_RenderTargetCreate(H, 2 * W, GPU_RB_RGBA8, GPU_RB_DEPTH24);
     G->dvlb = DVLB_ParseFile((u32 *)(uintptr_t)gpu_shbin, gpu_shbin_size);
     if (G->target == NULL || G->dvlb == NULL)
         return 0;
@@ -649,6 +650,7 @@ static void make_over(const pal_gpu_picture *p)
     static const u16 quad[6] = { 0, 1, 2, 0, 2, 3 };
     pal_gpu_vertex  *v = G->vertex[G->side] + PAL_GPU_VERTICES;
     const float      u = (float)p->overWidth / OVER_W, t = (float)p->overHeight / OVER_H;
+    const float      off = 0.02f / OVER_W;       /* 5 dots for 4 texels: some lie right between two, and both eyes must take the same */
     u16              color[256];
     int              i, k, all;
 
@@ -670,8 +672,8 @@ static void make_over(const pal_gpu_picture *p)
         memset(&v[i], 0, sizeof v[i]);
         v[i].x = right ? 1.0f : -1.0f;
         v[i].y = low ? 1.0f : -1.0f;
-        v[i].u = right ? u : 0.0f;
-        v[i].v = low ? t : 0.0f;
+        v[i].u = (right ? u : 0.0f) + off;
+        v[i].v = (low ? t : 0.0f) + off;
         for (k = 0; k < 4; k++)
             v[i].rgba[k] = 255;
     }
@@ -729,7 +731,7 @@ static const pal_gpu_draw *next_draw(const pal_gpu_picture *p, const pal_gpu_dra
 /* The picture's eye, moved `aside` to the right. The planes of both eyes meet the screen's in the same place, so what
  * lies there is seen alike by both, and nothing is turned. Only clipx knows of it: the rest is as for the middle.
  * Returns the first draw, which it has made. */
-static const pal_gpu_draw *begin_eye(const pal_gpu_picture *p, float aside)
+static const pal_gpu_draw *begin_eye(const pal_gpu_picture *p, int eye, float aside)
 {
     const float a = p->near / (p->far - p->near), b = -p->near * p->far / (p->far - p->near);
     const float turn = aside != 0.0f ? aside / p->focus : 0.0f;
@@ -739,8 +741,7 @@ static const pal_gpu_draw *begin_eye(const pal_gpu_picture *p, float aside)
 
     for (i = 0; i < 3; i++)
         across[i] = p->right[i] + turn * p->forward[i];
-    C3D_RenderTargetClear(G->target, C3D_CLEAR_ALL, 0x000000ff, 0);
-    C3D_FrameDrawOn(G->target);
+    C3D_SetViewport(0, (1 - eye) * W, H, W);               /* it counts from the end of the memory */
     C3D_BindProgram(&G->program);
     C3D_CullFace(GPU_CULL_NONE);
     C3D_DepthMap(true, -1.0f, 0.0f);
@@ -796,6 +797,7 @@ static void draw(void *unused)
     const int over = p->over != NULL && p->overWidth <= OVER_W && p->overHeight <= OVER_H && p->overWidth % 8 == 0 &&
                      p->overHeight % 8 == 0;
     const u32 *from = NULL, *to = NULL;
+    C3D_FrameBuf one;
     int        i, n;
     float     ms;
 
@@ -811,8 +813,11 @@ static void draw(void *unused)
         make_over(p);
     i = n3ds_top_take();
     G->eyes = eyes;
-    G->copied = 0;
     G->buffer = i;
+    one = G->target->frameBuf;
+    one.height = (u16)(eyes * W);
+    C3D_FrameBufClear(&one, C3D_CLEAR_ALL, 0x000000ff, 0);
+    C3D_FrameDrawOn(G->target);
     for (n = 0; n < eyes; n++) {
         const float         side = eyes < 2 ? 0.0f : n == 0 ? -1.0f : 1.0f;      /* the left one first */
         const pal_gpu_draw *first;
@@ -821,7 +826,7 @@ static void draw(void *unused)
             G->eyes = 1;                  /* no room for the other eye: this picture is flat */
             break;
         }
-        first = begin_eye(p, side * p->apart);
+        first = begin_eye(p, n, side * p->apart);
         if (n == 0) {
             from = written();
             rest_of_eye(p, first, over);
@@ -835,14 +840,14 @@ static void draw(void *unused)
             set_over(p);
             G->env.flags |= C3DF_LightEnv_LCDirty;
         }
-        G->longest = C3D_GetCmdBufUsage() > G->longest ? C3D_GetCmdBufUsage() : G->longest;
-        C3D_SyncDisplayTransfer((u32 *)G->target->frameBuf.colorBuf, GX_BUFFER_DIM(H, W),
-                                (u32 *)(n == 0 ? n3ds_top_buffer(i) : n3ds_top_right(i)), GX_BUFFER_DIM(H, W),
-                                GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
-                                    GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
-                                    GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
-                                    GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     }
+    G->longest = C3D_GetCmdBufUsage() > G->longest ? C3D_GetCmdBufUsage() : G->longest;
+    C3D_SyncDisplayTransfer((u32 *)G->target->frameBuf.colorBuf, GX_BUFFER_DIM(H, eyes * W), (u32 *)n3ds_top_buffer(i),
+                            GX_BUFFER_DIM(H, eyes * W),
+                            GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
+                                GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
+                                GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
+                                GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO));
     n3ds_flush((const void *)__ctru_linear_heap, __ctru_linear_heap_size);
     C3D_FrameEnd(GX_CMDLIST_FLUSH);
 }

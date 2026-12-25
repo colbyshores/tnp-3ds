@@ -34,7 +34,7 @@ typedef struct {
     int loop;
     int centibels;   /* 0 = full, -10000 = silence */
     int pan;         /* -1000 .. 1000 */
-    int32_t left, right;                    /* what comes of these and the master volume */
+    int32_t left, right;                    /* what comes of these and the master volume, 65536 = all */
 } pal_voice;
 
 typedef struct {
@@ -77,7 +77,11 @@ static void pal_audio_unlock(void)
 
 static void apply(pal_voice *v)
 {
-    sfx_gain(v->centibels, v->pan, aud.master, SFX_FULL, &v->left, &v->right);
+    float l, r;
+
+    sfx_gain(v->centibels, v->pan, aud.master, 65536.0f, &l, &r);
+    v->left = (int32_t)l;
+    v->right = (int32_t)r;
 }
 
 #ifdef PAL_HAVE_SDL2
@@ -109,8 +113,8 @@ static void audio_mixer(void *userdata, Uint8 *stream, int len)
                 }
             }
         }
-        out[i * 2 + 0] = sfx_limit(accL);
-        out[i * 2 + 1] = sfx_limit(accR);
+        out[i * 2 + 0] = sfx_limit(accL / 256);  /* 8 bits times 16; 31 voices are 28 */
+        out[i * 2 + 1] = sfx_limit(accR / 256);
     }
 }
 #endif /* PAL_HAVE_SDL2 */

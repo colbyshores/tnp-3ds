@@ -383,23 +383,22 @@ static void top_open(void)
 
     LightLock_Init(&top.lock);
     LightEvent_Init(&top.room, RESET_ONESHOT);
-    /* libctru's two, and one more */
-    top.buffer[0] = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
-    gfxScreenSwapBuffers(GFX_TOP, false);
-    top.buffer[1] = (u16 *)gfxGetFramebuffer(GFX_TOP, GFX_LEFT, NULL, NULL);
-    top.buffer[2] = (u16 *)linearAlloc(TOP_W * TOP_H * sizeof (u16));
-    if (top.buffer[2] == NULL)
-        svcBreak(USERBREAK_PANIC);       /* the first thing taken of 4 MB */
-    memset(top.buffer[2], 0, TOP_W * TOP_H * sizeof (u16));
-    n3ds_flush(top.buffer[2], TOP_W * TOP_H * sizeof (u16));
-    for (i = 0; i < 3; i++)
-        top.right[i] = (u16 *)linearAlloc(TOP_W * TOP_H * sizeof (u16));     /* without them it stays flat */
+    /* Our own three, each with room for the right eye's picture right behind the left one's: the chip copies both at once.
+     * (libctru's two are not used for the top screen.) */
+    for (i = 0; i < 3; i++) {
+        top.buffer[i] = (u16 *)linearAlloc(2u * TOP_W * TOP_H * sizeof (u16));
+        if (top.buffer[i] == NULL)
+            svcBreak(USERBREAK_PANIC);   /* the first thing taken of 14 MB */
+        memset(top.buffer[i], 0, 2u * TOP_W * TOP_H * sizeof (u16));
+        n3ds_flush(top.buffer[i], 2u * TOP_W * TOP_H * sizeof (u16));
+        top.right[i] = top.buffer[i] + TOP_W * TOP_H;
+    }
 }
 
 /* After consoleInit, which swaps the buffers of both screens once more: the second one is on. */
 static void top_start(void)
 {
-    pace_init(&top.pace, 0u, 1);
+    pace_init(&top.pace, 0u, -1);
     top.bank = 0u;
     top.newest = -1;
     top.up = 1;
@@ -521,11 +520,9 @@ void PAL_Shutdown(void)
     log_close();
     if (g_up) {
         gfxExit();
-        linearFree(top.buffer[2]);       /* it may have been on the screen until now */
-        top.buffer[2] = NULL;
-        for (i = 0; i < 3; i++) {
-            linearFree(top.right[i]);
-            top.right[i] = NULL;
+        for (i = 0; i < 3; i++) {        /* one of them may have been on the screen until now */
+            linearFree(top.buffer[i]);
+            top.buffer[i] = top.right[i] = NULL;
         }
     }
     g_up = 0;
@@ -767,11 +764,7 @@ static void system_turn(void)
 /* For pal_gpu_n3ds.c */
 void n3ds_top_turn(void) { system_turn(); }
 u16 *n3ds_top_buffer(int i) { return top.buffer[i]; }
-/* All three or none: a picture may go to any of them. */
-u16 *n3ds_top_right(int i)
-{
-    return top.right[0] != NULL && top.right[1] != NULL && top.right[2] != NULL ? top.right[i] : NULL;
-}
+u16 *n3ds_top_right(int i) { return top.right[i]; }
 
 int n3ds_top_take(void)
 {

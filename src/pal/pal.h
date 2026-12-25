@@ -495,13 +495,12 @@ int PAL_MIDI_IsPlaying(void);
 /*
  * Red-Book CD music via WinMM MCI "cdaudio" + auxSetVolume (CD_* layer,
  * audio-subsystem.md §10). This is an alternative music path to MIDI; the two
- * are two realisations of one song-number concept (audio §0). On platforms with
- * no CD drive (and on 3DS, PROJECT-SPEC §4.1 "the CD path must be dropped
- * entirely") PAL_CD_Init returns PAL_NOTAVAILABLE and the engine falls through
+ * are two realisations of one song-number concept (audio §0). Where there
+ * are no tracks PAL_CD_Init returns PAL_NOTAVAILABLE and the engine falls through
  * to MIDI — matching the original's hard-drive-install behaviour (audio §10).
  *
- * The desktop plays the disc's tracks from files, TrackNN.ogg as rips name them, NN being
- * the number on the disc (track 1 is the data track).
+ * The disc's tracks are played from files, NN being the number on the disc (track 1 is the data track):
+ * TrackNN.ogg, as rips name them, on the desktop, TrackNN.dsp on the 3DS (tools/assets/cdmusic.sh).
  */
 
 /* PAL_CD_SetSource — the directory that holds the track files; before PAL_CD_Init. The

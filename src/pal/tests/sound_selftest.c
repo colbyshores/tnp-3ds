@@ -9,14 +9,12 @@
 #include <string.h>
 
 #include "../common/dspfile.h"
-#ifndef PAL_HAVE_SDL2
-#define PAL_HAVE_SDL2 1
-#endif
 #include "../desktop/pal_audio.c"
 
 static int g_checks, g_fails;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; printf("FAIL line %d  %s\n", __LINE__, #c); } } while (0)
 
+#ifdef PAL_HAVE_SDL2
 static void peak(int *left, int *right)
 {
     static int16_t out[2 * 256];
@@ -72,8 +70,17 @@ static void test_loudness(void)
         was = v;
     }
     CHECK(i > 400000 && sfx_limit(30000) == 30000 && sfx_limit(-30000) == -30000 && sfx_limit(1 << 30) <= 32767);
+    PAL_Audio_SetMasterVolume(1.0f);      /* 60 dB down is quiet, not nothing */
+    for (i = 1; i < 4; i++)
+        PAL_Audio_Stop(7, k[i]);
+    PAL_Audio_SetVolume(7, k[0], -6000);
+    peak(&l, &r);
+    CHECK(l >= 30 && l <= 34);
     PAL_Audio_Shutdown();
 }
+#else
+static void test_loudness(void) { }       /* there is no mixer without SDL */
+#endif
 
 static void test_dsp(void)
 {

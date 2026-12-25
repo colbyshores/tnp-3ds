@@ -7,6 +7,8 @@
  * Provenance: original; what the calls stand for is in pal.h. Ring and restart as in the owner's port of N2O.
  */
 #include <3ds.h>
+#include <ctype.h>
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -22,17 +24,18 @@
 #define PIECE     (FRAMES * DSP_FRAME)
 #define SECTOR    512u                    /* requests that begin on one are 4 ms faster */
 #define TICK      20000000LL
-#define STUCK     25                      /* ticks without a sound although there is something to play */
+#define STUCK     (SYSCLOCK_ARM11 / 2)    /* half a second without a sound although there is something to play */
 
 static struct {
     /* the game's */
     char          dir[256];
     int           up, first, last, track;
+    u8            there[TRACK_MAX + 1];
     /* shared, under the lock */
     LightLock     lock;
-    LightEvent    wake;
     char          path[300];
     int           wanted;                 /* a new track is to begin */
+    int           bad;                    /* the last one that could not be played */
     int           playing, paused;
     float         volume;
     int           quit;
@@ -44,7 +47,8 @@ static struct {
     u8           *ring, *sectors;
     ndspWaveBuf   wave[PIECES];
     ndspAdpcmData state[PIECES];
-    int           oldest, count, silent, restarts;
+    int           oldest, count, restarts;
+    u64           heard;                  /* when it was last */
 } M = { .volume = 0.2f };
 
 /* With M.lock held, all of these. */
@@ -92,7 +96,7 @@ static void again(void)
     int i;
 
     M.restarts++;
-    M.silent = 0;
+    M.heard = svcGetSystemTick();
     channel_up();
     for (i = 0; i < M.count; i++)
         ndspChnWaveBufAdd(CHANNEL, &M.wave[(M.oldest + i) % PIECES]);
@@ -139,9 +143,11 @@ static int more(void)
     u32 at, bytes, samples;
     int i, ok;
 
-    if (!M.open || M.count >= PIECES || (samples = dsp_next(&M.dsp, FRAMES, &at, &bytes)) == 0u)
+    LightLock_Lock(&M.lock);
+    i = M.count < PIECES ? (M.oldest + M.count) % PIECES : -1;
+    LightLock_Unlock(&M.lock);
+    if (!M.open || i < 0 || (samples = dsp_next(&M.dsp, FRAMES, &at, &bytes)) == 0u)
         return 0;
-    i = (M.oldest + M.count) % PIECES;
     ok = read_at(at, M.ring + (u32)i * PIECE, bytes);
     LightLock_Lock(&M.lock);
     if (M.wanted || !M.playing) {         /* meanwhile somebody wants something else */
@@ -195,10 +201,12 @@ static void reader(void *unused)
             LightLock_Lock(&M.lock);
             if (!M.wanted && M.playing) {
                 if (ok) {
-                    M.oldest = M.count = M.silent = 0;
+                    M.oldest = M.count = 0;
+                    M.heard = svcGetSystemTick();
                     channel_up();
                 } else {
                     PAL_Log("MUSIC: this is no track the console can play");
+                    M.bad = M.track;      /* the game asks again when nothing is heard, and is told then */
                     shut();
                     silence();
                 }
@@ -210,25 +218,50 @@ static void reader(void *unused)
             collect();
             if (M.count == 0 && M.dsp.next >= M.dsp.samples)
                 M.playing = 0;            /* over; what comes next is the game's to say */
-            M.silent = M.count == 0 || M.paused || ndspChnIsPlaying(CHANNEL) ? 0 : M.silent + 1;
-            if (M.silent > STUCK)
+            if (M.count == 0 || M.paused || ndspChnIsPlaying(CHANNEL))
+                M.heard = svcGetSystemTick();
+            else if (svcGetSystemTick() - M.heard > STUCK)
                 again();
         }
         ok = M.playing;
         LightLock_Unlock(&M.lock);
+        if (!ok)
+            shut();
         if (!ok || !more())
-            LightEvent_WaitTimeout(&M.wake, TICK);
+            svcSleepThread(TICK);
     }
     shut();
 }
 
 /* ---- the game's side ---- */
 
-static int track_path(int track, char *out, size_t cap)
+/* One request instead of one for each track. */
+static void look(void)
 {
-    const int n = snprintf(out, cap, "%s/Track%02d.dsp", M.dir, track);
+    DIR           *d = opendir(M.dir);
+    struct dirent *e;
+    int            i, n;
 
-    return n > 0 && (size_t)n < cap && PAL_FS_Exists(out);
+    M.first = M.last = 0;
+    memset(M.there, 0, sizeof M.there);
+    while (d != NULL && (e = readdir(d)) != NULL) {
+        const char *s = e->d_name;
+        static const char like[] = "track##.dsp";
+
+        for (i = 0; like[i] != '\0' && s[i] != '\0'; i++)
+            if (like[i] == '#' ? !isdigit((unsigned char)s[i]) : tolower((unsigned char)s[i]) != like[i])
+                break;
+        if (like[i] != '\0' || s[i] != '\0')
+            continue;
+        n = (s[5] - '0') * 10 + s[6] - '0';
+        if (n < 1)
+            continue;
+        M.there[n] = 1u;
+        M.first = M.first == 0 || n < M.first ? n : M.first;
+        M.last = n > M.last ? n : M.last;
+    }
+    if (d != NULL)
+        closedir(d);
 }
 
 void PAL_CD_SetSource(const char *dir)
@@ -242,25 +275,18 @@ int PAL_CD_Track(void)      { return M.up ? M.track : 0; }
 
 pal_result PAL_CD_Init(void)
 {
-    char path[300], line[80];
-    int  i, core = 1;
+    char line[80];
+    int  core = 1;
 
     if (M.up)
         return PAL_OK;
-    M.first = M.last = 0;
-    if (track_path(2, path, sizeof path) || track_path(1, path, sizeof path))      /* else look no further: each question costs a request */
-        for (i = 1; i <= TRACK_MAX && (i <= 2 || M.last >= i - 1); i++)
-            if (track_path(i, path, sizeof path)) {
-                M.first = M.first == 0 ? i : M.first;
-                M.last = i;
-            }
+    look();
     if (M.last == 0 || !N3dsAudio_MusicHold())
         return PAL_NOTAVAILABLE;
     M.ring = (u8 *)linearAlloc(PIECES * PIECE);
     M.sectors = (u8 *)PAL_Mem_Alloc(PIECE + 2u * SECTOR);
     LightLock_Init(&M.lock);
-    LightEvent_Init(&M.wake, RESET_ONESHOT);
-    M.quit = M.wanted = M.playing = M.paused = M.count = M.open = M.restarts = 0;
+    M.quit = M.wanted = M.playing = M.paused = M.count = M.oldest = M.open = M.restarts = M.track = M.bad = 0;
     if (M.ring != NULL && M.sectors != NULL) {
         /* after the effects' mixer, before the drawing */
         M.thread = N3ds_SecondCore ? threadCreate(reader, NULL, 8 * 1024, 0x19, 1, false) : NULL;
@@ -291,7 +317,6 @@ void PAL_CD_Shutdown(void)
     LightLock_Lock(&M.lock);
     M.quit = 1;
     LightLock_Unlock(&M.lock);
-    LightEvent_Signal(&M.wake);
     threadJoin(M.thread, U64_MAX);
     threadFree(M.thread);
     M.thread = NULL;
@@ -316,23 +341,22 @@ void PAL_CD_Stop(void)
 
 pal_result PAL_CD_Play(int track)
 {
-    char path[300];
-
     if (!M.up || track <= 0)
         return PAL_NOTAVAILABLE;
     if (track > M.last || track < M.first)
         track = M.first;
     PAL_CD_Stop();
     M.track = track;
-    if (!track_path(track, path, sizeof path))
+    if (!M.there[track] || track == M.bad)
         return PAL_NOTFOUND;
     LightLock_Lock(&M.lock);
-    memcpy(M.path, path, sizeof M.path);
+    snprintf(M.path, sizeof M.path, "%s/Track%02d.dsp", M.dir, track);
     M.wanted = M.playing = 1;
     LightLock_Unlock(&M.lock);
-    LightEvent_Signal(&M.wake);
     return PAL_OK;
 }
+
+void PAL_CD_Next(void) { (void)PAL_CD_Play(M.track + 1); }
 
 void PAL_CD_Pause(int on)
 {

@@ -37,6 +37,7 @@ static struct {
     float       master;
     uint32_t    rate, bytes, most;       /* of effects in memory */
     int         refused;
+    u64         hushed;                  /* when an effect was stopped last */
     Slot       *slot;
     ndspWaveBuf effect[CHANNELS];
     uint8_t     used[CHANNELS];
@@ -100,17 +101,14 @@ void N3dsAudio_MusicRelease(void)
 
 /* PORT DECISION: twice as recorded, for the console's small speakers (the owner could hardly hear the effects when it
  * was half). At the SFX volume the game starts with, 0.5, an effect close by then just reaches the full height. */
-#define LOUD (2 * SFX_FULL)
+#define LOUD 2.0f
 
 static void apply(const Voice *v)
 {
-    float   mix[12] = { 0.0f };
-    int32_t l, r;
+    float mix[12] = { 0.0f };
 
     if (v->channel == 0) return;
-    sfx_gain(v->cb, v->pan, a.master, LOUD, &l, &r);
-    mix[0] = (float)l / SFX_FULL;
-    mix[1] = (float)r / SFX_FULL;
+    sfx_gain(v->cb, v->pan, a.master, LOUD, &mix[0], &mix[1]);
     ndspChnSetMix(CHANNEL + v->channel - 1, mix);
 }
 
@@ -126,24 +124,30 @@ static int heard(Voice *v)
     return 0;
 }
 
-static int quiet(Voice *v)               /* 1 = the chip may be reading its samples for a moment yet */
+static void quiet(Voice *v)
 {
-    if (!heard(v)) return 0;
+    if (!heard(v)) return;
     ndspChnWaveBufClear(CHANNEL + v->channel - 1);
     a.used[v->channel - 1] = 0;
     v->channel = 0;
-    return 1;
+    a.hushed = svcGetSystemTick();
+}
+
+/* The chip hears of it with its next frame, and may read the samples until then: before memory is given back. */
+static void settle(void)
+{
+    while (svcGetSystemTick() - a.hushed < SYSCLOCK_ARM11 / 100)
+        svcSleepThread(2 * 1000 * 1000);
 }
 
 static void let_go(Slot *sl)
 {
-    int k, playing = 0;
+    int k;
 
     if (sl->pcm == NULL) return;
     for (k = 0; k < sl->instances; k++)
-        playing |= quiet(&sl->v[k]);
-    if (playing)
-        svcSleepThread(10 * 1000 * 1000);    /* two of the chip's frames */
+        quiet(&sl->v[k]);
+    settle();
     linearFree(sl->pcm);
     a.bytes -= sl->len;
     memset(sl, 0, sizeof *sl);
@@ -248,7 +252,7 @@ pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
 void PAL_Audio_Stop(int slot, int k)
 {
     Voice *v = voice(slot, k);
-    if (v != NULL) (void)quiet(v);
+    if (v != NULL) quiet(v);
 }
 void PAL_Audio_SetVolume(int slot, int k, int cb)
 {

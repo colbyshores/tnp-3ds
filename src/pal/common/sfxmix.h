@@ -12,16 +12,13 @@
 #include <math.h>
 #include <stdint.h>
 
-#define SFX_FULL 256                      /* brings 8-bit samples to the full height of 16 bits */
-
-/* What to multiply a signed 8-bit sample with, for the left and the right. `full` is SFX_FULL times what the machine's
- * speakers want. */
-static inline void sfx_gain(int volume, int pan, float master, int full, int32_t *left, int32_t *right)
+/* The share of its full height that is to be heard on the left and on the right; `loud` is what the machine's speakers want. */
+static inline void sfx_gain(int volume, int pan, float master, float loud, float *left, float *right)
 {
-    const float g = volume <= -10000 ? 0.0f : powf(10.0f, (float)(volume < 0 ? volume : 0) / 2000.0f) * master * (float)full;
+    const float g = volume <= -10000 ? 0.0f : powf(10.0f, (float)(volume < 0 ? volume : 0) / 2000.0f) * master * loud;
 
-    *left = (int32_t)(pan > 0 ? g * (1.0f - (float)pan / 1000.0f) : g);
-    *right = (int32_t)(pan < 0 ? g * (1.0f + (float)pan / 1000.0f) : g);
+    *left = pan > 0 ? g * (1.0f - (float)pan / 1000.0f) : g;
+    *right = pan < 0 ? g * (1.0f + (float)pan / 1000.0f) : g;
 }
 
 /* Many effects at once are higher than 16 bits: near the end they are bent, not cut, which would crackle. */
