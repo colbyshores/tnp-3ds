@@ -35,7 +35,7 @@ def material(t):
 
 
 def route(t):
-    """skip | smooth | plain"""
+    """skip | smooth | relief (smooth with the grain of its material) | plain"""
     if t.name in RULES:
         return RULES[t.name][0]
     return {'liquid': 'skip', 'none': 'skip', 'light': 'smooth', 'glass': 'smooth', 'splash': 'smooth', 'plain': 'smooth'}.get(material(t), 'plain')

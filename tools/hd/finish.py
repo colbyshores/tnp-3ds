@@ -56,6 +56,9 @@ def finish(t, repaint=False):
         way = 'plain'
     else:
         y, way = remaster.smooth(im, m, SCALE, TOP), 'smooth'
+        if recipes.route(t) == 'relief':  # what the network misreads: resized, with the relief of its material
+            kind = SURFACE.get(recipes.material(t), ('organic', .08, .25))
+            y, way = remaster.smooth_surface(y, im, m, seed(t.name), kind[0], kind[1] * 1.6, kind[2]), 'relief'
     if repaint:
         y, way = painted(y, im, m, t.name, notes), 'repaint'
     x = im.astype(np.float32) / 255

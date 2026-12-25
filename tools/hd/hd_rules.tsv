@@ -1,6 +1,26 @@
 # texture	route	blur	why (seen on contact sheets, 2026-12-25)
-metl05	smooth		the network makes planks of the dithered metal, also after a blur
-npf03	smooth		cracks between the rivets that are not in the original
-conc02	smooth		the grain becomes slanting lines
+metl05	relief		the network makes planks of the dithered metal, also after a blur
+npf03	relief		cracks between the rivets that are not in the original
+conc02	relief		the grain becomes slanting lines
 zoob00	smooth		a net of thin bars: they come out broken
 biggras1	plain	0.6	without the blur the leaves are smeared
+conc01	relief		the network makes a weave of the dithered surface
+conc20	relief		the network makes a weave of the dithered surface
+co_ofca1	relief		the network makes a weave of the dithered surface
+cp_ofwa2	relief		the network makes a weave of the dithered surface
+gcarp01	relief		the network makes a weave of the dithered surface
+pc02	relief		the network makes a weave of the dithered surface
+rww01	relief		the network makes a weave of the dithered surface
+co_ofca0	relief		the network makes planks of the carpet
+co_ofca5	relief		the network makes planks of the carpet
+co_ofca6	relief		the network makes planks of the carpet
+pf05	relief		the network makes scratched lines of the dither
+metl01	relief		the network makes scratched lines of the dither
+bars	smooth		a mesh or thin bars: they come out as bright wire
+npf02	smooth		a mesh or thin bars: they come out as bright wire
+co_crfl1	smooth		a mesh or thin bars: they come out as bright wire
+co_ofca3	relief		the network makes a weave of the dithered surface
+bamc_w01	relief		the network makes planks of the sheet metal
+bamc_w02	relief		the network makes planks of the sheet metal
+wall02	relief		the network makes scratched lines of the dither
+ladder01	smooth		thin bars: they come out as bright wire
