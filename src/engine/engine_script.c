@@ -21,6 +21,11 @@
 typedef struct Line { int frame; char op[8]; char arg[96]; } Line;
 static Line *g_line;                        /* as many as the file has */
 static int   g_count, g_active;
+/* The first and the last frame of so many lines each: a long recording is not gone through for every picture.
+ * (On a 3DS that took 12 ms of it.) */
+#define BLOCK 256
+typedef struct { int from, to; } Span;
+static Span *g_span;
 static int   g_other;                       /* line number of the first line that is no key, 0 = none */
 static void (*g_driver)(int frame);
 static float g_eye[5];                      /* the view of `eye` */
@@ -189,9 +194,19 @@ int EngineScript_Load(const char *path)
     p = (const char *)buf;
     g_active = 1;
     PAL_Mem_Free(g_line);
+    PAL_Mem_Free(g_span);
     for (lines = 1; i < len; i++) lines += p[i] == '\n';
     g_line = PAL_Mem_Alloc(lines * sizeof *g_line);
-    if (g_line == NULL) { PAL_FS_FreeFile(buf); return 0; }
+    g_span = PAL_Mem_Alloc((lines / BLOCK + 1u) * sizeof *g_span);
+    if (g_line == NULL || g_span == NULL) {
+        PAL_Mem_Free(g_line);
+        PAL_Mem_Free(g_span);
+        g_line = NULL;
+        g_span = NULL;
+        g_active = 0;
+        PAL_FS_FreeFile(buf);
+        return 0;
+    }
     i = 0;
     lines = 0;
     while (i < len) {
@@ -210,6 +225,12 @@ int EngineScript_Load(const char *path)
         i++;
     }
     PAL_FS_FreeFile(buf);
+    for (i = 0; i < (size_t)g_count; i++) {
+        Span *b = &g_span[i / BLOCK];
+
+        if (i % BLOCK == 0 || g_line[i].frame < b->from) b->from = g_line[i].frame;
+        if (i % BLOCK == 0 || g_line[i].frame > b->to) b->to = g_line[i].frame;
+    }
     return 1;
 }
 
@@ -287,11 +308,20 @@ static void log_actors(const char *text)
     }
 }
 
+/* From line i on: the first one whose block has something for this frame, or for two frames ago (`tap`). */
+static int line_from(int i, int frame)
+{
+    while (i % BLOCK == 0 && i < g_count &&
+           (g_span[i / BLOCK].from > frame || g_span[i / BLOCK].to + 2 < frame))
+        i += BLOCK;
+    return i;
+}
+
 void EngineScript_Input(int frame)
 {
     int i;
     if (g_driver != NULL) g_driver(frame);
-    for (i = 0; i < g_count; i++) {
+    for (i = line_from(0, frame); i < g_count; i = line_from(i + 1, frame)) {
         const char *op = g_line[i].op;
         pal_key     k;
         if (g_line[i].frame != frame && g_line[i].frame + 2 != frame) continue;
@@ -324,7 +354,7 @@ void EngineScript_Input(int frame)
 void EngineScript_Present(int frame)
 {
     int i;
-    for (i = 0; i < g_count; i++) {
+    for (i = line_from(0, frame); i < g_count; i = line_from(i + 1, frame)) {
         if (g_line[i].frame != frame) continue;
         if (strcmp(g_line[i].op, "state") == 0) log_state(frame);
         else if (strcmp(g_line[i].op, "list") == 0) log_actors(g_line[i].arg);

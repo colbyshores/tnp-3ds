@@ -331,6 +331,10 @@ uint16_t *PAL_Gpu_Indices(int n, int *first)
     return &G->index[*first];
 }
 
+/* There is no helper here (jobs.c), so nobody writes beside anybody. */
+pal_gpu_vertex *PAL_Gpu_VerticesBack(int n, int *first) { return PAL_Gpu_Vertices(n, first); }
+uint16_t *PAL_Gpu_IndicesBack(int n, int *first) { return PAL_Gpu_Indices(n, first); }
+
 static void corners(int which)
 {
     pBindBuffer(GL_ARRAY_BUFFER, G->vertices[which]);
@@ -533,6 +537,8 @@ int  PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey) { (void)w; (void)h;
 int  PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n) { (void)v; (void)n; return 0; }
 pal_gpu_vertex *PAL_Gpu_Vertices(int n, int *first) { (void)n; (void)first; return NULL; }
 uint16_t *PAL_Gpu_Indices(int n, int *first) { (void)n; (void)first; return NULL; }
+pal_gpu_vertex *PAL_Gpu_VerticesBack(int n, int *first) { (void)n; (void)first; return NULL; }
+uint16_t *PAL_Gpu_IndicesBack(int n, int *first) { (void)n; (void)first; return NULL; }
 void PAL_Gpu_Show(const pal_gpu_picture *p) { (void)p; }
 void PAL_Gpu_Wait(void) { }
 int  PAL_Gpu_ReadPixels(uint8_t *rgb, int w, int h) { (void)rgb; (void)w; (void)h; return 0; }

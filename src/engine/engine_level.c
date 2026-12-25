@@ -34,6 +34,8 @@
  *
  * Provenance: spec-derived (GPL v2 posture), see engine_level.h.
  */
+#include "gpu/gpu_scene.h"
+#include "scene/scene.h"
 #include "engine_level.h"
 #include "engine_camera.h"
 #include "engine_flic.h"
@@ -326,6 +328,8 @@ static void save_apply(const SaveLevel *s, World *w, EntityPool *pool)
                        (f->flags & MAP_FF_LIGHT_DIRTY);
             f->textureId = s->faceTexture[i];
         }
+        Gpu_FacesChanged();
+        Scene_FacesChanged();
     }
     for (slot = 0; slot < ENTITY_MAX_SLOTS; slot++) {
         Entity  *e = live(pool, slot);

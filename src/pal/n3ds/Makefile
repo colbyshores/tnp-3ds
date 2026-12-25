@@ -36,7 +36,7 @@ ENGINE  := $(foreach f,$(wildcard $(E)/*.c $(E)/*/*.c $(E)/render/*/*.c),$(if $(
 SRCS    := $(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c) $(wildcard *.c)
 # The GPU renderer: textures at a time, a picture's own corners and its triangles; sprite pictures kept.
 CFLAGS  += -DPAL_GPU_TEXTURES=2048 -DPAL_GPU_VERTICES=16384 -DPAL_GPU_INDICES="(3*28672)" \
-           -DGPU_SPRITE_BYTES="(2u*1024u*1024u)"
+           -DGPU_SPRITE_BYTES="(4u*1024u*1024u)"
 OBJS    := $(patsubst $(SRC)/%.c,$(OUT)/%.o,$(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c)) \
            $(patsubst %.c,$(OUT)/n3ds/%.o,$(wildcard *.c)) $(OUT)/n3ds/gpu.shbin.o
 

@@ -260,6 +260,25 @@ static void log_open(void)
 static Thread g_helper;
 int N3ds_SecondCore;
 
+/* The system's file service lives on that core as well. Measured on an Old 3DS: with 80 % lent to us a request to
+ * the card takes 26 ms, with 30 % 11. So whoever reads a lot between two pictures, as when a level is loaded, gives
+ * the share back until the next one. All of this, and so PAL_FS_Read, is for the thread that runs the game. */
+#define SHARE_READING 30u
+static struct { u32 share; int requests, less; } g_core;
+
+static void reading(void)
+{
+    if (N3ds_SecondCore && !g_core.less && g_core.share > SHARE_READING && ++g_core.requests % 3 == 0)
+        g_core.less = R_SUCCEEDED(APT_SetAppCpuTimeLimit(SHARE_READING));
+}
+
+static void reading_over(void)
+{
+    if (g_core.less && R_SUCCEEDED(APT_SetAppCpuTimeLimit(g_core.share)))
+        g_core.less = 0;                  /* else again with the next picture */
+    g_core.requests = 0;
+}
+
 static void helper_main(void *arg) { (void)arg; jobs_run(); }
 
 static void helper_start(void)
@@ -273,8 +292,9 @@ static void helper_start(void)
             break;
     if (i < sizeof share / sizeof share[0]) {
         N3ds_SecondCore = 1;
+        g_core.share = share[i];
         jobs_start();
-        g_helper = threadCreate(helper_main, NULL, 64 * 1024, 0x30, 1, false);
+        g_helper = threadCreate(helper_main, NULL, 128 * 1024, 0x30, 1, false);     /* the walk through the BSP goes deep */
         if (g_helper == NULL)
             jobs_quit();
     }
@@ -690,6 +710,7 @@ pal_result PAL_Video_PresentSecond(const uint8_t *src, int w, int h)
 
 static void system_turn(void)
 {
+    reading_over();
     jobs_wait();                         /* the system may take the screens away in aptMainLoop */
     n3ds_gpu_idle();
     top_wait();
@@ -854,10 +875,13 @@ int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
 
 #define MAX_FILES 16
 static FILE *g_files[MAX_FILES];              /* written ones */
-/* Read ones. The card takes milliseconds to answer, whatever the size: small reads (the pack
- * index is 64-byte records) come out of a buffer, large ones go straight to their place in
- * one request. (stdio refills its buffer piece by piece, after every seek.) */
-#define READ_BUFFER (32 * 1024)
+/* Read ones. The card takes milliseconds to answer, whatever the size, and 4 ms more when a request does not begin
+ * on one of its blocks, which the files in a pack never do. So everything is read from a block's beginning into a
+ * buffer, at least READ_LEAST at a time (neighbours in a pack are often wanted together), but for the middle of a
+ * large file, which goes straight to its place in one request. */
+#define CARD_BLOCK  512u
+#define READ_LEAST  (32u * 1024u)
+#define READ_BUFFER (128u * 1024u)
 static struct { int open, fd; size_t at, from, have; uint8_t *buf; } g_reads[MAX_FILES];
 
 /* Relative paths live under N3DS_ROOT; DOS separators are accepted. */
@@ -959,12 +983,13 @@ pal_result PAL_FS_Seek(pal_file f, long off)
     }
     return file_of(f) != NULL && fseek(g_files[f], off, SEEK_SET) == 0 ? PAL_OK : PAL_ERROR;
 }
-/* From the file itself, at g_reads[f].at. */
-static size_t read_direct(pal_file f, uint8_t *dst, size_t n)
+/* From the file itself. */
+static size_t read_direct(pal_file f, size_t at, uint8_t *dst, size_t n)
 {
     size_t got = 0;
 
-    if (lseek(g_reads[f].fd, (off_t)g_reads[f].at, SEEK_SET) < 0)
+    reading();
+    if (lseek(g_reads[f].fd, (off_t)at, SEEK_SET) < 0)
         return 0;
     while (got < n) {
         ssize_t r = read(g_reads[f].fd, dst + got, n - got);
@@ -991,13 +1016,18 @@ size_t PAL_FS_Read(pal_file f, void *dst, size_t n)
 
             got = g_reads[f].have - off < left ? g_reads[f].have - off : left;
             memcpy(to + done, g_reads[f].buf + off, got);
-        } else if (left >= READ_BUFFER / 4 ||
-                   (g_reads[f].buf == NULL && (g_reads[f].buf = malloc(READ_BUFFER)) == NULL)) {
-            got = read_direct(f, to + done, left);
+        } else if (g_reads[f].buf == NULL && (g_reads[f].buf = malloc(READ_BUFFER)) == NULL) {
+            got = read_direct(f, g_reads[f].at, to + done, left);
+        } else if (g_reads[f].at % CARD_BLOCK == 0u && left >= READ_BUFFER) {
+            got = read_direct(f, g_reads[f].at, to + done, left - left % CARD_BLOCK);
         } else {
-            g_reads[f].from = g_reads[f].at;
-            g_reads[f].have = read_direct(f, g_reads[f].buf, READ_BUFFER);
-            if (g_reads[f].have == 0)
+            const size_t skip = g_reads[f].at % CARD_BLOCK;
+            size_t       want = (skip + left + CARD_BLOCK - 1u) / CARD_BLOCK * CARD_BLOCK;
+
+            want = want < READ_LEAST ? READ_LEAST : want > READ_BUFFER ? READ_BUFFER : want;
+            g_reads[f].from = g_reads[f].at - skip;
+            g_reads[f].have = read_direct(f, g_reads[f].from, g_reads[f].buf, want);
+            if (g_reads[f].have <= skip)
                 break;
             continue;
         }

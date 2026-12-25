@@ -17,8 +17,24 @@
 
 typedef struct { uint16_t face, lights; } GpuSeen;       /* its number; a bit for each light that reaches it */
 
+/* The map's tree in the form of the walk: a node in two lines of the 3DS's cache, of which one is enough for a
+ * node that lies in view as a whole. (Three quarters of the walk's time went into waiting for memory.) */
+typedef struct {
+    float    box[6];                      /* mins, maxs */
+    uint32_t unused[2];
+    float    normal[3], dist;
+    int16_t  front, back;                 /* children, -1 = none */
+    uint16_t first[2], count[2];          /* faces that agree with the plane, and those that do not */
+    uint32_t plane;                       /* 0 = it has none, and no faces */
+} GpuNode;
+typedef struct { void *memory; const GpuNode *node; int count; } GpuTree;
+
+int  GpuWalk_Build(GpuTree *tree, const Map *map);       /* 0 = no memory */
+void GpuWalk_Free(GpuTree *tree);
+
 /* Near to far, translucent ones and those that are never drawn included. Returns how many. */
-int GpuWalk_Faces(const Map *map, const Ren_View *view, const GpuLight *light, int lights, GpuSeen *out, int max);
+int GpuWalk_Faces(const Map *map, const GpuTree *tree, const Ren_View *view, const GpuLight *light, int lights,
+                  GpuSeen *out, int max);
 /* For the view of the last walk: 0 = this box is off the screen. */
 int GpuWalk_Visible(const float mins[3], const float maxs[3]);
 

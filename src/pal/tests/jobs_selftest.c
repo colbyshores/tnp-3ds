@@ -197,6 +197,42 @@ static void test_late_claim(void)
 }
 #endif
 
+/* Items that need the first one: with PAL_Jobs_Reach before the caller's own, none begins before it is done. */
+typedef struct { atomic_int first, second, early, did; } Needs;
+static void needing(void *ctx, int i)
+{
+    Needs       *n = ctx;
+    volatile int idle;
+
+    if (i == 0) {
+        for (idle = 0; idle < 60; idle++) { }
+        atomic_store(&n->first, 1);
+        return;
+    }
+    atomic_fetch_add(&n->early, !atomic_load(&n->first));
+    atomic_fetch_add(&n->did, 1);
+}
+
+static void test_reach(void)
+{
+    static Needs n;
+    int          round, ok = 1;
+    volatile int idle;
+
+    for (round = 0; round < 100000; round++) {
+        atomic_store(&n.first, 0);
+        atomic_store(&n.did, 0);
+        PAL_Jobs_Open(needing, &n);
+        PAL_Jobs_Add(3);
+        for (idle = 0; idle < round % 151; idle++) { }
+        PAL_Jobs_Reach(1);
+        ok = ok && atomic_load(&n.first) == 1;
+        PAL_Jobs_Wait();
+        ok = ok && atomic_load(&n.did) == 2;
+    }
+    CHECK(ok && atomic_load(&n.early) == 0);
+}
+
 static void test_update(void)
 {
     static Work w;
@@ -237,6 +273,7 @@ int main(void)
     test_rows();
     test_beside();
     test_brink();
+    test_reach();
     test_update();
 #ifdef PAL_JOBS_PTHREAD
     test_late_claim();

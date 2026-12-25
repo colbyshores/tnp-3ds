@@ -45,6 +45,7 @@ render||make -s -C render/tests check
 view||make -s -C render/view/tests check
 gpu-light|p|$LINK gpu/tests/gpu_light_selftest.c $LIBS -o $W/gpul && $W/gpul $T $M
 gpu-scene|p|$LINK gpu/tests/gpu_scene_selftest.c $LIBS -o $W/gpus && $W/gpus $T $M
+gpu-scene-two|p|$LINK -D_DEFAULT_SOURCE -DPAL_JOBS_PTHREAD gpu/tests/gpu_scene_selftest.c ../pal/common/jobs.c $LIBS -lpthread -o $W/gpus2 && $W/gpus2 $T $M
 render-world|p|make -s -C render/world/tests check VPK=$M
 resource|p|make -s -C resource/tests check VPK=$T VPKTOOL=$W/tools/assets/build/vpktool
 scene|p|make -s -C scene/tests realtest animtest sinktest MAPS=$M TNP=$T

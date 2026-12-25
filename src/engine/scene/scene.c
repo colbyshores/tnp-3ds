@@ -553,9 +553,34 @@ static float scene_anim_elapsed = -1.0f;   /* <0 => static (start frame) */
 static float scene_liquid_elapsed = -1.0f; /* the pictures' clock, <0 => not run */
 
 /* What scene_floor_face and scene_floor_row last answered for a place. Both depend on the
- * loaded map alone, and nearly every sprite stands where it stood a frame ago. */
+ * loaded map alone, and nearly every sprite stands where it stood a frame ago. The first has two
+ * answers for each number: sprites that take turns in one place would be searched for every time. */
 #define SCENE_FLOOR_MEMO 256
-static struct { float at[3], z; const MapFace *face; int known; } g_floor_memo[SCENE_FLOOR_MEMO];
+#define SCENE_FLOOR_SETS 512
+typedef struct { float at[3], z; const MapFace *face; int known; } SceneFloor;
+static SceneFloor g_floor_memo[SCENE_FLOOR_SETS][2];
+
+/* The faces of a cell of the face grid that can be a floor, with all that the search asks of most of them in one
+ * line of the 3DS's cache; made when the cell is first searched. A cell can have hundreds of faces, and an actor
+ * that moves has its floor searched for in every picture. */
+typedef struct { float mins[2], maxs[2], normal[3], dist; } SceneFloorFace;
+typedef struct { int count; const SceneFloorFace *at; const MapFace **face; void *memory; } SceneFloorCell;
+static SceneFloorCell *g_floor_cells;
+static uint32_t        g_floor_cell_count;
+
+static void scene_floors_free(void)
+{
+    uint32_t i;
+
+    memset(g_floor_memo, 0, sizeof g_floor_memo);
+    for (i = 0; i < g_floor_cell_count; i++)
+        PAL_Mem_Free(g_floor_cells[i].memory);
+    PAL_Mem_Free(g_floor_cells);
+    g_floor_cells = NULL;
+    g_floor_cell_count = 0;
+}
+
+void Scene_FacesChanged(void) { scene_floors_free(); }
 static struct { const MapFace *face; int sample, light; } g_light_memo[SCENE_FLOOR_MEMO];
 
 static void scene_munge_cache_free(void)
@@ -563,7 +588,7 @@ static void scene_munge_cache_free(void)
     uint32_t i;
 
     scene_draw_now();
-    memset(g_floor_memo, 0, sizeof g_floor_memo);
+    scene_floors_free();
     memset(g_light_memo, 0, sizeof g_light_memo);
     if (s_munge_entries != NULL) {
         for (i = 0; i < s_munge_count; i++)
@@ -3011,23 +3036,113 @@ static const MapFace *scene_floor_find(const Map *map, const float at[3], float 
     return best;
 }
 
+static int scene_can_be_floor(const Map *map, const MapFace *f)
+{
+    uint32_t p;
+
+    if (f == NULL || f->plane == NULL || (f->flags & 0xc101eu) != 0u ||
+        ((f->flags & MAP_FF_DISAGREE) ? -f->plane->normal[2] : f->plane->normal[2]) < 0.001f)
+        return 0;
+    for (p = 0; p < map->polyobjCount; p++)
+        if (f - map->faces >= map->polyobjs[p].startFace &&
+            f - map->faces < map->polyobjs[p].startFace + map->polyobjs[p].faceCount)
+            return 0;
+    return 1;
+}
+
+static int scene_floor_list(const Map *map, const MapFaceGrid *grid, uint32_t cell)
+{
+    SceneFloorCell          *c;
+    const MapFaceCellRecord *rec;
+    SceneFloorFace          *to;
+    uint32_t                 n = 0, i;
+    int                      count = 0;
+
+    if (g_floor_cells == NULL) {
+        g_floor_cells = (SceneFloorCell *) PAL_Mem_Alloc((size_t) grid->rows * grid->cols * sizeof *g_floor_cells);
+        if (g_floor_cells == NULL)
+            return 0;
+        g_floor_cell_count = grid->rows * grid->cols;
+    }
+    c = &g_floor_cells[cell];
+    if (c->memory != NULL)
+        return 1;
+    rec = Map_CellFaces(grid, cell, &n);
+    for (i = 0; rec != NULL && i < n; i++)
+        count += scene_can_be_floor(map, rec[i].face);
+    c->memory = PAL_Mem_Alloc((size_t) count * (sizeof *to + sizeof *c->face) + 32u);
+    if (c->memory == NULL)
+        return 0;
+    to = (SceneFloorFace *) (((uintptr_t) c->memory + 31u) & ~(uintptr_t) 31u);
+    c->at = to;
+    c->face = (const MapFace **) (void *) (to + count);
+    for (i = 0; rec != NULL && i < n; i++) {
+        const MapFace *f = rec[i].face;
+
+        if (!scene_can_be_floor(map, f))
+            continue;
+        memcpy(to->mins, f->mins, sizeof to->mins);
+        memcpy(to->maxs, f->maxs, sizeof to->maxs);
+        memcpy(to->normal, f->plane->normal, sizeof to->normal);
+        to++->dist = f->plane->dist;
+        c->face[c->count++] = f;
+    }
+    return 1;
+}
+
+/* scene_floor_find by those lists. */
+static const MapFace *scene_floor_quick(const Map *map, const float at[3], float *floorZ)
+{
+    const MapFaceGrid    *grid = Map_FaceGrid(map);
+    const MapFace        *best = NULL;
+    const SceneFloorCell *c;
+    int                   cell, i;
+
+    if (grid == NULL)
+        return NULL;
+    cell = Map_CellIndex(at[0], at[1], grid->cols, grid->rows, grid->originX, grid->originY);
+    if (cell < 0)
+        return NULL;
+    if (!scene_floor_list(map, grid, (uint32_t) cell))
+        return scene_floor_find(map, at, floorZ);
+    c = &g_floor_cells[cell];
+    for (i = 0; i < c->count; i++) {
+        const SceneFloorFace *f = &c->at[i];
+        float                 z;
+
+        if (at[0] < f->mins[0] - 0.1f || at[0] > f->maxs[0] + 0.1f || at[1] < f->mins[1] - 0.1f ||
+            at[1] > f->maxs[1] + 0.1f)
+            continue;
+        z = (f->dist - f->normal[0] * at[0] - f->normal[1] * at[1]) / f->normal[2];
+        if (z > at[2] + 1.0f || (best != NULL && z <= *floorZ) || !scene_face_covers(c->face[i], at[0], at[1]))
+            continue;
+        best = c->face[i];
+        *floorZ = z;
+    }
+    return best;
+}
+
 static const MapFace *scene_floor_face(const Map *map, const float at[3], float *floorZ)
 {
-    uint32_t bits[3], i;
+    uint32_t    bits[3];
+    SceneFloor *m;
 
     if (map != s_munge_map)             /* the memo is this map's */
         return scene_floor_find(map, at, floorZ);
     memcpy(bits, at, sizeof bits);
-    i = ((bits[0] * 31u + bits[1]) * 31u + bits[2]) * 0x9E3779B1u >> 24;
-    if (!g_floor_memo[i].known || memcmp(g_floor_memo[i].at, at, sizeof bits) != 0) {
-        g_floor_memo[i].z = *floorZ;
-        g_floor_memo[i].face = scene_floor_find(map, at, &g_floor_memo[i].z);
-        memcpy(g_floor_memo[i].at, at, sizeof bits);
-        g_floor_memo[i].known = 1;
+    m = g_floor_memo[(((bits[0] * 31u + bits[1]) * 31u + bits[2]) * 0x9E3779B1u) >> 23];
+    if (m->known && memcmp(m->at, at, sizeof bits) != 0 && m[1].known && memcmp(m[1].at, at, sizeof bits) == 0) {
+        m++;
+    } else if (!m->known || memcmp(m->at, at, sizeof bits) != 0) {
+        m[1] = m[0];                    /* the newer one in front */
+        m->z = *floorZ;
+        m->face = scene_floor_quick(map, at, &m->z);
+        memcpy(m->at, at, sizeof bits);
+        m->known = 1;
     }
-    if (g_floor_memo[i].face != NULL)
-        *floorZ = g_floor_memo[i].z;
-    return g_floor_memo[i].face;
+    if (m->face != NULL)
+        *floorZ = m->z;
+    return m->face;
 }
 
 /* The stored light of one sample, -1 when the face's lightmap does not decode. */
@@ -3993,6 +4108,15 @@ static void scene_effect_line(void *user, const float a[3], const float b[3], in
         row_add(&row.item, ROW_LINE, sizeof row, row.y[i], row.y[!i]);
 }
 
+/* The chip's opaque faces are done, and g_clear.world has all there are. */
+static void scene_chip_join(void)
+{
+    const int was = Prof_Enter(PROF_FACES);
+
+    Gpu_Join();
+    Prof_Leave(was);
+}
+
 /* A particle, into the row. */
 static void scene_particle_box(void *user, const Ren_ParticleBox *box)
 {
@@ -4153,6 +4277,8 @@ static void scene_draw_entities(SceneEntPass *ps)
     if (ask.zNeed != NULL)
         ask.zNeed = scene_depth_ask;
     (void) Ren_ParticleBoxes(g_particles, view, &ask, scene_particle_box, NULL);
+    if (g_chip)
+        scene_chip_join();                /* from here on the see-through faces are wanted */
     for (i = 0; i < n; i++) {
         float org[3];
 
@@ -4577,6 +4703,8 @@ static int scene_render_chip(const Map *map, const Ren_View *view, const EntityP
         if (collected[i].face != NULL && !scene_clear_note(map, cache, &collected[i]))
             collected[kept++] = collected[i];
     (void) Prof_Enter(PROF_FACES);
+    g_chip = 1;
+    scene_clear_cuts(map, view);          /* the depth sorts them; before, for they may want textures (Gpu_Static) */
     Gpu_Static(scene_chip_late, NULL, collected, kept);
     (void) Prof_Enter(PROF_SPRITES);
     Ren_FramebufferBind(&framebuf, fb, view->width, view->width, view->height);
@@ -4586,10 +4714,9 @@ static int scene_render_chip(const Map *map, const Ren_View *view, const EntityP
     ents.ds = &ds;
     ents.view = view;
     ents.pool = pool;
-    g_chip = 1;
-    scene_clear_cuts(map, view);
     if (pool != NULL)
         scene_draw_entities(&ents);
+    scene_chip_join();                    /* without actors nobody has */
     scene_clear_until(map, view, NULL, 0.0f);
     g_chip = 0;
     Gpu_End();

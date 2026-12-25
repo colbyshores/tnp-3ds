@@ -86,24 +86,35 @@ static void nat_store(World *w, int idx, float value)
     }
 }
 
+int World_NaturalAt(const World *w, const char *name) { return w != NULL ? nat_index(w, name) : -1; }
+
+int World_StoreNatural(World *w, int at, float value)
+{
+    if (w == NULL || w->object == NULL || at < 0 || at >= (int)w->object->natCount || at >= PC_NATS_MAX)
+        return 0;
+    nat_store(w, at, value);
+    return 1;
+}
+
+int World_LoadNatural(const World *w, int at, float *out)
+{
+    const PcodeValue *v;
+
+    if (w == NULL || w->object == NULL || out == NULL || at < 0 || at >= (int)w->object->natCount || at >= PC_NATS_MAX)
+        return 0;
+    v = &w->vm.nats[at].value;
+    *out = (v->tag == (uint8_t)PCV_FLOAT) ? v->v.f : (float)v->v.i;
+    return 1;
+}
+
 int World_SetNatural(World *w, const char *name, float value)
 {
-    int i = (w != NULL) ? nat_index(w, name) : -1;
-    if (i < 0)
-        return 0;
-    nat_store(w, i, value);
-    return 1;
+    return World_StoreNatural(w, World_NaturalAt(w, name), value);
 }
 
 int World_GetNatural(const World *w, const char *name, float *out)
 {
-    int i = (w != NULL) ? nat_index(w, name) : -1;
-    const PcodeValue *v;
-    if (i < 0 || out == NULL)
-        return 0;
-    v = &w->vm.nats[i].value;
-    *out = (v->tag == (uint8_t)PCV_FLOAT) ? v->v.f : (float)v->v.i;
-    return 1;
+    return World_LoadNatural(w, World_NaturalAt(w, name), out);
 }
 
 void World_EnableMessagePump(World *w, int enable)

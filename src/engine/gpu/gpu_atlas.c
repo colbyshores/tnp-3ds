@@ -145,27 +145,30 @@ float GpuAtlas_Hue(const uint8_t *rgb, const uint8_t table[256], float hue[3])
     return sum / (3.0f * most);
 }
 
-/* How much of a sample at (x, y) belongs to each corner of a triangle, in `w`; the smallest of them, which
- * is under 0 outside. */
-static float weights(const float (*at)[2], const uint8_t tri[3], float x, float y, float w[3])
+/* What a triangle's weights are made of, the same for all samples. The rest is left as it is, divisions and all:
+ * a thin triangle's weights are large, and another order of rounding shows. */
+typedef struct { float a[2], ab[2], ac[2], area; } Weights;
+
+static void weights(const float (*at)[2], const uint8_t tri[3], Weights *w)
 {
     const float *a = at[tri[0]], *b = at[tri[1]], *c = at[tri[2]];
-    const float  area = (b[0] - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (b[1] - a[1]);
+    int          k;
 
-    if (fabsf(area) < 1.0e-4f)
-        return -1.0e9f;
-    w[1] = ((x - a[0]) * (c[1] - a[1]) - (c[0] - a[0]) * (y - a[1])) / area;
-    w[2] = ((b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1])) / area;
-    w[0] = 1.0f - w[1] - w[2];
-    return w[0] < w[1] ? (w[0] < w[2] ? w[0] : w[2]) : w[1] < w[2] ? w[1] : w[2];
+    for (k = 0; k < 2; k++) {
+        w->a[k] = a[k];
+        w->ab[k] = b[k] - a[k];
+        w->ac[k] = c[k] - a[k];
+    }
+    w->area = w->ab[0] * w->ac[1] - w->ac[0] * w->ab[1];
 }
 
 void GpuAtlas_Shape(const MapFace *f, const uint8_t *samples, const uint8_t bright[128],
                     const uint8_t table[256], const uint8_t (*tri)[3], float factor, uint8_t *out)
 {
-    const int corners = (int) f->vertexCount, width = (int) f->lightWidth;
-    float     at[255][2], share[255], hue[3], least = 1.0f, most = 0.0f;
-    int       i, x, y, k;
+    const int corners = (int) f->vertexCount, width = (int) f->lightWidth, size = width * (int) f->lightHeight;
+    float     at[255][2], share[255], light[128], hue[3], least = 1.0f, most = 0.0f;
+    Weights   part[253];
+    int       i, x, y;
 
     for (i = 0; i < corners; i++) {
         const float p[3] = { f->vertices[i]->x, f->vertices[i]->y, f->vertices[i]->z };
@@ -175,28 +178,52 @@ void GpuAtlas_Shape(const MapFace *f, const uint8_t *samples, const uint8_t brig
         least = share[i] < least ? share[i] : least;
         most = share[i] > most ? share[i] : most;
     }
+    for (i = 0; i < 128; i++)
+        light[i] = factor * (float) bright[i];
+    if (!(most - least > 0.01f)) {        /* most faces: the same everywhere */
+        uint8_t value[128];
+
+        for (i = 0; i < 128; i++)
+            value[i] = light[i] < 255.0f * most ? (uint8_t) (light[i] / most + 0.5f) : 255u;
+        for (i = 0; i < size; i++)
+            out[i] = value[samples[i] & 127u];
+        return;
+    }
+    for (i = 0; i < corners - 2; i++)
+        weights((const float (*)[2]) at, tri[i], &part[i]);
     for (y = 0; y < (int) f->lightHeight; y++)
         for (x = 0; x < width; x++) {
-            const float light = factor * (float) bright[samples[y * width + x] & 127u];
-            float       here = most, inside = -1.0e9f;
+            const float here = light[samples[y * width + x] & 127u];
+            float       w[3], best[3] = { 0.0f, 0.0f, 0.0f }, inside = -1.0e9f, sum, shape;
+            int         of = -1;
 
-            for (i = 0; most - least > 0.01f && i < corners - 2; i++) {
-                float w[3], in = weights((const float (*)[2]) at, tri[i], (float) x, (float) y, w), sum = 0.0f;
+            /* the triangle it is in, or the nearest: there at its edge */
+            for (i = 0; inside < 0.0f && i < corners - 2; i++) {
+                float          in;
+                const Weights *t = &part[i];
 
+                if (fabsf(t->area) < 1.0e-4f)
+                    continue;
+                w[1] = (((float) x - t->a[0]) * t->ac[1] - t->ac[0] * ((float) y - t->a[1])) / t->area;
+                w[2] = (t->ab[0] * ((float) y - t->a[1]) - ((float) x - t->a[0]) * t->ab[1]) / t->area;
+                w[0] = 1.0f - w[1] - w[2];
+                in = w[0] < w[1] ? (w[0] < w[2] ? w[0] : w[2]) : w[1] < w[2] ? w[1] : w[2];
                 if (in <= inside)
                     continue;
-                inside = in;              /* the triangle it is in, or the nearest: there at its edge */
-                here = 0.0f;
-                for (k = 0; k < 3; k++) {
-                    const float part = w[k] > 0.0f ? w[k] : 0.0f;
-
-                    here += part * share[tri[i][k]];
-                    sum += part;
-                }
-                here /= sum;
-                if (in >= 0.0f)
-                    break;
+                inside = in;
+                of = i;
+                memcpy(best, w, sizeof best);
             }
-            out[y * width + x] = light < 255.0f * here ? (uint8_t) (light / here + 0.5f) : 255u;
+            shape = most;
+            if (of >= 0) {
+                sum = shape = 0.0f;
+                for (i = 0; i < 3; i++)
+                    if (best[i] > 0.0f) {
+                        shape += best[i] * share[tri[of][i]];
+                        sum += best[i];
+                    }
+                shape /= sum;
+            }
+            out[y * width + x] = here < 255.0f * shape ? (uint8_t) (here / shape + 0.5f) : 255u;
         }
 }

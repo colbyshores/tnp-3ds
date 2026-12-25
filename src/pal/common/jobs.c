@@ -245,6 +245,22 @@ void PAL_Jobs_Wait(void)
         wait_for(g_now);
 }
 
+/* The game takes none here: the helper begins them in order and does one at a time, so when `done` is n it is the
+ * first n that are. */
+void PAL_Jobs_Reach(int n)
+{
+    Row *r = g_now;
+
+    if (!H.up)
+        return;
+    while (atomic_load(&r->done) < n) {
+        atomic_store(&H.waiting, 1);
+        if (atomic_load(&r->done) < n)
+            AWAIT(&g_idle);
+        atomic_store(&H.waiting, 0);
+    }
+}
+
 void PAL_Jobs_Settle(void)
 {
     Row *old = &g_row[g_now == &g_row[0]];
@@ -299,6 +315,7 @@ void PAL_Jobs_Add(int n)
         J.fn(J.ctx, J.added);
 }
 void PAL_Jobs_Wait(void) { }
+void PAL_Jobs_Reach(int n) { (void)n; }
 void PAL_Jobs_Settle(void) { }
 void jobs_wait(void) { }
 void jobs_row(pal_job_fn fn, int n, void (*last)(void *ctx), void *ctx)

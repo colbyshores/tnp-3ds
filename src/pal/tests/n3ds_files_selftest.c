@@ -17,6 +17,8 @@
 
 #include "pal.h"
 #define N3DS_ROOT "./"
+static int g_requests;
+static void reading(void) { g_requests++; }
 #include "n3ds_files.inc"
 
 static int g_fails, g_checks;
@@ -40,10 +42,57 @@ static int holds(const char *name, const char *text)
     return ok;
 }
 
+/* Pieces of every size from every place are what the file holds, also at its end; few requests, and all but the
+ * very large ones' ends from a block's beginning. */
+static void test_pieces(void)
+{
+    enum { SIZE = 700001 };
+    uint8_t *all = malloc(SIZE), *to = malloc(SIZE + 8);
+    pal_file f;
+    size_t   n = 0, i;
+    int      k, wrong = 0;
+    unsigned r = 1u;
+    FILE    *out = fopen("n3f.big", "wb");
+
+    for (i = 0; i < SIZE; i++)
+        all[i] = (uint8_t)((r = r * 1103515245u + 12345u) >> 16);
+    CHECK(out != NULL && fwrite(all, 1, SIZE, out) == SIZE && fclose(out) == 0);
+    CHECK(PAL_FS_Open("n3f.big", &f, &n) == PAL_OK && n == SIZE);
+    for (k = 0; k < 4000; k++) {
+        size_t at, want, right;
+
+        r = r * 1103515245u + 12345u;
+        at = (r >> 4) % (SIZE + 100u);
+        r = r * 1103515245u + 12345u;
+        want = (r >> 8) % (k % 4 == 0 ? 600000u : k % 4 == 1 ? 140000u : 9000u);
+        if (k % 7 == 0)
+            at &= ~(size_t)511u;
+        right = at >= SIZE ? 0u : want < SIZE - at ? want : SIZE - at;
+        to[right] = 0xa5u;
+        wrong += PAL_FS_Seek(f, (long)at) != PAL_OK || PAL_FS_Read(f, to, want) != right ||
+                 (right > 0u && memcmp(to, all + at, right) != 0) || to[right] != 0xa5u;
+    }
+    CHECK(wrong == 0);
+    g_requests = 0;                             /* small neighbours: one request; a large piece: three at most */
+    CHECK(PAL_FS_Seek(f, 1000) == PAL_OK);
+    for (k = 0; k < 6; k++)
+        CHECK(PAL_FS_Read(f, to, 5000) == 5000 && memcmp(to, all + 1000 + k * 5000, 5000) == 0);
+    CHECK(g_requests == 1);
+    CHECK(PAL_FS_Seek(f, 100001) == PAL_OK);
+    g_requests = 0;
+    CHECK(PAL_FS_Read(f, to, 500000) == 500000 && memcmp(to, all + 100001, 500000) == 0 && g_requests <= 3);
+    PAL_FS_Close(f);
+    remove("n3f.big");
+    free(all);
+    free(to);
+}
+
 int main(void)
 {
     pal_file f;
     int      i;
+
+    test_pieces();
 
     CHECK(put("n3f.a", "good") && holds("n3f.a", "good"));
     CHECK(put("n3f.b", "newer") && PAL_FS_Rename("n3f.b", "n3f.a") == PAL_OK && holds("n3f.a", "newer"));

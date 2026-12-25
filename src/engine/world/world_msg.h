@@ -99,5 +99,10 @@ int World_RunService(struct World *w, int slot, const char *service);
  * natural is rounded). Returns 0 when the object declares no such natural. */
 int World_SetNatural(struct World *w, const char *name, float value);
 int World_GetNatural(const struct World *w, const char *name, float *out);
+/* The same in two steps, for whoever wants one again and again: its place, -1 = there is none, which holds as
+ * long as the scripts (w->object) are the same. */
+int World_NaturalAt(const struct World *w, const char *name);
+int World_StoreNatural(struct World *w, int at, float value);
+int World_LoadNatural(const struct World *w, int at, float *out);
 
 #endif /* TNP_WORLD_MSG_H */

@@ -1251,19 +1251,23 @@ static void engine_sync_naturals(void)
 {
     static int          cvars;          /* how many variables there were to find twins among */
     static ConsoleCvar *twin[PC_NATS_MAX];
+    static int          at[PC_NATS_MAX];       /* where the world has it */
+    static const void  *object;                /* in these scripts */
     uint32_t i;
 
     if (g_scripts_rpc == NULL)
         return;
-    if (g_scripts_new || cvars != Console_CvarCount()) {
+    if (g_scripts_new || cvars != Console_CvarCount() || object != (const void *)g_world.object) {
         g_scripts_new = 0;
+        object = (const void *)g_world.object;
         cvars = Console_CvarCount();
-        for (i = 0; i < PC_NATS_MAX; i++)
+        for (i = 0; i < PC_NATS_MAX; i++) {
             twin[i] = i < g_scripts_rpc->natCount
                           ? Console_FindVariable(g_scripts_rpc->nats[i].name) : NULL;
+            at[i] = twin[i] != NULL ? World_NaturalAt(&g_world, g_scripts_rpc->nats[i].name) : -1;
+        }
     }
     for (i = 0; i < g_scripts_rpc->natCount && i < PC_NATS_MAX; i++) {
-        const char  *name = g_scripts_rpc->nats[i].name;
         ConsoleCvar *c = twin[i];
         float        con, vm;
 
@@ -1271,8 +1275,8 @@ static void engine_sync_naturals(void)
             continue;
         con = Console_CvarValue(c);
         if (!g_nat_seen[i] || con != g_nat_shadow[i]) {
-            (void)World_SetNatural(&g_world, name, con);
-        } else if (World_GetNatural(&g_world, name, &vm) && vm != con) {
+            (void)World_StoreNatural(&g_world, at[i], con);
+        } else if (World_LoadNatural(&g_world, at[i], &vm) && vm != con) {
             (void)Console_SetFloat(c, vm);
             con = Console_CvarValue(c);
         }

@@ -43,6 +43,12 @@ void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLi
  * keeps one for Gpu_Face; else it is drawn like the others. `brush`: opaque faces of brushes, to go with them. */
 struct WorldFace;                         /* render/world/world.h */
 void Gpu_Static(int (*late)(const MapFace *face, void *ctx), void *ctx, const struct WorldFace *brush, int brushes);
+/* With a second processor Gpu_Static only begins: it works on, and calls `late`, while the game goes on with
+ * sprites, particles and lines. Until Gpu_Join the map, the view and `brush` have to stay as they are, and what
+ * `late` writes belongs to it. Gpu_World, Gpu_Face and Gpu_End join by themselves. */
+void Gpu_Join(void);
+/* Flags or textures of the BSP's faces are not what they were (a brush's may change at any time). */
+void Gpu_FacesChanged(void);
 /* Any opaque faces, all at once, whatever they are. */
 void Gpu_World(const struct WorldFace *face, int n);
 /* One with holes (alpha 255) or a see-through one. */

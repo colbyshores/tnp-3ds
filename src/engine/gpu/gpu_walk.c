@@ -6,16 +6,19 @@
 #include "gpu_walk.h"
 
 #include <math.h>
-#include <stddef.h>
+#include <string.h>
 
 #include "../render/view/view.h"
 #include "../render/world/world.h"
+#include "pal.h"
 
 #define PLANES 5                          /* the view's sides and the eye's own; the far one cuts nothing */
 #define DEEP   512
+#define LINE   32u                        /* of the cache */
 
 static struct {
     const Map      *map;
+    const GpuNode  *node;
     const GpuLight *light;
     float           eye[3];
     float           plane[PLANES][4], size[PLANES];      /* inward; what a unit more on each side of a box adds */
@@ -84,15 +87,14 @@ static unsigned reached(unsigned lights, const float mins[3], const float maxs[3
     return lights;
 }
 
-static void list(int first, int n, unsigned lights)
+static void list(const GpuNode *n, int side, unsigned lights)
 {
-    for (; n > 0 && W.count < W.max; n--, first++) {
-        const MapFace *f = &W.map->faces[first];
+    int i = n->first[side], left = n->count[side] < W.max - W.count ? n->count[side] : W.max - W.count;
 
-        if (first < 0 || (uint32_t) first >= W.map->faceCount)
-            continue;
-        W.out[W.count].face = (uint16_t) first;
-        W.out[W.count++].lights = (uint16_t) (lights != 0u ? reached(lights, f->mins, f->maxs) : 0u);
+    for (; left > 0; left--, i++) {
+        W.out[W.count].face = (uint16_t) i;
+        W.out[W.count++].lights = (uint16_t) (lights != 0u ? reached(lights, W.map->faces[i].mins,
+                                                                     W.map->faces[i].maxs) : 0u);
     }
 }
 
@@ -100,15 +102,14 @@ static void list(int first, int n, unsigned lights)
  * child; from behind the other way round with those that disagree; in the plane no faces. */
 static void visit(int node, unsigned mask, unsigned lights)
 {
-    const MapBspNode *n;
-    const MapPlane   *p;
-    float             side;
+    const GpuNode *n;
+    float          side;
 
-    if (node < 0 || (uint32_t) node >= W.map->bspCount || W.deep >= DEEP)
+    if (node < 0 || W.deep >= DEEP)
         return;
-    n = &W.map->bspNodes[node];
+    n = &W.node[node];
     if (mask != 0u) {
-        const int left = cut((const float *) ((const char *) n + offsetof(MapBspNode, mins)), WORLD_BOX_SLACK, mask);
+        const int left = cut(n->box, WORLD_BOX_SLACK, mask);
 
         if (left < 0)
             return;
@@ -119,42 +120,85 @@ static void visit(int node, unsigned mask, unsigned lights)
         int   k;
 
         for (k = 0; k < 3; k++) {
-            mins[k] = n->mins[k] - WORLD_BOX_SLACK;
-            maxs[k] = n->maxs[k] + WORLD_BOX_SLACK;
+            mins[k] = n->box[k] - WORLD_BOX_SLACK;
+            maxs[k] = n->box[k + 3] + WORLD_BOX_SLACK;
         }
         lights = reached(lights, mins, maxs);
     }
     W.deep++;
-    if (n->planeNum < 0 || (uint32_t) n->planeNum >= W.map->planeCount) {
-        visit(n->childBack, mask, lights);
-        visit(n->childFront, mask, lights);
-        W.deep--;
-        return;
-    }
-    p = &W.map->planes[n->planeNum];
-    side = p->normal[0] * W.eye[0] + p->normal[1] * W.eye[1] + p->normal[2] * W.eye[2] - p->dist;
-    if (side > WORLD_SIDE_EPS) {
-        visit(n->childFront, mask, lights);
-        list(n->countA, n->countB, lights);
-        visit(n->childBack, mask, lights);
+    side = n->normal[0] * W.eye[0] + n->normal[1] * W.eye[1] + n->normal[2] * W.eye[2] - n->dist;
+    if (n->plane != 0u && side > WORLD_SIDE_EPS) {
+        visit(n->front, mask, lights);
+        list(n, 0, lights);
+        visit(n->back, mask, lights);
     } else {
-        visit(n->childBack, mask, lights);
-        if (side < -WORLD_SIDE_EPS)
-            list(n->countC, n->countD, lights);
-        visit(n->childFront, mask, lights);
+        visit(n->back, mask, lights);
+        if (n->plane != 0u && side < -WORLD_SIDE_EPS)
+            list(n, 1, lights);
+        visit(n->front, mask, lights);
     }
     W.deep--;
 }
 
-int GpuWalk_Faces(const Map *map, const Ren_View *view, const GpuLight *light, int lights, GpuSeen *out, int max)
+static void range(GpuNode *n, int side, int first, int count, int faces)
+{
+    int last = first + count;
+
+    first = first < 0 ? 0 : first;
+    last = last > faces ? faces : last;
+    n->first[side] = (uint16_t) (last > first ? first : 0);
+    n->count[side] = (uint16_t) (last > first ? last - first : 0);
+}
+
+int GpuWalk_Build(GpuTree *tree, const Map *map)
+{
+    GpuNode *to;
+    uint32_t i;
+
+    GpuWalk_Free(tree);
+    tree->memory = PAL_Mem_Alloc((size_t) map->bspCount * sizeof *to + LINE);
+    if (tree->memory == NULL)
+        return 0;
+    to = (GpuNode *) (((uintptr_t) tree->memory + LINE - 1u) & ~(uintptr_t) (LINE - 1u));
+    for (i = 0; i < map->bspCount; i++) {
+        const MapBspNode *n = &map->bspNodes[i];
+
+        memcpy(to[i].box, n->mins, sizeof n->mins);
+        memcpy(to[i].box + 3, n->maxs, sizeof n->maxs);
+        to[i].front = (int16_t) ((uint32_t) n->childFront < map->bspCount ? n->childFront : -1);
+        to[i].back = (int16_t) ((uint32_t) n->childBack < map->bspCount ? n->childBack : -1);
+        if (n->planeNum >= 0 && (uint32_t) n->planeNum < map->planeCount) {
+            const MapPlane *p = &map->planes[n->planeNum];
+
+            to[i].plane = 1u;
+            memcpy(to[i].normal, p->normal, sizeof p->normal);
+            to[i].dist = p->dist;
+            range(&to[i], 0, n->countA, n->countB, (int) map->faceCount);
+            range(&to[i], 1, n->countC, n->countD, (int) map->faceCount);
+        }
+    }
+    tree->node = to;
+    tree->count = (int) map->bspCount;
+    return 1;
+}
+
+void GpuWalk_Free(GpuTree *tree)
+{
+    PAL_Mem_Free(tree->memory);
+    memset(tree, 0, sizeof *tree);
+}
+
+int GpuWalk_Faces(const Map *map, const GpuTree *tree, const Ren_View *view, const GpuLight *light, int lights,
+                  GpuSeen *out, int max)
 {
     W.map = map;
+    W.node = tree->node;
     W.light = light;
     W.out = out;
     W.max = max;
     W.count = W.deep = 0;
     set_view(view);
-    if (map->bspCount > 0u)
+    if (tree->count > 0)
         visit(0, (1u << PLANES) - 1u, (1u << lights) - 1u);
     return W.count;
 }

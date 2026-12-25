@@ -3,10 +3,12 @@
  * down: every face's triangles once, in the right state; colours, lights, liquids, sprites; nothing left behind.
  *
  * Usage: gpu_scene_selftest TNP.VPK MAPS.VPK
+ * With PAL_JOBS_PTHREAD there is a second processor, and the faces are done beside the rest.
  *
  * Provenance: original.
  */
 #include <math.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -15,12 +17,16 @@
 #include "gpu/gpu_scene.h"
 #include "gpu/gpu_walk.h"
 #include "../pal/common/gpu.h"
+#include "../pal/common/jobs.h"
 #include "render/view/view.h"
 #include "render/world/world.h"
 #include "resource/resource.h"
 #include "tex/liquid.h"
 #include "tex/tex.h"
 #include "zone/zone.h"
+#ifdef PAL_JOBS_PTHREAD
+#include <pthread.h>
+#endif
 
 static int g_checks, g_fails;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; \
@@ -41,7 +47,8 @@ static FakeTexture    g_texture[PAL_GPU_TEXTURES];
 static int            g_live, g_twice, g_open;
 static pal_gpu_vertex g_lasting[65536], g_vertex[PAL_GPU_VERTICES];
 static uint16_t       g_index[PAL_GPU_INDICES];
-static int            g_lastings, g_vertices, g_indices, g_shows;
+static int            g_lastings, g_shows;
+static atomic_int     g_vertices, g_indices, g_verticesBack, g_indicesBack;
 static pal_gpu_picture g_picture;                                /* the last one, and its corners */
 static pal_gpu_draw    g_draw[4096];
 static int             g_shownVertices, g_shownIndices;
@@ -112,20 +119,52 @@ int PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n)
 
 pal_gpu_vertex *PAL_Gpu_Vertices(int n, int *first)
 {
-    if (g_vertices + n > g_room)
+    const int at = atomic_fetch_add(&g_vertices, n);
+
+    if (at + n + g_verticesBack > g_room) {
+        atomic_fetch_sub(&g_vertices, n);
         return NULL;
-    *first = g_vertices;
-    g_vertices += n;
-    return g_vertex + *first;
+    }
+    return g_vertex + (*first = at);
 }
 
 uint16_t *PAL_Gpu_Indices(int n, int *first)
 {
-    if (g_indices + n > PAL_GPU_INDICES)
+    const int at = atomic_fetch_add(&g_indices, n);
+
+    if (at + n + g_indicesBack > PAL_GPU_INDICES) {
+        atomic_fetch_sub(&g_indices, n);
         return NULL;
-    *first = g_indices;
-    g_indices += n;
-    return g_index + *first;
+    }
+    return g_index + (*first = at);
+}
+
+pal_gpu_vertex *PAL_Gpu_VerticesBack(int n, int *first)
+{
+    const int at = atomic_fetch_add(&g_verticesBack, n);
+
+    if (at + n + g_vertices > g_room) {
+        atomic_fetch_sub(&g_verticesBack, n);
+        return NULL;
+    }
+    return g_vertex + (*first = g_room - at - n);
+}
+
+uint16_t *PAL_Gpu_IndicesBack(int n, int *first)
+{
+    const int at = atomic_fetch_add(&g_indicesBack, n);
+
+    if (at + n + g_indices > PAL_GPU_INDICES) {
+        atomic_fetch_sub(&g_indicesBack, n);
+        return NULL;
+    }
+    return g_index + (*first = PAL_GPU_INDICES - at - n);
+}
+
+/* Was it given out for this picture? */
+static int given(int at, int n, int front, int back, int most)
+{
+    return at >= 0 && n > 0 && (at + n <= front || (at >= most - back && at + n <= most));
 }
 
 void PAL_Gpu_Show(const pal_gpu_picture *p)
@@ -137,17 +176,18 @@ void PAL_Gpu_Show(const pal_gpu_picture *p)
     for (i = 0; i < p->draws; i++) {
         const pal_gpu_draw *d = &g_draw[i];
 
-        CHECK(d->count > 0 && d->count % 3 == 0 && d->first >= 0 && d->first + d->count <= g_indices);
+        CHECK(d->count > 0 && d->count % 3 == 0 && given(d->first, d->count, g_indices, g_indicesBack, PAL_GPU_INDICES));
         CHECK(d->texture == 0 || g_texture[d->texture].live);
         CHECK(d->light == 0 || g_texture[d->light].live);
         for (k = 0; k < d->count; k++)
-            if (g_index[d->first + k] >= (d->lasting ? g_lastings : g_vertices))
+            if (d->lasting ? g_index[d->first + k] >= g_lastings
+                           : !given(g_index[d->first + k], 1, g_vertices, g_verticesBack, g_room))
                 break;
         CHECK(k == d->count);
     }
-    g_shownVertices = g_vertices;
-    g_shownIndices = g_indices;
-    g_vertices = g_indices = 0;
+    g_shownVertices = g_vertices + g_verticesBack;
+    g_shownIndices = g_indices + g_indicesBack;
+    g_vertices = g_indices = g_verticesBack = g_indicesBack = 0;
     g_shows++;
 }
 
@@ -334,7 +374,9 @@ static void test_walk(const Map *map)
     long       found = 0, all = 0;
     int        shot, lost = 0, twice = 0, order = 0, unlit = 0, i, k, n, m, stop;
     GpuLight   lamp;
+    GpuTree    tree = { 0 };
 
+    CHECK(GpuWalk_Build(&tree, map));
     srand(7);
     for (shot = 0; shot < 60; shot++) {
         const MapFace *near = &map->faces[(uint32_t) rand() % map->faceCount];
@@ -347,7 +389,7 @@ static void test_walk(const Map *map)
         n = World_CollectFaces(&v, &v.origin, map, list, (int) map->faceCount, (int) map->faceCount, &stop);
         memset(&lamp, 0, sizeof lamp);
         GpuLight_Set(&lamp, near->mins, 300.0f, 0x64u, 0u);
-        m = GpuWalk_Faces(map, &v, &lamp, 1, seen, (int) map->faceCount);
+        m = GpuWalk_Faces(map, &tree, &v, &lamp, 1, seen, (int) map->faceCount);
         memset(there, 0, map->faceCount);
         for (i = 0; i < m; i++) {
             twice += there[seen[i].face]++ != 0u;
@@ -361,6 +403,7 @@ static void test_walk(const Map *map)
         g_lates = 0;
         Gpu_Begin(map, 1u, &v, NULL, 0, 0.0f);
         Gpu_Static(keep_late, NULL, NULL, 0);
+        Gpu_Join();
         Gpu_End();
         Gpu_Show(NULL, 0, 0);
         for (i = k = 0; i < n; i++)
@@ -375,6 +418,7 @@ static void test_walk(const Map *map)
     CHECK(found > 5000 && all < found * 3);
     free(list);
     free(there);
+    GpuWalk_Free(&tree);
     free(seen);
 }
 
@@ -383,6 +427,7 @@ static void test_walk(const Map *map)
 static int g_most[3];                     /* draws, triangles, corners of a picture's own */
 static void test_room(const char *name)
 {
+    GpuTree    tree = { 0 };
     Map       *map = Map_Load(name);
     WorldFace *brush = calloc(map->faceCount, sizeof *brush);
     int        most[3] = { 0, 0, 0 }, n = 0, i, k, shot;
@@ -392,6 +437,7 @@ static void test_room(const char *name)
             brush[n].face = &map->faces[map->polyobjs[i].startFace + k];
             brush[n].brush = 1;
         }
+    CHECK(GpuWalk_Build(&tree, map));
     srand(3);
     for (shot = 0; shot < 80; shot++) {
         const MapFace *near = &map->faces[(uint32_t) rand() % map->faceCount];
@@ -414,12 +460,13 @@ static void test_room(const char *name)
             for (i = 0; i < (int) map->vertexCount; i++)
                 map->vertices[i].z += 0.5f;           /* now no brush stands where it stood */
         Gpu_Begin(map, 1u, &v, light, 8, 0.0f);
-        (void) GpuWalk_Faces(map, &v, light, 8, NULL, 0);             /* for GpuWalk_Visible */
+        (void) GpuWalk_Faces(map, &tree, &v, light, 8, NULL, 0);      /* for GpuWalk_Visible */
         for (i = 0; i < n; i++)
             if (GpuWalk_Visible(brush[i].face->mins, brush[i].face->maxs))
                 in[m++] = brush[i];
         g_lates = 0;
         Gpu_Static(keep_late, NULL, in, m);
+        Gpu_Join();
         for (i = 0; i < g_lates; i++)
             Gpu_Face(g_late[i], 0, 150);
         Gpu_End();
@@ -433,6 +480,7 @@ static void test_room(const char *name)
     for (i = 0; i < 3; i++)
         g_most[i] = most[i] > g_most[i] ? most[i] : g_most[i];
     free(brush);
+    GpuWalk_Free(&tree);
     Gpu_Forget();
     Map_Free(map);
 }
@@ -451,6 +499,7 @@ static void test_still(const Map *map)
         }
     Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);       /* without planes: all walls */
     Gpu_Static(keep_late, NULL, NULL, 0);
+    Gpu_Join();
     Gpu_End();
     Gpu_Show(NULL, 0, 0);
     walls = Gpu_Stats()->faces;
@@ -460,6 +509,7 @@ static void test_still(const Map *map)
         list[0].face->vertices[1]->z += k == 1 ? 1.0f : k == 2 ? -1.0f : 0.0f;
         Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
         Gpu_Static(keep_late, NULL, list, n);
+        Gpu_Join();
         Gpu_End();
         Gpu_Show(NULL, 0, 0);
         for (i = 0, still = -lasting; i < g_picture.draws; i++)
@@ -469,6 +519,38 @@ static void test_still(const Map *map)
         CHECK(k == 1 ? moved >= first * 3 && moved < 2000 && g_shownVertices >= first * 3 : moved > 10000);
     }
     free(list);
+}
+
+static int faces_shown(const Map *map)
+{
+    Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
+    g_lates = 0;
+    Gpu_Static(keep_late, NULL, NULL, 0);
+    Gpu_Join();
+    Gpu_End();
+    Gpu_Show(NULL, 0, 0);
+    return Gpu_Stats()->faces;
+}
+
+/* A saved level brings flags of its own: they count from Gpu_FacesChanged on. */
+static void test_changed(Map *map)
+{
+    uint32_t  *was = malloc(map->faceCount * sizeof *was), i;
+    const int  all = faces_shown(map);
+    int        k;
+
+    for (i = 0; i < map->faceCount; i++) {
+        was[i] = map->faces[i].flags;
+        map->faces[i].flags |= i % 2u ? WORLD_FF_NODRAW : 0u;
+    }
+    Gpu_FacesChanged();
+    k = faces_shown(map);
+    CHECK(all > 2000 && k > all / 3 && k < all * 2 / 3);
+    for (i = 0; i < map->faceCount; i++)
+        map->faces[i].flags = was[i];
+    Gpu_FacesChanged();
+    CHECK(faces_shown(map) == all);
+    free(was);
 }
 
 /* A chip that has no more room for corners: what is drawn is drawn once, and a state that has no face is no state (one
@@ -528,6 +610,7 @@ static void test_stale(const Map *map)
     one.face = NULL;                              /* and a brush face that is none is left out */
     Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
     Gpu_Static(keep_late, NULL, &one, 1);
+    Gpu_Join();
     Gpu_End();
     Gpu_Show(NULL, 0, 0);
 }
@@ -799,6 +882,75 @@ static void test_sprites(const Map *map)
     CHECK(g_twice == 0);
 }
 
+/* The faces with the game's own things between Gpu_Static and Gpu_Join, and without: the same triangles in the
+ * same states, whoever did them, also when liquids want textures that are not there yet. */
+static void test_beside(const char *name)
+{
+    Map      *map = Map_Load(name);
+    Triangle *was = malloc(100000 * sizeof *was), *is = malloc(100000 * sizeof *is);
+    GpuLight  light[2];
+    int       turn, step, waits = 0, asked = 0;
+
+    CHECK(map != NULL);
+    if (map == NULL)
+        return;
+    for (step = 0; step < 24; step++) {
+        const MapFace  *f = &map->faces[(uint32_t) step * 997u % map->faceCount];
+        const Ren_View *v = look_from(0.5f * (f->mins[0] + f->maxs[0]) - 300.0f, 0.5f * (f->mins[1] + f->maxs[1]),
+                                      0.5f * (f->mins[2] + f->maxs[2]) + 60.0f);
+        int             n[2] = { 0, 0 }, late[2], i, k;
+
+        GpuLight_Set(&light[0], f->mins, 250.0f, 0xff804064u, 128u);
+        GpuLight_Set(&light[1], f->maxs, 150.0f, 0x64u, 3u);
+        for (turn = 0; turn < 2; turn++) {
+            Triangle *t = turn ? is : was;
+
+            if (turn == 0) {              /* a picture at the beginning; the next one's liquids are not there yet */
+                Gpu_Forget();
+                Gpu_Begin(map, 40u, v, light, 2, 0.0f);
+                Gpu_End();
+                Gpu_Show(NULL, 0, 0);
+            }
+            Gpu_Begin(map, 40u, v, light, 2, 0.37f * (float) step + 0.21f);
+            g_lates = 0;
+            asked -= g_asked;
+            Gpu_Static(keep_late, NULL, NULL, 0);
+            for (i = 0; turn && i < 1500; i++)
+                Gpu_Particle(100.0f + (float) (i % 90), 80.0f, 200.0f, 1.0f, 9, 255);
+            Gpu_Join();
+            asked += g_asked;
+            late[turn] = g_lates;
+            for (i = 0; i < g_lates && i < 200; i++)
+                Gpu_Face(g_late[i], 0, 150);
+            Gpu_End();
+            Gpu_Show(NULL, 0, 0);
+            for (i = 0; i < g_picture.draws; i++)
+                for (k = 0; g_draw[i].model == PAL_GPU_LIT && k < g_draw[i].count && n[turn] < 100000; k += 3) {
+                    const pal_gpu_vertex *a = corner_of(&g_draw[i], k), *b = corner_of(&g_draw[i], k + 1),
+                                         *c = corner_of(&g_draw[i], k + 2);
+
+                    t[n[turn]].key = point(a->x, a->y, a->z) + point(b->x, b->y, b->z) + point(c->x, c->y, c->z);
+                    t[n[turn]].what = 0;
+                    t[n[turn]++].lights = g_draw[i].lights << 4 | g_draw[i].blend;
+                }
+        }
+        qsort(was, (size_t) n[0], sizeof *was, by_key);
+        qsort(is, (size_t) n[1], sizeof *is, by_key);
+        CHECK(n[0] == n[1] && late[0] == late[1] && memcmp(was, is, (size_t) n[0] * sizeof *was) == 0);
+        waits += n[0];
+    }
+    printf("beside: %s, %d triangles alike, %d textures wanted meanwhile%s\n", name, waits, asked, PAL_Jobs_Helper() ? ", with a helper" : "");
+    CHECK(waits > 5000 && asked > 0);
+    Gpu_Forget();
+    Map_Free(map);
+    free(was);
+    free(is);
+}
+
+#ifdef PAL_JOBS_PTHREAD
+static void *helper(void *unused) { (void) unused; jobs_run(); return NULL; }
+#endif
+
 int main(int argc, char **argv)
 {
     Map        *map = NULL;
@@ -812,6 +964,12 @@ int main(int argc, char **argv)
         printf("usage: gpu_scene_selftest TNP.VPK MAPS.VPK\n");
         return 2;
     }
+#ifdef PAL_JOBS_PTHREAD
+    pthread_t second;
+
+    jobs_start();
+    CHECK(pthread_create(&second, NULL, helper, NULL) == 0);
+#endif
     CHECK(Resource_Init(argv[1]) == RESOURCE_OK && Resource_Mount(argv[2]) >= 0);
     CHECK(Zone_Create("main", 64u << 20) != NULL && Tex_Init() == TEX_OK);
     CHECK(!Gpu_On());
@@ -898,6 +1056,7 @@ int main(int argc, char **argv)
     Gpu_SetLook(GPU_LOOK_COMBINED);
     test_walk(map);
     test_still(map);
+    test_changed(map);
     test_full(map);
     test_stale(map);
     test_no_page(map);
@@ -996,6 +1155,8 @@ int main(int argc, char **argv)
             test_room(name);
         }
     }
+    test_beside("MAPS\\MISSION.VBM");
+    test_beside("MAPS\\SEWER.VBM");
     printf("most of all: %d draws, %d triangles, %d corners\n", g_most[0], g_most[1], g_most[2]);
     CHECK(g_most[0] < 1000 && g_most[1] < 21000 && g_most[2] < 13000);   /* 3072; and on the 3DS 28672, 16384 */
 
@@ -1010,6 +1171,7 @@ int main(int argc, char **argv)
     GpuLight_Set(&light[1], at, 200.0f, 0xffffff64u, 128u);
     Gpu_Begin(map, 9u, look_from(0.0f, 0.0f, 0.0f), light, 2, 0.0f);
     Gpu_Static(keep_late, NULL, NULL, 0);
+    Gpu_Join();
     Gpu_End();
     Gpu_Show(NULL, 0, 0);
     for (i = 0, k = 0; i < g_picture.draws; i++) {
@@ -1021,6 +1183,10 @@ int main(int argc, char **argv)
     Map_Free(map);
     Gpu_Stop();
     CHECK(g_live == 0);
+#ifdef PAL_JOBS_PTHREAD
+    jobs_quit();
+    pthread_join(second, NULL);
+#endif
     printf("gpu_scene_selftest: %d checks, %d failures\n", g_checks, g_fails);
     return g_fails != 0;
 }

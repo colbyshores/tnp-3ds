@@ -231,6 +231,8 @@ void Scene_SetBrushFaces(Scene_BrushFacesFn fn);
 void Scene_SetAnimTime(float seconds);
 /* 1 = through the IR goggles: warm actors glow red. */
 void Scene_SetHeatVision(int on);
+/* Flags of the BSP's faces are not what they were: a saved level has been put over the fresh one. */
+void Scene_FacesChanged(void);
 /* The pictures have a clock of their own in retail (0x6b82a4, 0x486670), which also runs while the
  * game stands still and never goes back. Liquids and glowing lights follow it. Call this before
  * each picture with the seconds since the last; without it they follow Scene_SetAnimTime. */

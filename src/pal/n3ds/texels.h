@@ -21,19 +21,27 @@ static uint16_t texel_5551(const uint8_t c[4])
     return (uint16_t)((c[0] >> 3) << 11 | (c[1] >> 3) << 6 | (c[2] >> 3) << 1 | c[3] >> 7);
 }
 
-/* w x h texels, both at least 8 and a power of two. */
+/* w x h texels, both at least 8 and a power of two. The eight places are written out: a sprite that moves wants
+ * several of these for a picture. */
 static void texels_5551(uint16_t *to, const uint8_t *px, int w, int h, const uint16_t color[256])
 {
-    int x, y, i;
+    int x, y;
 
     for (y = 0; y < h; y++) {
         const int       row = h - 1 - y;
         uint16_t       *t = to + (row & ~7) * w + (g_texelX[row & 7] << 1);
         const uint8_t  *from = px + y * w;
 
-        for (x = 0; x < w; x += 8, t += 64, from += 8)
-            for (i = 0; i < 8; i++)
-                t[g_texelX[i]] = color[from[i]];
+        for (x = 0; x < w; x += 8, t += 64, from += 8) {
+            t[0] = color[from[0]];
+            t[1] = color[from[1]];
+            t[4] = color[from[2]];
+            t[5] = color[from[3]];
+            t[16] = color[from[4]];
+            t[17] = color[from[5]];
+            t[20] = color[from[6]];
+            t[21] = color[from[7]];
+        }
     }
 }
 

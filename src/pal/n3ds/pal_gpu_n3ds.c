@@ -18,6 +18,7 @@
 #include <3ds.h>
 #include <citro3d.h>
 #include <malloc.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +56,8 @@ static struct {
     pal_gpu_vertex    *lasting;
     pal_gpu_vertex    *vertex[2];         /* one the game writes, one the chip reads; four more for the overlay */
     u16               *index[2];
-    int                side, nvertex, nindex;
+    int                side;
+    atomic_int         nvertex[2], nindex[2];      /* taken from the front, and from the back */
     pal_gpu_picture    picture;
     int                showing;           /* `draw` may be under way: PAL_Gpu_Wait before touching anything */
     u8                *shown;             /* the picture that the overlay's texture holds */
@@ -451,16 +453,33 @@ int PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n)
     return 1;
 }
 
+/* `n` of `most` from one end; where they begin, or -1. Each side says first what it takes and looks at the
+ * other's then: when both reach for the last ones, at least one of them sees that it is too much. */
+static int take(atomic_int count[2], int back, int n, int most)
+{
+    const int at = atomic_fetch_add(&count[back], n);
+
+    if (at + n + atomic_load(&count[!back]) > most) {
+        atomic_fetch_sub(&count[back], n);
+        return -1;
+    }
+    return back ? most - at - n : at;
+}
+
 pal_gpu_vertex *PAL_Gpu_Vertices(int n, int *first)
 {
     if (G == NULL)
         return NULL;
     PAL_Gpu_Wait();
-    if (G->nvertex + n > PAL_GPU_VERTICES)
+    return (*first = take(G->nvertex, 0, n, PAL_GPU_VERTICES)) < 0 ? NULL : G->vertex[G->side] + *first;
+}
+
+/* On the second core, while the game takes from the front. PAL_Gpu_Wait has been called for this picture. */
+pal_gpu_vertex *PAL_Gpu_VerticesBack(int n, int *first)
+{
+    if (G == NULL)
         return NULL;
-    *first = G->nvertex;
-    G->nvertex += n;
-    return G->vertex[G->side] + *first;
+    return (*first = take(G->nvertex, 1, n, PAL_GPU_VERTICES)) < 0 ? NULL : G->vertex[G->side] + *first;
 }
 
 uint16_t *PAL_Gpu_Indices(int n, int *first)
@@ -468,11 +487,14 @@ uint16_t *PAL_Gpu_Indices(int n, int *first)
     if (G == NULL)
         return NULL;
     PAL_Gpu_Wait();
-    if (G->nindex + n > PAL_GPU_INDICES)
+    return (*first = take(G->nindex, 0, n, PAL_GPU_INDICES)) < 0 ? NULL : G->index[G->side] + *first;
+}
+
+uint16_t *PAL_Gpu_IndicesBack(int n, int *first)
+{
+    if (G == NULL)
         return NULL;
-    *first = G->nindex;
-    G->nindex += n;
-    return G->index[G->side] + *first;
+    return (*first = take(G->nindex, 1, n, PAL_GPU_INDICES)) < 0 ? NULL : G->index[G->side] + *first;
 }
 
 /* ---- the picture -------------------------------------------------------------------------- */
@@ -702,11 +724,16 @@ static void draw(void *unused)
 
 void PAL_Gpu_Wait(void)
 {
+    int i;
+
     if (G != NULL && G->showing) {
         jobs_wait();
         G->showing = 0;
         G->side ^= 1;
-        G->nvertex = G->nindex = 0;
+        for (i = 0; i < 2; i++) {
+            atomic_store(&G->nvertex[i], 0);
+            atomic_store(&G->nindex[i], 0);
+        }
     }
 }
 

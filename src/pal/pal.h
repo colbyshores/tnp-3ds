@@ -977,6 +977,9 @@ typedef void (*pal_job_fn)(void *ctx, int item);
 void PAL_Jobs_Open(pal_job_fn fn, void *ctx);
 void PAL_Jobs_Add(int n);
 void PAL_Jobs_Wait(void);
+/* For a row whose later items need its first n: before the caller does any of them (PAL_Jobs_Wait, PAL_Jobs_Close),
+ * it waits here until the second processor has done those. They have to be added already. */
+void PAL_Jobs_Reach(int n);
 void PAL_Jobs_Close(void);
 int  PAL_Jobs_Helper(void);             /* 1 when there is a second processor */
 
@@ -1087,6 +1090,10 @@ int  PAL_Gpu_Lasting(const pal_gpu_vertex *v, int n);
  * from 0 for this picture's corners). NULL = no room. */
 pal_gpu_vertex *PAL_Gpu_Vertices(int n, int *first);
 uint16_t       *PAL_Gpu_Indices(int n, int *first);
+/* The same, for a second processor (PAL_Jobs_*) that writes corners of its own beside the first one's; on a
+ * machine without one they may be the same functions. */
+pal_gpu_vertex *PAL_Gpu_VerticesBack(int n, int *first);
+uint16_t       *PAL_Gpu_IndicesBack(int n, int *first);
 
 /* Show it. Like PAL_Video_Update it may wait (PAL_Video_SetPace), and another processor may go on with it
  * afterwards: what p points to has to stay as it is until PAL_Gpu_Wait. */
