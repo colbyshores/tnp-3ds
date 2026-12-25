@@ -1070,6 +1070,8 @@ typedef struct pal_gpu_info {
     int bytes;                            /* room for textures, about */
     float ms;                             /* the chip's time for the last picture it has finished; 0 = not known */
     float depth;                          /* 0..1: how deep the player wants to see it (the 3DS's slider); 0 = flat */
+    int side;                             /* the longest side a texture should have on this machine */
+    int spare;                            /* room for wall textures beyond what the original's take, about */
 } pal_gpu_info;
 
 /* 1 = the chip shows the pictures from now on. To be called after PAL_Video_Init. */
@@ -1087,6 +1089,10 @@ int  PAL_Gpu_Only(void);
 int  PAL_Gpu_Texture(int w, int h, int mips, unsigned flags);
 void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint8_t rgba[256][4]);
 void PAL_Gpu_TextureFree(int texture);
+/* The same from a prepared picture: ETC1, or ETC1A4 when it has transparency, all its mips one behind another, the largest
+ * first (src/pal/common/etc1.h). They may be fewer than down to 8. `tone`: what each value of a channel becomes, or NULL.
+ * The data is written to. */
+int  PAL_Gpu_TextureEtc1(int w, int h, int mips, unsigned flags, int alpha, uint8_t *data, const uint8_t *tone);
 /* The same for light: one byte a texel, no mips, no repeating, all of it at once. */
 int  PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey);
 

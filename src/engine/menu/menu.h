@@ -83,6 +83,7 @@ typedef struct MenuHost {
     int         (*padIsKeys)(void);                          /* no joystick to switch on */
     int         (*noChip)(void);                             /* the 3D card was asked for and is not there */
     int         (*chipOnly)(void);                           /* this machine's pictures are the chip's */
+    int         (*hdPresent)(void);                          /* there is a pack of remade textures */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 void Menu_Refresh(void);     /* read the variables of the open screen again */

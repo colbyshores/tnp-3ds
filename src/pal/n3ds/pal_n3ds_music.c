@@ -156,6 +156,7 @@ static int more(void)
     }
     if (!ok) {
         PAL_Log("MUSIC: the card did not give the track");
+        M.bad = M.track;
         shut();
         silence();
     } else {
@@ -341,19 +342,22 @@ void PAL_CD_Stop(void)
 
 pal_result PAL_CD_Play(int track)
 {
+    int bad;
+
     if (!M.up || track <= 0)
         return PAL_NOTAVAILABLE;
     if (track > M.last || track < M.first)
         track = M.first;
     PAL_CD_Stop();
-    M.track = track;
-    if (!M.there[track] || track == M.bad)
-        return PAL_NOTFOUND;
     LightLock_Lock(&M.lock);
-    snprintf(M.path, sizeof M.path, "%s/Track%02d.dsp", M.dir, track);
-    M.wanted = M.playing = 1;
+    M.track = track;
+    bad = !M.there[track] || track == M.bad;
+    if (!bad) {
+        snprintf(M.path, sizeof M.path, "%s/Track%02d.dsp", M.dir, track);
+        M.wanted = M.playing = 1;
+    }
     LightLock_Unlock(&M.lock);
-    return PAL_OK;
+    return bad ? PAL_NOTFOUND : PAL_OK;
 }
 
 void PAL_CD_Next(void) { (void)PAL_CD_Play(M.track + 1); }

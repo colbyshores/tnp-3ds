@@ -23,4 +23,7 @@ void n3ds_flush(const void *p, u32 size);
 /* pal_gpu_n3ds.c: wait until no picture is under way. Nothing when the chip is not in use. */
 void n3ds_gpu_idle(void);
 
+/* pal_n3ds_heap.c: 1 = there is much memory for the chip (a New 3DS). */
+int n3ds_large(void);
+
 #endif /* TNP_PAL_N3DS_GPU_H */

@@ -25,6 +25,8 @@ int  Gpu_Start(void);
 void Gpu_Stop(void);
 int  Gpu_On(void);
 void Gpu_SetLook(int look);
+/* Wall and floor textures from this pack (gpu_pack.h), where it has them; NULL = the game's own. The next picture has them. */
+void Gpu_SetPack(const char *path);
 /* All light times this before it is cut at 255; 1 = as the original. */
 void Gpu_SetBrightness(float factor);
 /* 1 = the textures go through GAMMA as well, as in the software modes; 0 = as in the original's 3D mode. */

@@ -5,12 +5,15 @@
  */
 #include <3ds.h>
 
+#include "pal_n3ds_gpu.h"
+
 /* libctru splits memory between malloc and linear (GPU/DSP) space; the engine needs most of it in malloc.
  * The GPU renderer has its corners, sprites and what does not fit into video memory in the other. On an Old 3DS the
  * first gets all that is left, 47 MB. */
 #define LINEAR_HEAP (14u * 1024u * 1024u)
-#define MAIN_HEAP   (64u * 1024u * 1024u) /* at most */
+#define MAIN_HEAP   (64u * 1024u * 1024u) /* at most; what is left over then goes to the other one */
 u32 __ctru_linear_heap_size = LINEAR_HEAP;
+int n3ds_large(void) { return __ctru_linear_heap_size > 2u * LINEAR_HEAP; }
 u32 __stacksize__ = 256u * 1024u;
 extern u32 __ctru_heap, __ctru_heap_size, __ctru_linear_heap;
 extern char *fake_heap_start, *fake_heap_end;
@@ -31,10 +34,16 @@ void __system_allocateHeaps(void)
     svcGetResourceLimitCurrentValues(&used, limits, &type, 1);
     svcCloseHandle(limits);
     left = (u32)(most - used) & ~0xfffu;
-    if (left <= LINEAR_HEAP ||
-        R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, LINEAR_HEAP, MEMOP_ALLOC_LINEAR, MEMPERM_READWRITE)))
-        svcBreak(USERBREAK_PANIC);
-    left -= LINEAR_HEAP;
+    /* A New 3DS has 40 MB for the second one. In the N2O port that console gave 111 MB of this kind in one piece. */
+    if (left > MAIN_HEAP + 2u * LINEAR_HEAP)
+        __ctru_linear_heap_size = left - MAIN_HEAP;
+    while (left <= __ctru_linear_heap_size ||
+           R_FAILED(svcControlMemory(&__ctru_linear_heap, 0, 0, __ctru_linear_heap_size, MEMOP_ALLOC_LINEAR, MEMPERM_READWRITE))) {
+        if (__ctru_linear_heap_size <= LINEAR_HEAP)
+            svcBreak(USERBREAK_PANIC);
+        __ctru_linear_heap_size -= __ctru_linear_heap_size - LINEAR_HEAP < (1u << 20) ? __ctru_linear_heap_size - LINEAR_HEAP : 1u << 20;
+    }
+    left -= __ctru_linear_heap_size;
     __ctru_heap_size = left < MAIN_HEAP ? left : MAIN_HEAP;
     while (R_FAILED(svcControlMemory(&__ctru_heap, OS_HEAP_AREA_BEGIN, 0, __ctru_heap_size, MEMOP_ALLOC, MEMPERM_READWRITE))) {
         if (__ctru_heap_size <= (32u << 20))                  /* too little for the game */

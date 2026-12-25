@@ -562,6 +562,27 @@ float Engine_MenuValue(const char *name, float fallback)
 /* What the variables say about who draws, before each picture: they may come from the menu, userdef.cfg or the
  * command line. PORT DECISION: gpu_light 1, "bright", is 165 % light and GAMMA for the textures as well; that has the software
  * picture's mean brightness where light is not very coloured (docs/GPU-RENDERER.md, 3). */
+/* The texture packs beside the game's own (gpu/gpu_pack.h): the remade ones, and the original's prepared for a chip that is
+ * faster with those. */
+static const char *texture_pack(int remade)
+{
+    static char path[2][512];
+    static int  looked[2];
+    char        root[400];
+    int         n;
+
+    for (n = 0; !looked[remade] && Engine_MediaRoot(n, root, sizeof root); n++) {
+        snprintf(path[remade], sizeof path[0], "%s/Textures/%s.pak", root, remade ? "HD" : "Original");
+        if (PAL_FS_Exists(path[remade]))
+            break;
+        path[remade][0] = '\0';
+    }
+    looked[remade] = 1;
+    return path[remade][0] != '\0' ? path[remade] : NULL;
+}
+
+static int hd_present(void) { return texture_pack(1) != NULL; }
+
 void Engine_FollowRenderer(void)
 {
     const TnpConfig *c = Config_Get();
@@ -584,6 +605,11 @@ void Engine_FollowRenderer(void)
     if (!Gpu_On())
         return;
     Gpu_SetLook(Engine_MenuValue("gpu_shadows", SHADOWS_START) != 0.0f ? GPU_LOOK_COMBINED : GPU_LOOK_ORIGINAL);
+    {
+        const char *remade = (c->textures >= 0 ? c->textures : Console_GetFloat("gpu_textures", 1.0f) != 0.0f) ? texture_pack(1) : NULL;
+
+        Gpu_SetPack(remade != NULL ? remade : texture_pack(0));
+    }
     Gpu_SetBrightness(c->light != 0 ? (float)c->light * 0.01f : bright ? 1.65f : 1.0f);
     Gpu_SetTexelGamma(c->texel_gamma || bright);
     Gpu_SetDepth(Console_GetFloat("stereo_style", 1.0f) != 0.0f, Console_GetFloat("stereo_depth", 10.0f) * 0.1f);
@@ -2401,6 +2427,7 @@ int CON_Init(void)
                               con_cb_renderer, NULL);
     (void)Console_AddVariable("gpu_shadows",  SHADOWS_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
                               con_cb_renderer, g_given);
+    (void)Console_AddVariable("gpu_textures", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("gpu_light",    (float)GPU_LIGHT_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* and those of a screen with depth, as in N2O's port: deep or classic, 0 to 10 */
     (void)Console_AddVariable("stereo_style", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
@@ -2451,7 +2478,7 @@ int MNU_Init(void)
     static const MenuHost host = { EngineLevel_InGame, menu_slot_text, menu_level_title,
                                    Engine_MenuValue, keys_of, Bind_Get, menu_rebind,
                                    menu_rebind_defaults, EnginePlayers_CdPresent,
-                                   pad_is_keys, no_chip, PAL_Gpu_Only };
+                                   pad_is_keys, no_chip, PAL_Gpu_Only, hd_present };
 
     Menu_SetHost(&host);
     Menu_Init();

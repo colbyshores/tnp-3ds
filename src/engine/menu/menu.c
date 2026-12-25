@@ -143,6 +143,7 @@ static const char *const k_blit[] = { "AUTO", "ON", "OFF" };
 static const char *const k_renderer[] = { "SOFTWARE", "3D CARD" };
 static const char *const k_shadows[] = { "ORIGINAL", "FINE" };
 static const char *const k_light[] = { "ORIGINAL", "BRIGHT" };
+static const char *const k_textures[] = { "ORIGINAL", "HD" };      /* HD: from the pack, if there is one */
 static const menu_item k_modes[] = {
     CHC("Renderer", "gpu_renderer", 1, k_renderer, 1),
     ACT("Back", "")
@@ -156,12 +157,14 @@ static const menu_item k_video[] = {
     CHC("Blit Overlays", "", 2, k_blit, 0),
     CHC("Light",         "gpu_light",   1, k_light, 1),
     CHC("Shadows",       "gpu_shadows", 1, k_shadows, 1),
+    CHC("Textures",      "gpu_textures", 1, k_textures, 1),
     ACT("Back", "")
 };
 static const char *const k_style[] = { "CLASSIC", "DEEP" };
 static const menu_item k_video_chip[] = {
     CHC("Light",            "gpu_light",    1, k_light, 1),
     CHC("Shadows",          "gpu_shadows",  1, k_shadows, 1),
+    CHC("Textures",         "gpu_textures", 1, k_textures, 1),
     CHC("3D Style",         "stereo_style", 1, k_style, 1),
     CHC("3D Depth",         "stereo_depth", 10, NULL, 10),
     SLD("Gamma Correction", "GAMMA",      0.3f, 1.0f, 0.8f),
@@ -617,6 +620,8 @@ const char *Menu_ItemNote(int index)
     if (g_screen == MENU_VIDEO && strncmp(v[index].cmd, "gpu_", 4) == 0 && !chip_only() &&
         g_host.value != NULL && g_host.value("gpu_renderer", 1.0f) == 0.0f)
         return "This is for the 3D card: see Video Modes";
+    if (g_screen == MENU_VIDEO && strcmp(v[index].cmd, "gpu_textures") == 0 && (g_host.hdPresent == NULL || !g_host.hdPresent()))
+        return "No Textures/HD.pak: these are the original's";
     if (g_screen == MENU_MULTI && index < 2)
         return "Network games are not in this port";
     if (g_screen == MENU_REMAP && v[index].type == 5 && v[index].cmd[0] == '\0')

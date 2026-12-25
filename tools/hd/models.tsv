@@ -1,0 +1,2 @@
+# the network of these tools; weights are never committed. dir	source	revision	licence	files
+realesrgan	https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/	v0.1.0	BSD-3-Clause	RealESRGAN_x4plus.pth

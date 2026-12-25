@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "../render/view/view.h"
@@ -16,6 +17,7 @@
 #include "../tex/liquid.h"
 #include "../tex/tex.h"
 #include "gpu_atlas.h"
+#include "gpu_pack.h"
 #include "gpu_walk.h"
 #include "pal.h"
 
@@ -119,6 +121,8 @@ static struct {
     size_t    sheetRoom;
     /* the picture */
     const Ren_View *view;
+    char      packPath[512];              /* the pack that is wanted, "" = none */
+    GpuPack  *pack;
     float     follow;                     /* how far away is whom the camera follows */
     float     glass;                      /* and the glass; 0 = not known yet */
     float     met[RAYS_Y][RAYS_X];        /* what the rays met */
@@ -145,6 +149,16 @@ int Gpu_On(void) { return P != NULL && P->on; }
 const GpuStats *Gpu_Stats(void) { static const GpuStats none; return P != NULL ? &P->stats : &none; }
 void Gpu_SetGreenOnly(int on) { if (P != NULL) P->green = on != 0; }
 void Gpu_SetLook(int look) { if (P != NULL && look >= 0 && look < GPU_LOOKS) P->look = look; }
+
+void Gpu_SetPack(const char *path)
+{
+    if (P == NULL || strcmp(P->packPath, path != NULL ? path : "") == 0)
+        return;
+    snprintf(P->packPath, sizeof P->packPath, "%s", path != NULL ? path : "");
+    GpuPack_Close(P->pack);
+    P->pack = NULL;
+    P->stale = 1;
+}
 
 void Gpu_SetBrightness(float factor) { if (P != NULL && factor > 0.0f) P->brighter = factor < 8.0f ? factor : 8.0f; }
 
@@ -264,6 +278,97 @@ static int mips_of(int w, int h)
     return n;
 }
 
+/* What the prepared pictures' colours go through: the tone that is wanted now, less the one that is in them. NULL = nothing. */
+static const uint8_t *pack_tone(uint8_t tone[256])
+{
+    const uint8_t *in = GpuPack_Tone(P->pack);
+    int            i, k = 0, far = 0;
+
+    for (i = 0; i < 256; i++) {
+        while (k < 255 && in[k] < i)
+            k++;
+        tone[i] = P->texels[k];
+        far = in[k] == i && abs(tone[i] - i) > far ? abs(tone[i] - i) : far;
+    }
+    return far > 1 ? tone : NULL;
+}
+
+static uint32_t box_area(const MapFace *f)
+{
+    const float x = f->maxs[0] - f->mins[0], y = f->maxs[1] - f->mins[1], z = f->maxs[2] - f->mins[2];
+
+    return (uint32_t) ((x * y + y * z + z * x) * (1.0f / 64.0f));
+}
+
+/* The pictures of the map's textures from the pack, as large as there is room for: the sides are halved where the smallest part
+ * of the map wears them, until all of them together take what the original's would, and the machine's spare. */
+static void pack_textures(const Map *map)
+{
+    GpuPackItem *item = (GpuPackItem *) PAL_Mem_Alloc((size_t) (map->textureCount + 1u) * sizeof *item);
+    float       *weight = (float *) PAL_Mem_Alloc((size_t) (map->textureCount + 1u) * sizeof *weight);
+    pal_gpu_info info;
+    uint8_t      table[256], *data = NULL;
+    const uint8_t *tone = pack_tone(table);
+    uint32_t     i, total = 0u, room, most = 0u, found = 0u;
+    char         line[128];
+
+    if (item == NULL || weight == NULL || !PAL_Gpu_Info(&info)) {
+        PAL_Mem_Free(item);
+        PAL_Mem_Free(weight);
+        return;
+    }
+    room = info.spare > 0 ? (uint32_t) info.spare : 0u;
+    for (i = 0; i < map->faceCount; i++)
+        if (map->faces[i].textureId < map->textureCount)
+            weight[map->faces[i].textureId] += (float) box_area(&map->faces[i]);
+    for (i = 0; i < map->textureCount; i++) {
+        if (!GpuPack_Find(P->pack, map->textureNames + (size_t) i * MAP_TEXTURENAME_LEN, &item[i])) {
+            item[i].levels = 0;
+            continue;
+        }
+        GpuPack_Limit(&item[i], info.side);
+        total += item[i].bytes;
+        room += (uint32_t) (item[i].originalW * item[i].originalH) * 8u / 3u;      /* two bytes each, and the smaller ones */
+        found++;
+    }
+    while (total > room) {
+        uint32_t least = map->textureCount;
+        float    value = 0.0f;
+
+        for (i = 0; i < map->textureCount; i++)
+            if (item[i].levels > 1 && (item[i].w > item[i].originalW || item[i].h > item[i].originalH) &&
+                (least == map->textureCount || weight[i] / (float) item[i].bytes < value)) {
+                least = i;
+                value = weight[i] / (float) item[i].bytes;
+            }
+        if (least == map->textureCount)
+            break;
+        total -= item[least].bytes;
+        GpuPack_Limit(&item[least], (item[least].w > item[least].h ? item[least].w : item[least].h) / 2);
+        total += item[least].bytes;
+    }
+    for (i = 0; i < map->textureCount; i++)
+        most = item[i].levels > 0 && item[i].bytes > most ? item[i].bytes : most;
+    data = most != 0u ? (uint8_t *) PAL_Mem_Alloc(most) : NULL;
+    for (i = 0; i < map->textureCount && data != NULL; i++) {
+        Texture *t = &P->texture[i];
+
+        if (item[i].levels == 0 || !GpuPack_Read(P->pack, &item[i], data))
+            continue;
+        t->w = item[i].originalW;
+        t->h = item[i].originalH;
+        t->id = PAL_Gpu_TextureEtc1(item[i].w, item[i].h, item[i].levels, t->flags, item[i].alpha, data, tone);
+        P->stats.textures += t->id != 0;
+        P->stats.textureBytes += t->id != 0 ? (int) item[i].bytes : 0;
+    }
+    snprintf(line, sizeof line, "GPU: %u of %u textures from the pack, %u KB, room for %u", (unsigned) found, (unsigned) map->textureCount,
+             (unsigned) (total / 1024u), (unsigned) (room / 1024u));
+    PAL_Log(line);
+    PAL_Mem_Free(data);
+    PAL_Mem_Free(weight);
+    PAL_Mem_Free(item);
+}
+
 static void load_textures(const Map *map)
 {
     void    *text = NULL;
@@ -274,19 +379,29 @@ static void load_textures(const Map *map)
     for (i = 0; i < map->textureCount; i++) {
         const char *name = map->textureNames + (size_t) i * MAP_TEXTURENAME_LEN;
         Texture    *t = &P->texture[i];
-        TexMip      mip[TEX_MIP_LEVELS];
-        char        path[128];
-        Tex        *tex;
-        int         k;
 
         t->id = 0;
         P->liquid[i] = (int16_t) (Tex_LiquidFind(name) + 1);
+        t->flags = clamp_flags((const char *) text, size, name);
+    }
+    if (P->packPath[0] != '\0' && P->pack == NULL)
+        P->pack = GpuPack_Open(P->packPath);
+    if (P->pack != NULL)
+        pack_textures(map);
+    for (i = 0; i < map->textureCount; i++) {
+        Texture *t = &P->texture[i];
+        TexMip   mip[TEX_MIP_LEVELS];
+        char     path[128];
+        Tex     *tex;
+        int      k;
+
+        if (t->id != 0)
+            continue;
         if (Map_TexturePath(map, (uint16_t) i, path, sizeof path) != MAP_OK ||
             (tex = Tex_Load(path)) == NULL)
             continue;
         t->w = Tex_Width(tex);
         t->h = Tex_Height(tex);
-        t->flags = clamp_flags((const char *) text, size, name);
         if (Tex_GetMips(tex, mip) == TEX_OK && power_of_two(t->w) && power_of_two(t->h) &&
             (t->id = PAL_Gpu_Texture(t->w, t->h, mips_of(t->w, t->h), t->flags)) != 0)
             for (k = 0; k < mips_of(t->w, t->h); k++) {
@@ -1632,6 +1747,7 @@ void Gpu_Stop(void)
         Gpu_Forget();
         PAL_Gpu_Close();
     }
+    GpuPack_Close(P->pack);
     PAL_Mem_Free(P->sheetTexels);
     PAL_Mem_Free(P->chain);
     PAL_Mem_Free(P);

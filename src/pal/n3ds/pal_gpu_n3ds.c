@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "../common/etc1.h"
 #include "../common/gpu.h"
 #include "../common/jobs.h"
 #include "pal_n3ds_gpu.h"
@@ -305,6 +306,7 @@ void PAL_Gpu_Close(void)
         }
     }
     gspSetEventCallback(GSPGPU_EVENT_PPF, NULL, NULL, false);
+    svcSleepThread(1000000LL);            /* it may be in its last lines, which touch G */
     G->up = 0;
     old_out();
     for (i = 0; i < PAL_GPU_TEXTURES; i++)
@@ -339,6 +341,9 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->bytes = (int)(vramSpaceFree() + linearSpaceFree());
     out->ms = G->ms;
     out->depth = G->slider && n3ds_top_right(2) != NULL ? osGet3DSliderState() : 0.0f;
+    /* PORT DECISION, the owner's: 256 on an Old 3DS, 512 on a New one, which has more memory */
+    out->side = n3ds_large() ? 512 : 256;
+    out->spare = n3ds_large() ? out->bytes - (12 << 20) : 1 << 20;
     return 1;
 }
 
@@ -374,9 +379,9 @@ static int texture_new(int w, int h, int mips, GPU_TEXCOLOR format, int large)
     return 0;
 }
 
-int PAL_Gpu_Texture(int w, int h, int mips, unsigned flags)
+static int wall_texture(int w, int h, int mips, unsigned flags, GPU_TEXCOLOR format)
 {
-    const int t = texture_new(w, h, mips, GPU_RGBA5551, mips > 1);
+    const int t = texture_new(w, h, mips, format, mips > 1);
 
     if (t != 0) {
         C3D_Tex *tex = &G->texture[t].tex;
@@ -388,6 +393,8 @@ int PAL_Gpu_Texture(int w, int h, int mips, unsigned flags)
     }
     return t;
 }
+
+int PAL_Gpu_Texture(int w, int h, int mips, unsigned flags) { return wall_texture(w, h, mips, flags, GPU_RGBA5551); }
 
 #define STAGING_OF(w, rows, bytes) ((u32)(w) * (u32)(rows) * (bytes))
 
@@ -427,6 +434,35 @@ void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint
         texels_5551((u16 *)(void *)staging(), pixels + (y - rows) * w, w, rows, color);
         to_vram(to, STAGING_OF(w, rows, 2));
     }
+}
+
+/* PORT DECISION: the tone goes through the blocks' colours, not through each texel, which the chip cannot do. The tools put
+ * the tone the game starts with into the pictures, so that nothing is to be done here as long as nobody moves a slider. */
+int PAL_Gpu_TextureEtc1(int w, int h, int mips, unsigned flags, int alpha, uint8_t *data, const uint8_t *tone)
+{
+    const int t = wall_texture(w, h, mips, flags, alpha ? GPU_ETC1A4 : GPU_ETC1);
+    u32       bytes = 0, n;
+    u8       *to;
+    int       k;
+
+    if (t == 0)
+        return 0;
+    for (k = 0; k < mips; k++)
+        bytes += etc1_bytes(w >> k, h >> k, alpha);
+    if (tone != NULL)
+        etc1_tone(data, bytes, alpha, tone);
+    to = (u8 *)G->texture[t].tex.data;
+    if (!in_vram(to)) {
+        memcpy(to, data, bytes);
+        n3ds_flush(to, bytes);
+        return t;
+    }
+    for (; bytes > 0; bytes -= n, data += n, to += n) {
+        n = bytes < STAGING ? bytes : STAGING;
+        memcpy(staging(), data, n);
+        to_vram(to, n);
+    }
+    return t;
 }
 
 void PAL_Gpu_TextureFree(int texture)

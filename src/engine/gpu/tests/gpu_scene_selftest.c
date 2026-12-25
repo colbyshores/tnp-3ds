@@ -99,6 +99,12 @@ void PAL_Gpu_TextureLoad(int t, int mip, const uint8_t *px, const uint8_t rgba[2
         g_texture[t].pixels = g_texture[t].pixels * 31u + px[i];
 }
 
+int  PAL_Gpu_TextureEtc1(int w, int h, int mips, unsigned flags, int alpha, uint8_t *data, const uint8_t *tone)
+{
+    (void)alpha; (void)data; (void)tone;
+    return PAL_Gpu_Texture(w, h, mips, flags);
+}
+
 void PAL_Gpu_TextureFree(int t)
 {
     g_twice += !g_texture[t].live;

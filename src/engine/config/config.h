@@ -114,6 +114,7 @@ typedef struct TnpConfig {
      * Both for this run only, until the menu says otherwise; -1 = not given. For tests: --light N, all light in percent, 100 = as the
      * original's 3D mode, 0 = not given; --texel-gamma, the textures go through GAMMA too, as in software. */
     int gpu, look, light, texel_gamma;
+    int  textures;          /* --textures original|hd for this run; -1 = as the menu says */
 
     /* 1 when --menu was given: open the main menu over the loaded world (the
      * menu owns input/render until it closes). Off by default so the frame/dump

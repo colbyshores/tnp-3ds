@@ -49,7 +49,7 @@ typedef struct {
  * Config_Load().
  */
 static config_state_t cfg = {
-    { .gpu = -1, .look = -1, .zone_bytes = CONFIG_ZONE_DEFAULT_BYTES },
+    { .gpu = -1, .look = -1, .textures = -1, .zone_bytes = CONFIG_ZONE_DEFAULT_BYTES },
     { { 0 } },
     { 0 }
 };
@@ -189,7 +189,7 @@ config_result Config_Load(int argc, char **argv)
     cfg.pub.map_name = NULL;
     cfg.pub.show_window = 0;
     cfg.pub.gpu = -1;
-    cfg.pub.look = -1;
+    cfg.pub.look = cfg.pub.textures = -1;
     cfg.pub.light = 0;
     cfg.pub.texel_gamma = 0;
     cfg.pub.start_menu = 0;
@@ -245,6 +245,9 @@ config_result Config_Load(int argc, char **argv)
             cfg.pub.show_window = 1;
         } else if (cfg_streq(arg, "--renderer") && i + 1 < argc) {
             cfg.pub.gpu = cfg_streq(argv[++i], "gpu");
+        } else if (cfg_streq(arg, "--textures") && i + 1 < argc) {
+            i++;
+            cfg.pub.textures = cfg_streq(argv[i], "hd");
         } else if (cfg_streq(arg, "--look") && i + 1 < argc) {
             i++;
             cfg.pub.look = cfg_streq(argv[i], "combined");

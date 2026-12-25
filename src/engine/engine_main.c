@@ -492,6 +492,7 @@ static void eng_usage(const char *prog)
     PAL_Log("  --frames N   run N live frames through the engine and exit (default 1)");
     PAL_Log("  --script <file>  scripted input at a fixed 30 Hz step (see engine_script.h)");
     PAL_Log("  --keys-only      refuse a --script that is anything but key presses, and options that do more");
+    PAL_Log("  --textures <t>   original or hd (Textures/HD.pak beside the packs) for this run");
     PAL_Log("  --media <dir>    where AVIS/ (movies) and Music/ (CD tracks, TrackNN.ogg) are; default:");
     PAL_Log("                   beside the packs, or in TNP/ beside them");
     PAL_Log("  --no-intro       start with the menu, without the intro movies");
@@ -787,7 +788,7 @@ int Engine_Main(int argc, char **argv)
             i += 6;
         }
 	 else if (eng_streq(argv[i], "--vpk") || eng_streq(argv[i], "--zone-mb") ||
-                 eng_streq(argv[i], "--renderer") || eng_streq(argv[i], "--look") || eng_streq(argv[i], "--light") ||
+                 eng_streq(argv[i], "--renderer") || eng_streq(argv[i], "--look") || eng_streq(argv[i], "--textures") || eng_streq(argv[i], "--light") ||
                    eng_streq(argv[i], "--map")) {
             i++;                         /* consume the flag's value */
         } else if (eng_streq(argv[i], "--window") || eng_streq(argv[i], "--menu") ||

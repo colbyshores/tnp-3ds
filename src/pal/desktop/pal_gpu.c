@@ -6,6 +6,7 @@
  *
  * Provenance: original.
  */
+#include "../common/etc1.h"
 #include "../common/gpu.h"
 #include "pal_video.h"
 
@@ -252,6 +253,8 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->bytes = 256 << 20;
     out->ms = 0.0f;
     out->depth = 0.0f;                    /* a flat screen */
+    out->side = 1024;
+    out->spare = 1 << 30;
     return 1;
 }
 
@@ -286,6 +289,26 @@ void PAL_Gpu_TextureLoad(int texture, int mip, const uint8_t *pixels, const uint
         G->rgba[i] = color[pixels[i]];
     pBindTexture(GL_TEXTURE_2D, G->texture[texture]);
     pTexImage2D(GL_TEXTURE_2D, mip, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, G->rgba);
+}
+
+int PAL_Gpu_TextureEtc1(int w, int h, int mips, unsigned flags, int alpha, uint8_t *data, const uint8_t *tone)
+{
+    const int t = PAL_Gpu_Texture(w, h, mips, flags);
+    uint8_t  *rgba = t != 0 ? (uint8_t *)malloc((size_t)w * (size_t)h * 4u) : NULL;
+    int       k;
+
+    if (rgba == NULL) {
+        PAL_Gpu_TextureFree(t);
+        return 0;
+    }
+    pBindTexture(GL_TEXTURE_2D, G->texture[t]);
+    for (k = 0; k < mips; k++) {
+        etc1_decode(data, w >> k, h >> k, alpha, tone, rgba);
+        pTexImage2D(GL_TEXTURE_2D, k, GL_RGBA8, w >> k, h >> k, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        data += etc1_bytes(w >> k, h >> k, alpha);
+    }
+    free(rgba);
+    return t;
 }
 
 void PAL_Gpu_TextureFree(int texture)
@@ -532,6 +555,8 @@ int  PAL_Gpu_Open(void) { return 0; }
 void PAL_Gpu_Close(void) { }
 int  PAL_Gpu_Info(pal_gpu_info *out) { (void)out; return 0; }
 int  PAL_Gpu_Texture(int w, int h, int mips, unsigned flags) { (void)w; (void)h; (void)mips; (void)flags; return 0; }
+int  PAL_Gpu_TextureEtc1(int w, int h, int mips, unsigned flags, int alpha, uint8_t *data, const uint8_t *tone)
+{ (void)w; (void)h; (void)mips; (void)flags; (void)alpha; (void)data; (void)tone; return 0; }
 void PAL_Gpu_TextureLoad(int t, int mip, const uint8_t *px, const uint8_t rgba[256][4]) { (void)t; (void)mip; (void)px; (void)rgba; }
 void PAL_Gpu_TextureFree(int t) { (void)t; }
 int  PAL_Gpu_LightTexture(int w, int h, const uint8_t *grey) { (void)w; (void)h; (void)grey; return 0; }

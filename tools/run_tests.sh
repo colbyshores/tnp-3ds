@@ -44,6 +44,7 @@ sprite|p|make -s -C render/sprite/tests check VPK=$T
 render||make -s -C render/tests check
 view||make -s -C render/view/tests check
 gpu-light|p|$LINK gpu/tests/gpu_light_selftest.c $LIBS -o $W/gpul && $W/gpul $T $M
+gpu-pack||$LINK gpu/tests/gpu_pack_selftest.c $LIBS -o $W/gpupack && $W/gpupack $W/t.pak
 gpu-scene|p|$LINK gpu/tests/gpu_scene_selftest.c $LIBS -o $W/gpus && $W/gpus $T $M
 gpu-scene-two|p|$LINK -D_DEFAULT_SOURCE -DPAL_JOBS_PTHREAD gpu/tests/gpu_scene_selftest.c ../pal/common/jobs.c $LIBS -lpthread -o $W/gpus2 && $W/gpus2 $T $M
 render-world|p|make -s -C render/world/tests check VPK=$M
