@@ -1140,6 +1140,17 @@ pal_result PAL_FS_LoadFile(const char *path, void **out, size_t *outSize)
 }
 void PAL_FS_FreeFile(void *p) { free(p); }
 
+pal_result PAL_FS_MakeDir(const char *path)
+{
+    char        full[256];
+    struct stat st;
+
+    if (path == NULL)
+        return PAL_ERROR;
+    fix_path(path, full, sizeof full);
+    return mkdir(full, 0777) == 0 || (stat(full, &st) == 0 && S_ISDIR(st.st_mode)) ? PAL_OK : PAL_ERROR;
+}
+
 /* FAT cannot replace a file in one step. The old one steps aside to "<to>~" first, and
  * settled() gives it its name back if power is lost before the new one has it. */
 pal_result PAL_FS_Rename(const char *from, const char *to)

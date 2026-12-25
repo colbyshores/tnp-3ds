@@ -520,7 +520,7 @@ static void test_full(void)
     CHECK(Userdef_Save() == 1 && (n = size_of(USERDEF_FILE)) > 0);
     Console_StuffCmd("GAMMA 0.25", 0);
     g_full = 1;
-    CHECK(Userdef_Save() == 0 && size_of(USERDEF_FILE) == n && size_of("userdef.tmp") < 0);
+    CHECK(Userdef_Save() == 0 && size_of(USERDEF_FILE) == n && size_of(USERDEF_FOLDER "/settings.tmp") < 0);
     g_full = 0;
     CHECK(Userdef_Save() == 1 && size_of(USERDEF_FILE) == n + 1);    /* 0.8 -> 0.25 */
 }

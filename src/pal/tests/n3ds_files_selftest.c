@@ -87,11 +87,27 @@ static void test_pieces(void)
     free(to);
 }
 
+static void test_folder(void)
+{
+    struct stat st;
+
+    rmdir("n3f.dir");
+    CHECK(PAL_FS_MakeDir("n3f.dir") == PAL_OK && stat("n3f.dir", &st) == 0 && S_ISDIR(st.st_mode));
+    CHECK(PAL_FS_MakeDir("n3f.dir") == PAL_OK);         /* there already */
+    CHECK(put("n3f.dir\\a.txt", "one") && holds("n3f.dir/a.txt", "one"));
+    CHECK(PAL_FS_Rename("n3f.dir/a.txt", "n3f.b") == PAL_OK && holds("n3f.b", "one"));
+    CHECK(PAL_FS_MakeDir("n3f.b") != PAL_OK);           /* a file is no folder */
+    CHECK(PAL_FS_MakeDir("n3f.none/x") != PAL_OK && PAL_FS_MakeDir(NULL) != PAL_OK);
+    remove("n3f.b");
+    rmdir("n3f.dir");
+}
+
 int main(void)
 {
     pal_file f;
     int      i;
 
+    test_folder();
     test_pieces();
 
     CHECK(put("n3f.a", "good") && holds("n3f.a", "good"));

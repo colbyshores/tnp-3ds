@@ -291,10 +291,11 @@ retail's set), P for the PDD. `input.c` PD-I2: a mouse movement turns equally fa
 ## Console and settings — Audited (partly), Self
 
 **Matches.** Separators, `wait`, variables and `exec` were audited (`console-core.md`, `console-ui.md`).
-`TNP.CFG` and `userdef.cfg` are read at start; settings are written on exit and when the menu closes
-(`settings_selftest`, 95 checks†).
+`TNP.CFG` and the player's settings are read at start; settings are written on exit and when the menu closes
+(`settings_selftest`, 269 checks†).
 **Gaps.** The arithmetic forms `+%%name`.
-**Port decisions.** Settings are read and written only in a game somebody watches, not in tests.
+**Port decisions.** Settings are read and written only in a game somebody watches, not in tests. They are `Save/settings.json`,
+no longer retail's `userdef.cfg` (which is read once).
 
 ## Menu — Audited, Self
 
@@ -308,7 +309,7 @@ kept and a line says that there is none.
 ## Saved games — Self
 
 **Matches.** What is kept follows retail's writer `0x472c30` in content, all eleven rules included.
-A saved game continues in a new process exactly as without saving (COMPANY and PRISON)†. Damaged files
+A saved game continues in a new process exactly as without saving (COMPANY and PRISON)†; also on an Old 3DS (PRISON, 2026-12-25). Damaged files
 are refused; 623 checks†.
 **Port decisions.** Own format with a checksum; retail's files hold 32-bit memory images and cannot be
 read. A save belongs to one script file.

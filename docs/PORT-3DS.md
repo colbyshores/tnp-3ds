@@ -92,8 +92,13 @@ and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2, and the 
 | Touch drag | turn (mouse look); not when the drag begins on something that can be pressed |
 | Touch | everything on the bottom screen, below |
 
-There is no text entry (saved games keep the suggested name). Quick load is in the menu. `userdef.cfg` in
-`sdmc:/3ds/tnp/` keeps the settings; it can hold other bindings, and Remap Controls works.
+There is no text entry (saved games keep the suggested name). Quick load is in the menu.
+
+The game makes the folder `sdmc:/3ds/tnp/Save/` when it first starts (on the PC: `Save` in the working directory). In it are
+`settings.json`, the settings and what every button does, which can be changed with any text editor, and the saved games
+`TNPSAVE1.SAV` to `TNPSAVE8.SAV`; `TNPSAVE9.SAV` is the quick save. To take saved games along, copy the folder. A mistake in
+`settings.json` costs only what stands after it, and the file is kept as `settings.bad`. Settings and saved games of versions
+before 2026-12-25, which lay beside the game, are moved into the folder at the first start.
 
 ## Bottom screen
 

@@ -1,6 +1,6 @@
 /*
  * save_selftest.c — saved games against the real packs, the whole engine linked except
- * engine_main.c (built like tests/engine_level_selftest.c). Writes TNPSAVE*.SAV into the
+ * engine_main.c (built like tests/engine_level_selftest.c). Writes into Save/ in the
  * current directory. The parts that must survive hostile input are meant to be run under
  * -fsanitize=address,undefined.
  *
@@ -109,7 +109,7 @@ static SaveResult parse(const uint8_t *b, size_t n)
 static void test_damage(int rounds)
 {
     size_t   n, i;
-    uint8_t *b = read_file("TNPSAVE1.SAV", &n), *c;
+    uint8_t *b = read_file("Save/TNPSAVE1.SAV", &n), *c;
     int      r, bad = 0, passed = 0;
 
     CHECK(b != NULL && n > 100000u);
@@ -164,7 +164,7 @@ static void test_damage(int rounds)
     CHECK(parse(c, n) == SAVE_WRONG_VERSION);
 
     /* A damaged file on disk: the player is told, the game goes on. */
-    write_file("TNPSAVE2.SAV", b, n / 2u);
+    write_file("Save/TNPSAVE2.SAV", b, n / 2u);
     {
         float t = World_Time(W);
         Console_StuffCmd("loadgame 2", 0);
@@ -190,31 +190,31 @@ static void test_write(void)
     frames(1);
     CHECK(Save_Describe(3, &info) && strcmp(info.description, "The Company") == 0);
     CHECK(strcmp(info.level, Engine_LevelName()) == 0);
-    a = read_file("TNPSAVE3.SAV", &n1);
+    a = read_file("Save/TNPSAVE3.SAV", &n1);
 
     /* What was read is what was written: writing it again gives the same bytes. */
     CHECK(Save_Read(3, W->object, P, &g) == SAVE_OK);
     CHECK(g != NULL && Save_Write(4, g, W->object) == SAVE_OK);
     Save_GameFree(g);
-    b = read_file("TNPSAVE4.SAV", &n2);
+    b = read_file("Save/TNPSAVE4.SAV", &n2);
     CHECK(a != NULL && b != NULL && n1 == n2 && memcmp(a, b, n1) == 0);
     free(b);
 
     /* A save that cannot be written leaves the old one alone. */
-    CHECK(mkdir("TNPSAVE3.TMP", 0755) == 0);
+    CHECK(mkdir("Save/TNPSAVE3.TMP", 0755) == 0);
     frames(3);
     Console_StuffCmd("savegame 3 other", 0);
     frames(1);
-    b = read_file("TNPSAVE3.SAV", &n2);
+    b = read_file("Save/TNPSAVE3.SAV", &n2);
     CHECK(b != NULL && n1 == n2 && memcmp(a, b, n1) == 0);
-    rmdir("TNPSAVE3.TMP");
+    rmdir("Save/TNPSAVE3.TMP");
     free(a);
     free(b);
 
     /* Slots outside 1..9 and malformed commands do nothing. */
     Console_StuffCmd("savegame 0 x;savegame 12 x;savegame 5;loadgame;loadgame x", 0);
     frames(1);
-    CHECK(access("TNPSAVE0.SAV", F_OK) != 0 && access("TNPSAVE5.SAV", F_OK) != 0);
+    CHECK(access("Save/TNPSAVE0.SAV", F_OK) != 0 && access("Save/TNPSAVE5.SAV", F_OK) != 0);
 }
 
 /* A pack holding one map whose header is fine and whose body is not. */
@@ -351,7 +351,7 @@ static void test_unsound(void)
     CHECK(World_PostMessage(W, g_player(), 6, p2[0], p2[1], p2[2], p2[3]));
     Console_StuffCmd("savegame 5 x", 0);
     EngineLevel_Frame();
-    b = read_file("TNPSAVE5.SAV", &n);
+    b = read_file("Save/TNPSAVE5.SAV", &n);
     c = malloc(n);
     a1 = find(b, n, p1, sizeof p1);
     a2 = find(b, n, p2, sizeof p2);
@@ -393,12 +393,12 @@ static void test_unsound(void)
     Save_GameFree(g);
 
     /* A rename that fails leaves no half-written copy filling the disk. */
-    (void)remove("TNPSAVE4.SAV");
-    CHECK(mkdir("TNPSAVE4.SAV", 0755) == 0);
+    (void)remove("Save/TNPSAVE4.SAV");
+    CHECK(mkdir("Save/TNPSAVE4.SAV", 0755) == 0);
     Console_StuffCmd("savegame 4 x", 0);
     EngineLevel_Frame();
-    CHECK(stat("TNPSAVE4.TMP", &st) != 0);
-    rmdir("TNPSAVE4.SAV");
+    CHECK(stat("Save/TNPSAVE4.TMP", &st) != 0);
+    rmdir("Save/TNPSAVE4.SAV");
 
     /* A suspended process with no script object is a fault, not a crash. */
     {

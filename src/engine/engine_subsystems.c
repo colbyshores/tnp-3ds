@@ -2427,6 +2427,8 @@ engine_result Engine_InitSubsystems(void)
     }
     if (Config_Get()->user_settings) {  /* every variable exists by now, 0x4812e0 */
         Userdef_Load();
+        Save_MoveOld();
+        (void)settings_save();          /* the folder and the file are there from the first start on */
         g_userdef = 1;
     }
     g_given[0] = Config_Get()->gpu;     /* after the settings: from here on a write is the player's */

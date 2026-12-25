@@ -126,7 +126,7 @@ int Bind_Set(int slot, const char *command)
         return 0;
     /* A quote would end the word in the settings file; retail turns it into a space. */
     for (; command != NULL && command[n] != '\0' && n + 1u < BIND_CMD_MAX; n++)
-        g_cmd[slot][n] = command[n] == '"' || command[n] < ' ' ? ' ' : command[n];
+        g_cmd[slot][n] = command[n] == '"' || (unsigned char)command[n] < ' ' ? ' ' : command[n];
     g_cmd[slot][n] = '\0';
     return 1;
 }

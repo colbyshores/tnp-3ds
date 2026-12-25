@@ -16,6 +16,7 @@
 
 #include <string.h>
 
+#include "config/userdef.h"
 #include "pal.h"
 
 #define DWORDS     (ENTITY_SIZE_BYTES / 4u)
@@ -91,12 +92,40 @@ static uint32_t scripts_crc(const PcodeObject *o)
     return o != NULL ? Save_Crc32(0u, o->blob, o->blobSize) : 0u;
 }
 
+#define FILE_NAME "TNPSAVE0.SAV"
+
 void Save_Path(int slot, char out[32])
 {
-    static const char base[] = "TNPSAVE0.SAV";
+    static const char base[] = USERDEF_FOLDER "/" FILE_NAME;
 
     memcpy(out, base, sizeof base);
-    out[7] = (char)('0' + (slot >= 0 && slot <= 9 ? slot : 0));
+    out[sizeof base - sizeof FILE_NAME + 7u] = (char)('0' + (slot >= 0 && slot <= 9 ? slot : 0));
+}
+
+static int g_beside;                /* saved games of earlier versions could not be moved into the folder */
+
+/* Where the slot's file is: in the folder, or still beside it. */
+static void find(int slot, char out[32])
+{
+    Save_Path(slot, out);
+    if (g_beside && !PAL_FS_Exists(out) && PAL_FS_Exists(out + sizeof USERDEF_FOLDER))
+        memmove(out, out + sizeof USERDEF_FOLDER, 32u - sizeof USERDEF_FOLDER);
+}
+
+void Save_MoveOld(void)
+{
+    char path[32];
+    int  slot;
+
+    g_beside = 0;
+    for (slot = SAVE_SLOT_FIRST; slot <= SAVE_SLOT_QUICK; slot++) {
+        const char *old = path + sizeof USERDEF_FOLDER;     /* the same without the folder */
+
+        Save_Path(slot, path);
+        if (PAL_FS_Exists(old) && !PAL_FS_Exists(path) &&
+            (!Userdef_MakeFolder() || PAL_FS_Rename(old, path) != PAL_OK))
+            g_beside = 1;
+    }
 }
 
 /* ---- writing --------------------------------------------------------------- */
@@ -398,7 +427,7 @@ SaveResult Save_Write(int slot, const SaveGame *g, const PcodeObject *scripts)
     Save_Path(slot, path);
     memcpy(temp, path, sizeof temp);
     memcpy(strchr(temp, '.'), ".TMP", 5u);
-    ok = PAL_FS_OpenMode(temp, &f, NULL, PAL_FS_WRITE) == PAL_OK;
+    ok = Userdef_MakeFolder() && PAL_FS_OpenMode(temp, &f, NULL, PAL_FS_WRITE) == PAL_OK;
     if (ok) {
         memset(o, 0, sizeof *o);
         o->f = f;
@@ -811,7 +840,7 @@ SaveResult Save_Read(int slot, const PcodeObject *scripts, EntityPool *pool, Sav
     *out = NULL;
     if (slot < SAVE_SLOT_FIRST || slot > SAVE_SLOT_QUICK)
         return SAVE_NOT_FOUND;
-    Save_Path(slot, path);
+    find(slot, path);
     if (!PAL_FS_Exists(path))
         return SAVE_NOT_FOUND;
     if (PAL_FS_LoadFile(path, &file, &size) != PAL_OK || file == NULL)
@@ -831,7 +860,7 @@ int Save_Describe(int slot, SaveInfo *out)
     memset(out, 0, sizeof *out);
     if (slot < SAVE_SLOT_FIRST || slot > SAVE_SLOT_QUICK)
         return 0;
-    Save_Path(slot, path);
+    find(slot, path);
     if (PAL_FS_Open(path, &f, &size) != PAL_OK || f == PAL_FILE_NONE)
         return 0;
     n = PAL_FS_Read(f, h, sizeof h);

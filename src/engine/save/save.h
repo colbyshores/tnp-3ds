@@ -120,7 +120,9 @@ SaveResult Save_Parse(const void *file, size_t size, const PcodeObject *scripts,
 
 uint32_t Save_Crc32(uint32_t crc, const void *data, size_t n);   /* start with 0 */
 
-/* File name of a slot, relative to the PAL's data directory. */
+/* File name of a slot, in the player's folder (config/userdef.h), relative to the PAL's data directory. */
 void Save_Path(int slot, char out[32]);
+/* Saved games of earlier versions, beside the folder, go into it; one that is there already stays. */
+void Save_MoveOld(void);
 
 #endif /* TNP_ENGINE_SAVE_H */

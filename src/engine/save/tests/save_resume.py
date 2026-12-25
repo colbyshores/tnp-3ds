@@ -50,7 +50,7 @@ def main():
     for m in maps:
         d = os.path.join(work, m)
         os.makedirs(d, exist_ok=True)
-        for old in ("TNPSAVE9.SAV", "TNPSAVE9.TMP"):
+        for old in ("Save/TNPSAVE9.SAV", "Save/TNPSAVE9.TMP"):
             if os.path.exists(os.path.join(d, old)):
                 os.remove(os.path.join(d, old))
 
@@ -59,7 +59,7 @@ def main():
                     ["%d state" % (start + f) for f in range(0, AFTER + 1, 4)])
         a = run(engine, packs, d, m, "first.txt",
                 BEFORE + ["%d cmd quicksave" % SAVE] + after(SAVE), SAVE + AFTER + 2)
-        size = os.path.getsize(os.path.join(d, "TNPSAVE9.SAV")) if a else 0
+        size = os.path.getsize(os.path.join(d, "Save/TNPSAVE9.SAV")) if a else 0
         b = a and run(engine, packs, d, "COMPANY" if m != "COMPANY" else "ZOO", "second.txt",
                       ["12 cmd quickload"] + after(12), 12 + AFTER + 2)
         if not a or not b:

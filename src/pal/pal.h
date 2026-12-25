@@ -623,6 +623,9 @@ void PAL_FS_FreeFile(void *p);
  */
 pal_result PAL_FS_Rename(const char *from, const char *to);
 
+/* PAL_FS_MakeDir — make a folder in one that is there. PAL_OK also when it exists already. */
+pal_result PAL_FS_MakeDir(const char *path);
+
 /* PAL_FS_Remove — delete a file, for what a failed write left behind. */
 pal_result PAL_FS_Remove(const char *path);
 

@@ -149,6 +149,15 @@ void PAL_FS_FreeFile(void *p)
     free(p);
 }
 
+pal_result PAL_FS_MakeDir(const char *path)
+{
+    struct stat st;
+
+    if (!path)
+        return PAL_ERROR;
+    return mkdir(path, 0755) == 0 || (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) ? PAL_OK : PAL_ERROR;
+}
+
 pal_result PAL_FS_Remove(const char *path)
 {
     return path != NULL && unlink(path) == 0 ? PAL_OK : PAL_ERROR;
