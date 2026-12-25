@@ -110,7 +110,7 @@ static void test_pack(const char *path)
     put(file + 8, 2, 4);
     put(file + 12, ALL, 4);
     for (i = 0; i < 256; i++)
-        file[16 + i] = (uint8_t)(255 - i);
+        file[16 + i] = (uint8_t)(i / 2);
     for (i = 0; i < 2; i++) {
         uint8_t *e = file + 272 + 40 * (i ^ swap);
 
@@ -131,7 +131,7 @@ static void test_pack(const char *path)
     CHECK(p != NULL);
     if (p == NULL)
         return;
-    CHECK(GpuPack_Tone(p)[3] == 252 && !GpuPack_Find(p, "wall02", &item) && !GpuPack_Find(p, "", &item));
+    CHECK(GpuPack_Tone(p)[3] == 1 && !GpuPack_Find(p, "wall02", &item) && !GpuPack_Find(p, "", &item));
     CHECK(GpuPack_Find(p, "PC01", &item) && item.alpha && item.w == 16 && item.h == 8 && item.levels == 1);
     GpuPack_Limit(&item, 8);
     CHECK(item.w == 16 && item.levels == 1);                       /* the last one stays */
@@ -141,12 +141,25 @@ static void test_pack(const char *path)
     CHECK(item.w == 32 && item.h == 32 && item.levels == 3 && item.at == FIRST + 2048 && item.bytes == A - 2048);
     CHECK(GpuPack_Read(p, &item, got) && memcmp(got, file + FIRST + 2048, A - 2048) == 0);
     GpuPack_Close(p);
+    file[272 + 40 * swap + 25] = 1;       /* a large one without its smaller ones: no limit would help */
+    put(file + 272 + 40 * swap + 32, 64 * 64 / 2, 4);
+    save(path, file, ALL);
+    p = GpuPack_Open(path);
+    CHECK(p != NULL && !GpuPack_Find(p, "wall01", &item) && GpuPack_Find(p, "pc01", &item));
+    GpuPack_Close(p);
     file[272 + 25] = 9;                   /* sizes that cannot be */
     file[272 + 40 + 25] = 0;
     save(path, file, ALL);
     p = GpuPack_Open(path);
     CHECK(p != NULL && !GpuPack_Find(p, "wall01", &item) && !GpuPack_Find(p, "pc01", &item));
     GpuPack_Close(p);
+    file[16] = 9;                         /* a tone that goes down */
+    save(path, file, ALL);
+    CHECK(GpuPack_Open(path) == NULL);
+    file[16] = 0;
+    put(file + 272 + 40, 0, 8);           /* not in order */
+    save(path, file, ALL);
+    CHECK(GpuPack_Open(path) == NULL);
     save(path, file, ALL - 1);            /* cut short */
     CHECK(GpuPack_Open(path) == NULL);
     file[0] = 'X';

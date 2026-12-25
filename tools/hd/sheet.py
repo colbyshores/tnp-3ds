@@ -17,7 +17,7 @@ def cell(t, size=150):
     c = Image.new('RGB', (size + 6, size + 28), (40, 40, 40))
     c.paste(im, (3, 3))
     d = ImageDraw.Draw(c)
-    hole = 'o' if (t.index == 0).mean() > .01 and t.flags & 0x80000 else ''
+    hole = 'o' if (t.index == 0).mean() > .01 and t.holes else ''
     d.text((3, size + 4), f'{t.name} {t.w}x{t.h}{hole}', fill=(255, 255, 0))
     d.text((3, size + 15), f'{len(t.maps)} maps {t.area / 1e6:.1f} {t.modes[1][0]}{t.modes[0][0]}{" LIQ" if t.liquid else ""}', fill=(180, 180, 180))
     return c

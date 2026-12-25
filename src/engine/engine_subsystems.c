@@ -534,7 +534,7 @@ void Engine_ApplyPalette(int force)
 /* --renderer and --look hold until their variable is written, by the menu or at the console; the variable, which
  * the settings keep, is left alone (-1 = not given, or over). Likewise a chip that cannot be opened: the choice stays
  * and can be taken back, the software draws, and choosing again tries again. */
-static int g_given[2] = { -1, -1 };
+static int g_given[2] = { -1, -1 }, g_givenTextures = -1;
 static int g_noChip;
 /* PORT DECISION, the owner's: with a chip the game starts with it, its light bright and with the light maps' shadows. */
 #define CHIP_START    1.0f
@@ -549,6 +549,14 @@ static void con_cb_renderer(ConsoleCvar *v, void *which)
     Menu_Refresh();                       /* it may be open and show the old one */
 }
 
+static void con_cb_textures(ConsoleCvar *v, void *unused)
+{
+    (void)v;
+    (void)unused;
+    g_givenTextures = -1;
+    Menu_Refresh();
+}
+
 /* What counts for a variable of the menu, whatever it holds itself. */
 float Engine_MenuValue(const char *name, float fallback)
 {
@@ -556,6 +564,8 @@ float Engine_MenuValue(const char *name, float fallback)
         return (float)g_given[0];
     if (strcmp(name, "gpu_shadows") == 0 && g_given[1] >= 0)
         return (float)g_given[1];
+    if (strcmp(name, "gpu_textures") == 0 && g_givenTextures >= 0)
+        return (float)g_givenTextures;
     return Console_GetFloat(name, fallback);
 }
 
@@ -606,7 +616,7 @@ void Engine_FollowRenderer(void)
         return;
     Gpu_SetLook(Engine_MenuValue("gpu_shadows", SHADOWS_START) != 0.0f ? GPU_LOOK_COMBINED : GPU_LOOK_ORIGINAL);
     {
-        const char *remade = (c->textures >= 0 ? c->textures : Console_GetFloat("gpu_textures", 1.0f) != 0.0f) ? texture_pack(1) : NULL;
+        const char *remade = (g_givenTextures >= 0 ? g_givenTextures : Console_GetFloat("gpu_textures", 1.0f) != 0.0f) ? texture_pack(1) : NULL;
 
         Gpu_SetPack(remade != NULL ? remade : texture_pack(0));
     }
@@ -2427,7 +2437,7 @@ int CON_Init(void)
                               con_cb_renderer, NULL);
     (void)Console_AddVariable("gpu_shadows",  SHADOWS_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
                               con_cb_renderer, g_given);
-    (void)Console_AddVariable("gpu_textures", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    (void)Console_AddVariable("gpu_textures", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, con_cb_textures, NULL);
     (void)Console_AddVariable("gpu_light",    (float)GPU_LIGHT_START, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* and those of a screen with depth, as in N2O's port: deep or classic, 0 to 10 */
     (void)Console_AddVariable("stereo_style", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
@@ -2541,6 +2551,7 @@ engine_result Engine_InitSubsystems(void)
     }
     g_given[0] = Config_Get()->gpu;     /* after the settings: from here on a write is the player's */
     g_given[1] = Config_Get()->look;
+    g_givenTextures = Config_Get()->textures;
     g_noChip = 0;
     Engine_FollowRenderer();
     return ENGINE_OK;

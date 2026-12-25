@@ -3,7 +3,8 @@
  *
  *   census TNP.VPK MAPS.VPK > usage.tsv
  *   map, texture, faces drawn, area in units of the world, the widest a single face goes across and down in repeats of
- *   the texture, flags of all faces together (map.h, MAP_FF_*; world.h, WORLD_FF_*), 1 = a liquid of the engine's list
+ *   the texture, flags of all faces together (map.h, MAP_FF_*; world.h, WORLD_FF_*), 1 = a liquid of the engine's list, faces
+ *   on which the game sees through index 0: those with FF_COLORZERO or see-through, and all of brushes (0x498200)
  *
  * Provenance: original.
  */
@@ -19,7 +20,7 @@
 #include "tex/tex.h"
 #include "zone/zone.h"
 
-typedef struct { int faces; double area; float across, down; uint32_t flags; } Use;
+typedef struct { int faces, holes; double area; float across, down; uint32_t flags; } Use;
 
 static double area_of(const MapFace *f)
 {
@@ -41,6 +42,7 @@ static void one_map(const char *name)
 {
     Map     *map = Map_Load(name);
     Use     *use;
+    uint8_t *brush;
     uint32_t i;
     int      k;
 
@@ -48,6 +50,11 @@ static void one_map(const char *name)
         fprintf(stderr, "census: %s did not load\n", name);
         return;
     }
+    brush = calloc(map->faceCount + 1u, 1);
+    for (i = 0u; brush != NULL && i < map->polyobjCount; i++)
+        for (k = 0; k < map->polyobjs[i].faceCount; k++)
+            if ((uint32_t)(map->polyobjs[i].startFace + k) < map->faceCount)
+                brush[map->polyobjs[i].startFace + k] = 1u;
     for (i = 0u; i < map->faceCount; i++) {
         const MapFace *f = &map->faces[i];
         Use           *u;
@@ -73,6 +80,7 @@ static void one_map(const char *name)
                 most[k] = at > most[k] ? at : most[k];
             }
         u->faces++;
+        u->holes += (f->flags & (WORLD_EMIT_TRANS_MASK | WORLD_FF_COLORZERO)) != 0u || (brush != NULL && brush[i] != 0u);
         u->area += area_of(f);
         u->across = most[0] - least[0] > u->across ? most[0] - least[0] : u->across;
         u->down = most[1] - least[1] > u->down ? most[1] - least[1] : u->down;
@@ -80,8 +88,10 @@ static void one_map(const char *name)
     }
     for (i = 0u; i < map->textureCount; i++)
         if (use[i].faces != 0)
-            printf("%s\t%s\t%d\t%.0f\t%.2f\t%.2f\t%08x\t%d\n", name + 5, Map_TextureName(map, i), use[i].faces, use[i].area,
-                   (double)use[i].across, (double)use[i].down, (unsigned)use[i].flags, Tex_LiquidFind(Map_TextureName(map, i)) >= 0);
+            printf("%s\t%s\t%d\t%.0f\t%.2f\t%.2f\t%08x\t%d\t%d\n", name + 5, Map_TextureName(map, i), use[i].faces, use[i].area,
+                   (double)use[i].across, (double)use[i].down, (unsigned)use[i].flags, Tex_LiquidFind(Map_TextureName(map, i)) >= 0,
+                   use[i].holes);
+    free(brush);
     free(use);
     Map_Free(map);
 }

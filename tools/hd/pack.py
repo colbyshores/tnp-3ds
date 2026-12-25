@@ -32,8 +32,11 @@ TEX3DS = '/opt/devkitpro/tools/bin/tex3ds'
 
 def tone_table():
     """The game's GAMMA at its starting values, as gpu_light.c makes it (GpuLight_Gamma .8, .5, .5)."""
-    p = os.path.join(art.WORK, 'tone.bin')
-    return np.frombuffer(open(p, 'rb').read(), np.uint8)
+    x = ((np.arange(256) + .5) / 255.5) ** .8 * 255 + .5
+    t = np.rint(np.clip(x, 0, 255)).astype(np.uint8)
+    if t.size != 256 or (np.diff(t.astype(int)) < 0).any():
+        sys.exit('pack.py: this is no tone')
+    return t
 
 
 def chain(w, h, alpha):
@@ -90,7 +93,7 @@ def main():
     def one(n):
         t = T[n]
         im = recipes.image(t) if original else np.asarray(Image.open(os.path.join(art.WORK, 'done', n + '.png')).convert('RGBA'))
-        if min(im.shape[:2]) < 8:
+        if min(im.shape[:2]) < 8 or any(n & (n - 1) for n in im.shape[:2]):
             return None
         while max(im.shape[:2]) > top and min(im.shape[:2]) > 8:
             im = np.asarray(Image.fromarray(im).resize((im.shape[1] // 2, im.shape[0] // 2), Image.BOX))

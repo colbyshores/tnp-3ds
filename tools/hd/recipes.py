@@ -7,8 +7,6 @@ import os
 import numpy as np
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-COLORZERO = 0x00080000                    # WORLD_FF_COLORZERO: index 0 is a hole
-SEE_THROUGH = COLORZERO | 0x2 | 0x4
 
 
 def _tsv(name):
@@ -21,8 +19,8 @@ MATERIALS, RULES = _tsv('hd_materials.tsv'), _tsv('hd_rules.tsv')
 
 
 def holes(t):
-    """Does the game see through it? Elsewhere index 0 is simply black."""
-    return bool(t.flags & SEE_THROUGH) and bool((t.index == 0).any())
+    """Does the game see through its index 0 anywhere (census.c)? On all other faces that is simply black."""
+    return t.holes > 0 and bool((t.index == 0).any())
 
 
 def image(t):

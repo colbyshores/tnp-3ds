@@ -3,7 +3,8 @@
  *
  * The file, little-endian: "TNPTEX01"; u32 count, u32 bytes of the whole file; 256 bytes of tone; count entries of 40 bytes,
  * sorted by key: u64 key (FNV-1a of the name in lower case), u64 what the original picture was (for the tools), u16 w, h,
- * u16 original w, h, u8 alpha, u8 levels, u16 0, u32 at, u32 bytes, u32 CRC-32. Then the pictures.
+ * u16 original w, h, u8 alpha, u8 levels, u16 0, u32 at, u32 bytes, u32 CRC-32 (for the tools). Then the pictures. All sizes
+ * are there down to a short side of 8, or of 16 in an ETC1 picture that is not square, whose next one the PICA200 misreads.
  *
  * Provenance: original.
  */
@@ -57,8 +58,15 @@ GpuPack *GpuPack_Open(const char *path)
         (p->count = le(head + 8, 4)) >= 1u && p->count <= MOST && (p->size = le(head + 12, 4)) == size &&
         size >= HEAD + p->count * ENTRY && (p->entry = (uint8_t *) PAL_Mem_Alloc(p->count * ENTRY)) != NULL &&
         read_at(p->file, HEAD, p->entry, p->count * ENTRY)) {
+        uint32_t i, good = 1u;
+
         memcpy(p->tone, head + 16, 256);
-        return p;
+        for (i = 1u; i < 256u; i++)
+            good &= p->tone[i] >= p->tone[i - 1u];
+        for (i = 1u; i < p->count; i++)
+            good &= key_of(p->entry + i * ENTRY) > key_of(p->entry + (i - 1u) * ENTRY);
+        if (good != 0u)
+            return p;
     }
     PAL_Log("GPU: this is no texture pack, or not all of it");
     GpuPack_Close(p);
@@ -106,13 +114,15 @@ int GpuPack_Find(const GpuPack *p, const char *name, GpuPackItem *out)
                                .originalH = (int) le(e + 22, 2), .alpha = e[24] != 0, .levels = e[25], .at = le(e + 28, 4),
                                .bytes = le(e + 32, 4) };
     }
-    if (out->levels < 1 || out->levels > 8 || out->originalW < 1 || out->originalH < 1 || out->w > 1024 || out->h > 1024 ||
-        out->w >> (out->levels - 1) < 8 || out->h >> (out->levels - 1) < 8 || (out->w & (out->w - 1)) != 0 ||
-        (out->h & (out->h - 1)) != 0)
+    if (out->levels < 1 || out->levels > 8 || out->originalW < 1 || out->originalH < 1 || out->originalW > 1024 ||
+        out->originalH > 1024 || out->w > 1024 || out->h > 1024 || (out->w & (out->w - 1)) != 0 || (out->h & (out->h - 1)) != 0)
+        return 0;
+    k = out->w < out->h ? out->w : out->h;
+    if (k < 8 || k >> (out->levels - 1) != (out->alpha || out->w == out->h || k < 16 ? 8 : 16))
         return 0;
     for (k = 0; k < out->levels; k++)
         all += level_bytes(out, k);
-    return all == out->bytes && out->at <= p->size && out->bytes <= p->size - out->at;
+    return all == out->bytes && out->at >= HEAD + p->count * ENTRY && out->at <= p->size && out->bytes <= p->size - out->at;
 }
 
 void GpuPack_Limit(GpuPackItem *item, int most)

@@ -56,6 +56,8 @@ def finish(t):
         if iou < .8:
             notes.append('outline %.2f' % iou)
             y = remaster.smooth(im, m, SCALE, TOP)
+        if t.holes < t.faces:             # solid faces wear it, too, and show the holes black
+            y[..., :3] *= np.clip(y[..., 3:] * 2, 0, 1)
     else:
         y[..., 3] = 1
     return (np.clip(y, 0, 1) * 255 + .5).astype(np.uint8), way, notes
@@ -104,7 +106,8 @@ def main():
         return compare(a[1], a[2:])
     if a[:1] == ['--jobs']:
         jobs, a = int(a[1]), a[2:]
-    names = [n for x in a for n in (open(x[1:]).read().split() if x[0] == '@' else [x])]
+    T = art.load()
+    names = [n for x in a for n in (open(x[1:]).read().split() if x[0] == '@' else [x]) if recipes.route(T[n]) != 'skip']
     with ProcessPoolExecutor(jobs) as p:
         for line in p.map(one, names, chunksize=4):
             print(line, flush=True)

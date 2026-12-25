@@ -288,7 +288,7 @@ static const uint8_t *pack_tone(uint8_t tone[256])
         while (k < 255 && in[k] < i)
             k++;
         tone[i] = P->texels[k];
-        far = in[k] == i && abs(tone[i] - i) > far ? abs(tone[i] - i) : far;
+        far = abs(P->texels[i] - in[i]) > far ? abs(P->texels[i] - in[i]) : far;
     }
     return far > 1 ? tone : NULL;
 }
@@ -322,7 +322,8 @@ static void pack_textures(const Map *map)
         if (map->faces[i].textureId < map->textureCount)
             weight[map->faces[i].textureId] += (float) box_area(&map->faces[i]);
     for (i = 0; i < map->textureCount; i++) {
-        if (!GpuPack_Find(P->pack, map->textureNames + (size_t) i * MAP_TEXTURENAME_LEN, &item[i])) {
+        if (P->liquid[i] > 0 ||           /* its pictures are made anew all the time */
+            !GpuPack_Find(P->pack, map->textureNames + (size_t) i * MAP_TEXTURENAME_LEN, &item[i])) {
             item[i].levels = 0;
             continue;
         }
