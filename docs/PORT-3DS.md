@@ -132,7 +132,10 @@ Milliseconds per picture; the target of 30 pictures per second is 33.3.
 
 ### On a real Old 3DS
 
-**The newest whole run**, `108f02b`, on an Old 3DS: in 3D with the slider all the way up, paced as in play, HD textures (19 remade ones, the
+**With network games in it**, `416805e`, the same run on 2026-12-25: 63,279 of 64,499 pictures (98.1 %) stayed for two refreshes, 1,078 for three, 142
+longer; the script counters are the same to the last one.
+
+**Before that**, `108f02b`, on an Old 3DS: in 3D with the slider all the way up, paced as in play, HD textures (19 remade ones, the
 others the game's own), CD music, the lower screen's map. Of 64,499 pictures 63,338 (98.2 %) stayed for two refreshes, 1,023 for three, 138 longer. No sound
 refused, the music never interrupted, no script fault, the script counters those of the desktop. The worst stretches of 60 pictures: COMPANY 50 ms,
 MISSION 48, TRANSIT 38. Without the lower screen's map, with the gauges over the game (`81aea17`), it was 63,106 (97.8 %). Some older figures:
