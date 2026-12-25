@@ -1211,16 +1211,6 @@ pal_find PAL_FS_FindFirst(const char *pattern, char *outName, size_t cap)
 
 /* ---- absent hardware ---------------------------------------------------- */
 
-pal_result PAL_CD_Init(void)  { return PAL_NOTAVAILABLE; }
-void PAL_CD_Shutdown(void)    { }
-int  PAL_CD_TrackCount(void)  { return 0; }
-pal_result PAL_CD_Play(int t) { (void)t; return PAL_NOTAVAILABLE; }
-void PAL_CD_Stop(void)        { }
-void PAL_CD_Pause(int on)     { (void)on; }
-void PAL_CD_Next(void)        { }
-void PAL_CD_SetVolume(float s) { (void)s; }
-int  PAL_CD_IsPlaying(void)   { return 0; }
-
 pal_result PAL_Net_Init(int port) { (void)port; return PAL_NOTAVAILABLE; }
 void PAL_Net_Shutdown(void)       { }
 const pal_transport_t *PAL_Net_Transport(void) { return NULL; }

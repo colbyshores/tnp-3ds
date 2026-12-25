@@ -10,6 +10,9 @@
  * every other channel free, until the matching release. */
 int  N3dsAudio_MovieHold(void);
 void N3dsAudio_MovieRelease(void);
+/* The CD's tracks have one of their own (pal_n3ds_music.c). */
+int  N3dsAudio_MusicHold(void);
+void N3dsAudio_MusicRelease(void);
 
 /* pal_n3ds.c: 1 when threads may run on the system's core. */
 extern int N3ds_SecondCore;

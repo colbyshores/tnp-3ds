@@ -33,8 +33,8 @@ skipped.
 | Colour | Software: palette lookup to RGB565 at present time. 3D card: textures of 16 bits, the gamma after the light is a straight line | Gamma and palette effects cost nothing in the software renderer; the chip has no table for the last step |
 | Assets | Read the original packs in place; no repacking | The packs are random access and members load on demand, so per-level subsetting saves SD space but no memory |
 | Music | Software synth plays the original `.MDS` files (`src/pal/common/mds_synth.c`) | No MIDI hardware. All 21 tracks parse with no bad events |
-| CD audio | Dropped | No drive; music comes from the MIDI score. The desktop's `TrackNN.ogg` files are not played either |
-| Sound | One software mixer into a DSP stream, 22 050 Hz | Same voice rules as the desktop backend. Needs the console's `dspfirm.cdc`; without it the game runs silent |
+| CD music | `sdmc:/3ds/tnp/Music/TrackNN.dsp`, 32 kHz, one channel, in the chip's own format (DSP-ADPCM); `tools/assets/cdmusic.sh` makes them from the disc's image or from rips. A thread on the second core reads 18 KB a second, seven seconds ahead; the chip unpacks. Which track when is the original's rule. Without the files the MIDI score plays, made in software on the second core | The owner's wish; the original's own way |
+| Sound | The sound chip (DSP) does the work: 21 of its voices play the effects, 8-bit samples as the game has them, at twice the desktop's level for the small speakers | Costs the processors nothing. The first version mixed in software at half the level, and the owner could hardly hear the effects. Needs the console's `dspfirm.cdc`; without it the game runs silent |
 | Cutscenes | Played from the original `.AVI` files (`src/pal/common/avi.c`) | The decoder equals ffmpeg's output on all 14 movies, checked on the desktop |
 | Networking | Not available | Single player only |
 

@@ -15,6 +15,7 @@
  * Provenance: GPL-derived names and roles (hexen2, see src/pal/README.md); original code.
  */
 #include "pal.h"
+#include "../common/sfxmix.h"
 
 #include <math.h>
 #include <stdlib.h>
@@ -33,6 +34,7 @@ typedef struct {
     int loop;
     int centibels;   /* 0 = full, -10000 = silence */
     int pan;         /* -1000 .. 1000 */
+    int32_t left, right;                    /* what comes of these and the master volume */
 } pal_voice;
 
 typedef struct {
@@ -73,16 +75,12 @@ static void pal_audio_unlock(void)
 #endif
 }
 
-#ifdef PAL_HAVE_SDL2
-static float centibels_to_linear(int cb)
+static void apply(pal_voice *v)
 {
-    if (cb <= -10000)
-        return 0.0f;
-    if (cb > 0)
-        cb = 0;
-    return (float)pow(10.0, (double)cb / 200.0);
+    sfx_gain(v->centibels, v->pan, aud.master, SFX_FULL, &v->left, &v->right);
 }
 
+#ifdef PAL_HAVE_SDL2
 static void audio_mixer(void *userdata, Uint8 *stream, int len)
 {
     (void)userdata;
@@ -99,13 +97,8 @@ static void audio_mixer(void *userdata, Uint8 *stream, int len)
                 if (!v->active)
                     continue;
                 int sample = (int)sl->pcm[v->pos] - 128; /* unsigned -> signed */
-                float g = centibels_to_linear(v->centibels) * aud.master;
-                /* equal-power-ish linear pan: pan -1000 => left only */
-                float pr = (float)(v->pan + 1000) / 2000.0f; /* 0..1 */
-                float gl = (1.0f - pr) * g;
-                float gr = pr * g;
-                accL += (int)(sample * gl);
-                accR += (int)(sample * gr);
+                accL += sample * v->left;
+                accR += sample * v->right;
                 if (++v->pos >= sl->len) {
                     if (v->loop)
                         v->pos = 0;
@@ -116,10 +109,8 @@ static void audio_mixer(void *userdata, Uint8 *stream, int len)
                 }
             }
         }
-        if (accL > 32767) accL = 32767; else if (accL < -32768) accL = -32768;
-        if (accR > 32767) accR = 32767; else if (accR < -32768) accR = -32768;
-        out[i * 2 + 0] = (int16_t)accL;
-        out[i * 2 + 1] = (int16_t)accR;
+        out[i * 2 + 0] = sfx_limit(accL);
+        out[i * 2 + 1] = sfx_limit(accR);
     }
 }
 #endif /* PAL_HAVE_SDL2 */
@@ -236,6 +227,7 @@ pal_result PAL_Audio_Play(int slot, int *outInstance, int loop)
             sl->inst[i].loop = loop;
             sl->inst[i].centibels = 0;    /* default full scale */
             sl->inst[i].pan = 0;
+            apply(&sl->inst[i]);
             if (outInstance)
                 *outInstance = i;
             pal_audio_unlock();
@@ -274,6 +266,7 @@ void PAL_Audio_SetVolume(int slot, int instance, int centibels)
         return;
     }
     sl->inst[instance].centibels = centibels;
+    apply(&sl->inst[instance]);
     pal_audio_unlock();
 }
 
@@ -290,6 +283,7 @@ void PAL_Audio_SetPan(int slot, int instance, int pan)
         return;
     }
     sl->inst[instance].pan = pan;
+    apply(&sl->inst[instance]);
     pal_audio_unlock();
 }
 
@@ -325,5 +319,9 @@ void PAL_Audio_SetMasterVolume(float scalar)
     if (scalar > 1.0f) scalar = 1.0f;
     pal_audio_lock();
     aud.master = scalar;
+    for (int s = 0; s < PAL_MAX_SLOTS; s++)     /* what is playing follows */
+        for (int k = 0; k < aud.slots[s].instances; k++)
+            if (aud.slots[s].inst[k].active)
+                apply(&aud.slots[s].inst[k]);
     pal_audio_unlock();
 }

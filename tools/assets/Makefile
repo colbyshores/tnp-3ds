@@ -42,7 +42,7 @@ ASSETS ?= ../../research/bin/tnp_z_extract
 
 .PHONY: all clean test asan author verify demo assets help repro-engine-seq
 
-all: $(TOOL) $(UNIT) $(ATOOL) $(AUNIT) $(ENGCK)
+all: $(TOOL) $(UNIT) $(ATOOL) $(AUNIT) $(ENGCK) $(BUILD)/dspadpcm
 
 $(BUILD):
 	@mkdir -p $(BUILD)
@@ -58,6 +58,9 @@ $(UNIT): tests/test_core.c $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
 
 $(ATOOL): src/assettool.c $(ASRC) $(AHDR) $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ src/assettool.c $(ASRC) $(SRC) $(ASSET_LIB) $(LDFLAGS) -lm
+
+$(BUILD)/dspadpcm: src/dspadpcm.c ../../src/pal/common/dspfile.h | $(BUILD)
+	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ src/dspadpcm.c -lm
 
 $(AUNIT): tests/test_author.c $(ASRC) $(AHDR) $(SRC) $(HDR) $(ASSET_LIB) | $(BUILD)
 	$(CC) $(CFLAGS) $(ASSET_INC) -o $@ tests/test_author.c $(ASRC) $(SRC) $(ASSET_LIB) $(LDFLAGS) -lm

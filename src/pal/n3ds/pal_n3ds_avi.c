@@ -151,6 +151,3 @@ static void sound_stop(void)
 const AviBackend g_aviBackend = { movie_open, movie_read, movie_close,
                                   sound_open, sound_play, sound_room, sound_put, sound_heard, sound_stop };
 
-/* The desktop's CD tracks are files; this console plays the MIDI score only. */
-void PAL_CD_SetSource(const char *dir) { (void)dir; }
-int  PAL_CD_Track(void) { return 0; }

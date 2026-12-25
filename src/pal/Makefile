@@ -74,7 +74,8 @@ desktop/%.o: desktop/%.c pal.h $(HEADERS)
 # Link a minimal driver against the library to prove every PAL symbol resolves.
 # The generated source lives in /tmp so it never pollutes the repo.
 check: $(LIB) tests/selftest tests/logbuf_selftest tests/pace_selftest tests/texels_selftest tests/padkeys_selftest tests/n3ds_files_selftest \
-       tests/jobs_selftest tests/jobs_selftest_two
+       tests/jobs_selftest tests/jobs_selftest_two tests/sound_selftest
+	@./tests/sound_selftest
 	@./tests/jobs_selftest
 	@./tests/jobs_selftest_two
 	@./tests/logbuf_selftest
@@ -106,9 +107,12 @@ tests/jobs_selftest: tests/jobs_selftest.c common/jobs.c common/jobs.h pal.h
 tests/jobs_selftest_two: tests/jobs_selftest.c common/jobs.c common/jobs.h pal.h
 	$(CC) $(CSTD) $(WARN) $(CPPBASE) -O2 -DPAL_JOBS_PTHREAD -DJOBS_PAUSE=jobs_pause $< common/jobs.c -lpthread -o $@
 
+tests/sound_selftest: tests/sound_selftest.c desktop/pal_audio.c common/sfxmix.h common/dspfile.h pal.h
+	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) -O2 $< $(LDLIBS) -lm -o $@
+
 tests/selftest: tests/selftest.c $(LIB) pal.h
 	$(CC) $(CSTD) $(WARN) $(CPPBASE) $(CPPFLAGS_EXTRA) $< $(LIB) $(LDLIBS) -lm -o $@
 
 clean:
 	rm -f $(OBJS) $(LIB) tests/selftest tests/logbuf_selftest tests/pace_selftest tests/texels_selftest tests/padkeys_selftest \
-	      tests/n3ds_files_selftest tests/n3ds_files.inc tests/jobs_selftest tests/jobs_selftest_two
+	      tests/n3ds_files_selftest tests/n3ds_files.inc tests/jobs_selftest tests/jobs_selftest_two tests/sound_selftest
