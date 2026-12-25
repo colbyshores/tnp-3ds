@@ -5,8 +5,8 @@ their N2O and Forsaken ports.
 
 ## What the original gives us
 
-- The rules of every game type are in `SCRIPTS.RPC`, which the port runs already; `rule_netgame` chooses one (1 kill at will,
-  2 co-operative, 3 assassin, 4 to 6 the others; the exact table is in `notes/analysis/netcode.md`, section 8). Which map
+- The rules of every game type are in `SCRIPTS.RPC`, which the port runs already; `rule_netgame` chooses one, as its menu did:
+  1 Kill at Will, 2 Strike Force (the maps' word for it is COOPERATIVE), 3 Assassin, 4 Arsenal, 5 Capture the Crystal, 6 Stockpile. Which map
   allows which game is written in the maps (`EnginePlayers_LevelAvailable`).
 - Its server runs one simulation and tells each client what differs from what that client has; clients simulate nothing.
   `World_*` has the table of players (`world_players.h`), `net/` the messages, and `engine_demo.c` draws a game from such
