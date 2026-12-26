@@ -402,7 +402,7 @@ static void test_exit(void)
 {
     static const int offer[2] = { 2, 3 };
     const int       *levels;
-    int              selected = -1, first;
+    int              selected = -1, first, n;
     uint32_t         a, t;
 
     EngineLevel_OfferChoice(offer, 2);
@@ -418,6 +418,17 @@ static void test_exit(void)
     CHECK(EngineLevel_Choices(&levels, &selected) == 2 && selected != first && page() != a);
     touch(290, 185); still(3);                          /* "Stay" */
     CHECK(EngineLevel_Choices(&levels, &selected) == 0);
+    EngineLevel_OfferGoto("PRISON"); still(6);          /* one way out: the same page, "Travel" and "Stay" */
+    CHECK(EngineLevel_Choices(&levels, &selected) == 1 && lit(3));
+    for (n = 0; n < 600 && EngineLevel_AskedFor() < 0.6; n++) still(1);
+    Engine_HandleKey(PAL_KEY_SPACE, 1); Engine_HandleKey(PAL_KEY_SPACE, 0);
+    CHECK(Input_TakeMenuAction() == INPUT_MENU_BACK);   /* the console's B, A and START */
+    Engine_HandleKey(PAL_KEY_LCTRL, 1); Engine_HandleKey(PAL_KEY_LCTRL, 0);
+    CHECK(Input_TakeMenuAction() == INPUT_MENU_ACTIVATE);
+    Engine_HandleKey(PAL_KEY_ESCAPE, 1); Engine_HandleKey(PAL_KEY_ESCAPE, 0);
+    CHECK(Input_TakeMenuAction() == INPUT_MENU_ACTIVATE);
+    touch(290, 185); still(3);
+    CHECK(!EngineLevel_Choosing());
     test_names();
     CHECK(lit(0));                                      /* and the page from before is back */
 }

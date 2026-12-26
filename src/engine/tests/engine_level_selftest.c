@@ -163,7 +163,20 @@ static void test_exit_and_return(void)
     t = World_Time(W);
     frames(5);
     CHECK(World_Time(W) == t && Hud_Effects_CenterprintCount() == 2);
+    {                                                     /* the way there is on the area map, and fire goes, but not at once */
+        const int *to;
+        int        which = -1;
+
+        CHECK(EngineLevel_Choosing() && EngineLevel_Choices(&to, &which) == 1 && which == 0 &&
+              EngineLevel_SameName(World_LevelName(to[0]), "PRISON"));
+        CHECK(EngineLevel_AskedFor() < 0.5);
+        Engine_HandleKey(PAL_KEY_LCTRL, 1); Engine_HandleKey(PAL_KEY_LCTRL, 0);
+        CHECK(Input_TakeMenuAction() == INPUT_MENU_NONE);
+        Engine_HandleKey(PAL_KEY_ESCAPE, 1); Engine_HandleKey(PAL_KEY_ESCAPE, 0);
+        CHECK(Input_TakeMenuAction() == INPUT_MENU_BACK);
+    }
     CHECK(EngineLevel_MenuAction(INPUT_MENU_BACK) == 1);
+    CHECK(!EngineLevel_Choosing());
     CHECK(!EngineLevel_IsFrozen() && Hud_Effects_CenterprintCount() == 0);
     CHECK(EngineLevel_MenuAction(INPUT_MENU_ACTIVATE) == 0);
     frames(1);

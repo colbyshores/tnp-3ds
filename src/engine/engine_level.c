@@ -1403,6 +1403,8 @@ int EngineLevel_Asked(const int **levels, int *count)
 
 const EngineNetRules *EngineLevel_NetRules(void) { return &L.net; }
 double EngineLevel_EndedAt(void) { return L.endedAt; }
+int EngineLevel_Choosing(void) { return L.request == REQ_NONE && (L.state == ENGINE_LEVEL_GOTO || (L.state == ENGINE_LEVEL_CHOICE && chooses())); }
+double EngineLevel_AskedFor(void) { return Engine_TotalTime() - L.askedAt; }
 
 int EngineLevel_InGame(void) { return Engine_Map() != NULL && !L.disconnected; }
 
@@ -1527,6 +1529,9 @@ void EngineLevel_OfferGoto(const char *mapName)
     if (has_stayed(EnginePlayers_Local()))
         return;
     copy_name(L.target, mapName);
+    L.choice[0] = World_LevelForName(L.target);
+    L.choices = L.choice[0] > 0;        /* one: the area map shows the way there as well */
+    L.selected = 0;
     L.askedAt = Engine_TotalTime();
     L.state = ENGINE_LEVEL_GOTO;
     text_show();
@@ -1571,7 +1576,7 @@ void EngineLevel_Select(int delta)
 
 int EngineLevel_Choices(const int **levels, int *selected)
 {
-    if (L.state != ENGINE_LEVEL_CHOICE || !chooses())
+    if (L.state != ENGINE_LEVEL_GOTO && (L.state != ENGINE_LEVEL_CHOICE || !chooses()))
         return 0;
     *levels = L.choice;
     *selected = L.selected;

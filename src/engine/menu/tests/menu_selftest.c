@@ -284,7 +284,7 @@ static int  net_game(int i, char *line, size_t cap, char *more, size_t moreCap)
 static int  net_where(int i, char *out, size_t cap) { snprintf(out, cap, "10.0.0.%d 27150", g_id[i] + 1); return 1; }
 static int  net_up(void) { return g_up; }
 static int  net_board(const char *hint, char *text, size_t cap, int digits)
-{ check(hint[0] != '\0' && cap == 16u && (digits == 0 || digits == 1), "the keyboard is told what it is for"); if (g_board > 0) snprintf(text, cap, "%s", g_wrote); return g_board; }
+{ check(hint[0] != '\0' && (cap == 16u || cap == 32u) && (digits == 0 || digits == 1), "the keyboard is told what it is for"); if (g_board > 0) snprintf(text, cap, "%s", g_wrote); return g_board; }
 static const char *took(void) { return Menu_TakePendingCommand(); }
 
 static void test_net(void)
@@ -294,7 +294,17 @@ static void test_net(void)
 
     Menu_SetHost(&host);
     g_ingame = 1;
+    g_slot2 = "Bradley"; g_title = "Crown Plaza";       /* Save Game writes with it, too */
+    g_board = 1; snprintf(g_wrote, sizeof g_wrote, "By \"the\" lift");
+    Menu_Open(); Menu_Move(2); Menu_Activate(); Menu_Activate();
+    check(!Menu_IsOpen() && strcmp(took(), "SAVEGAME 1 \"By the lift\"") == 0, "a saved game named with the machine's own keyboard");
+    g_board = 0;
+    Menu_Open(); Menu_Move(2); Menu_Activate(); Menu_Activate();
+    check(Menu_IsOpen() && !Menu_Typing() && took()[0] == '\0' && strcmp(Menu_ItemName(0), "Empty Slot") == 0, "given up: nothing is saved");
     g_board = -1;
+    Menu_Activate();
+    check(Menu_Typing() && Menu_EntryText()[0] == '\0', "no such keyboard: the keys write");
+    Menu_Back(); Menu_Close();
     Menu_Open(); Menu_Move(1); Menu_Activate();
     check(strcmp(Menu_ItemName(2), "Player Name:") == 0 && !Menu_ItemGreyed(0) && !Menu_ItemGreyed(1), "host, join, name");
     Menu_Move(2); Menu_Activate();

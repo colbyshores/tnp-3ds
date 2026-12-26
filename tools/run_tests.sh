@@ -87,7 +87,7 @@ one() { IFS='|' read -r n need cmd <<<"$1"; l=$W/log/$n.log
   if { [ "$need" = p ] && [ -z "$P" ]; } || { [ "$need" = d ] && [ ! -f "$P/DEMO1.DEM" ]; } ||
      { [ "$need" = D ] && [ ! -f "$P/DEMO2.DEM" ]; } ||
      { [ "$need" = m ] && { [ -z "$A" ] || ! command -v ffmpeg > /dev/null; }; }; then echo "skip $n (no game data)"; return; fi
-  ( cd "$E" && export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy && eval "timeout 170 bash -c '${cmd//\'/\'\\\'\'}'" ) > "$l" 2>&1; rc=$?
+  ( cd "$E" && export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy && eval "timeout -k 5 170 bash -c '${cmd//\'/\'\\\'\'}'" ) > "$l" 2>&1; rc=$?
   s=$(grep -aE '[0-9]+ (checks|failure|passed|differ)|checks passed|PASS|FAIL|OK|[0-9]+/[0-9]+|untextured|^wrote|no unregistered' "$l" | tail -1 | cut -c1-90)
   if [ $rc = 0 ] && { [ -z "$s" ] || grep -qaE '(^| )0/0 ' "$l"; }; then echo "BAD  $n: passed without testing anything"; else [ $rc = 0 ] && echo "ok   $n: $s" || echo "BAD  $n (rc=$rc): $s"; fi; }
 export -f one; export W E P R A

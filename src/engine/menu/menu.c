@@ -1103,8 +1103,23 @@ static void activate(void)
         if (Menu_ItemGreyed(g_sel))
             break;
         if (!g_typing) {                /* a used slot offers its old text for editing */
+            char text[ENTRY_MAX + 1];
+            int  k = -1;
+
             entry_begin(g_slotUsed[g_sel] ? g_slotText[g_sel] : "", ENTRY_MAX, 0);
-        } else {                        /* 0x443550: no text means the level's title */
+            if (g_host.keyboard != NULL) {      /* a machine's own keyboard does not take an empty line: the title is there already */
+                if (g_entry[0] == '\0' && g_host.levelTitle != NULL)
+                    entry_set(g_host.levelTitle());
+                snprintf(text, sizeof text, "%s", g_entry);
+                k = g_host.keyboard("Name of the saved game", text, sizeof text, 0);
+                entry_set(k > 0 ? text : g_slotUsed[g_sel] ? g_slotText[g_sel] : "");
+            }
+            if (k == 0)                 /* given up */
+                g_typing = 0;
+            if (k <= 0)
+                break;
+        }
+        {                               /* 0x443550: no text means the level's title */
             char buf[64];
             if (g_entry[0] == '\0' && g_host.levelTitle != NULL)
                 entry_set(g_host.levelTitle());

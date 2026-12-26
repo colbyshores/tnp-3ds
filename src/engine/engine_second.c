@@ -360,6 +360,7 @@ static uint32_t data_signature(void)
 static void draw_data(void)
 {
     static const char *const k_exit[LOWER_KEYS] = { "Previous", "Next", "Travel", "Stay" };
+    static const char *const k_only[LOWER_KEYS] = { NULL, NULL, "Travel", "Stay" };
     static const char *const k_page[LOWER_KEYS] = { "Previous", "Next", NULL, NULL };
     static const char *const k_link[LOWER_KEYS] = { "Previous", "Next", "Open", NULL };
     const LowerInput in = lower_input();
@@ -380,7 +381,7 @@ static void draw_data(void)
     (void) Engine_DrawPdd(S.fb + PDD_ROW * LOWER_W, LOWER_W, LOWER_H - PDD_ROW, HUD_PDD_H,
                           S.view.choosing > 0 ? (float) Engine_TotalTime() : MARKER_LIT);
     pdd->openSection = open;
-    Lower_DrawKeys(S.fb, &in, S.view.choosing > 0 ? k_exit : S.view.section == PDD_LINK ? k_link : k_page, KEYS_ROW);
+    Lower_DrawKeys(S.fb, &in, S.view.choosing > 1 ? k_exit : S.view.choosing > 0 ? k_only : S.view.section == PDD_LINK ? k_link : k_page, KEYS_ROW);
     changed(PDD_ROW, LOWER_BOTTOM - 2);
 }
 

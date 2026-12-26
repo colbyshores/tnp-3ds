@@ -66,6 +66,10 @@ const EngineNetRules *EngineLevel_NetRules(void);       /* of the game being pla
 double EngineLevel_EndedAt(void);           /* Engine_TotalTime when ENGINE_LEVEL_ENDED began */
 /* Seconds that are left to choose an exit while others wait, 0 = there is no hurry. Then he stays where he is. */
 int  EngineLevel_ChoiceLeft(void);
+/* 1 while the one who plays here has to say whether, or where to, they leave. */
+int  EngineLevel_Choosing(void);
+/* Seconds since they were asked. */
+double EngineLevel_AskedFor(void);
 /* Who is asked at an exit, and for which levels; -1 = nobody. */
 int  EngineLevel_Asked(const int **levels, int *count);
 

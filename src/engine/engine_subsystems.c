@@ -1889,19 +1889,42 @@ static const char *menu_level_title(void)
     return n > 0 ? World_LevelTitle(n) : g_level_name;
 }
 
+/*
+ * The keys at an exit, 0x420480 (retail's third line says TILDA, which is the console here). PORT DECISION: retail's lines stand still,
+ * and there are none where only one way leads out: the game stops and nothing says why. Here the one to press blinks, everywhere, and
+ * where the PDD is on another screen it names that console's buttons and says where the way leads.
+ */
+static void exit_help(uint8_t *fb, int w, int h)
+{
+    const int  *levels = NULL;
+    int         selected = 0, i;
+    const int   count = EngineLevel_Choices(&levels, &selected), pad = Engine_HasSecondScreen();
+    const double t = Engine_TotalTime();
+    char        where[48] = "";
+    const char *help[4] = { where, count > 1 ? "ARROWS to select" : NULL, "ENTER to travel", "ESCAPE to cancel" };
+
+    if (pad) {
+        snprintf(where, sizeof where, "Leave for %s", count > 0 ? World_LevelTitle(levels[selected]) : "the next level");
+        help[1] = count > 1 ? "CIRCLE PAD to select" : NULL;
+        help[2] = "Press A or START to go";
+        help[3] = "B to stay";
+    }
+    if (t - floor(t) >= 0.7)
+        help[2] = NULL;
+    for (i = 0; i < 4; i++)
+        if (help[i] != NULL)
+            (void)Text_Draw(fb, w, h, w / 2 - Text_Measure(help[i], Menu_Font()) / 2,
+                            (160 + 10 * i) * h / HUD_VIRT_H, help[i], Menu_Font(), -1);
+}
+
 /* The status bar, over the PDD while that is open (0x41c1e0: overlays 100..104). */
 static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
 {
-    static const char *const help[3] = { "ARROWS to select", "ENTER to travel", "ESCAPE to cancel" };
-    const int *levels;
-    int        selected, i;
     int        n = Engine_HasSecondScreen() ? 0 : Engine_DrawPdd(fb, w, h, h * HUD_PDD_H / HUD_VIRT_H, (float)Engine_TotalTime());
 
     (void)st;
-    /* 0x420480; retail's third line says TILDA, which is the console here. */
-    for (i = 0; i < 3 && Menu_Font() != NULL && EngineLevel_Choices(&levels, &selected) > 0; i++)
-        (void)Text_Draw(fb, w, h, w / 2 - Text_Measure(help[i], Menu_Font()) / 2,
-                        (170 + 10 * i) * h / HUD_VIRT_H, help[i], Menu_Font(), -1);
+    if (EngineLevel_Choosing() && Menu_Font() != NULL && !Menu_IsOpen())
+        exit_help(fb, w, h);
     /* The centreprint overlay (99) lies under the PDD (100). */
     Hud_Text_SetFont(n > 0 ? NULL : Menu_Font(), -1);
     if (EngineLevel_NetGame() != 0 && !Engine_HasSecondScreen() && !Menu_IsOpen() &&
@@ -1936,6 +1959,28 @@ static void capture_key(pal_key key)
         Menu_CaptureKey(Bind_Canon((int)key));
 }
 
+/*
+ * PORT DECISION: a console has buttons and no Enter: at an exit and in the menu A goes on and B goes back, as everywhere on it; at an
+ * exit START goes on as well. On a keyboard Ctrl goes on at an exit, too, as in retail (0x41edd0). What is pressed in the moment the
+ * question comes was meant for the game.
+ */
+#define ASKED_FIRST 0.5                 /* s */
+static pal_key answer_key(pal_key key)
+{
+    const int pad = Engine_HasSecondScreen(), fire = key == PAL_KEY_LCTRL || key == PAL_KEY_RCTRL;
+    const int menu = Menu_IsOpen() && !Menu_Typing() && (!Menu_Capturing() || Menu_Asking());
+
+    if (ConsoleUI_IsOpen() || (!menu && (Menu_IsOpen() || !EngineLevel_Choosing())))
+        return key;
+    if (!menu && (fire || (pad && key == PAL_KEY_SPACE)) && EngineLevel_AskedFor() < ASKED_FIRST)
+        return PAL_KEY_NONE;
+    if (fire && (pad || !menu))
+        return PAL_KEY_ENTER;
+    if (pad && key == PAL_KEY_SPACE)
+        return PAL_KEY_ESCAPE;
+    return pad && !menu && key == PAL_KEY_ESCAPE ? PAL_KEY_ENTER : key;
+}
+
 /* Keys fixed by the port: Escape for the menu, the PDD's own while it is open, and what
  * the menu and the console need. Everything else does what it is bound to (input/bind.h).
  * Every release is Input's. */
@@ -1965,6 +2010,9 @@ void Engine_HandleKey(pal_key key, int down)
         return;
     }
     if (Engine_FlicKey(key, repeat))    /* 0x43aea0 asks the queue before all others */
+        return;
+    key = answer_key(key);
+    if (key == PAL_KEY_NONE)
         return;
     game = !Menu_IsOpen() && !ConsoleUI_IsOpen();
     running = EngineLevel_State() == ENGINE_LEVEL_RUNNING;
