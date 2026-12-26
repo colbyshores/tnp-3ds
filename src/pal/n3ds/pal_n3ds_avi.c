@@ -226,7 +226,7 @@ static void movie_show(const uint8_t *const plane[3], int w, int h)
     u16      *to;
     int       buffer, x, y, i;
 
-    if (!show_begin(w, h))
+    if (PAL_Video_Away() || !show_begin(w, h))
         return;
     n3ds_flush(plane[0], luma);
     n3ds_flush(plane[1], luma / 4u);
