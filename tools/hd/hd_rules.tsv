@@ -57,3 +57,10 @@ odowsgn3	smooth		the lettering breaks
 odnusgn2	smooth		the arrow is lost
 crack01	smooth		a branch where there is a crack
 dt11	smooth		the lettering breaks
+np_cmp02	plain		CAUTION is misspelt	6,37,42,49
+co_crwa3	plain		CAUTION is misspelt	77,47,113,58
+sn01	plain		the lettering breaks	23,36,63,62
+numb1	relief		lines in the plain concrete
+numb2	relief		lines in the plain concrete
+numb3	relief		lines in the plain concrete
+bed02	smooth		the stripes break into dashes
