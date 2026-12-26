@@ -3,14 +3,14 @@
 
   build.py OUT [--preview]      assets/banner/layers/*.png -> OUT/banner.cgfx
 
-Every part of the cover is a flat picture at its own depth, so the 3D slider pulls them apart. They spring up one after another, and then the
-whole thing sways as if one looked past it: what is near goes one way, what is far the other.
+Every part of the cover is a flat picture at its own depth, so the 3D slider pulls them apart. They spring up one after another, once,
+and then stand still.
 
 What a banner may be was found on consoles by the sibling ports forsaken, t2k and n2o_remix; check() holds to it:
   - The model and its animation are named COMMON; under 512 KB; textures RGB565 or RGBA4, at most 256 wide. No bones that bend, no colours
     that change.
   - The menu turns the whole scene about its vertical axis. A flat layer that shall face us needs a node of its own at the origin with a
-    billboard, and its place in its corners. The sway is therefore ours: a node goes sideways as far as its depth would make it.
+    billboard, and its place in its corners.
   - What is drawn over what is the material's layer, 0 to 3; the menu does not sort what blends.
 
 Provenance: original; the way through pycgfx and the rules after n2o_remix's tools/banner/build.py (the owner's own).
@@ -55,12 +55,15 @@ STAGE = {
     'wall': ('wall', 0, -14.0, None, [('wall', .5, .5, 1.12, 0, 0)]),
     'far': ('light', 1, -8.0, (.15, 0, -1.2), [('men', .10, .60, .22, 0, 0), ('fire', .975, .41, .235, 0, 0), ('flash', .245, .33, .10, 25, 0), ('flash', .83, .80, .17, 0, 0)]),
     'slade': ('slade', 2, 0.0, (.4, 0, -1.3), [('slade', .515, .705, .73, 0, 0)]),
-    'title': ('title', 3, 3.5, (.7, 0, 1.1), [('title', .485, .277, .48, 0, 0)]),
+    'title': ('title', 3, 3.5, (.7, 0, 1.1), [('title', .485, .327, .48, 0, 0)]),
     'beams': ('light', 3, 6.0, (1.0, 1.6, -.70), [('beam', .66, .905, 1.0, 15, 1), ('beam', .80, .845, .62, 17, 1)]),
     'discs': ('light', 3, 8.5, (1.2, -1.2, -1.1), [('disc1', .135, .90, .21, 0, 0)]),
     'front': ('light', 3, 11.0, (1.3, 1.1, -1.0), [('burst', .86, 1.0, .40, 0, 1), ('disc2', .955, .70, .13, 0, 1)]),
 }
-SWAY, PERIOD, LOOP, RISE = 7.0, 8.0, 32.0, .5                              # degrees; seconds
+RISE, STANDS = .5, 1.9                                                      # seconds: how long one comes; when all of them stand
+# Once, and then still. The HOME Menu begins an animation again at its end, whatever it is, so the end is ten minutes away; the curves keep
+# their last value until then. Proven on a console with this very number by the owner's ports of Forsaken and MDK.
+LOOP = 36057 / 60
 
 
 def half_view(z):
@@ -171,19 +174,16 @@ def spring(t):
 
 def place(node, t):
     """Where a node is at a time: (across, up)."""
-    z, comes = node['z'], node['comes']
-    wide, tall = half_view(z)
-    x = z * math.sin(math.radians(SWAY)) * math.sin(2 * math.pi * t / PERIOD) * min(1, t / 3)
-    y = 0.0
-    if comes:
-        left = 1 - float(spring((t - comes[0]) / RISE))
-        x, y = x + left * comes[1] * 2 * wide, y + left * comes[2] * 2 * tall
-    return x, y
+    comes = node['comes']
+    if not comes:
+        return 0.0, 0.0
+    wide, tall = half_view(node['z'])
+    left = 1 - float(spring((t - comes[0]) / RISE))
+    return left * comes[1] * 2 * wide, left * comes[2] * 2 * tall
 
 
 def moments():
-    """Often while something comes, seldom while it sways."""
-    return sorted({round(i / 30, 5) for i in range(int(2.6 * 30) + 1)} | {round(2.6 + i * .2, 5) for i in range(1, int((LOOP - 2.6) / .2) + 1)} | {LOOP})
+    return [i / 30 for i in range(round(STANDS * 30) + 1)]
 
 
 def write_gltf(nodes, pics, out):
@@ -231,7 +231,7 @@ def curve(times, values):
     c, s = FloatAnimationCurve(), FloatSegment()
     c.segments.append(s)
     c.start_frame = s.start_frame = 0.0
-    c.end_frame = s.end_frame = LOOP * 60
+    c.end_frame = s.end_frame = float(times[-1] * 60)
     s.interpolation, s.quantization = InterpolationType.Linear, QuantizationType.StepLinear64
     s.keys = [StepLinear64Key(float(t * 60), float(x)) for t, x in zip(times, values)]
     return c
@@ -262,7 +262,7 @@ def patch(cgfx, nodes):
             bone = book.member_animations_data[name]
             at = [place(n, t) for t in times]
             bone.pos_x, bone.pos_y = curve(times, [x for x, _ in at]), curve(times, [y for _, y in at])
-    book.frame_size = LOOP * 60
+    book.frame_size = round(LOOP * 60)
     book.looping = True
 
 
@@ -272,6 +272,7 @@ def check(cgfx, data, nodes):
     streams = [a.usage.name for s in items(model.shapes) for a in items(s.vertex_attributes)]
     at = lambda b: (b.position.x, b.position.y, b.position.z)
     wrong = {
+        'not still in the end': any(place(n, STANDS) != (0, 0) for n in nodes.values()),
         'names': list(cgfx.data.models) != ['COMMON'] or list(cgfx.data.skeletal_animations) != ['COMMON'], 'nodes': sorted(order) != sorted(nodes),
         'parents': any(bones[n].parent.name != root for n in nodes), 'billboards': any(int(bones[n].billboard_mode) != 5 for n in nodes),
         'not at the origin': any(at(bones[n]) != (0, 0, 0) for n in nodes),

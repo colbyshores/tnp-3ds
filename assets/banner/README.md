@@ -1,7 +1,7 @@
 # The HOME Menu's banner
 
 The cover of the comic as a pop-up book: the wall, the explosions, Slade, the title, laser beams, the flying blades and the blue burst are
-flat pictures at seven depths. They spring up one after another, then the scene sways, and the 3D slider pulls it apart.
+flat pictures at seven depths. They spring up one after another, once, and stand still from then on; the 3D slider pulls them apart.
 
 | File | |
 |---|---|

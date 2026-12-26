@@ -47,6 +47,6 @@ def write(nodes, pics, out, moving=True):
     Image.fromarray(np.dstack([left[..., 0], right[..., 1:]])).resize((W * 2, H * 2), Image.Resampling.LANCZOS).save(out / 'preview_3d.png')
     if not moving:
         return
-    times = [i / 15 for i in range(int(3 * 15))] + [3 + i / 10 for i in range(int(13 * 10))]
+    times = [i / 15 for i in range(int(b.STANDS * 15) + 2)]
     frames = [draw(nodes, pics, t).quantize(128, dither=Image.Dither.NONE) for t in times]
-    frames[0].save(out / 'preview.gif', save_all=True, append_images=frames[1:], duration=[67] * 45 + [100] * (len(frames) - 45), loop=0)
+    frames[0].save(out / 'preview.gif', save_all=True, append_images=frames[1:], duration=[67] * (len(frames) - 1) + [3000], loop=0)
