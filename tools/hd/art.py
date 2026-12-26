@@ -2,7 +2,7 @@
 
   WORK (environment TNP_HD, default research/artifacts/hd-textures/work, which git ignores) holds
     art/TEXTURES/*.TEX   vpktool extract TNP.VPK WORK/art -e TEX
-    usage.tsv            census TNP.VPK MAPS.VPK (census.c)
+    usage.tsv            census TNP.VPK MAPS.VPK (census.c); without it hd_usage.tsv, which is that for the released game
   and everything made from them.
 
 Provenance: original.
@@ -32,15 +32,21 @@ def name_key(name):
     return fnv(name.lower().encode('latin1'))
 
 
+def from_game(name):
+    """One of the game's files: from WORK/art, where packs.sh puts it, or the unpacked game."""
+    at = [os.path.join(WORK, 'art', name), os.path.join(ROOT, 'unpacked/TNP', name)]
+    return at[0] if os.path.exists(at[0]) else at[1]
+
+
 def palette():
-    b = open(os.path.join(ROOT, 'unpacked/TNP/VAMPIRE.PAL'), 'rb').read()
+    b = open(from_game('VAMPIRE.PAL'), 'rb').read()
     return np.frombuffer(b[:768], np.uint8).reshape(256, 3)
 
 
 def clamps():
     """CLAMP.TXT: name -> set of axes that do not repeat."""
     out = {}
-    for l in open(os.path.join(ROOT, 'unpacked/TNP/CLAMP.TXT'), encoding='latin1'):
+    for l in open(from_game('CLAMP.TXT'), encoding='latin1'):
         l = l.split(';')[0].split()
         if len(l) >= 2:
             out[l[0].lower()] = l[1].upper()
@@ -50,7 +56,10 @@ def clamps():
 def usage():
     """name -> (maps, faces, area, across, down, flags, liquid, faces with holes)"""
     out = {}
-    for l in open(os.path.join(WORK, 'usage.tsv')):
+    own = os.path.join(WORK, 'usage.tsv')
+    for l in open(own if os.path.exists(own) else os.path.join(HERE, 'hd_usage.tsv')):
+        if l[0] == '#':
+            continue
         m, n, faces, area, across, down, flags, liquid, holes = l.rstrip('\n').split('\t')
         u = out.setdefault(n.lower(), [set(), 0, 0., 0., 0., 0, 0, 0])
         u[0].add(m[:-4]); u[1] += int(faces); u[2] += float(area)

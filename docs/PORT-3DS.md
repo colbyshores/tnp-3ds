@@ -20,6 +20,9 @@ What to try on a console, and in which order: `HARDWARE-TEST.md`.
 The engine core and `src/asset` compile unmodified; everything console-specific is in
 `src/pal/n3ds/`.
 
+**HD textures**: `package` makes the pack of the pictures in `assets/hd` (`tools/hd/packs.sh`; needs python3 with numpy and Pillow). The
+first time takes some minutes, afterwards it is only made anew when a picture has changed.
+
 **Movies and recordings** come from your copy of the game (`GAME=` a directory with `DEMO1.DEM` and `TNP/AVIS`, else `TC/`). Every
 build makes the console's own kind of movie of the `.AVI` files that are new (`build/AVIS/*.moflex`, 20 MB for 29 movies; needs
 ffmpeg), and `package` puts them and the three recordings beside the program. The recordings are what plays behind the menu; without

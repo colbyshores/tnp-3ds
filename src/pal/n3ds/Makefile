@@ -3,6 +3,7 @@
 #   make            tnp.3dsx (homebrew launcher)
 #   make cia        tnp.cia  (needs makerom; no assets inside)
 #   make movies     your movies as the console's own kind, build/AVIS/*.moflex (part of "make" when they are there)
+#   make textures   build/HD_3ds.pak, the pack of the remade textures in assets/hd
 #   make package    build/3ds/tnp/: the program, the movies, the recordings behind the menu, the HD textures; for sdmc:/3ds/tnp/
 #   make clean
 #
@@ -46,7 +47,7 @@ CFLAGS  += -DPAL_GPU_TEXTURES=2048 -DPAL_GPU_VERTICES=16384 -DPAL_GPU_INDICES="(
 OBJS    := $(patsubst $(SRC)/%.c,$(OUT)/%.o,$(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c) $(ENETSRC) $(SRC)/third_party/mobiclip/mobiclip.c) \
            $(patsubst %.c,$(OUT)/n3ds/%.o,$(wildcard *.c)) $(OUT)/n3ds/gpu.shbin.o
 
-.PHONY: all cia clean movies package
+.PHONY: all cia clean movies textures package
 all: $(OUT)/tnp.3dsx movies
 
 # Only what is missing or older than its .AVI is made again; without the game or ffmpeg this says so and goes on.
@@ -57,14 +58,17 @@ movies:
 	elif ! command -v ffmpeg >/dev/null; then echo "movies: ffmpeg is missing, left out"; \
 	else python3 $(SRC)/../tools/moflex/make.py "$(AVIS)" $(OUT)/AVIS; fi
 
-HDPAK   ?= $(wildcard $(SRC)/../assets/hd/HD_3ds.pak)
+# The remade textures: assets/hd's pictures as one pack in the chip's own format.
+textures:
+	@$(SRC)/../tools/hd/packs.sh $(OUT) "$(GAME)" 3ds
+
 P       := $(OUT)/3ds/tnp
-package: all
+package: all textures
 	@mkdir -p $(P)/AVIS $(P)/Textures
 	cp $(OUT)/tnp.3dsx $(P)/
 	for f in $(OUT)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(P)/AVIS/; done
 	for f in "$(GAME)"/[Dd][Ee][Mm][Oo][123].[Dd][Ee][Mm]; do [ ! -f "$$f" ] || cp "$$f" $(P)/; done
-	if [ -n "$(HDPAK)" ]; then cp "$(HDPAK)" $(P)/Textures/HD.pak; fi
+	[ ! -f $(OUT)/HD_3ds.pak ] || cp $(OUT)/HD_3ds.pak $(P)/Textures/HD.pak
 
 # engine_main.c carries the desktop main(); the console has its own.
 $(OUT)/third_party/%.o: CFLAGS += -w

@@ -64,3 +64,16 @@ numb1	relief		lines in the plain concrete
 numb2	relief		lines in the plain concrete
 numb3	relief		lines in the plain concrete
 bed02	smooth		the stripes break into dashes
+card02	relief		cracks in the cardboard
+npf04	relief		the rivets become drops
+co_crwa4	plain		CAUTION is misspelt	77,47,113,58
+sn02	plain		the lettering breaks	0,7,31,25
+sn03	plain		the lettering breaks	0,7,31,25
+taxif	smooth		TAXI is lost
+taxit	smooth		too small, something else comes out
+mt_coun1	smooth		too small, something else comes out
+panel01	smooth		too small, something else comes out
+drain	smooth		the bars bend
+od_npsgn	smooth		too small, something else comes out
+od_ysgn1	smooth		the lettering breaks
+odnesgn2	smooth		the lettering breaks
