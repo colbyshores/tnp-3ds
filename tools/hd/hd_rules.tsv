@@ -24,3 +24,14 @@ bamc_w01	relief		the network makes planks of the sheet metal
 bamc_w02	relief		the network makes planks of the sheet metal
 wall02	relief		the network makes scratched lines of the dither
 ladder01	smooth		thin bars: they come out as bright wire
+co_ofca4	relief		the network makes a weave of the dithered surface
+co_ofca2	relief		the network makes a weave of the dithered surface
+mt_movsc	relief		the network makes a weave of the dithered surface
+concred	relief		the network makes slanting lines of the dither
+swcarbl	relief		the network makes scratched lines of the dither
+conc07	relief		the grain is lost
+crate3	relief		the lettering breaks
+dt01	smooth		the lettering breaks
+dt03	smooth		the lettering breaks
+dt10	smooth		the lettering breaks
+g14	smooth		the spray becomes bright splinters
