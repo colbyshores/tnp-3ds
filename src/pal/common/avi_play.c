@@ -14,6 +14,7 @@
 
 #include "../pal.h"
 #include "avi.h"
+#include "moflex.h"
 
 #define SLEEP_GAP   0.5         /* seconds */
 #define SYNC_JUMP   0.12        /* further off than this: take the sound's time at once */
@@ -26,7 +27,8 @@
 
 static struct {
     int       open, started, sound, ended;
-    AviMovie  m;
+    AviMovie  m;                /* of a .moflex only its sizes and `soundEnd` */
+    Moflex   *own;              /* it, in front of mem's rest; NULL = an .avi */
     void     *mem;
     uint8_t  *rgb;              /* PAL_AVI_DecodeFrame only */
     int       index;            /* picture held, -1 = none */
@@ -34,7 +36,7 @@ static struct {
     uint32_t  sent, missed;     /* sound samples handed over; left out after a drought */
     uint32_t  heard;
     double    still;            /* seconds since `heard` last changed */
-    uint8_t   slice[AVI_SOUND_SLICE];
+    int16_t   slice[AVI_SOUND_SLICE];
 } P;
 
 pal_result PAL_AVI_Init(void)     { return PAL_OK; }
@@ -51,6 +53,38 @@ void PAL_AVI_Close(void)
     memset(&P, 0, sizeof P);
 }
 
+/* The kind of movie the machine has of its own. */
+const char *PAL_AVI_Native(void) { return g_aviBackend.native; }
+
+static int is_native(const char *path)
+{
+    const char *end = strrchr(path, '.');
+
+    return end != NULL && strcmp(end, ".moflex") == 0;
+}
+
+static int next_picture(int show)
+{
+    return P.own != NULL ? Moflex_NextFrame(P.own) : Avi_NextFrame(&P.m, show);
+}
+
+static size_t next_sound(void *dst, size_t n, int hops)
+{
+    size_t got;
+
+    if (P.own == NULL)
+        return Avi_ReadSound(&P.m, dst, n, hops);
+    got = Moflex_ReadSound(P.own, dst, n, hops);
+    P.m.soundEnd = P.own->soundEnd;
+    return got;
+}
+
+void PAL_AVI_Show(void)
+{
+    if (P.own != NULL && P.own->plane[0] != NULL && g_aviBackend.show != NULL)
+        g_aviBackend.show(P.own->plane, P.m.width, P.m.height);
+}
+
 pal_result PAL_AVI_Open(const char *path)
 {
     uint32_t size = 0;
@@ -60,6 +94,27 @@ pal_result PAL_AVI_Open(const char *path)
         return PAL_NOTFOUND;
     P.open = 1;
     P.index = -1;
+    if (is_native(path)) {
+        static Moflex head;
+
+        if (!Moflex_Open(&head, g_aviBackend.read, NULL, size) || (P.mem = PAL_Mem_Alloc(sizeof head + 16u + Moflex_BufferSize(&head))) == NULL) {
+            PAL_AVI_Close();
+            return PAL_ERROR;
+        }
+        P.own = (Moflex *)P.mem;
+        *P.own = head;
+        P.m.width = head.width;
+        P.m.height = head.height;
+        P.m.fps = head.fps;
+        P.m.soundRate = head.soundRate;
+        P.m.soundEnd = head.soundEnd;
+        P.m.cram = 1;                   /* each picture builds on the one before */
+        if (!Moflex_SetBuffer(P.own, (uint8_t *)P.mem + ((sizeof head + 15u) & ~(size_t)15u))) {
+            PAL_AVI_Close();
+            return PAL_ERROR;
+        }
+        return PAL_OK;
+    }
     if (!Avi_Open(&P.m, g_aviBackend.read, NULL, size) ||
         (P.mem = PAL_Mem_Alloc(Avi_BufferSize(&P.m))) == NULL) {
         PAL_AVI_Close();
@@ -94,7 +149,7 @@ static void refill(int hops)
     size_t room, n;
 
     while (P.sound && !P.m.soundEnd && (room = g_aviBackend.soundRoom()) > 0) {
-        n = Avi_ReadSound(&P.m, P.slice, room < sizeof P.slice ? room : sizeof P.slice, hops);
+        n = next_sound(P.slice, room < AVI_SOUND_SLICE ? room : AVI_SOUND_SLICE, hops);
         if (n == 0)
             return;
         if (!g_aviBackend.soundPut(P.slice, n)) {
@@ -109,7 +164,7 @@ pal_result PAL_AVI_Start(int silent)
 {
     if (!P.open)
         return PAL_NOTREADY;
-    P.sound = !silent && P.m.soundRate != 0 && g_aviBackend.soundOpen(P.m.soundRate);
+    P.sound = !silent && P.m.soundRate != 0 && g_aviBackend.soundOpen(P.m.soundRate, P.own != NULL);
     refill(HOPS_START);
     P.t = 0.0;
     P.last = PAL_Time_Seconds();
@@ -146,7 +201,7 @@ double PAL_AVI_Time(void)
         } else if (!P.m.soundEnd) {     /* run dry: go on where the picture is by now */
             const double lag = P.t * rate - (double)P.sent - (double)P.missed;
             if (lag > rate * SYNC_JUMP)
-                P.missed += (uint32_t)Avi_ReadSound(&P.m, NULL, (size_t)lag, HOPS);
+                P.missed += (uint32_t)next_sound(NULL, (size_t)lag, HOPS);
         }
         refill(HOPS);
     }
@@ -173,7 +228,7 @@ int PAL_AVI_Frame(double seconds, pal_avi_frame *out)
                 return PAL_AVI_SAME;    /* nothing to show yet, but the sound needs a turn */
             break;
         }
-        if (!Avi_NextFrame(&P.m, !late))
+        if (!next_picture(!late))
             P.ended = 1;
         else
             P.index++;
@@ -181,13 +236,17 @@ int PAL_AVI_Frame(double seconds, pal_avi_frame *out)
     if (P.index == before)
         return P.sound && (!P.m.soundEnd || P.heard < P.sent) &&
                seconds < (P.index + 1) / P.m.fps + TAIL ? PAL_AVI_SAME : 0;
-    if (P.ended)
+    if (P.ended && P.own == NULL)
         Avi_ShowPassed(&P.m);           /* the last picture came late, but it comes */
     if (out != NULL) {
         out->pixels = P.m.pixels;
         out->stride = P.m.stride;
         out->palette = P.m.palette;
         out->index = P.index;
+        if (P.own != NULL) {
+            out->pixels = NULL;
+            out->palette = NULL;
+        }
     }
     return PAL_AVI_NEW;
 }
@@ -198,7 +257,7 @@ int PAL_AVI_DecodeFrame(const uint8_t **rgb, int *w, int *h)
     uint8_t      *d;
     int           x, y, r;
 
-    if (!P.open)
+    if (!P.open || P.own != NULL)
         return PAL_NOTAVAILABLE;
     r = PAL_AVI_Frame((P.index + 1.5) / P.m.fps, &f);
     if (r != PAL_AVI_NEW)

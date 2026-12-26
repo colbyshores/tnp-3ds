@@ -1,4 +1,4 @@
-# texture	route	blur	why (seen on contact sheets, 2026-12-25)
+# texture	route	blur	why (seen on contact sheets, 2026-12-25)	lettering to keep, x0,y0,x1,y1 in texels
 metl05	relief		the network makes planks of the dithered metal, also after a blur
 npf03	relief		cracks between the rivets that are not in the original
 conc02	relief		the grain becomes slanting lines
@@ -35,3 +35,18 @@ dt01	smooth		the lettering breaks
 dt03	smooth		the lettering breaks
 dt10	smooth		the lettering breaks
 g14	smooth		the spray becomes bright splinters
+sw_ovfl1	relief		the pattern of the plate becomes stripes
+co_ofwa1	relief		the network makes a weave of the dithered surface
+concgrn	relief		the network makes slanting lines of the dither
+pump02	relief		the network makes scratched lines of the dither
+g22	smooth		the spray becomes bright splinters
+g16	smooth		the spray becomes bright splinters
+g35	smooth		the spray becomes bright splinters
+dt02	smooth		the lettering breaks
+dt04	smooth		the lettering breaks
+bamc_dr2	plain		CAUTION is misspelt	44,1,84,16
+co_crwa6	plain		CAUTION is misspelt	12,33,52,56
+co_crw10	plain		CAUTION is misspelt	12,33,52,58
+dt12	smooth		the lettering breaks
+panel06	smooth		the writing on the screen is lost
+zoo_lab0	smooth		spikes that are not in the original

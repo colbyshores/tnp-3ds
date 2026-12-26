@@ -74,12 +74,12 @@ int Engine_MediaRoot(int n, char *out, size_t cap)
 
     if (O.media[0] != '\0' && n-- == 0)
         return (size_t)snprintf(out, cap, "%s", O.media) < cap;
-    if (n < 0 || n / 2 >= c->vpk_count)
+    if (n < 0 || n / 3 >= c->vpk_count)
         return 0;
-    p = c->vpk_paths[n / 2];
+    p = c->vpk_paths[n / 3];
     slash = strrchr(p, '/');
     snprintf(out, cap, "%.*s%s", slash != NULL ? (int)(slash - p) : 1, slash != NULL ? p : ".",
-             n % 2 ? "/TNP" : "");
+             n % 3 == 0 ? "" : n % 3 == 1 ? "/TNP" : "/tnp");      /* the CD, and Steam */
     return 1;
 }
 
@@ -110,29 +110,43 @@ static void recase(char *s, int up)
             *s = (char)(*s ^ 0x20);
 }
 
-/* "AVIS\cutscn1" -> an existing file. Only the last part counts, so a name cannot lead out
- * of the directory. Names come in capitals from the CD and small from some copies. */
-static int find_movie(const char *name, char *out, size_t cap)
+/* The movie `base`, with this end to its name, in one of the directories. Names come in capitals from the CD and small from
+ * some copies. */
+static int find_kind(const char *base, const char *kind, char *out, size_t cap)
 {
     static const char *const dirs[] = { "AVIS", "avis", "Avis" };
     char                     root[PATH_CAP], file[TEXT_MAX_ + 8];
-    const char              *base = name, *p;
     size_t                   d;
     int                      n, up;
 
-    for (p = name; *p != '\0'; p++)
-        if (*p == '\\' || *p == '/' || *p == ':')
-            base = p + 1;
-    snprintf(file, sizeof file, "%s%s", base, strchr(base, '.') == NULL ? ".avi" : "");
     for (n = 0; Engine_MediaRoot(n, root, sizeof root); n++)
         for (d = 0; d < sizeof dirs / sizeof dirs[0]; d++)
             for (up = 1; up >= 0; up--) {
+                snprintf(file, sizeof file, "%s%s", base, kind);
                 recase(file, up);
+                if (strcmp(kind, ".avi") != 0)          /* what make.py writes ends in small letters */
+                    memcpy(file + strlen(file) - strlen(kind), kind, strlen(kind));
                 if ((size_t)snprintf(out, cap, "%s/%s/%s", root, dirs[d], file) < cap &&
                     PAL_FS_Exists(out))
                     return 1;
             }
     return 0;
+}
+
+/* "AVIS\cutscn1" -> an existing file, of the machine's own kind rather than the game's. Only the last part counts, so a
+ * name cannot lead out of the directory. */
+static int find_movie(const char *name, char *out, size_t cap)
+{
+    const char *base = name, *p, *own = PAL_AVI_Native();
+    char        kind[16];
+
+    for (p = name; *p != '\0'; p++)
+        if (*p == '\\' || *p == '/' || *p == ':')
+            base = p + 1;
+    if (strchr(base, '.') != NULL)
+        return find_kind(base, "", out, cap);
+    snprintf(kind, sizeof kind, ".%s", own != NULL ? own : "");
+    return (own != NULL && find_kind(base, kind, out, cap)) || find_kind(base, ".avi", out, cap);
 }
 
 /* ---- picture ---------------------------------------------------------------- */
@@ -147,6 +161,10 @@ static void draw(const pal_avi_frame *f)
     int       stride, h, high, top, x, y, i;
     float     bright = 1.0f;
 
+    if (f->pixels == NULL) {            /* the machine's own kind: it has everything in it */
+        PAL_AVI_Show();
+        return;
+    }
     if (PAL_Video_GetFramebuffer(&fb, &stride, &h) != PAL_OK || fb == NULL || stride < w)
         return;
     high = (int)lrintf((float)h * 1.6f * (float)Q.info.height / (float)Q.info.width);
@@ -252,7 +270,8 @@ static int movie_open(const char *name)
     screen_take();
     (void)PAL_AVI_Start(EngineScript_Active());
     if (PAL_AVI_Frame(0.0, &f) == PAL_AVI_NEW) {
-        for (Q.black = 0, i = 0; i < 256; i++) {        /* 0x4087f0: the darkest colour */
+        memset(Q.palette, 0, sizeof Q.palette);
+        for (Q.black = 0, i = 0; f.palette != NULL && i < 256; i++) {   /* 0x4087f0: the darkest colour */
             sum = f.palette[3 * i] + f.palette[3 * i + 1] + f.palette[3 * i + 2];
             if (sum < least) {
                 least = sum;

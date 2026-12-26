@@ -1,0 +1,2 @@
+mobiclip.c, mobiclip.h and mobiclip_tables.h are taken from FFmpeg 6.1 (tag n6.1), libavcodec/mobiclip.c, LGPL 2.1 or later,
+and changed: see the top of each. LICENSE is FFmpeg's COPYING.LGPLv2.1. tools/moflex/moflex_enc.c includes them.

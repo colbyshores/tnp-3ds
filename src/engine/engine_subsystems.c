@@ -1897,15 +1897,18 @@ static const char *menu_level_title(void)
  * and there are none where only one way leads out: the game stops and nothing says why. Here the one to press blinks, everywhere, and
  * where the PDD is on another screen it names that console's buttons and says where the way leads.
  */
-static void exit_help(uint8_t *fb, int w, int h)
+int Engine_DrawExitHelp(uint8_t *fb, int w, int h)
 {
     const int  *levels = NULL;
     int         selected = 0, i;
     const int   count = EngineLevel_Choices(&levels, &selected), pad = Engine_HasSecondScreen();
     const double t = Engine_TotalTime();
+    int         n = 0;
     char        where[48] = "";
     const char *help[4] = { where, count > 1 ? "ARROWS to select" : NULL, "ENTER to travel", "ESCAPE to cancel" };
 
+    if (!EngineLevel_Choosing() || Menu_IsOpen() || Menu_Font() == NULL)
+        return 0;
     if (pad) {
         snprintf(where, sizeof where, "Leave for %s", count > 0 ? World_LevelTitle(levels[selected]) : "the next level");
         help[1] = count > 1 ? "CIRCLE PAD to select" : NULL;
@@ -1916,8 +1919,9 @@ static void exit_help(uint8_t *fb, int w, int h)
         help[2] = NULL;
     for (i = 0; i < 4; i++)
         if (help[i] != NULL)
-            (void)Text_Draw(fb, w, h, w / 2 - Text_Measure(help[i], Menu_Font()) / 2,
-                            (160 + 10 * i) * h / HUD_VIRT_H, help[i], Menu_Font(), -1);
+            n += Text_Draw(fb, w, h, w / 2 - Text_Measure(help[i], Menu_Font()) / 2,
+                           (160 + 10 * i) * h / HUD_VIRT_H, help[i], Menu_Font(), -1);
+    return n > 0;
 }
 
 /* The status bar, over the PDD while that is open (0x41c1e0: overlays 100..104). */
@@ -1926,8 +1930,7 @@ static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
     int        n = Engine_HasSecondScreen() ? 0 : Engine_DrawPdd(fb, w, h, h * HUD_PDD_H / HUD_VIRT_H, (float)Engine_TotalTime());
 
     (void)st;
-    if (EngineLevel_Choosing() && Menu_Font() != NULL && !Menu_IsOpen())
-        exit_help(fb, w, h);
+    (void)Engine_DrawExitHelp(fb, w, h);
     /* The centreprint overlay (99) lies under the PDD (100). */
     Hud_Text_SetFont(n > 0 ? NULL : Menu_Font(), -1);
     if (EngineLevel_NetGame() != 0 && !Engine_HasSecondScreen() && !Menu_IsOpen() &&

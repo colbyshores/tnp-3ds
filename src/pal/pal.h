@@ -992,7 +992,7 @@ pal_result PAL_AVI_Start(int silent);
 double PAL_AVI_Time(void);
 
 typedef struct pal_avi_frame {
-    const uint8_t *pixels;              /* top row, 8-bit */
+    const uint8_t *pixels;              /* top row, 8-bit; NULL: PAL_AVI_Show shows it */
     int            stride;              /* to the next row down; may be negative */
     const uint8_t *palette;             /* 256 R,G,B */
     int            index;               /* from 0 */
@@ -1006,6 +1006,14 @@ typedef struct pal_avi_frame {
 #define PAL_AVI_NEW  1
 #define PAL_AVI_SAME 2
 int PAL_AVI_Frame(double seconds, pal_avi_frame *out);
+
+/*
+ * PAL_AVI_Native — a machine may have movies of its own kind, better for it than the game's (the 3DS: "moflex", made of them by
+ * tools/moflex/make.py): what their names end in, NULL without. PAL_AVI_Open takes them as well. Such a picture has no pixels for the
+ * framebuffer (pixels and palette are NULL); PAL_AVI_Show puts it on the screen, with its fades and black around it.
+ */
+const char *PAL_AVI_Native(void);
+void        PAL_AVI_Show(void);
 
 /*
  * PAL_AVI_DecodeFrame — decode the next frame into a 24-bit RGB buffer, without regard to

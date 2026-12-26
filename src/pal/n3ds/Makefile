@@ -2,10 +2,13 @@
 #
 #   make            tnp.3dsx (homebrew launcher)
 #   make cia        tnp.cia  (needs makerom; no assets inside)
+#   make movies     your movies as the console's own kind, build/AVIS/*.moflex (part of "make" when they are there)
+#   make package    build/3ds/tnp/: the program, the movies, the recordings behind the menu, the HD textures; for sdmc:/3ds/tnp/
 #   make clean
 #
 # The engine core and src/asset compile UNMODIFIED: only src/pal/n3ds is specific.
 # Put your own TNP.VPK and MAPS.VPK in sdmc:/3ds/tnp/ — nothing is bundled.
+# The movies and recordings are taken from your copy of the game: GAME=directory with DEMO1.DEM and TNP/AVIS (default TC/).
 #
 # Provenance: original.
 ifeq ($(strip $(DEVKITARM)),)
@@ -40,11 +43,28 @@ SRCS    := $(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*
 # The GPU renderer: textures at a time, a picture's own corners and its triangles; sprite pictures kept.
 CFLAGS  += -DPAL_GPU_TEXTURES=2048 -DPAL_GPU_VERTICES=16384 -DPAL_GPU_INDICES="(3*28672)" \
            -DGPU_SPRITE_BYTES="(4u*1024u*1024u)"
-OBJS    := $(patsubst $(SRC)/%.c,$(OUT)/%.o,$(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c) $(ENETSRC)) \
+OBJS    := $(patsubst $(SRC)/%.c,$(OUT)/%.o,$(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c) $(ENETSRC) $(SRC)/third_party/mobiclip/mobiclip.c) \
            $(patsubst %.c,$(OUT)/n3ds/%.o,$(wildcard *.c)) $(OUT)/n3ds/gpu.shbin.o
 
-.PHONY: all cia clean
-all: $(OUT)/tnp.3dsx
+.PHONY: all cia clean movies package
+all: $(OUT)/tnp.3dsx movies
+
+# Only what is missing or older than its .AVI is made again; without the game or ffmpeg this says so and goes on.
+GAME    ?= $(SRC)/../TC
+AVIS    ?= $(firstword $(wildcard $(GAME)/TNP/AVIS $(GAME)/tnp/avis $(GAME)/AVIS))
+movies:
+	@if [ -z "$(AVIS)" ] || [ ! -d "$(AVIS)" ]; then echo "movies: none in GAME=$(GAME), left out"; \
+	elif ! command -v ffmpeg >/dev/null; then echo "movies: ffmpeg is missing, left out"; \
+	else python3 $(SRC)/../tools/moflex/make.py "$(AVIS)" $(OUT)/AVIS; fi
+
+HDPAK   ?= $(wildcard $(SRC)/../assets/hd/HD_3ds.pak)
+P       := $(OUT)/3ds/tnp
+package: all
+	@mkdir -p $(P)/AVIS $(P)/Textures
+	cp $(OUT)/tnp.3dsx $(P)/
+	for f in $(OUT)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(P)/AVIS/; done
+	for f in "$(GAME)"/[Dd][Ee][Mm][Oo][123].[Dd][Ee][Mm]; do [ ! -f "$$f" ] || cp "$$f" $(P)/; done
+	if [ -n "$(HDPAK)" ]; then cp "$(HDPAK)" $(P)/Textures/HD.pak; fi
 
 # engine_main.c carries the desktop main(); the console has its own.
 $(OUT)/third_party/%.o: CFLAGS += -w

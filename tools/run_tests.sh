@@ -61,7 +61,8 @@ zone||make -s -C zone test
 pal||make -s -C ../pal check
 asset||make -s -C ../asset test
 music|p|cc -std=c11 -O1 ../pal/tests/mds_selftest.c ../pal/common/mds_synth.c -o $W/mds && $W/mds
-avi||cc $CF -g -fsanitize=address,undefined ../pal/tests/avi_selftest.c ../pal/common/avi.c ../pal/common/avi_play.c -o $W/avi && $W/avi
+avi||cc $CF -g -fsanitize=address,undefined ../pal/tests/avi_selftest.c ../pal/common/avi.c ../pal/common/avi_play.c ../pal/common/moflex.c ../third_party/mobiclip/mobiclip.c -o $W/avi && $W/avi
+moflex||if command -v ffmpeg > /dev/null; then python3 -I ../pal/tests/moflex_ffmpeg.py $W $W/moflex; else echo "OK: no ffmpeg, not tested"; fi
 avi-ffmpeg|m|cc $CF ../pal/tests/avi_dump.c ../pal/common/avi.c -o $W/avi_dump && python3 -I ../pal/tests/avi_ffmpeg.py $W/avi_dump $A
 levels|p|$LINK tests/engine_level_selftest.c $LIBS -o $W/level && cd $W/save && $W/level $T $M
 net-match|p|python3 -I tests/engine_net_match.py $ENG $T $M $W/netmatch

@@ -54,6 +54,14 @@ def finish(t, repaint=False):
         s = SURFACE.get(recipes.material(t), ('', 0., 0.))
         y = remaster.finish_plain(y, im, m, seed(t.name), *s)
         way = 'plain'
+        box = recipes.lettering(t)
+        if box:
+            k, two = y.shape[1] / t.w, remaster.smooth(im, m, SCALE, TOP)
+            by = [np.clip((np.arange(n) / k - a + 1) / 2, 0, 1) * np.clip((b + 1 - np.arange(n) / k) / 2, 0, 1)
+                  for n, a, b in ((y.shape[0], box[1], box[3]), (y.shape[1], box[0], box[2]))]
+            in_it = np.outer(*by)[..., None]
+            y[..., :3] = y[..., :3] * (1 - in_it) + two[..., :3] * in_it
+            way = 'plain, lettering kept'
     else:
         y, way = remaster.smooth(im, m, SCALE, TOP), 'smooth'
         if recipes.route(t) == 'relief':  # what the network misreads: resized, with the relief of its material

@@ -9,6 +9,7 @@ commit, the renderer and the machine they were measured with.
 ```
 make -C src/pal/n3ds            # build/tnp.3dsx   (homebrew launcher)
 make -C src/pal/n3ds cia        # build/tnp.cia    (needs makerom)
+make -C src/pal/n3ds package    # build/3ds/tnp/   (all that goes to sdmc:/3ds/tnp/ but the two packs)
 ```
 
 Needs devkitARM + libctru. Copy your own `TNP.VPK` and `MAPS.VPK` to `sdmc:/3ds/tnp/`.
@@ -17,8 +18,14 @@ optional one-line `tnp.args` overrides the command line (map, frame count, input
 What to try on a console, and in which order: `HARDWARE-TEST.md`.
 
 The engine core and `src/asset` compile unmodified; everything console-specific is in
-`src/pal/n3ds/`. For cutscenes, copy the movies to `sdmc:/3ds/tnp/AVIS/` (69 MB); without them they are
-skipped.
+`src/pal/n3ds/`.
+
+**Movies and recordings** come from your copy of the game (`GAME=` a directory with `DEMO1.DEM` and `TNP/AVIS`, else `TC/`). Every
+build makes the console's own kind of movie of the `.AVI` files that are new (`build/AVIS/*.moflex`, 20 MB for 29 movies; needs
+ffmpeg), and `package` puts them and the three recordings beside the program. The recordings are what plays behind the menu; without
+them the first level stands there. Movies that are missing are skipped. There are 29; the
+Steam version (app 2057910) has them all (`GAME="…/steamapps/common/Take No Prisoners"`), some copies only 14: without the logos, half
+of the intro and the flight to the prison.
 
 ## Decisions (spec §4.1)
 
@@ -36,7 +43,7 @@ skipped.
 | CD music | `sdmc:/3ds/tnp/Music/TrackNN.dsp`, 32 kHz, one channel, in the chip's own format (DSP-ADPCM); `tools/assets/cdmusic.sh` makes them from the disc's image or from rips. A thread on the second core reads 18 KB a second, seven seconds ahead; the chip unpacks. Which track when is the original's rule. Without the files the MIDI score plays, made in software on the second core | The owner's wish; the original's own way |
 | Wall and floor textures | ETC1 and ETC1A4 from packs in `sdmc:/3ds/tnp/Textures/`: `Original.pak`, the game's own (8 MB), and `HD.pak`, remade ones. Options, Video: Textures "Original" or "HD". Up to 256 texels a side on an Old 3DS, 512 on a New one, smaller where memory does not reach, first for what covers least of the map. Without packs the game's own files, 16 bits a texel | The owner's wish. A quarter of the memory; the chip is not faster for it (measured: its time goes into pixels, neither into texels nor into geometry). `tools/hd/README.md` |
 | Sound | The sound chip (DSP) does the work: 21 of its voices play the effects, 8-bit samples as the game has them, at twice the desktop's level for the small speakers | Costs the processors nothing. The first version mixed in software at half the level, and the owner could hardly hear the effects. Needs the console's `dspfirm.cdc`; without it the game runs silent |
-| Cutscenes | Played from the original `.AVI` files (`src/pal/common/avi.c`) | The decoder equals ffmpeg's output on all 14 movies, checked on the desktop |
+| Cutscenes | The console's own kind of movie, `.moflex` (MobiClip pictures at 400 columns, IMA-ADPCM sound), made of the game's `.AVI` files by the build (`tools/moflex/make.py`: 121 MB become 20); the console's converter (Y2R) makes pixels of them. The `.AVI` files themselves play as well (`src/pal/common/avi.c`) | Every picture and all sound as ffmpeg plays them, `.moflex` and `.AVI`, on the desktop; seen in the emulator. The speed on an Old 3DS is not measured |
 | Networking | ENet over the socket service, started only for Join Game and a network game (`docs/MULTIPLAYER.md`). Names, addresses, the titles of saved games and chat are written with the system's keyboard; for chat a thread of its own calls it, and the match goes on without a picture | Played over Wi-Fi with a PC as host and as guest, 30 pictures a second; the menu and the keyboard have not been tried on a console |
 
 ## Memory
@@ -78,11 +85,11 @@ and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2, and the 
 | Circle Pad | move, strafe; menu navigation |
 | D-Pad | up: next weapon; left/right: choose item; down: use item; in menus: navigation |
 | L / R | turn |
-| A (or ZR) | fire; menu accept |
-| B | jump |
+| A (or ZR) | fire; in menus and at a level exit: accept, go |
+| B | jump; in menus: back; at a level exit: stay |
 | Y | use |
 | X (or ZL) | run |
-| START | menu |
+| START | menu; at a level exit: go |
 | SELECT, pressed alone | accept |
 | SELECT held + D-Pad | up: previous weapon; down: medkit; left: crouch; right: stand up |
 | SELECT held + L / R | aim down / up |
@@ -92,8 +99,8 @@ and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2, and the 
 | Touch drag | turn (mouse look); not when the drag begins on something that can be pressed |
 | Touch | everything on the bottom screen, below |
 
-Names are written with the system's keyboard, which the menu brings up; everything else waits for it. In a network game "Chat" on the bottom screen brings
-it up beside the running game (`docs/MULTIPLAYER.md`, Chat). Quick load is in the menu.
+A saved game is named with the console's own keyboard (the level's name is there already), and so are players and addresses; everything else waits for it.
+In a network game "Chat" on the bottom screen brings it up beside the running game (`docs/MULTIPLAYER.md`, Chat). Quick load is in the menu.
 
 The game makes the folder `sdmc:/3ds/tnp/Save/` when it first starts (on the PC: `Save` in the working directory). In it are
 `settings.json`, the settings and what every button does, which can be changed with any text editor, and the saved games
@@ -103,7 +110,7 @@ before 2026-12-25, which lay beside the game, are moved into the folder at the f
 
 ## Bottom screen
 
-The top screen shows the game and nothing else (but for the console, which nothing on a 3DS opens by itself). Health, ammunition, the item in hand, the armour lamps and what the game has to say
+The top screen shows the game and nothing else (but at a level exit which button to press, blinking, and the console, which nothing on a 3DS opens by itself). Health, ammunition, the item in hand, the armour lamps and what the game has to say
 are along the upper edge of the bottom screen, right below it. Under them is one of four pages, with a button for each, and in a network game a fifth, Scores.
 There Map and Scores have a lit key "Chat" in the left lower corner, and the Talk tab under Data has the last lines and a key "Write":
 

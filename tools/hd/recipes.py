@@ -41,6 +41,12 @@ def route(t):
     return {'liquid': 'skip', 'none': 'skip', 'light': 'smooth', 'glass': 'smooth', 'splash': 'smooth', 'plain': 'smooth'}.get(material(t), 'plain')
 
 
+def lettering(t):
+    """x0, y0, x1, y1 in texels of small writing on something else, which the network would misspell: resized there. None = there is none."""
+    r = RULES.get(t.name, [])
+    return [int(v) for v in r[3].split(',')] if len(r) > 3 and r[3] else None
+
+
 def soft(t):
     """Blur, in texels, before the network, for dithered colours it would take for a weave."""
     r = RULES.get(t.name, [])
