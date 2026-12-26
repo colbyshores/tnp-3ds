@@ -134,6 +134,8 @@ Milliseconds per picture; the target of 30 pictures per second is 33.3.
 
 **With network games in it**, `416805e`, the same run on 2026-12-25: 63,279 of 64,499 pictures (98.1 %) stayed for two refreshes, 1,078 for three, 142
 longer; the script counters are the same to the last one.
+With 206 remade textures instead of 19 in the HD pack, the same build and run: 63,290 on time (98.1 %), 1,075 for three refreshes, 134 longer, the worst
+stretch of 60 pictures 50.1 ms; no sound refused, no script fault, never less than 16 KB of linear memory and about 6 MB of heap free.
 
 **Before that**, `108f02b`, on an Old 3DS: in 3D with the slider all the way up, paced as in play, HD textures (19 remade ones, the
 others the game's own), CD music, the lower screen's map. Of 64,499 pictures 63,338 (98.2 %) stayed for two refreshes, 1,023 for three, 138 longer. No sound
