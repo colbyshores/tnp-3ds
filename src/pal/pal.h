@@ -717,6 +717,24 @@ void PAL_Input_SetGrab(int on);
  */
 int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits);
 
+/*
+ * The same beside a game that goes on: a network game cannot wait until somebody has written something. Open comes back at once:
+ * 1 = the keyboard is coming up, 0 = not now, -1 = there is no such keyboard. `most`: letters it takes. From then on until
+ * Done has said something else than 0, PAL_Video_Away is 1 and there are no buttons and no touch: the simulation, the network,
+ * the sound and files go on, but nothing may be drawn, nor given to PAL_Gpu_*. PAL_Video_Update may be called and only keeps
+ * the pace. Done, once a frame, between two pictures: 1 = `text` has what was written (UTF-8), -1 = given up, 0 = still
+ * writing, or nothing was open. Whoever leaves the program meanwhile waits for the player to close the keyboard.
+ */
+int PAL_Input_KeyboardOpen(const char *hint, size_t most);
+int PAL_Input_KeyboardDone(char *text, size_t cap);
+int PAL_Video_Away(void);
+
+/*
+ * PAL_Input_SetText — somebody writes a line while the game goes on, with the mouse held as it is: characters are wanted (1),
+ * or no more (0). Only in between, and while the mouse is free, do they come to PAL_Input_SetCharHandler's handler for sure.
+ */
+void PAL_Input_SetText(int on);
+
 /* PAL_Input_Touch — 1 while the second screen is touched, with the position in its
  * pixels; 0 otherwise and on machines without one. */
 int PAL_Input_Touch(int *x, int *y);

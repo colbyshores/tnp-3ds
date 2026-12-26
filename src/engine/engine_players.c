@@ -421,6 +421,9 @@ static void cb_text(void *user, int slot, float time, int flags, int channel,
 void EnginePlayers_Tell(float time, int flags, int channel, const char *text)
 { cb_text(NULL, PRIMS_PLAYER_ALL, time, flags, channel, text); }
 
+void EnginePlayers_TellOne(int player, float time, int flags, int channel, const char *text)
+{ cb_text(NULL, player, time, flags, channel, text); }
+
 static void cb_stuff(void *user, const char *cmds)
 {
     (void)user;

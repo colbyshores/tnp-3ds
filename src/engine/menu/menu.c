@@ -229,7 +229,8 @@ static const menu_item k_remap[] = {
     BND("Camera Mid", "+midcamera"),        BND("Camera Down", "+lowercamera"),
     BND("Camera Mode", "looktoggle"),       BND("Aim Up", "+aimup"),
     BND("Aim Center", "aimcenter"),         BND("Aim Down", "+aimdown"),
-    BND("Scores", "showscore"),                      BND("PDD", "sb_togglepdd"),
+    BND("Scores", "showscore"),             BND("Chat", "talktoggle"),
+    BND("PDD", "sb_togglepdd"),
     BND("Use Medkit", "impulse 76"),        BND("Detonator", "impulse 85"),
     BND("Quick Save", "quicksave"),         BND("Quick Load", "quickload")
 };

@@ -287,6 +287,11 @@ void Lower_DrawArrow(uint8_t *fb, int x, int y, float angle)
 #define ZOOM_X (LOWER_W - 12 - ZOOM_W)
 #define ZOOM_Y (LOWER_BOTTOM - 26)
 #define ZOOM_H 20
+/* Left of the scores, which begin at 50. Lit as a button is that can be pressed: nobody looks for it otherwise. */
+#define CHAT_X 10
+#define CHAT_W 37
+#define CHAT_H 26
+#define CHAT_Y (LOWER_BOTTOM - 6 - CHAT_H)
 
 void Lower_DrawKeys(uint8_t *fb, const LowerInput *in, const char *const name[LOWER_KEYS], int y)
 {
@@ -314,6 +319,15 @@ void Lower_DrawZoom(uint8_t *fb, int far)
         fill(fb, x - 1, y - 6, 2, 11, INK_LIT);
 }
 
+void Lower_DrawChat(uint8_t *fb, const LowerInput *in)
+{
+    if (!in->chat)
+        return;
+    fill(fb, CHAT_X, CHAT_Y, CHAT_W, CHAT_H, INK_DARK);
+    frame(fb, CHAT_X, CHAT_Y, CHAT_W, CHAT_H, INK_LIT);
+    text(fb, in, S_GREEN, "Chat", CHAT_X + CHAT_W / 2 + 1, CHAT_Y + CHAT_H / 2 - 3);
+}
+
 int Lower_KeyAt(int x, int y, int row)
 {
     const int i = x < KEY_X ? -1 : (x - KEY_X) / KEY_W;
@@ -323,6 +337,9 @@ int Lower_KeyAt(int x, int y, int row)
 
 int Lower_ZoomAt(int x, int y)            /* a finger is broader than the sign */
 { return x >= ZOOM_X - 6 && x < ZOOM_X + ZOOM_W + 6 && y >= ZOOM_Y - 6 && y < LOWER_BAR - 4; }
+
+int Lower_ChatAt(const LowerInput *in, int x, int y)
+{ return in->chat && x >= 0 && x < CHAT_X + CHAT_W + 6 && y >= CHAT_Y - 6 && y < LOWER_BAR - 4; }
 
 int Lower_ButtonAt(const LowerInput *in, int x, int y)
 {

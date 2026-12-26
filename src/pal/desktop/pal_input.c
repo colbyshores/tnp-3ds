@@ -22,6 +22,7 @@ static struct {
     pal_char_fn on_char;
     pal_mouse_fn on_mouse;
     int grab;
+    int text; /* somebody writes a line meanwhile (PAL_Input_SetText) */
     int buttons; /* accumulated mouse button mask */
     int inited;
 } in;
@@ -122,6 +123,17 @@ void PAL_Input_SetGrab(int on)
 #endif
 }
 
+void PAL_Input_SetText(int on)
+{
+    in.text = on != 0;
+#ifdef PAL_HAVE_SDL2
+    if (on || !in.grab)
+        SDL_StartTextInput();
+    else
+        SDL_StopTextInput();
+#endif
+}
+
 void PAL_Desktop_ToggleFullscreen(void);          /* pal_video.c */
 static int g_quit;                       /* window closed */
 int PAL_QuitRequested(void) { return g_quit; }
@@ -137,7 +149,7 @@ void PAL_Input_Pump(void)
         case SDL_KEYDOWN:
         case SDL_KEYUP: {
             int down = (e.type == SDL_KEYDOWN);
-            if (e.key.keysym.sym == SDLK_ESCAPE && in.grab)
+            if (e.key.keysym.sym == SDLK_ESCAPE && in.grab && !in.text)
                 PAL_Input_SetGrab(0); /* Esc releases the grab, like the console */
             if (down && !e.key.repeat && (e.key.keysym.mod & KMOD_ALT) &&
                 (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER)) {
@@ -195,6 +207,9 @@ void PAL_Input_Pump(void)
 
 int PAL_Input_Touch(int *x, int *y) { (void)x; (void)y; return 0; }
 int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits) { (void)hint; (void)text; (void)cap; (void)digits; return -1; }
+int PAL_Input_KeyboardOpen(const char *hint, size_t most) { (void)hint; (void)most; return -1; }
+int PAL_Input_KeyboardDone(char *text, size_t cap) { (void)text; (void)cap; return 0; }
+int PAL_Video_Away(void) { return 0; }
 
 int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
 {

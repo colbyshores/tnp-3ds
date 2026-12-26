@@ -383,6 +383,7 @@ int Hud_Effects_ChatScroll(int vk);
 void Hud_Effects_PushAlt(const char *text);
 int  Hud_Effects_AltWindowCount(void);
 int  Hud_Effects_AltWindowLine(int index, char *out, int outSize);
+int  Hud_Effects_AltWindowNext(void);   /* the row of the window that the next line goes to: the free one, retail's line to write in */
 
 /* Alt request record (channel 2's FUN_0041f400): raw request count + last
  * text/flags, kept for the §7 seam consumers alongside the reproduced ring. */

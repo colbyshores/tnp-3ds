@@ -286,6 +286,7 @@ static void test_alt_draw(void)
     fb = raw = fb_alloc();
     written = Hud_DrawAlt(fb, FB_W, FB_H, 4, 4, &g_font, 1);
     check(written == 18, "ALT window keeps the newest 18 chunks (18 px)");
+    check(Hud_Effects_AltWindowNext() == 18, "the free row is the last one");
     free(raw);
 
     /* Past the wrap the free-running write keeps the window following: 60
@@ -293,6 +294,16 @@ static void test_alt_draw(void)
      * retail shift copies each slot's PRE-write bytes forward, so one hole slot
      * (the write-cursor slot, holding the propagated pre-write zeros) walks the
      * ring and the last window position draws nothing: 18 live lines. */
+    Hud_Effects_Reset();
+    check(Hud_Effects_AltWindowNext() == 0, "with nothing said the free row is the first");
+    for (i = 0; i < 160; i++) {                  /* wherever the ring begins again, that row is empty and in the window */
+        char row[HUD_ALT_CHUNK + 1];
+
+        Hud_Effects_PushAlt("y");
+        if (Hud_Effects_AltWindowNext() != (i < 18 ? i + 1 : 18) || !Hud_Effects_AltWindowLine(Hud_Effects_AltWindowNext(), row, (int)sizeof row) || row[0] != '\0')
+            break;
+    }
+    check(i == 160, "the free row stays the last of the window past the wrap");
     Hud_Effects_Reset();
     for (i = 0; i < 60; i++) Hud_Effects_PushAlt("y");
     fb = raw = fb_alloc();

@@ -15,7 +15,7 @@
 #include <stdint.h>
 
 #define NET_LINK_PEERS     8            /* machines a host takes besides itself */
-#define NET_LINK_PROTOCOL  1            /* goes up with any change of what is sent or what it means */
+#define NET_LINK_PROTOCOL  2            /* goes up with any change of what is sent or what it means */
 #define NET_LINK_PORT      27150        /* UDP, the game */
 #define NET_FIND_PORT      27151        /* UDP, hosts announcing themselves */
 #define NET_LINK_DATAGRAM  1200         /* bytes of a datagram at most, ENet's own part included */

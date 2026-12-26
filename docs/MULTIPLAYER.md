@@ -1,6 +1,6 @@
 # Multiplayer: design
 
-Status 2026-12-25: steps 1 to 5 are done. A game is hosted, found and joined from the menu, the command line or the console. Between a PC and
+Status 2026-12-25: steps 1 to 5 are done, and chat. A game is hosted, found and joined from the menu, the command line or the console. Between a PC and
 an Old 3DS it was played over Wi-Fi in both directions, 30 pictures a second; the emulator hosted by touch alone, and a PC joined it. The
 menu and the system's keyboard have not been used on a real 3DS yet. Step 6 is begun. The owner's wish: network games 3DS with 3DS and 3DS with PC, as in their N2O and Forsaken ports.
 
@@ -55,6 +55,29 @@ and, on a 3DS, by touch: the left half of a row takes less, the right half more.
 - **Scores:** a table at the end of a game, and with F1 (`showscore`) during it; on a 3DS a fifth button on the lower screen.
 - Kept in `Save/settings.json`: `name`, `net_address`, `host_game`, `host_map`, `host_score`, `host_minutes`, `host_bots`.
 
+## Chat
+
+What somebody says stands as "Name: text" among the game's messages for four seconds and stays in the PDD, page Talk (the last 18 lines).
+
+- **PC:** T opens a line ("Say: ..."), Enter sends it, Escape gives up. It is the original's key and place. The game goes on; letters do not move
+  the player meanwhile, but arrows, mouse and Ctrl still do. With the PDD open the line is on its Talk page, where Enter opens one, too. Another
+  key: Remap Controls, "Chat". Whoever kept his settings from before gets T as well, if nothing else is on it.
+- **3DS:** the lit key "Chat" in the left lower corner of the pages Map and Scores, and "Write" on Data, Talk. The system's own keyboard comes up.
+- **Console:** `say TEXT` to everybody, `sayteam TEXT` to one's own team ("[TEAM]" in front), `talktoggle` opens the line. As in the original, everybody has the same
+  team number in a game without teams, which are all that the menu offers.
+- 64 letters at most, plain ones; four lines at once, then one every 1.5 seconds. The host asks for the same again, and he knows by the connection who
+  says it. No console command is made of the text at any machine (the original makes one of its own player's: `say %s`). The log has who and how many letters, not what.
+
+**The 3DS's keyboard and the match.** The keyboard is a program of the system's: whoever calls it stands still until it is closed, and gives the graphics
+chip away. In a network game a second thread calls it, and the game goes on without drawing: simulation, network, sound, files, also a change of level.
+The top screen shows the last picture, darkened, so whoever writes does not see what happens to him, and his player stands. `PAL_Input_KeyboardOpen` (`pal.h`),
+`PAL_Video_Away`, `EngineChat_Frame`, `Engine_Frame`.
+
+Measured in the emulator, 2026-12-25, with a stand-in for the keyboard that gives the chip away for 20 or 45 seconds as the system's library does. The
+emulator's own keyboard stops the whole emulated machine, so it cannot show this: a 3DS that hosts with two guests from a PC does 30 or 31 steps in each of the 20 seconds, as before and
+after, and the guests notice nothing; as host through the end of a game and the next one's beginning; as guest through a change of level; a host that leaves meanwhile; a program that ends meanwhile
+(it waits until the keyboard is closed). **Not tried on a real 3DS:** whether the system's keyboard leaves the game enough of the processor there, and HOME, POWER and the lid while it is up.
+
 ## From the command line
 
 The options stand beside the usual ones (packs, renderer, `--frames N` to end); on the 3DS they come from the arguments file.
@@ -67,7 +90,7 @@ The options stand beside the usual ones (packs, renderer, `--frames N` to end); 
 | `--local` | only this machine; a silent peer is given up after 5 seconds |
 | `--net-bad LOSS DELAY VARY`, `--net-trace` | for tests: loss in percent, milliseconds; a line for every player in every frame |
 
-Console: `host MAP [game] [score] [minutes] [computer players]`, `connect A.B.C.D [port]`, `disconnect`, `name`, `showscore`. A line `NET:` comes every second and `NET END:` at the end.
+Console: `host MAP [game] [score] [minutes] [computer players]`, `connect A.B.C.D [port]`, `disconnect`, `name`, `showscore`, `say`, `sayteam`. A line `NET:` comes every second and `NET END:` at the end.
 
 ## The messages
 
@@ -81,6 +104,7 @@ Console: `host MAP [game] [score] [minutes] [computer players]`, `connect A.B.C.
 | STATE | to the client | no | where the actors are, as the difference from a confirmed state |
 | OWN | to the client | no | every frame: his own actor exactly, with the number of the last command in it |
 | ASK | to the host | yes | the answer at an exit, a key of the inventory, a weapon or an item chosen |
+| SAY | to the host | yes | a line for the others, and whether for the team only; it comes back as a text among the EVENTS. Protocol 2 |
 | EVENTS | to the client | yes | with the time they belong to: sounds, particles, texts, players and points, his camera and status bar, his own actor's script variables, PDD, exit pages, music, end of the game |
 
 The client's own player: each frame's command runs the game's own movement script and the port's mover on a private copy of the actor, and
@@ -97,7 +121,8 @@ left as a difference is faded out. The camera is the host's, moved and turned by
 - At an exit everybody waits for the player who chooses, for 30 seconds; then he stays, and is not asked again for 10. Computer players
   stay at once. Whoever wants to join meanwhile waits up to 20 seconds.
 - Not in the menu: teams, handicap, skill, monsters and respawning (the usual ones of each game are taken).
-- While the 3DS's keyboard is open nothing else runs, so names cannot be changed during a game.
+- Names cannot be changed during a game. (The menu's keyboard on the 3DS stops everything else; the one for chat does not.)
+- HOME on a 3DS still stops the game there, and with a 3DS as host the match, until the player is back.
 - When a player leaves a Strike Force game, what he carries is lost: the original's script for handing it on never ends and is given up,
   as the original's interpreter did (`net-players.md`, Resolution).
 - Nothing is encrypted, and there is no password: whoever reaches the port can join.

@@ -15,12 +15,14 @@
 #include "config/config.h"
 #include "console/console.h"
 #include "engine_bots.h"
+#include "engine_chat.h"
 #include "engine_frame.h"
 #include "engine_net_local.h"
 #include "engine_players.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
 #include "hud/hud_effects.h"
+#include "hud/hud_pdd.h"
 #include "input/input.h"
 #include "menu/menu.h"
 #include "net/stat.h"
@@ -113,6 +115,213 @@ static float way(int commands)          /* how far he comes in half a second */
     return hypotf(at(1, 0) - x, at(1, 1) - y);
 }
 
+/* ---- what the players say ---- */
+
+/* The guest says it, as his datagram of `size` bytes. */
+static void guest_says(int team, const char *text)
+{
+    NetMsgSay m;
+    uint8_t   out[NET_STATE_BYTES];
+
+    memset(&m, 0, sizeof m);
+    m.team = (uint8_t)team;
+    snprintf(m.text, sizeof m.text, "%s", text);
+    NetHost_Data(0, out, NetMsg_WriteSay(out, &m));
+}
+
+/* All the text events for guest 0 since datagram `from`, one behind the other with a '|'. */
+static const char *heard(int from)
+{
+    static char all[2000];
+    int         i, k;
+
+    all[0] = '\0';
+    for (i = from; i < g_sent; i++) {
+        NetMsgEvents m;
+
+        if (!NetMsg_ReadEvents(g_to[i].data, g_to[i].size, &m) || m.time != NETEV_AT_ONCE)
+            continue;
+        for (k = 0; k + 8 < m.size; k++)                /* 4.0 s, the colour, channel 2 */
+            if (m.bytes[k] == NETEV_TEXT && m.bytes[k + 1] == 0 && m.bytes[k + 2] == 0 && m.bytes[k + 3] == 0x80 && m.bytes[k + 4] == 0x40 && m.bytes[k + 6] == 2)
+                snprintf(all + strlen(all), sizeof all - strlen(all), "%s|", (const char *)m.bytes + k + 7);
+    }
+    return all;
+}
+
+/* The last lines of the Talk page here, in the same way. */
+static const char *page(int lines)
+{
+    static char all[700];
+    char        line[HUD_ALT_CHUNK + 1];
+    const int   next = Hud_Effects_AltWindowNext();
+    int         i;
+
+    all[0] = '\0';
+    for (i = next - lines < 0 ? 0 : next - lines; i < next; i++)
+        if (Hud_Effects_AltWindowLine(i, line, (int)sizeof line))
+            snprintf(all + strlen(all), sizeof all - strlen(all), "%s|", line);
+    return all;
+}
+
+static int g_ran;
+static void cmd_ran(int argc, char **argv) { (void)argc; (void)argv; g_ran++; }
+
+/* The host and one guest, who is in the level. */
+static void test_say_host(void)
+{
+    WorldPlayers *wp = EnginePlayers_Table();
+    uint8_t       out[NET_STATE_BYTES];
+    char          want[200], line[200];
+    int           from, i, was, teamplay = wp->teamplay;
+
+    (void)Console_AddCommand("ran", cmd_ran, 0);
+    snprintf(wp->p[0].name, sizeof wp->p[0].name, "Hal");
+    snprintf(wp->p[1].name, sizeof wp->p[1].name, "Ann");
+    g_later += 60.0;
+
+    from = g_sent; guest_says(0, "hello"); frames(1);           /* everybody hears it, also who said it */
+    CHECK(strcmp(heard(from), "Ann: hello|") == 0 && strcmp(page(1), "Ann: hello|") == 0);
+    CHECK(Hud_Effects_CenterprintCount() > 0);
+    from = g_sent; Console_StuffCmd("say good   \"evening  all\"", 1); frames(2);        /* the host's own */
+    CHECK(strcmp(heard(from), "Hal: good evening  all|") == 0 && strcmp(page(1), "Hal: good evening  all|") == 0);
+
+    /* The text of others comes near no console and no format. */
+    from = g_sent; guest_says(0, "x; ran; \"%s%n\" $a"); guest_says(0, "ran"); frames(3);
+    CHECK(strcmp(heard(from), "Ann: x; ran; \"%s%n\" $a|Ann: ran|") == 0 && g_ran == 0);
+    /* Who pretends to be somebody else is himself all the same. */
+    g_later += 60.0;
+    from = g_sent; guest_says(0, "Hal: I give up"); frames(1);
+    CHECK(strcmp(heard(from), "Ann: Hal: I give up|") == 0);
+
+    /* Long ones go in pieces that fit a line, at a space where there is one. */
+    from = g_sent; guest_says(0, "one two three four five six seven eight nine ten eleven twelve"); frames(1);
+    snprintf(want, sizeof want, "Ann: one two three four|five six seven eight|nine ten eleven twelve|");
+    CHECK(strcmp(heard(from), want) == 0 && strcmp(page(3), want) == 0);
+    memset(line, 'w', sizeof line); line[NETMSG_SAID - 1] = '\0';
+    from = g_sent; guest_says(0, line); frames(1);
+    for (i = was = 0; heard(from)[i] != '\0'; i++) was += heard(from)[i] == 'w';
+    CHECK(was == NETMSG_SAID - 1);
+
+    /* What no guest of ours sends is not heard, and does no harm. */
+    g_later += 60.0;
+    from = g_sent;
+    out[0] = NETMSG_SAY; out[1] = 0; memcpy(out + 2, "bell\a", 6);      NetHost_Data(0, out, 8);
+    memcpy(out + 2, "line\nHal: no", 13);                               NetHost_Data(0, out, 15);
+    memcpy(out + 2, "no end", 6);                                       NetHost_Data(0, out, 8);
+    memset(out + 2, 'w', 900); out[902] = 0;                            NetHost_Data(0, out, 903);
+    out[1] = 7; memcpy(out + 2, "team", 5);                             NetHost_Data(0, out, 7);
+    NetHost_Data(0, out, 1); NetHost_Data(0, out, 2);
+    guest_says(0, ""); guest_says(0, "     ");
+    NetHost_Data(5, out, 7);                                            /* nobody */
+    frames(1);
+    CHECK(heard(from)[0] == '\0');
+
+    /* As much as he likes, and that is not heard: so many at once, then one now and then. */
+    g_later += 60.0;
+    from = g_sent;
+    for (i = 0; i < 500; i++) { snprintf(line, sizeof line, "%d", i); guest_says(0, line); }
+    frames(1);
+    for (i = was = 0; heard(from)[i] != '\0'; i++) was += heard(from)[i] == '|';
+    printf("  500 lines at once: %d are heard\n", was);
+    CHECK(was == NETSAY_AT_ONCE + 2);
+    g_later += NETSAY_EVERY + 0.01;
+    from = g_sent; guest_says(0, "a"); guest_says(0, "b"); frames(1);
+    CHECK(strcmp(heard(from), "Ann: a|") == 0);
+    from = g_sent; Console_StuffCmd("say mine", 1); frames(2);          /* and it is his limit, not everybody's */
+    CHECK(strcmp(heard(from), "Hal: mine|") == 0);
+
+    /* Only the team. A third player, the computer's, who is in neither way. */
+    g_later += 60.0;
+    wp->teamplay = 1; wp->p[0].team = 1; wp->p[1].team = 2;
+    from = g_sent; was = (int)strlen(page(18));
+    guest_says(1, "to us"); frames(1);
+    CHECK(strcmp(heard(from), "Ann: [TEAM] to us|") == 0 && strstr(page(18), "to us") == NULL);
+    from = g_sent; Console_StuffCmd("sayteam alone", 1); frames(2);
+    CHECK(heard(from)[0] == '\0' && strcmp(page(1), "Hal: [TEAM] alone|") == 0);
+    wp->p[0].team = 2;
+    from = g_sent; Console_StuffCmd("sayteam both", 1); frames(2);
+    CHECK(strcmp(heard(from), "Hal: [TEAM] both|") == 0 && strcmp(page(1), "Hal: [TEAM] both|") == 0);
+    wp->teamplay = teamplay; wp->p[0].team = wp->p[1].team = 0;
+    g_later += 60.0;
+}
+
+static void key(pal_key k) { Engine_HandleKey(k, 1); Engine_HandleKey(k, 0); }
+static void type(const char *s) { for (; *s != '\0'; s++) CHECK(EngineChat_Char((unsigned char)*s) == 1); }
+static int  lettered(void)               /* something is where the line is written, 28, 50 */
+{
+    static uint8_t line[320 * 200];
+    uint8_t *fb;
+    int      stride, h, i, n = 0;
+
+    frames(1);
+    if (PAL_Video_GetFramebuffer(&fb, &stride, &h) != PAL_OK) return 0;
+    memset(line, 0, sizeof line);
+    (void)EngineChat_Draw(line, 320, 200, Menu_Font(), 0);
+    for (i = 0; stride == 320 && i < 320 * 200; i++) {
+        if (line[i] != 0 && line[i] != fb[i]) return 0;
+        n += line[i] != 0;
+    }
+    return n;
+}
+
+/* The line on the PC: T, the letters, Enter or Escape, while the game goes on. */
+static void test_line(void)
+{
+    const float x = at(0, 0), y = at(0, 1);
+    float       clock;
+    int         from;
+
+    CHECK(EngineChat_Line() == NULL && EngineChat_Char('a') == 0 && EngineChat_Key(PAL_KEY_A) == 0);
+    key(PAL_KEY_T); frames(2);
+    CHECK(EngineChat_Line() != NULL && EngineChat_Line()[0] == '\0');
+    clock = World_Time(W);
+    Engine_HandleKey(PAL_KEY_W, 1); type("w"); Engine_HandleKey(PAL_KEY_SPACE, 1); type(" ");
+    Engine_HandleKey(PAL_KEY_P, 1); type("p");                          /* the PDD's key */
+    frames(15);
+    CHECK(World_Time(W) > clock + 0.4f && fabsf(at(0, 0) - x) + fabsf(at(0, 1) - y) < 1.0f && EnginePlayers_Pdd()->openSection < 0);
+    Engine_HandleKey(PAL_KEY_W, 0); Engine_HandleKey(PAL_KEY_SPACE, 0); Engine_HandleKey(PAL_KEY_P, 0);
+    CHECK(lettered() > 40);
+    key(PAL_KEY_BACKSPACE); type("o; ran\x01\xe4%s\"");
+    CHECK(strcmp(EngineChat_Line(), "w o; ran%s\"") == 0);
+    from = g_sent; key(PAL_KEY_ENTER); frames(2);
+    CHECK(EngineChat_Line() == NULL && strcmp(heard(from), "Hal: w o; ran%s\"|") == 0 && g_ran == 0 && !Menu_IsOpen());
+
+    key(PAL_KEY_T); frames(1); type("never mind");                      /* given up, and the menu stays shut */
+    from = g_sent; key(PAL_KEY_ESCAPE); frames(2);
+    CHECK(EngineChat_Line() == NULL && heard(from)[0] == '\0' && !Menu_IsOpen());
+    key(PAL_KEY_T); frames(1);
+    from = g_sent; key(PAL_KEY_ENTER); frames(2);                       /* nothing written, nothing said */
+    CHECK(EngineChat_Line() == NULL && heard(from)[0] == '\0');
+
+    /* The arrows still are the player's. */
+    key(PAL_KEY_T); frames(1);
+    Engine_HandleKey(PAL_KEY_UP, 1); frames(15); Engine_HandleKey(PAL_KEY_UP, 0);
+    CHECK(EngineChat_Line() != NULL && hypotf(at(0, 0) - x, at(0, 1) - y) > 10.0f);
+    for (from = 0; from < 100; from++) type("m");
+    CHECK(strlen(EngineChat_Line()) == ENGINE_NET_SAID && lettered() > 100);     /* its end is on the screen */
+    /* On the PDD's Talk page it is there. */
+    key(PAL_KEY_ESCAPE);
+    EnginePlayers_Pdd()->openSection = PDD_MAP;
+    key(PAL_KEY_T); frames(1); type("here");
+    CHECK(EnginePlayers_Pdd()->openSection == PDD_TALK && EngineChat_Draw((uint8_t[1]){ 0 }, 1, 1, Menu_Font(), 0) == 0);
+    {
+        static uint8_t a[320 * 135], b[320 * 135];
+
+        CHECK(Engine_DrawPdd(a, 320, 135, 135, 0.0f) > 0);
+        type("!");
+        CHECK(Engine_DrawPdd(b, 320, 135, 135, 0.0f) > 0 && memcmp(a, b, sizeof a) != 0);
+    }
+    key(PAL_KEY_ESCAPE); frames(1);
+    CHECK(EngineChat_Line() == NULL && EnginePlayers_Pdd()->openSection == PDD_TALK);
+    key(PAL_KEY_ENTER); frames(1);                                      /* and there Enter begins one */
+    CHECK(EngineChat_Line() != NULL);
+    Menu_Open(); frames(1);                                             /* something else comes: it is given up */
+    CHECK(EngineChat_Line() == NULL);
+    Menu_Close();
+    EnginePlayers_Pdd()->openSection = -1;
+    frames(1);
+}
+
 static void test_host(void)
 {
     EngineNetRules r;
@@ -151,6 +360,7 @@ static void test_host(void)
     CHECK(n == 1 && strcmp(level.name, "KAW3") == 0 && level.map == EngineNet_MapSum() && level.rule[NETRULE_TYPE] == 1.0f);
     g_epoch = level.epoch;
     input(1, 1.0f, 0.0f, 0u, 0);                                /* before he is ready: nothing */
+    guest_says(0, "too early");
     frames(3);
     ready.epoch = (uint8_t)(level.epoch + 1);
     ready.map = level.map;
@@ -163,6 +373,9 @@ static void test_host(void)
     NetHost_Data(0, out, NetMsg_WriteReady(out, &ready));
     frames(20);
     CHECK(g_sent > 40 && last_body() >= 0);
+    test_say_host();
+    test_line();
+    input(1, 0.0f, 0.0f, 0u, last_body()); frames(5);
 
     /* Nobody is faster for sending more; and his direction is the one he says, if he knows of his last beginning. */
     one = way(1);
@@ -400,6 +613,18 @@ static void test_client(void)
     EngineLevel_Save(3, "no");
     EngineNet_Key(INVENTORY_NEXT_WEAPON);
     CHECK(g_last[0] == NETMSG_ASK && g_last[1] == NETASK_KEY);
+    {                                                   /* what he says goes to the host, and shows when that sends it */
+        NetMsgSay m;
+        const int now = Hud_Effects_AltCount();
+
+        Console_StuffCmd("say hello; ran", 1); frames(1);
+        CHECK(EngineNet_Say("  caf\xc3\xa9 \"ran; %s\"", 1) == 1);
+        CHECK(NetMsg_ReadSay(g_last, g_lastSize, &m) && m.team == 1 && strcmp(m.text, "caf \"ran; %s\"") == 0);
+        CHECK(Hud_Effects_AltCount() == now && EngineNet_Say("   ", 0) == 0);
+        for (i = k = 0; i < 50; i++) k += EngineNet_Say("again", 0);
+        CHECK(k == NETSAY_AT_ONCE - 2);                 /* two were said above; he is not so fast either */
+        frames(1);
+    }
     Console_StuffCmd("WARPTO KAW1", 0);                 /* not for him to say */
     frames(3);
     CHECK(EngineNet_Joined() && EngineLevel_SameName(Engine_LevelName(), "KAW3"));
@@ -422,6 +647,7 @@ static void test_client(void)
     CHECK(Console_GetFloat("in_ForwardSpeed", 0.0f) == speed);
     NetG.open = 0;
     EngineNet_Stop();
+    CHECK(!EngineNet_CanSay() && EngineNet_Say("nobody", 0) == 0);
     CHECK(!EngineNet_Active() && !EngineLevel_InGame() && Engine_FindPlayerSlot() < 0 && !EnginePlayers_Table()->p[1].active);
     g_own = 0;
 

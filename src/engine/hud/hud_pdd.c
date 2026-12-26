@@ -432,6 +432,28 @@ static void notes(Pen *p)
     }
 }
 
+/* 0x420c30. A line that has no room shows its end, where it is written. */
+static void talk(Pen *p)
+{
+    const int next = Hud_Effects_AltWindowNext();
+    char      line[HUD_ALT_CHUNK + 1];
+    size_t    n;
+    int       i;
+
+    if (!p->in->chat) {
+        nothing(p, "Chat Not Available");
+        return;
+    }
+    for (i = 0; i < Hud_Effects_AltWindowCount(); i++)
+        if (i != next && Hud_Effects_AltWindowLine(i, line, (int)sizeof line))
+            text(p, S_GREEN, line, MID_X + 5, 10 + i * LINE, 0);
+    if (p->in->writing == NULL)
+        return;
+    n = strlen(p->in->writing);
+    snprintf(line, sizeof line, "%s%s", p->in->writing + (n > HUD_ALT_CHUNK - 1u ? n - (HUD_ALT_CHUNK - 1u) : 0u), blink(p, 1.0f, 0.5f) ? "_" : "");
+    text(p, S_RED, line, MID_X + 5, 10 + next * LINE, 0);
+}
+
 int Hud_PddDraw(uint8_t *fb, int w, int h, int panelRows, const Hud_PddInput *in)
 {
     static const uint8_t tab[PDD_SECTIONS][2] = {
@@ -486,7 +508,7 @@ int Hud_PddDraw(uint8_t *fb, int w, int h, int panelRows, const Hud_PddInput *in
     case PDD_MAP:   maps(p);  break;
     case PDD_LINK:  links(p); break;
     case PDD_NOTES: notes(p); break;
-    default:        nothing(p, "Chat Not Available"); break;
+    default:        talk(p);  break;
     }
 
     (void)art(p, S_LEFT, 0, 0, 0);

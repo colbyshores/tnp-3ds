@@ -87,6 +87,7 @@
  * Provenance: spec-derived (GPL v2 posture), see engine_subsystems.h.
  */
 #include "engine_camera.h"
+#include "engine_chat.h"
 #include "engine_demo.h"
 #include "engine_flic.h"
 #include "engine_players.h"
@@ -1880,6 +1881,8 @@ int Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows, float time)
     in.level = g_level_name;
     in.choiceCount = EngineLevel_Choices(&in.choices, &in.choice);
     in.time = time;
+    in.chat = EngineNet_CanSay();
+    in.writing = EngineChat_Line();
     return Hud_PddDraw(fb, w, h, panelRows, &in);
 }
 
@@ -1930,6 +1933,8 @@ static int engine_statbar(uint8_t *fb, int w, int h, const Hud_State *st)
     if (EngineLevel_NetGame() != 0 && !Engine_HasSecondScreen() && !Menu_IsOpen() &&
         (EngineLevel_State() == ENGINE_LEVEL_ENDED || Hud_Scores_Shown()))
         n += Hud_Scores_Draw(fb, w, h, EnginePlayers_Table(), EngineLevel_NetGame(), EnginePlayers_Local(), menu_level_title(), Menu_Font());
+    if (!Menu_IsOpen())
+        n += EngineChat_Draw(fb, w, h, Menu_Font(), Engine_TotalTime() - floor(Engine_TotalTime()) > 0.5);
     /* A recording has its own player's numbers; there is no other player then. */
     return n + Hud_DrawStatbar(fb, w, h, EngineDemo_Stat() != NULL ? EngineDemo_Stat()
                                                                      : Engine_StatState(), g_scripts_rpc,
@@ -1946,7 +1951,11 @@ static int menu_slot_text(int slot, char *out, size_t cap)
     return 1;
 }
 
-static void engine_char(int c) { Menu_TypeChar(c); }
+static void engine_char(int c)
+{
+    if (!EngineChat_Char(c))
+        Menu_TypeChar(c);
+}
 
 /* The remap screen has the keyboard: Escape gives up, y or Enter confirms. */
 static void capture_key(pal_key key)
@@ -2011,6 +2020,8 @@ void Engine_HandleKey(pal_key key, int down)
     }
     if (Engine_FlicKey(key, repeat))    /* 0x43aea0 asks the queue before all others */
         return;
+    if (EngineChat_Key(key))            /* a line for the others is being written */
+        return;
     key = answer_key(key);
     if (key == PAL_KEY_NONE)
         return;
@@ -2029,6 +2040,10 @@ void Engine_HandleKey(pal_key key, int down)
             return;
     }
     if (game && running) {
+        if (key == PAL_KEY_ENTER && EnginePlayers_Pdd()->openSection == PDD_TALK && EngineNet_CanSay()) {
+            EngineChat_Open();
+            return;
+        }
         for (i = 0; i < sizeof k / sizeof k[0]; i++)
             if (k[i].key == key && Hud_PddInputKey(EnginePlayers_Pdd(), Engine_StatState(), k[i].pdd))
                 return;
@@ -2043,8 +2058,8 @@ void Engine_HandleKey(pal_key key, int down)
             Input_RunBinding((int)key);
         return;
     }
-    /* At an exit the keys choose, but saving and loading stay possible (F1 to F12). */
-    if (game && key >= PAL_KEY_F1 && key <= PAL_KEY_F12)
+    /* At an exit the keys choose, but saving and loading stay possible (F1 to F12), and talking, also over the scores at the end. */
+    if (game && ((key >= PAL_KEY_F1 && key <= PAL_KEY_F12) || strcmp(Bind_Get((int)key), "talktoggle") == 0))
         Input_RunBinding((int)key);
     /* A key pressed for the menu or at an exit is not also held in the game behind it. */
     if (!ConsoleUI_IsOpen())

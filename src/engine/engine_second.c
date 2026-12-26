@@ -13,6 +13,7 @@
 #include <string.h>
 
 #include "engine_camera.h"
+#include "engine_chat.h"
 #include "engine_demo.h"
 #include "engine_frame.h"
 #include "engine_level.h"
@@ -44,12 +45,13 @@ enum {
 };
 #define DATA_EVERY  2.0                   /* seconds; looked at, and drawn if it differs */
 #define DATA_AT_EXIT 0.25                 /* the markers blink there */
+#define DATA_AT_TALK 0.25                 /* somebody may say something */
 #define DEGREES     57.295780f
 #define QUARTER     1.5707963f
 #define MARKER_LIT  0.5f                  /* a time at which the area maps show the lit marker */
 
 /* What the picture is of. Another one: everything is drawn again. */
-typedef struct { int menu, page, section, choosing, far, first, game; uint32_t level, list; } View;
+typedef struct { int menu, page, section, choosing, far, first, game, chat; uint32_t level, list; } View;
 
 static struct {
     int      state;                       /* 0 not asked, 1 there, -1 none */
@@ -140,6 +142,7 @@ static LowerInput lower_input(void)
     in.first = S.view.first;
     in.game = S.view.game;
     in.left = EngineLevel_ChoiceLeft();
+    in.chat = S.view.chat;
     return in;
 }
 
@@ -202,6 +205,10 @@ static int press_data(int x, int y)
         return 0;
     if (S.view.choosing > 0) {
         Input_QueueMenuAction(k_exit[key]);
+    } else if (S.view.section == PDD_TALK) {
+        if (key != 0 || !S.view.chat)
+            return 0;
+        EngineChat_Open();
     } else if (key >= (S.view.section == PDD_LINK ? 3 : 2)) {
         return 0;                         /* there is none */
     } else {
@@ -243,6 +250,10 @@ static int press(int x, int y)
     }
     switch (S.view.page) {
     case LOWER_MAP:
+        if (Lower_ChatAt(&in, x, y)) {
+            EngineChat_Open();
+            return 1;
+        }
         if (!Lower_ZoomAt(x, y))
             return 0;
         S.view.far = !S.view.far;
@@ -250,7 +261,10 @@ static int press(int x, int y)
     case LOWER_DATA:
         return press_data(x, y);
     case LOWER_SCORES:
-        return 0;
+        if (!Lower_ChatAt(&in, x, y))
+            return 0;
+        EngineChat_Open();
+        return 1;
     default:
         field = Lower_FieldAt(&in, (LowerPage) S.view.page, x, y);
         if (field == LOWER_MORE)
@@ -337,6 +351,7 @@ static void draw_map(void)
     if (stat_now() != NULL)
         Lower_DrawArrow(S.fb, v.x, v.y, S.me.yaw - S.me.up + QUARTER);
     Lower_DrawZoom(S.fb, S.view.far);
+    { const LowerInput in = lower_input(); Lower_DrawChat(S.fb, &in); }
     changed(v.y0, v.y1);
 }
 
@@ -354,6 +369,12 @@ static uint32_t data_signature(void)
 
         h = l != NULL ? hash(h, l->text, strlen(l->text) + 1u) : h * 31u;
     }
+    for (i = 0; S.view.section == PDD_TALK && i < Hud_Effects_AltWindowCount(); i++) {
+        char line[HUD_ALT_CHUNK + 1];
+
+        if (Hud_Effects_AltWindowLine(i, line, (int) sizeof line))
+            h = hash(h, line, strlen(line) + 1u);
+    }
     return h;
 }
 
@@ -363,6 +384,8 @@ static void draw_data(void)
     static const char *const k_only[LOWER_KEYS] = { NULL, NULL, "Travel", "Stay" };
     static const char *const k_page[LOWER_KEYS] = { "Previous", "Next", NULL, NULL };
     static const char *const k_link[LOWER_KEYS] = { "Previous", "Next", "Open", NULL };
+    static const char *const k_talk[LOWER_KEYS] = { "Write", NULL, NULL, NULL };
+    static const char *const k_none[LOWER_KEYS] = { NULL, NULL, NULL, NULL };
     const LowerInput in = lower_input();
     const double     now = PAL_Time_Seconds();
     EnginePdd       *pdd = EnginePlayers_Pdd();
@@ -371,7 +394,7 @@ static void draw_data(void)
 
     if (S.drawn && now < S.next)
         return;
-    S.next = now + (S.view.choosing > 0 ? DATA_AT_EXIT : DATA_EVERY);
+    S.next = now + (S.view.choosing > 0 ? DATA_AT_EXIT : S.view.section == PDD_TALK ? DATA_AT_TALK : DATA_EVERY);
     h = data_signature();
     if (S.drawn && S.view.choosing == 0 && h == S.page)
         return;
@@ -381,7 +404,8 @@ static void draw_data(void)
     (void) Engine_DrawPdd(S.fb + PDD_ROW * LOWER_W, LOWER_W, LOWER_H - PDD_ROW, HUD_PDD_H,
                           S.view.choosing > 0 ? (float) Engine_TotalTime() : MARKER_LIT);
     pdd->openSection = open;
-    Lower_DrawKeys(S.fb, &in, S.view.choosing > 1 ? k_exit : S.view.choosing > 0 ? k_only : S.view.section == PDD_LINK ? k_link : k_page, KEYS_ROW);
+    Lower_DrawKeys(S.fb, &in, S.view.choosing > 1 ? k_exit : S.view.choosing > 0 ? k_only : S.view.section == PDD_LINK ? k_link :
+                   S.view.section != PDD_TALK ? k_page : S.view.chat ? k_talk : k_none, KEYS_ROW);
     changed(PDD_ROW, LOWER_BOTTOM - 2);
 }
 
@@ -413,6 +437,7 @@ static void draw_scores(void)
         return;
     S.page = h;
     Lower_DrawScores(S.fb, &in, wp, EnginePlayers_Local());
+    Lower_DrawChat(S.fb, &in);
     changed(LOWER_TOP, LOWER_BOTTOM - 2);
 }
 
@@ -482,6 +507,7 @@ void Engine_SecondScreen(void)
     S.view.list = S.view.menu ? Menu_ListSerial() : 0u;
     S.view.choosing = EngineLevel_Choices(&levels, &selected);
     S.view.game = EngineLevel_InGame() ? EngineLevel_NetGame() : 0;
+    S.view.chat = EngineNet_CanSay();
     if (S.view.game == 0 && S.view.page == LOWER_SCORES)
         turn_to(LOWER_MAP);
     if (EngineLevel_State() == ENGINE_LEVEL_ENDED && S.view.game != 0 && !S.ended)

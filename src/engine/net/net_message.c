@@ -318,3 +318,26 @@ int NetMsg_ReadAsk(const uint8_t *data, int size, NetMsgAsk *m)
     m->value = (int16_t)Msg_ReadShort(&b);
     return all_read(&b) && m->what < NETASK_COUNT;
 }
+
+int NetMsg_WriteSay(uint8_t *out, const NetMsgSay *m)
+{
+    SizeBuf b = begin(out, NETMSG_SAY);
+
+    if (memchr(m->text, 0, sizeof m->text) == NULL)
+        return 0;
+    Msg_WriteByte(&b, m->team);
+    Msg_WriteString(&b, m->text);
+    return done(&b);
+}
+
+/* Plain letters only, and not nothing but spaces. Nobody makes a command, a path or a format of them. */
+int NetMsg_ReadSay(const uint8_t *data, int size, NetMsgSay *m)
+{
+    SizeBuf b;
+
+    memset(m, 0, sizeof *m);
+    if (!open(&b, data, size, NETMSG_SAY))
+        return 0;
+    m->team = (uint8_t)Msg_ReadByte(&b);
+    return m->team < 2u && text(&b, m->text, NETMSG_SAID, 0) && all_read(&b) && m->text[strspn(m->text, " ")] != '\0';
+}

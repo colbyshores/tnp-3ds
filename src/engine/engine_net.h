@@ -9,7 +9,7 @@
  *   --name NAME           --port N   --local (only this machine, for tests)
  *   --net-bad LOSS DELAY VARY        for tests: what arrives is lost (%), late (ms) and uneven (ms)
  *   --net-trace           a line for every player in every frame, to compare two machines
- * Console: host MAP [game] [score] [minutes] [computer players], connect A.B.C.D [port], disconnect, name.
+ * Console: host MAP [game] [score] [minutes] [computer players], connect A.B.C.D [port], disconnect, name; say, sayteam (engine_chat.h).
  * Kept in the settings: name, net_address (the last one), and what Host Game was set to: host_game, host_map, host_score,
  * host_minutes, host_bots.
  */
@@ -58,6 +58,12 @@ int  EngineNet_View(float origin[3], float *yawDeg, float *pitchDeg, float *roll
 void EngineNet_Answer(int level);       /* at an exit; -1 = stay */
 void EngineNet_Key(InventoryKey key);
 void EngineNet_Choose(int weapon, uint32_t kind, int use);
+
+/* The player here says something: to everybody, or to his team. It becomes "Name: text" on every screen, at the host's word also on
+ * this one. 1 = it is on its way, 0 = there is no game, nothing in it that can be said, or not so fast. engine_chat.h asks for it. */
+#define ENGINE_NET_SAID 64              /* letters at most */
+int  EngineNet_Say(const char *text, int team);
+int  EngineNet_CanSay(void);            /* 1 = in a network game, with the level on the screen */
 
 /* ---- what the simulation tells the host ------------------------------------- */
 
