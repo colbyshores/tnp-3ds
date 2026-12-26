@@ -6,8 +6,8 @@
 #   make public     build/public/tnp.cia, the program to install with nothing of the game in it: the one that is published and that the
 #                   updater fetches. It reads the game from the player's card, as the .3dsx does
 #   make romfs      build/romfs/, what goes into the complete one
-#   make movies     your movies as the console's own kind, build/AVIS/*.moflex (part of "make" when they are there)
-#   make textures   build/HD_3ds.pak, the pack of the remade textures in assets/hd
+#   make movies     your movies as the console's own kind, assets/cache/AVIS/*.moflex (part of "make" when they are there)
+#   make textures   assets/cache/HD_3ds.pak, the pack of the remade textures in assets/hd
 #   make package    build/3ds/tnp/: the program, the movies, the recordings behind the menu, the HD textures; for sdmc:/3ds/tnp/
 #   make clean
 #
@@ -24,6 +24,8 @@ CC      := $(DEVKITARM)/bin/arm-none-eabi-gcc
 TOOLS   := $(DEVKITPRO)/tools/bin
 SRC     := ../..
 OUT     ?= build
+# What is converted from your copy of the game and from assets/hd: kept here between builds, for every OUT, and by "make clean". Not in git.
+CACHE   ?= $(SRC)/../assets/cache
 
 ARCH    := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mfpu=vfp -mtp=soft
 CFLAGS  := $(ARCH) -std=gnu11 -O2 -g -fno-math-errno -fomit-frame-pointer \
@@ -74,18 +76,18 @@ AVIS    ?= $(firstword $(wildcard $(GAME)/TNP/AVIS $(GAME)/tnp/avis $(GAME)/AVIS
 movies:
 	@if [ -z "$(AVIS)" ] || [ ! -d "$(AVIS)" ]; then echo "movies: none in GAME=$(GAME), left out"; \
 	elif ! command -v ffmpeg >/dev/null; then echo "movies: ffmpeg is missing, left out"; \
-	else python3 $(SRC)/../tools/moflex/make.py "$(AVIS)" $(OUT)/AVIS; fi
+	else python3 $(SRC)/../tools/moflex/make.py "$(AVIS)" $(CACHE)/AVIS; fi
 
 # The remade textures: assets/hd's pictures as one pack in the chip's own format.
 textures:
-	@$(SRC)/../tools/hd/packs.sh $(OUT) "$(GAME)" 3ds
+	@$(SRC)/../tools/hd/packs.sh $(CACHE) "$(GAME)" 3ds
 
 # The CD's music, TrackNN.ogg (or .flac, .wav, .mp3) in GAME/Music, in the sound chip's own format.
 MUSIC   ?= $(firstword $(wildcard $(GAME)/Music $(GAME)/music $(GAME)/MUSIC))
 music:
 	@if [ -z "$(MUSIC)" ]; then echo "music: none in GAME=$(GAME), left out"; \
-	elif [ -f $(OUT)/Music/ready ] && [ -z "$$(find "$(MUSIC)" -newer $(OUT)/Music/ready | head -1)" ]; then echo "music: up to date"; \
-	else $(SRC)/../tools/assets/cdmusic.sh "$(MUSIC)" $(OUT)/Music && touch $(OUT)/Music/ready; fi
+	elif [ -f $(CACHE)/Music/ready ] && [ -z "$$(find "$(MUSIC)" -newer $(CACHE)/Music/ready | head -1)" ]; then echo "music: up to date"; \
+	else $(SRC)/../tools/assets/cdmusic.sh "$(MUSIC)" $(CACHE)/Music && touch $(CACHE)/Music/ready; fi
 
 # All of the game as the installed program carries it. Upper-case names: this file system tells them from lower case.
 # If something is missing the build stops, unless PARTIAL=1. Copied over what is there; "make clean" first if something is to be left out that was in before.
@@ -95,10 +97,10 @@ romfs: movies music textures
 	@mkdir -p $(ROMFS)/AVIS $(ROMFS)/Music $(ROMFS)/Textures
 	@cp "$(GAME)/TNP.VPK" "$(GAME)/MAPS.VPK" $(ROMFS)/
 	@for n in 1 2 3; do for f in "$(GAME)"/[Dd][Ee][Mm][Oo]$$n.[Dd][Ee][Mm]; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/DEMO$$n.DEM; done; done
-	@for f in $(OUT)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/AVIS/; done
-	@for f in $(OUT)/Music/*.dsp; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/Music/; done
-	@[ ! -f $(OUT)/HD_3ds.pak ] || cp $(OUT)/HD_3ds.pak $(ROMFS)/Textures/HD.pak
-	@[ ! -f $(OUT)/Original_3ds.pak ] || cp $(OUT)/Original_3ds.pak $(ROMFS)/Textures/Original.pak
+	@for f in $(CACHE)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/AVIS/; done
+	@for f in $(CACHE)/Music/*.dsp; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/Music/; done
+	@[ ! -f $(CACHE)/HD_3ds.pak ] || cp $(CACHE)/HD_3ds.pak $(ROMFS)/Textures/HD.pak
+	@[ ! -f $(CACHE)/Original_3ds.pak ] || cp $(CACHE)/Original_3ds.pak $(ROMFS)/Textures/Original.pak
 	@cd $(ROMFS) && lost=; \
 	for f in AVIS/INTRO1_1.moflex Music/Track02.dsp DEMO1.DEM DEMO2.DEM DEMO3.DEM Textures/HD.pak Textures/Original.pak; do [ -f $$f ] || lost="$$lost $$f"; done; \
 	echo "romfs: $$(ls AVIS | wc -l) movies, $$(ls Music | wc -l) tracks, $$(du -sh . | cut -f1)"; \
@@ -108,10 +110,10 @@ P       := $(OUT)/3ds/tnp
 package: all textures
 	@mkdir -p $(P)/AVIS $(P)/Textures
 	cp $(OUT)/tnp.3dsx $(P)/
-	for f in $(OUT)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(P)/AVIS/; done
+	for f in $(CACHE)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(P)/AVIS/; done
 	for f in "$(GAME)"/[Dd][Ee][Mm][Oo][123].[Dd][Ee][Mm]; do [ ! -f "$$f" ] || cp "$$f" $(P)/; done
-	[ ! -f $(OUT)/HD_3ds.pak ] || cp $(OUT)/HD_3ds.pak $(P)/Textures/HD.pak
-	[ ! -f $(OUT)/Original_3ds.pak ] || cp $(OUT)/Original_3ds.pak $(P)/Textures/Original.pak
+	[ ! -f $(CACHE)/HD_3ds.pak ] || cp $(CACHE)/HD_3ds.pak $(P)/Textures/HD.pak
+	[ ! -f $(CACHE)/Original_3ds.pak ] || cp $(CACHE)/Original_3ds.pak $(P)/Textures/Original.pak
 
 # engine_main.c carries the desktop main(); the console has its own.
 $(OUT)/third_party/%.o: CFLAGS += -w

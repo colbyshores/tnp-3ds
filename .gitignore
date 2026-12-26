@@ -145,3 +145,5 @@ src/engine/render/tests/particle_draw_smoke
 src/pal/n3ds/build/
 *.cia
 *.3dsx
+# Movies, music and textures converted for the 3DS build; most of it is the original game
+assets/cache/

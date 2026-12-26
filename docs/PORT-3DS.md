@@ -30,11 +30,15 @@ What to try on a console, and in which order: `HARDWARE-TEST.md`.
 The engine core and `src/asset` compile unmodified; everything console-specific is in
 `src/pal/n3ds/`.
 
+**Converted files are kept in `assets/cache/`** (215 MB: movies, music, both texture packs), for every build folder and through `make clean`; only
+what is new or changed is converted again. With them `make cia` takes a minute or two instead of a good half hour. Git ignores the folder, because
+most of it is the original game. `CACHE=` names another one.
+
 **HD textures**: `package` makes the pack of the pictures in `assets/hd` (`tools/hd/packs.sh`; needs python3 with numpy and Pillow). The
 first time takes some minutes, afterwards it is only made anew when a picture has changed.
 
 **Movies and recordings** come from your copy of the game (`GAME=` a directory with `DEMO1.DEM` and `TNP/AVIS`, else `TC/`). Every
-build makes the console's own kind of movie of the `.AVI` files that are new (`build/AVIS/*.moflex`, 20 MB for 29 movies; needs
+build makes the console's own kind of movie of the `.AVI` files that are new (`assets/cache/AVIS/*.moflex`, 20 MB for 29 movies; needs
 ffmpeg), and `package` puts them and the three recordings beside the program. The recordings are what plays behind the menu; without
 them the first level stands there. Movies that are missing are skipped. There are 29; the
 Steam version (app 2057910) has them all (`GAME="…/steamapps/common/Take No Prisoners"`), some copies only 14: without the logos, half
