@@ -7,7 +7,8 @@
  *
  * Link with -Wl,--wrap= PAL_Video_SecondScreen, PAL_Video_PresentSecond, PAL_Input_Touch,
  * PAL_Input_Gamepad, PAL_Input_SetMouseHandler, PAL_Time_Seconds, PAL_FS_Flush,
- * Engine_FlicFrame, EngineLevel_State.
+ * Engine_FlicFrame, EngineLevel_State, PAL_Input_KeyboardOpen, PAL_Input_KeyboardDone,
+ * PAL_Video_Away, PAL_Video_Update, PAL_Video_GetFramebuffer.
  * Usage: engine_second_selftest TNP.VPK MAPS.VPK (absolute paths), in an empty directory.
  *
  * Provenance: original.
@@ -22,6 +23,7 @@
 #include "console/console.h"
 #include "engine_frame.h"
 #include "engine_level.h"
+#include "engine_net_local.h"
 #include "engine_players.h"
 #include "engine_second.h"
 #include "engine_subsystems.h"
@@ -35,6 +37,7 @@
 #include "menu/menu.h"
 #include "render/video_sink.h"
 #include "scene/scene.h"
+#include "world/world.h"
 
 static int g_checks, g_fails;
 #define CHECK(c) do { g_checks++; if (!(c)) { g_fails++; \
@@ -46,12 +49,31 @@ static uint8_t g_picture[W * H];
 static int     g_presents, g_rows, g_touch, g_x, g_y, g_asked, g_full, g_height = H;
 static double  g_now = 100.0;
 
+/* The console's own keyboard: while it is up nothing may be drawn. */
+static int  g_away, g_opened, g_written, g_unseen, g_asks;      /* g_written: what Done says next */
+static char g_board[80];
+int  __wrap_PAL_Input_KeyboardOpen(const char *hint, size_t most) { CHECK(!g_away && hint[0] != '\0' && most == 64u); g_opened++; g_away = 1; return 1; }
+int  __wrap_PAL_Input_KeyboardDone(char *text, size_t cap)
+{
+    const int k = g_written;
+
+    if (!g_away || k == 0) return 0;
+    if (k > 0) snprintf(text, cap, "%s", g_board);
+    g_away = g_written = 0;
+    return k;
+}
+int  __wrap_PAL_Video_Away(void) { return g_away; }
+void __real_PAL_Video_Update(void);
+void __wrap_PAL_Video_Update(void) { g_unseen += g_away; __real_PAL_Video_Update(); }
+pal_result __real_PAL_Video_GetFramebuffer(uint8_t **p, int *stride, int *h);
+pal_result __wrap_PAL_Video_GetFramebuffer(uint8_t **p, int *stride, int *h) { g_asks += g_away; return __real_PAL_Video_GetFramebuffer(p, stride, h); }
+
 pal_result __real_PAL_FS_Flush(pal_file f);
 int        __wrap_PAL_Video_SecondScreen(int *w, int *h) { g_asked++; *w = W; *h = g_height; return 1; }
 /* The screen: it gets the rows it is told of, and the others must be as it has them. */
 pal_result __wrap_PAL_Video_PresentSecond(const uint8_t *p, int w, int h, int from, int to)
 {
-    CHECK(w == W && h == H && from >= 0 && from < to && to <= H);
+    CHECK(w == W && h == H && from >= 0 && from < to && to <= H && !g_away);
     memcpy(g_picture + from * W, p + from * W, (size_t)(to - from) * W);
     CHECK(memcmp(g_picture, p, sizeof g_picture) == 0);
     g_presents++;
@@ -540,6 +562,84 @@ static void test_net(void)
     g_ended = 0; still(3); CHECK(lit(0));
 }
 
+/* The key for talking, and a game that goes on while the console's keyboard has the screens. */
+static void test_chat(void)
+{
+    const char    *why = "";
+    static uint8_t rest[W * H];
+    NetMsgSay      m;
+    uint32_t       before, talk;
+    float          clock;
+    int            i, n, lines;
+
+    touch(30, 180); CHECK(g_opened == 0);               /* alone there is none */
+    Console_StuffCmd("hostmap KAW3 1", 0); still(4);
+    CHECK(EnginePlayers_Join("Ann", 0, 0, &why) == 1);
+    snprintf(EnginePlayers_Table()->p[0].name, sizeof EnginePlayers_Table()->p[0].name, "Hal");
+    touch(20, B_ROW); touch(30, 180); CHECK(g_opened == 0);     /* nor before the game is open to others */
+    before = page();
+    NetG.role = NETROLE_HOST;
+    CHECK(NetHost_Open() == 1);
+    NetG.open = 1;
+    still(4);
+    CHECK(page() != before && g_picture[180 * W + 14] == 232);  /* it is there now, and lit */
+    memcpy(rest, g_picture, sizeof rest);
+    touch(290, B_ROW);
+    for (i = n = 0; i < 20; i++) n += memcmp(rest + (172 + i) * W + 10, g_picture + (172 + i) * W + 10, 37) == 0;
+    CHECK(n == 20);                                     /* on the scores' page it is the same key in the same place */
+
+    /* It is pressed there. The game goes on, without a picture and without the finger. */
+    press(30, 180);
+    CHECK(g_opened == 0);                               /* never while a picture is being made */
+    lift();
+    CHECK(g_opened == 1 && g_away);
+    clock = World_Time(Engine_World());
+    g_presents = g_unseen = g_asks = 0;
+    g_touch = 1; g_x = 200; g_y = B_ROW;
+    for (i = 0; i < 50; i++) frame();
+    g_touch = 0;
+    CHECK(g_presents == 0 && g_unseen == 50 && g_asks == 0 && World_Time(Engine_World()) > clock + 2.0f);
+    lines = Hud_Effects_AltCount();
+    strcpy(g_board, "see you \xc3\xa4t the ; quit"); g_written = 1;
+    frame();
+    CHECK(!g_away && Hud_Effects_AltCount() == lines + 2);
+    { char line[HUD_ALT_CHUNK + 1]; (void)Hud_Effects_AltWindowLine(Hud_Effects_AltWindowNext() - 2, line, (int)sizeof line); CHECK(strcmp(line, "Hal: see you t the ;") == 0); }
+    still(3);
+    CHECK(g_presents > 0 && !Engine_QuitRequested() && g_picture[(LOWER_BAR + 9) * W + 4 * 64 + 20] == 232);      /* still the scores: the finger pressed nothing */
+
+    /* Given up: nothing is said. And a movie or the menu that comes meanwhile waits and draws nothing. */
+    touch(30, 180); CHECK(g_opened == 2 && g_away);
+    g_movie = 1; g_presents = g_asks = 0;
+    still(5); CHECK(g_presents == 0 && g_asks == 0);
+    g_movie = 0;
+    Menu_Open(); still(5); CHECK(g_presents == 0 && g_asks == 0);
+    Menu_Close();
+    lines = Hud_Effects_AltCount();
+    g_written = -1; still(3);
+    CHECK(!g_away && Hud_Effects_AltCount() == lines && g_opened == 2);
+
+    /* The Talk page: the lines, and its own key; a new line is there soon. */
+    touch(224, B_ROW); touch(TAB_R, TAB(3)); talk = page();
+    memset(&m, 0, sizeof m); strcpy(m.text, "over here");
+    NetHost_Say(1, &m); still(8);
+    CHECK(page() != talk);
+    touch(120, 185); CHECK(g_opened == 2);
+    touch(40, 185);  CHECK(g_opened == 3 && g_away);
+    /* The game is over while he writes: what he has written is for nobody, and the menu is there. */
+    NetG.open = 0; NetHost_Close(); NetG.role = NETROLE_NONE;
+    EnginePlayers_LeaveAll();
+    EngineLevel_LeaveGame(0);
+    lines = Hud_Effects_AltCount();
+    still(5); CHECK(g_away && Menu_IsOpen());
+    g_written = 1; still(3);
+    CHECK(!g_away && Hud_Effects_AltCount() == lines);
+    Menu_Close();
+    EngineLevel_NewGame(); still(8);
+    touch(B_DATA, B_ROW); touch(TAB_R, TAB(3)); talk = page();  /* alone: "Chat Not Available", and no key */
+    touch(40, 185); CHECK(g_opened == 3 && page() == talk);
+    touch(TAB_R, TAB(0)); touch(B_MAP, B_ROW);
+}
+
 static void test_screen(void)
 {
     Engine_SetFixedStep(0.05);
@@ -552,6 +652,7 @@ static void test_screen(void)
     test_exit();
     test_map();
     test_net();
+    test_chat();
     CHECK(g_asked == 1);
     /* Ended and begun again, as with another start of the engine. */
     Engine_SecondFree();

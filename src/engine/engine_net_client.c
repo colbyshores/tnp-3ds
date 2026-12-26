@@ -302,6 +302,12 @@ static void ev_text(SizeBuf *b)
         if ((text[i] < ' ' || text[i] > '~') && text[i] != '\n')
             text[i] = ' ';
     Hud_Effects_RouteText(channel, text, time, flags);
+    if (channel == NET_TEXT_CHANNEL_CENTER_ALT) {       /* somebody has said it (NetHost_Say): how much, not what */
+        char line[40];
+
+        snprintf(line, sizeof line, "CHAT: heard %d letters", (int)strlen(text));
+        PAL_Log(line);
+    }
 }
 
 static void ev_players(SizeBuf *b)
@@ -1087,6 +1093,13 @@ void EngineNet_Choose(int weapon, uint32_t kind, int use)
     for (bit = 0; bit < 32 && (kind >> bit & 1u) == 0u; bit++) ;
     if (bit < 32)
         ask(weapon ? NETASK_WEAPON : use ? NETASK_USE : NETASK_ITEM, bit);
+}
+
+int NetClient_Say(const NetMsgSay *m)
+{
+    uint8_t out[NET_STATE_BYTES];
+
+    return N != NULL && N->level && EngineNet_Send(0, out, NetMsg_WriteSay(out, m), 1);
 }
 
 void NetClient_Line(char *out, int cap)

@@ -103,6 +103,8 @@ Status legend: **lifted** = behavior ported and tested; **partial** = some paths
 | `0x494aec`-`0x494c74` | collision outline without inward corners | `map/map.c` `Map_ConvexOutline` | `actor-physics.md` |
 | `0x464310`, `0x45fb00`, `0x46e9d0`, `0x46c290` | world queries of the scripts | `world/world_query.c` | `script-prims.md` |
 | `0x473fb0`/`0x474090`, `0x4815e0`, `0x473db0`, `0x44d790` | WARPTO, `map`, `reload`, player spawn | `engine_level.c` | `level-players-camera.md` |
+| `0x417930`, `0x417a80`, `0x421420`, `0x41dad0`, `0x4211f0`, `0x420c30` | `say`, `sayteam`, `talktoggle`, the line that is written, the PDD's Talk page | `engine_chat.c`, `hud/hud_pdd.c` | not audited yet |
+| `0x47c510` (0x46), `0x47d0d0` | what is said, in pieces of 23 letters, to all or the team | `engine_net_host.c` `NetHost_Say` | not audited yet |
 | `0x472c30`, `0x473670`, `0x47db10` | save, load, saved rules (content, not format) | `save/save.c` | `save-menu-pdd.md` |
 | `0x414e90` | `CAM_Init`, camera actor | `engine_camera.c` | `level-players-camera.md` |
 | `0x476d30`, `0x477120`, `0x477470` | recordings: format, playback (reading only) | `net/demo.c`, `engine_demo.c` | `demo-parity.md`, `formats/dem.md` |

@@ -292,6 +292,7 @@ void PAL_Gpu_Close(void)
 
     if (G == NULL)
         return;
+    n3ds_board_wait();                    /* it has the chip */
     PAL_Gpu_Wait();
     n3ds_gpu_idle();
     if (G->pictures > 0u) {
@@ -916,7 +917,7 @@ void PAL_Gpu_Wait(void)
 
 void PAL_Gpu_Show(const pal_gpu_picture *p)
 {
-    if (G == NULL)
+    if (G == NULL || PAL_Video_Away())
         return;
     PAL_Gpu_Wait();
     n3ds_top_turn();                      /* the last picture is finished; HOME; the wait for the right moment */

@@ -75,7 +75,7 @@ twocores|p|$LINK -D_DEFAULT_SOURCE -DPAL_JOBS_PTHREAD -Wl,--wrap=PAL_Video_GetFr
 parity||make -s -C $W/tools/parity selftest
 saves|p|$LINK save/tests/save_selftest.c $LIBS -o $W/savet && mkdir -p $W/save2 && cd $W/save2 && $W/savet $T $M 100
 settings|p|$LINK input/tests/settings_selftest.c $LIBS -o $W/settings && mkdir -p $W/save4 && cd $W/save4 && set -o pipefail && $W/settings $T $M 2>&1 | grep -av 'INFO: frame'
-second|p|$LINK $(for f in PAL_Video_SecondScreen PAL_Video_PresentSecond PAL_Input_Touch PAL_Input_Gamepad PAL_Input_SetMouseHandler PAL_Time_Seconds PAL_FS_Flush Engine_FlicFrame EngineLevel_State; do printf -- '-Wl,--wrap=%s ' $f; done)tests/engine_second_selftest.c $LIBS -o $W/second && mkdir -p $W/save8 && cd $W/save8 && set -o pipefail && { $W/second $T $M nosize && $W/second $T $M; } 2>&1 | grep -av 'INFO: frame'
+second|p|$LINK $(for f in PAL_Video_SecondScreen PAL_Video_PresentSecond PAL_Input_Touch PAL_Input_Gamepad PAL_Input_SetMouseHandler PAL_Time_Seconds PAL_FS_Flush Engine_FlicFrame EngineLevel_State PAL_Input_KeyboardOpen PAL_Input_KeyboardDone PAL_Video_Away PAL_Video_Update PAL_Video_GetFramebuffer; do printf -- '-Wl,--wrap=%s ' $f; done)tests/engine_second_selftest.c $LIBS -o $W/second && mkdir -p $W/save8 && cd $W/save8 && set -o pipefail && { $W/second $T $M nosize && $W/second $T $M; } 2>&1 | grep -av 'INFO: frame'
 save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY PRISON
 tools|p|make -s -C $W/tools/assets test
 bot-accepts||bash $W/tools/playthrough/tests/play_refuses_test.sh $W/tools/playthrough/play.py && echo "7 checks: OK"

@@ -682,6 +682,7 @@ static void test_messages(void)
     NetMsgWelcome w1 = { 3, 0x9abcdef0u, 7 }, w2;
     NetMsgLevel   l1 = { 4, 0xffffffffu, 3, { 1.0f, 20.0f, 0.0f }, "KAW3" }, l2;
     NetMsgReady   r1 = { 9, 77u }, r2;
+    NetMsgSay     s1, s2;
     int           n, k, cut = 0, i;
 
     memset(&i1, 0, sizeof i1);
@@ -718,7 +719,22 @@ static void test_messages(void)
     ROUND(NetMsg_WriteWelcome, NetMsg_ReadWelcome, w1, w2, cut);
     ROUND(NetMsg_WriteLevel, NetMsg_ReadLevel, l1, l2, cut);
     ROUND(NetMsg_WriteReady, NetMsg_ReadReady, r1, r2, cut);
+    memset(&s1, 0, sizeof s1); s1.team = 1; strcpy(s1.text, "a; quit \"x\" %s %n");       /* plain letters, whatever they mean elsewhere */
+    ROUND(NetMsg_WriteSay, NetMsg_ReadSay, s1, s2, cut);
+    memset(s1.text, 'w', NETMSG_SAID - 1);                                          /* the longest one */
+    ROUND(NetMsg_WriteSay, NetMsg_ReadSay, s1, s2, cut);
     CHECK(cut == 0);
+    b[0] = NETMSG_SAY; b[1] = 0; memset(b + 2, 'w', NETMSG_SAID); b[2 + NETMSG_SAID] = 0;                   /* one letter more */
+    CHECK(!NetMsg_ReadSay(b, 3 + NETMSG_SAID, &s2) && !NetMsg_ReadSay(b, 2 + NETMSG_SAID, &s2));
+    memset(s1.text, 'w', NETMSG_SAID); CHECK(NetMsg_WriteSay(b, &s1) == 0);
+    for (k = 1; k < 256; k++) {
+        memset(&s1, 0, sizeof s1); strcpy(s1.text, "a.b"); s1.text[1] = (char)k;
+        n = NetMsg_WriteSay(b, &s1);
+        CHECK(NetMsg_ReadSay(b, n, &s2) == (k >= ' ' && k <= '~'));
+    }
+    strcpy(s1.text, "   "); n = NetMsg_WriteSay(b, &s1); CHECK(!NetMsg_ReadSay(b, n, &s2));
+    s1.text[0] = '\0';      n = NetMsg_WriteSay(b, &s1); CHECK(!NetMsg_ReadSay(b, n, &s2));
+    strcpy(s1.text, "a"); s1.team = 2; n = NetMsg_WriteSay(b, &s1); CHECK(!NetMsg_ReadSay(b, n, &s2));
     strcpy(l1.name, "..\\X");  n = NetMsg_WriteLevel(b, &l1); CHECK(!NetMsg_ReadLevel(b, n, &l2));      /* it becomes a path */
     strcpy(h1.name, "a\nb");   n = NetMsg_WriteHello(b, &h1); CHECK(!NetMsg_ReadHello(b, n, &h2));
     for (i = 0; i < 100000; i++) {
@@ -727,6 +743,8 @@ static void test_messages(void)
         b[0] = (uint8_t)(1 + i % 7);
         (void)NetMsg_ReadInput(b, n, &i2); (void)NetMsg_ReadEvents(b, n, &e2); (void)NetMsg_ReadHello(b, n, &h2);
         (void)NetMsg_ReadWelcome(b, n, &w2); (void)NetMsg_ReadLevel(b, n, &l2); (void)NetMsg_ReadReady(b, n, &r2);
+        b[0] = NETMSG_SAY; if (i % 3 != 0) b[1] &= 1;
+        if (NetMsg_ReadSay(b, n, &s2)) CHECK(s2.team < 2 && strlen(s2.text) < NETMSG_SAID);
     }
 }
 

@@ -93,6 +93,7 @@ void EnginePlayers_SetRemote(const EnginePlayersRemote *r);          /* NULL = n
 void EnginePlayers_TellGameOver(void);
 /* Words of the engine's own for everybody (0x478b70). */
 void EnginePlayers_Tell(float time, int flags, int channel, const char *text);
+void EnginePlayers_TellOne(int player, float time, int flags, int channel, const char *text);
 
 /* The level's entities are about to be replaced: forget entity slots, zero scores. */
 void EnginePlayers_OnLevelReset(void);

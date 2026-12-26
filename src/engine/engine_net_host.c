@@ -30,7 +30,9 @@
 #include "engine_players.h"
 #include "engine_subsystems.h"
 #include "entity/entity.h"
+#include "hud/hud_effects.h"
 #include "input/input.h"
+#include "net/net_effects.h"
 #include "net/sizebuf.h"
 #include "net/stat_live.h"
 #include "net/stat_write.h"
@@ -85,6 +87,7 @@ static struct Host {
     uint8_t      list[NETMSG_EVENT_BYTES], game[16];    /* the last NETEV_PLAYERS and NETEV_GAME */
     int          listSize, gameSize;
     struct { int slot, sound; } loop[LOOPS];            /* sound 0 = none here */
+    NetSaid      said[ENGINE_PLAYERS_MAX];
 } *H;
 
 /* ---- what is to be told ----------------------------------------------------------------- */
@@ -461,6 +464,7 @@ static void let_in(Guest *g)
             throw_out(g, NETGONE_ENDED);
         return;
     }
+    memset(&H->said[g->player], 0, sizeof H->said[g->player]);
     m.protocol = NET_LINK_PROTOCOL;
     m.scripts = EngineNet_ScriptsSum();
     m.client = (uint8_t)g->player;
@@ -601,6 +605,46 @@ static void ask(Guest *g, const uint8_t *data, int size)
     }
 }
 
+/*
+ * SV_HandleMsgs 0x47c510, MESSAGE and MESSAGETO: "name: text" for four seconds in the colour of his team, cut at a space so that
+ * each piece has room in a line of the screen, and into the lines of the PDD's Talk page (channel 2). SayTeam 0x417a80 puts
+ * "[TEAM] " in front and sends it to everybody with his team's number, himself among them.
+ * PORT DECISIONS: a word that is longer than a line is cut; retail drops it and what comes after. Who says it is the host's
+ * knowledge and not the message's, and he can say only so much. (The original believes any number of lines.) No command is ever
+ * made of it: it is text from here to the screens. The log has who and how much, not what.
+ */
+#define PIECE HUD_CENTERPRINT_CAP
+void NetHost_Say(int player, const NetMsgSay *m)
+{
+    const WorldPlayers *wp = EnginePlayers_Table();
+    const int           team = wp->p[player].team, color = wp->teamplay && team >= 0 && team < WORLD_TEAMS_MAX ? wp->team[team].color & 0xff : 0xff;
+    char                line[NETMSG_NAME + 16 + NETMSG_SAID], piece[PIECE + 1];
+    const char         *at = line;
+    int                 i, n, next;
+
+    if (H == NULL || player < 0 || player >= ENGINE_PLAYERS_MAX || !wp->p[player].active ||
+        !EngineNet_MaySay(&H->said[player], NETSAY_AT_ONCE + 2, PAL_Time_Seconds()))
+        return;
+    snprintf(line, sizeof line, "%.23s: %s%s", wp->p[player].name, m->team ? "[TEAM] " : "", m->text);
+    while (*at != '\0') {
+        n = next = (int)strlen(at);
+        if (n > PIECE) {
+            for (n = PIECE; n > 0 && at[n] != ' '; n--) ;
+            next = n > 0 ? n + 1 : PIECE;
+            n = n > 0 ? n : PIECE;
+        }
+        snprintf(piece, sizeof piece, "%.*s", n, at);
+        at += next;
+        if (!m->team)
+            EnginePlayers_Tell(4.0f, color, NET_TEXT_CHANNEL_CENTER_ALT, piece);
+        for (i = 0; m->team && i < ENGINE_PLAYERS_MAX; i++)
+            if (wp->p[i].active && wp->p[i].team == team)
+                EnginePlayers_TellOne(i, 4.0f, color, NET_TEXT_CHANNEL_CENTER_ALT, piece);
+    }
+    snprintf(line, sizeof line, "CHAT: player %d to %s, %d letters", player, m->team ? "his team" : "all", (int)strlen(m->text));
+    PAL_Log(line);
+}
+
 void NetHost_Data(int peer, const uint8_t *data, int size)
 {
     Guest *g = &H->g[peer];
@@ -611,6 +655,11 @@ void NetHost_Data(int peer, const uint8_t *data, int size)
         input(g, data, size);
     } else if (data[0] == NETMSG_ASK) {
         ask(g, data, size);
+    } else if (data[0] == NETMSG_SAY) {
+        NetMsgSay m;
+
+        if (g->ready && NetMsg_ReadSay(data, size, &m))
+            NetHost_Say(g->player, &m);
     } else if (data[0] == NETMSG_HELLO && !g->hello) {
         if (!NetMsg_ReadHello(data, size, &g->who) || g->who.protocol != NET_LINK_PROTOCOL)
             throw_out(g, NETGONE_NONSENSE);

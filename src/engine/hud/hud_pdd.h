@@ -15,7 +15,8 @@
  *   PD-PD2 `sb_togglepdd` opens and closes it (retail's command; on P, input/bind.h says
  *          why), [ and ] change the section. Retail's letters (W A I E M L N T) are
  *          movement keys here. The section keys while closed do nothing.
- *   PD-PD3 The Talk section is multiplayer chat: "Chat Not Available", as in retail.
+ *   PD-PD3 The Talk section (0x420c30) is what the players say in a network game, else "Chat Not Available". Retail
+ *          writes there with any key; here a line is begun first (engine_chat.h), since letters move the player.
  *
  * Provenance: spec-derived (GPL v2 posture); retail addresses are cited in the code.
  */
@@ -45,6 +46,8 @@ typedef struct Hud_PddInput {
     const int               *choices;       /* level numbers offered at an exit */
     int                      choiceCount, choice;   /* index of the selected one */
     float                    time;          /* any running clock, for blinking */
+    int                      chat;          /* 1 = there are others to talk to */
+    const char              *writing;       /* the line that is being written for them, NULL = none */
 } Hud_PddInput;
 
 typedef enum Hud_PddKey {

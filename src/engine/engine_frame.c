@@ -40,6 +40,7 @@
 #include "engine_frame.h"
 #include "engine_bots.h"
 #include "engine_camera.h"
+#include "engine_chat.h"
 #include "engine_demo.h"
 #include "engine_level.h"
 #include "engine_net.h"
@@ -895,6 +896,16 @@ static int may_leave(void)
            (EnginePlayers_Pdd()->openSection < 0 || Engine_HasSecondScreen());
 }
 
+/* The system's keyboard has the screens (engine_chat.c), and the game with others goes on: what a picture does beside drawing. */
+static void phase_unseen(void)
+{
+    Scene_RunPictures((float)fr.frame_time);
+    if (!EngineNet_Joined())
+        Engine_SyncClactors();
+    (void)Ren_ParticleThink(Engine_Particles(), fr.frame_time > 0.1 ? 0.1f : fr.frame_time >= 0.0 ? (float)fr.frame_time : 0.0f);
+    PAL_Video_Update();                   /* shows nothing then, but keeps the pace */
+}
+
 static void phase_render(void)
 {
     Map        *map = Engine_Map();
@@ -1383,7 +1394,7 @@ void Engine_ProfileReport(void)
 void Engine_Frame(void)
 {
     double now = PAL_Time_Seconds();
-    int    was;
+    int    was, away;
 
     /* Frame time 0x6bc684. Game time is advanced by World_Tick, with the frame time
      * alone and only in a frame that simulates: what 0x480a10 does with 0x6bc64c. */
@@ -1407,11 +1418,13 @@ void Engine_Frame(void)
     was = Prof_Enter(PROF_NET);
     EngineNet_Before((float)fr.frame_time);
     Prof_Leave(was);
+    EngineChat_Frame();
+    away = PAL_Video_Away();                /* nothing may be drawn: no movies and no recordings either, they wait */
     phase_demo_cmds();
     phase_tic_pump();
     was = Prof_Enter(PROF_INPUT);
     EngineScript_Input((int)fr.frame_count);
-    if (Engine_FlicFrame(g_fixed_step)) {   /* a movie is up: the game stands still */
+    if (!away && Engine_FlicFrame(g_fixed_step)) {   /* a movie is up: the game stands still */
         Engine_SecondDark();
         Prof_Leave(was);
         EngineScript_Present((int)fr.frame_count);
@@ -1422,11 +1435,11 @@ void Engine_Frame(void)
     Prof_Leave(was);
     phase_client_update();
     phase_server_update();
-    if (Engine_FlicBusy()) {                /* the level opens with one: not a glimpse of it */
+    if (!away && Engine_FlicBusy()) {       /* the level opens with one: not a glimpse of it */
         profile_frame();
         return;
     }
-    if (Engine_FlicAttract((float)fr.frame_time)) {     /* a recording, with the menu over it */
+    if (!away && Engine_FlicAttract((float)fr.frame_time)) {     /* a recording, with the menu over it */
         g_over = Engine_FlicOver();       /* the recording as the chip has drawn it, with this over it; or NULL */
         Engine_UpdateSubsystems();
         Engine_FollowPowers(EngineDemo_Stat() != NULL ? EngineDemo_Stat()->flags : 0u);
@@ -1469,7 +1482,13 @@ void Engine_Frame(void)
     was = Prof_Enter(PROF_SOUND);
     Engine_UpdateSubsystems();
     Prof_Leave(was);
-    if (Engine_FlicBusy()) {                /* a deferred command started one */
+    if (!away && Engine_FlicBusy()) {       /* a deferred command started one */
+        profile_frame();
+        return;
+    }
+    if (away) {
+        phase_unseen();
+        EngineScript_Present((int)fr.frame_count);
         profile_frame();
         return;
     }

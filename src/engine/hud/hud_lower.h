@@ -32,6 +32,7 @@ typedef struct {
     int                         first;    /* of the things carried, where the page begins (Lower_More) */
     int                         game;     /* rule_netgame: with others there is a fifth button, Scores */
     int                         left;     /* seconds to choose an exit, 0 = no hurry */
+    int                         chat;     /* 1 = there are others to talk to: Map and Scores have a key for it */
 } LowerInput;
 
 /* The pipes around the page, and the buttons with `page` lit. */
@@ -53,12 +54,15 @@ void Lower_DrawArrow(uint8_t *fb, int x, int y, float angle);
 void Lower_DrawKeys(uint8_t *fb, const LowerInput *in, const char *const name[LOWER_KEYS], int y);
 /* The map's own key, in its corner: nearer, farther. */
 void Lower_DrawZoom(uint8_t *fb, int far);
+/* To write to the others, in the corner opposite; nothing without them. */
+void Lower_DrawChat(uint8_t *fb, const LowerInput *in);
 /* In the PDD's letters, centred on x. */
 void Lower_DrawText(uint8_t *fb, const LowerInput *in, const char *s, int x, int y);
 
 /* What is under a finger. */
 int  Lower_KeyAt(int x, int y, int row);                  /* 0..LOWER_KEYS - 1, or -1 */
 int  Lower_ZoomAt(int x, int y);
+int  Lower_ChatAt(const LowerInput *in, int x, int y);
 int  Lower_ButtonAt(const LowerInput *in, int x, int y);  /* a LowerPage, or -1 */
 int  Lower_FieldAt(const LowerInput *in, LowerPage page, int x, int y);        /* its place in the player's list, or -1 */
 #define LOWER_MORE 1000                   /* the field that turns to the next ones, when not all have room */

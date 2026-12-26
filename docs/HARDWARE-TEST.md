@@ -36,7 +36,10 @@ Start "Take No Prisoners" from the Homebrew Launcher. The first level is there a
 4. All buttons, among them SELECT held with the D-Pad, L, R, A, B, X, Y (`docs/PORT-3DS.md` has the list).
 5. Save, quit through the menu, start again, load.
 6. With `AVIS` on the card: the movies at the start, picture and sound together.
-7. Quit with HOME and "close". The Homebrew Launcher must come back.
+7. In a network game, best with the 3DS as host and somebody walking about on the PC: touch **Chat** on the lower screen. Does the system's keyboard come up as fast as usual, and
+   does the other one go on moving smoothly while it is open? Leave it open for half a minute, then send a line. Do both screens come back, and does the line arrive? Then
+   again, and press HOME while the keyboard is up; and again, and close the lid for a moment.
+8. Quit with HOME and "close". The Homebrew Launcher must come back.
 
 Keep `3ds/tnp/tnp.log`: the next start overwrites it. If the game crashes, its last line says where.
 

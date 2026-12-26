@@ -44,7 +44,7 @@ of the intro and the flight to the prison.
 | Wall and floor textures | ETC1 and ETC1A4 from packs in `sdmc:/3ds/tnp/Textures/`: `Original.pak`, the game's own (8 MB), and `HD.pak`, remade ones. Options, Video: Textures "Original" or "HD". Up to 256 texels a side on an Old 3DS, 512 on a New one, smaller where memory does not reach, first for what covers least of the map. Without packs the game's own files, 16 bits a texel | The owner's wish. A quarter of the memory; the chip is not faster for it (measured: its time goes into pixels, neither into texels nor into geometry). `tools/hd/README.md` |
 | Sound | The sound chip (DSP) does the work: 21 of its voices play the effects, 8-bit samples as the game has them, at twice the desktop's level for the small speakers | Costs the processors nothing. The first version mixed in software at half the level, and the owner could hardly hear the effects. Needs the console's `dspfirm.cdc`; without it the game runs silent |
 | Cutscenes | The console's own kind of movie, `.moflex` (MobiClip pictures at 400 columns, IMA-ADPCM sound), made of the game's `.AVI` files by the build (`tools/moflex/make.py`: 121 MB become 20); the console's converter (Y2R) makes pixels of them. The `.AVI` files themselves play as well (`src/pal/common/avi.c`) | Every picture and all sound as ffmpeg plays them, `.moflex` and `.AVI`, on the desktop; seen in the emulator. The speed on an Old 3DS is not measured |
-| Networking | ENet over the socket service, started only for Join Game and a network game (`docs/MULTIPLAYER.md`). Names and addresses are written with the system's keyboard | Played over Wi-Fi with a PC as host and as guest, 30 pictures a second; the menu and the keyboard have not been tried on a console |
+| Networking | ENet over the socket service, started only for Join Game and a network game (`docs/MULTIPLAYER.md`). Names, addresses, the titles of saved games and chat are written with the system's keyboard; for chat a thread of its own calls it, and the match goes on without a picture | Played over Wi-Fi with a PC as host and as guest, 30 pictures a second; the menu and the keyboard have not been tried on a console |
 
 ## Memory
 
@@ -99,7 +99,8 @@ and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2, and the 
 | Touch drag | turn (mouse look); not when the drag begins on something that can be pressed |
 | Touch | everything on the bottom screen, below |
 
-A saved game is named with the console's own keyboard (the level's name is there already), and so are players and addresses. Quick load is in the menu.
+A saved game is named with the console's own keyboard (the level's name is there already), and so are players and addresses; everything else waits for it.
+In a network game "Chat" on the bottom screen brings it up beside the running game (`docs/MULTIPLAYER.md`, Chat). Quick load is in the menu.
 
 The game makes the folder `sdmc:/3ds/tnp/Save/` when it first starts (on the PC: `Save` in the working directory). In it are
 `settings.json`, the settings and what every button does, which can be changed with any text editor, and the saved games
@@ -110,7 +111,8 @@ before 2026-12-25, which lay beside the game, are moved into the folder at the f
 ## Bottom screen
 
 The top screen shows the game and nothing else (but at a level exit which button to press, blinking, and the console, which nothing on a 3DS opens by itself). Health, ammunition, the item in hand, the armour lamps and what the game has to say
-are along the upper edge of the bottom screen, right below it. Under them is one of four pages, with a button for each:
+are along the upper edge of the bottom screen, right below it. Under them is one of four pages, with a button for each, and in a network game a fifth, Scores.
+There Map and Scores have a lit key "Chat" in the left lower corner, and the Talk tab under Data has the last lines and a key "Write":
 
 | Page | What it shows | Touch |
 |---|---|---|
@@ -281,7 +283,9 @@ of the 3D picture) runs there: "runs fine", the owner, the same night. No figure
 All runs there were recorded keys; the lid was closed, but the test console keeps running then. What needs a person at the console (`HARDWARE-TEST.md`):
 
 - **sound**: it plays through the real DSP without an error in the log, but nobody has listened;
-- leaving through the **HOME** menu, sleep mode, and returning from either;
+- leaving through the **HOME** menu, sleep mode, and returning from either. Until chat came the top screen stood still for good
+  after the system's keyboard, seen in the emulator: citro3d took the screen's refresh for itself on the way back. HOME comes back the same way. Repaired, seen for the keyboard only;
+- the **keyboard beside a running match** (`docs/MULTIPLAYER.md`, Chat), as host and as guest;
 - the **D-pad**, the combinations with SELECT, the Circle Pad's dead zone, the touch screen's tabs;
 - saving and loading, and a write to the card that is cut short;
 - **movies** (their files were not on that card), and the software renderer over a whole game;

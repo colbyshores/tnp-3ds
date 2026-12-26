@@ -11,6 +11,7 @@
  *   host -> client   EVENTS   what happened, with the time it belongs to
  *   host -> client   OWN      unreliable, every frame: his own actor, with the last command it contains
  *   client -> host   ASK      something that must arrive: an answer at an exit, a key of the inventory
+ *   client -> host   SAY      a line for the others. Who says it is not in it: the host knows by the connection
  *   all but INPUT and OWN go reliably
  *
  * READERS (ND-7) return 1 and fill `m`, or 0: not of this type, too short, too long, or with a
@@ -27,13 +28,14 @@
 
 #include "net/net_state.h"
 
-enum { NETMSG_STATE = NET_STATE_TYPE, NETMSG_INPUT, NETMSG_EVENTS, NETMSG_HELLO, NETMSG_WELCOME, NETMSG_LEVEL, NETMSG_READY, NETMSG_OWN, NETMSG_ASK };
+enum { NETMSG_STATE = NET_STATE_TYPE, NETMSG_INPUT, NETMSG_EVENTS, NETMSG_HELLO, NETMSG_WELCOME, NETMSG_LEVEL, NETMSG_READY, NETMSG_OWN, NETMSG_ASK, NETMSG_SAY };
 
 #define NETMSG_NAME     24              /* with the NUL; retail's player name (world_players.h) */
 #define NETMSG_MAP      16
 #define NETMSG_RULES    16
 #define NETMSG_COMMANDS 6               /* in one INPUT at most */
 #define NETMSG_EVENT_BYTES (NET_STATE_BYTES - 6)
+#define NETMSG_SAID     65              /* a line that somebody says, with the NUL; retail's console takes 99, its keyboard line 32 */
 
 /* 0x43d520's p_Cmd* block, in its order. They go as they are: the client moves his player with the same numbers. */
 enum { NETCMD_FORWARD, NETCMD_SIDEWAYS, NETCMD_ANGLE_DELTA, NETCMD_PLAYER_ANGLE, NETCMD_YAW_DELTA, NETCMD_VERTICAL,
@@ -80,6 +82,7 @@ typedef struct NetMsgOwn {
 } NetMsgOwn;
 enum { NETASK_ANSWER, NETASK_KEY, NETASK_WEAPON, NETASK_ITEM, NETASK_USE, NETASK_COUNT };
 typedef struct NetMsgAsk     { uint8_t what; int16_t value; } NetMsgAsk;
+typedef struct NetMsgSay     { uint8_t team; char text[NETMSG_SAID]; } NetMsgSay;       /* team: 1 = only for his own */
 
 int NetMsg_WriteInput(uint8_t *out, const NetMsgInput *m);
 int NetMsg_ReadInput(const uint8_t *data, int size, NetMsgInput *m);
@@ -97,5 +100,7 @@ int NetMsg_WriteOwn(uint8_t *out, const NetMsgOwn *m);
 int NetMsg_ReadOwn(const uint8_t *data, int size, NetMsgOwn *m);
 int NetMsg_WriteAsk(uint8_t *out, const NetMsgAsk *m);
 int NetMsg_ReadAsk(const uint8_t *data, int size, NetMsgAsk *m);
+int NetMsg_WriteSay(uint8_t *out, const NetMsgSay *m);
+int NetMsg_ReadSay(const uint8_t *data, int size, NetMsgSay *m);
 
 #endif /* TNP_NET_MESSAGE_H */

@@ -36,6 +36,14 @@ enum { NETRULE_TYPE, NETRULE_TEAMS, NETRULE_SCORE, NETRULE_MINUTES, NETRULE_FORW
 int      EngineNet_BodyWord(int word);  /* 1 = the host's counts at once, 0 = the movement's own */
 uint32_t EngineNet_BodyMask(int word);  /* the bits of it that do */
 
+/* How much somebody may say: so many lines at once, then one more every NETSAY_EVERY seconds. Whoever writes is asked at his own
+ * machine, where he is told so, and the host asks again, a little more generously: lines may arrive closer together than they
+ * were written. */
+#define NETSAY_AT_ONCE 4
+#define NETSAY_EVERY   1.5
+typedef struct NetSaid { double at; float lines; } NetSaid;
+int EngineNet_MaySay(NetSaid *s, int atOnce, double now);
+
 typedef struct NetCounts {
     unsigned statesOut, statesIn, lost, corrections, snaps, frames;
     double   cost, worst;               /* seconds in this code, and the longest frame */
@@ -52,6 +60,7 @@ typedef struct NetGame {
     NetLink   link;
     NetCounts all, second;              /* since the beginning, and since the last line */
     double    begun;
+    NetSaid   said;                     /* by the player here */
 } NetGame;
 extern NetGame NetG;
 
@@ -77,6 +86,7 @@ void NetHost_Sound(int slot, int sound, int mode);
 void NetHost_Born(int slot);
 void NetHost_Line(char *out, int cap);
 void NetHost_Trace(void);
+void NetHost_Say(int player, const NetMsgSay *m);       /* to everybody or to his team, if he may */
 
 /* engine_net_client.c */
 int  NetClient_Open(void);
@@ -87,5 +97,6 @@ int  NetClient_InLevel(void);
 void NetClient_Load(void);              /* the level the host has named, when there is one */
 void NetClient_Tell(const char *what, const char *of);  /* in the menu, while he waits */
 void NetClient_Line(char *out, int cap);
+int  NetClient_Say(const NetMsgSay *m);         /* 0 = not in the level */
 
 #endif /* TNP_ENGINE_NET_LOCAL_H */

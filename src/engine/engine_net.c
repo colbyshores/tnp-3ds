@@ -11,6 +11,7 @@
 
 #include "console/console.h"
 #include "engine_bots.h"
+#include "engine_chat.h"
 #include "engine_frame.h"
 #include "engine_players.h"
 #include "engine_subsystems.h"
@@ -370,6 +371,7 @@ static int begin(NetRole role)
         return 0;
     }
     NetG.met = 0;
+    memset(&NetG.said, 0, sizeof NetG.said);
     bad_clear();
     memset(&NetG.all, 0, sizeof NetG.all);
     memset(&NetG.second, 0, sizeof NetG.second);
@@ -617,6 +619,49 @@ static void look_with_menu(void)
     g_lookTried = wanted;
 }
 
+/* ---- what the players say ------------------------------------------------------------------------ */
+
+int EngineNet_MaySay(NetSaid *s, int atOnce, double now)
+{
+    const double gone = now > s->at ? (now - s->at) / NETSAY_EVERY : 0.0;
+
+    s->at = now;
+    s->lines = gone < (double)s->lines ? s->lines - (float)gone : 0.0f;
+    if (s->lines > (float)atOnce - 1.0f)
+        return 0;
+    s->lines += 1.0f;
+    return 1;
+}
+
+int EngineNet_CanSay(void) { return NetG.open && EngineLevel_InGame() && (NetG.role == NETROLE_HOST || EngineNet_Joined()); }
+
+_Static_assert(ENGINE_NET_SAID == NETMSG_SAID - 1, "one length for a line");
+
+int EngineNet_Say(const char *text, int team)
+{
+    NetMsgSay m;
+    size_t    n = 0;
+
+    memset(&m, 0, sizeof m);
+    if (!EngineNet_CanSay())
+        return 0;
+    for (; *text == ' '; text++) ;
+    for (; *text != '\0' && n + 1u < sizeof m.text; text++)
+        if (*text >= ' ' && *text <= '~')
+            m.text[n++] = *text;
+    m.team = team != 0;
+    if (n == 0u)
+        return 0;
+    if (!EngineNet_MaySay(&NetG.said, NETSAY_AT_ONCE, PAL_Time_Seconds())) {
+        Hud_Effects_PushCenterprint("Not so fast", 2.0f, 0xff);
+        return 0;
+    }
+    if (NetG.role == NETROLE_CLIENT)
+        return NetClient_Say(&m);
+    NetHost_Say(EnginePlayers_Local(), &m);
+    return 1;
+}
+
 /* ---- the frame ------------------------------------------------------------------------------------ */
 
 static double g_cost;
@@ -769,6 +814,7 @@ void EngineNet_Init(void)
         (void)Console_AddCommand("host", cmd_host, 0);
     if (Console_FindCommand("connect") < 0)
         (void)Console_AddCommand("connect", cmd_connect, 0);
+    EngineChat_Init();
 }
 
 void EngineNet_Shutdown(void)

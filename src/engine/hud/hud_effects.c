@@ -323,6 +323,11 @@ int Hud_Effects_AltWindowLine(int index, char *out, int outSize)
     return 1;
 }
 
+int Hud_Effects_AltWindowNext(void)
+{
+    return ((int)(g_alt_write % (unsigned)HUD_ALT_SLOTS) - g_alt_read + HUD_ALT_SLOTS) % HUD_ALT_SLOTS;
+}
+
 int         Hud_Effects_AltCount(void)      { return g_alt_count; }
 const char *Hud_Effects_LastAltText(void)   { return g_alt_text; }
 int         Hud_Effects_LastAltFlags(void)  { return g_alt_flags; }

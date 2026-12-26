@@ -366,7 +366,7 @@ void Userdef_Load(void)
 {
     void  *file = NULL;
     size_t size = 0;
-    int    whole = 0, keys = 1;
+    int    whole = 0, keys = 1, had;
 
     g_handsOff = 0;
     g_old = 0;
@@ -389,4 +389,7 @@ void Userdef_Load(void)
     PAL_FS_FreeFile(file);
     if (!whole || !keys)
         Bind_Defaults(1);
+    /* A file from before there was chat: nobody would find the key. Whoever has something else on T keeps that. */
+    if (Bind_Find("talktoggle", &had, 1) == 0 && Bind_Get(PAL_KEY_T)[0] == '\0')
+        (void)Bind_Set(PAL_KEY_T, "talktoggle");
 }

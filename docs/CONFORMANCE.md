@@ -211,7 +211,7 @@ not that the picture is retail's.
 HUD corners 1.9 and 2.5 levels, with a different ammunition count‡. An ammunition of -1 shows as `01`,
 as in retail (`PARITY-REPORT.md` 3a). Weapon list, chat, text windows and icon selection were audited
 (`hud-*.md`).
-**Gaps.** The keys of the chat panel are not ported.
+**Gaps.** The Talk page is written on with T or Enter, not with any key (`engine_chat.h`).
 **Not verified.** Chat, scores, weapon list and pickup messages against retail pictures. Sprite types
 other than those in the one capture.
 

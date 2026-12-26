@@ -32,6 +32,10 @@ static Hud_ChatLine g_chat;
 static int g_scroll;
 int Hud_Effects_ChatWindowCount(void) { return 1; }
 const Hud_ChatLine *Hud_Effects_ChatWindowLine(int i) { (void)i; return &g_chat; }
+static int g_talk;                      /* so many lines have been said; the next one goes behind them */
+int Hud_Effects_AltWindowCount(void) { return HUD_ALT_DISPLAY_SLOTS; }
+int Hud_Effects_AltWindowNext(void) { return g_talk; }
+int Hud_Effects_AltWindowLine(int i, char *out, int n) { snprintf(out, (size_t)n, "%s", i <= g_talk ? "abcdefghijklmnopqrstuvwxyzabcde" : ""); return 1; }
 int Hud_Effects_ChatScroll(int vk) { g_scroll = vk; return 1; }
 void *PAL_Mem_Alloc(size_t n) { return calloc(1, n); }
 void  PAL_Mem_Free(void *p) { free(p); }
@@ -165,6 +169,25 @@ int main(void)
     pdd.openSection = PDD_ENEMY;
     (void)draw(320, 200, 135, &in);
     check(at(64, 0) == 0xf0, "known enemy shown");
+
+    /* 0x420c30: what is said, and in the row behind it what is being written. */
+    pdd.openSection = PDD_TALK; g_talk = 2;
+    (void)draw(320, 200, 135, &in);
+    check(at(69, 10) == 0 && at(69, 16) == 0, "nobody to talk to: no lines");
+    in.chat = 1;
+    (void)draw(320, 200, 135, &in);
+    check(at(69, 10) == GREEN && at(69 + 30 * 6, 16) == GREEN && at(69, 22) == 0 && at(69, 28) == 0, "two lines, 31 letters each, from 5, 10");
+    in.writing = "ab"; in.time = 0.2f;
+    (void)draw(320, 200, 135, &in);
+    check(at(69, 22) == RED && at(75, 22) == RED && at(81, 22) == 0, "the line that is written comes behind them");
+    in.time = 0.8f;
+    (void)draw(320, 200, 135, &in);
+    check(at(81, 22) == RED, "its mark blinks");
+    in.writing = " bcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz ";
+    (void)draw(320, 200, 135, &in);
+    check(at(69, 22) == RED && at(69 + 28 * 6, 22) == RED && at(69 + 29 * 6, 22) == 0 && at(69 + 30 * 6, 22) == RED && at(69 + 31 * 6, 22) == 0,
+          "a long one shows its end");
+    g_talk = 18;
 
     /* Every section, every buffer shape: nothing outside the rows given. */
     pdd.notes.count = ENGINE_PDD_PAGES_MAX; pdd.notes.current = ENGINE_PDD_PAGES_MAX - 1;

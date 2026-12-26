@@ -14,7 +14,7 @@
  *               nothing in the renderer.
  *   CD audio    Dropped: the console has no drive. Music is the MIDI path only.
  *   Cutscenes   The game's own AVI files, from sdmc:/3ds/tnp/AVIS (pal_n3ds_avi.c).
- *   Networking  No transport: single-player only (UDP calls fail cleanly).
+ *   Networking  pal_n3ds_net.c; the original's own transport does not exist (its UDP calls fail cleanly).
  *   Assets      Read from sdmc:/3ds/tnp/ (user-supplied; nothing is bundled).
  */
 #include <3ds.h>
@@ -426,11 +426,14 @@ static void top_stop(void)
     LightLock_Unlock(&top.lock);
 }
 
-/* The HOME menu or sleep is over: both screens are told again what to show. */
+/* The HOME menu, the keyboard or sleep is over: both screens are told again what to show. citro3d comes back first and
+ * takes the refresh for itself (C3Di_AptEventHook): without that handler no picture would be shown any more. */
 static void top_back(void)
 {
     int i;
 
+    if (top.up)
+        gspSetEventCallback(GSPGPU_EVENT_VBlank0, on_refresh, NULL, false);
     LightLock_Lock(&top.lock);
     i = top.up ? pace_back(&top.pace) : -1;
     if (i >= 0)
@@ -475,9 +478,71 @@ static void top_wait(void)
     }
 }
 
+/* ---- the system's keyboard beside a game that goes on -------------------------- */
+
+/*
+ * The keyboard is a program of the system's (an applet). Whoever calls it is stopped until it is closed, gives up the right to
+ * the chip and gets it back afterwards (aptLaunchLibraryApplet). A network game cannot stand still for that, least of all at
+ * the host. So a thread of its own makes the call, and the one that runs the game goes on without a picture (`away`): it must
+ * not touch the chip, nor wait for a refresh or call aptMainLoop, whose messages the other thread is waiting for.
+ *
+ * The thread comes after the game's: all it does itself is to turn the last picture into the keyboard's background (libctru,
+ * some 700 KB byte by byte), and the game sleeps in every frame (away_turn). The keyboard lives on the second core, of which we
+ * lent ourselves a part; it gets most of that back (g_core), since nothing is drawn.
+ *
+ * HOME closes the keyboard, as in other programs, and the next aptMainLoop goes there. The lid: the console sleeps, all of it.
+ * POWER, or the system closing the program: the keyboard goes, and the game ends in order.
+ */
+static struct {
+    Thread       thread;
+    volatile int done;                    /* the thread's last word */
+    int          away;                    /* only the game's thread asks */
+    size_t       most;
+    char         hint[65], text[3 * 65];
+    int          with;
+    u64          turn;
+} board;
+static int g_quit;
+
+static void board_main(void *unused)
+{
+    SwkbdState state;
+
+    (void)unused;
+    swkbdInit(&state, SWKBD_TYPE_QWERTY, 2, (int)board.most);
+    swkbdSetHintText(&state, board.hint);
+    swkbdSetFeatures(&state, SWKBD_DARKEN_TOP_SCREEN | SWKBD_ALLOW_HOME | SWKBD_ALLOW_POWER);
+    swkbdSetValidation(&state, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    swkbdSetButton(&state, SWKBD_BUTTON_RIGHT, "Send", true);
+    board.with = (int)swkbdInputText(&state, board.text, sizeof board.text);     /* on_apt gives the screens back their pictures */
+    __atomic_store_n(&board.done, 1, __ATOMIC_RELEASE);
+}
+
+void n3ds_board_wait(void)
+{
+    if (board.thread == NULL)
+        return;
+    threadJoin(board.thread, U64_MAX);
+    threadFree(board.thread);
+    board.thread = NULL;
+}
+
+/* A frame that nobody sees: the pace of those that are, and time for the threads behind this one. */
+static void away_turn(void)
+{
+    const u64 each = (u64)SYSCLOCK_ARM11 / 60u * (top.pace.period > 1u ? top.pace.period : 1u), now = svcGetSystemTick();
+    s64       left = (s64)(board.turn + each - now);
+
+    board.turn = left > 0 ? board.turn + each : now;
+    left = left > 0 ? left * 1000 / (SYSCLOCK_ARM11 / 1000000) : 0;
+    svcSleepThread(left > 2000000LL ? left : 2000000LL);
+}
+
+int PAL_Video_Away(void) { return board.away; }
+
 /* ---- core --------------------------------------------------------------- */
 
-static int          g_up, g_quit;
+static int          g_up;
 static u64          g_tick0;
 static PrintConsole g_bottom;
 
@@ -517,6 +582,7 @@ void PAL_Shutdown(void)
 {
     int i;
 
+    n3ds_board_wait();
     PAL_Gpu_Close();                     /* nothing when the engine has done it; not so after a fatal error */
     helper_stop();
     if (g_up) {
@@ -557,6 +623,7 @@ void PAL_Log(const char *msg)
 
 void PAL_FatalError(const char *msg)
 {
+    n3ds_board_wait();
     jobs_wait();
     PAL_Log(msg);
     (void)log_flush();
@@ -794,6 +861,10 @@ static void present(void *unused)
 
 static void system_turn(void)
 {
+    if (board.away) {
+        away_turn();
+        return;
+    }
     reading_over();
     jobs_wait();                         /* the system may take the screens away in aptMainLoop */
     n3ds_gpu_idle();
@@ -835,6 +906,8 @@ void n3ds_top_refresh(void) { gspSetEventCallback(GSPGPU_EVENT_VBlank0, on_refre
 void PAL_Video_Update(void)
 {
     system_turn();
+    if (board.away)
+        return;
     jobs_later(present, NULL);
 }
 
@@ -848,6 +921,8 @@ static void finish(void *ctx)
 void PAL_Video_UpdateAfter(pal_job_fn fn, int n, void (*last)(void *ctx), void *ctx)
 {
     system_turn();
+    if (board.away)
+        return;
     g_last = last;
     jobs_row(fn, n, finish, ctx);
 }
@@ -889,7 +964,7 @@ pal_result PAL_Video_PresentSubRect(const uint8_t *src, int srcW, int srcH,
 
 /* ---- input: buttons in padkeys.h; a drag on the bottom screen is mouse look -------------- *
  * There are no characters (g_charfn never fires): the console is not reachable, and a saved
- * game gets the level's name. Names and addresses are written with the system's keyboard.
+ * game gets the level's name. Names, addresses and chat are written with the system's keyboard.
  */
 #include "padkeys.h"
 static pal_key_fn   g_keyfn;
@@ -912,6 +987,7 @@ void PAL_Input_SetKeyHandler(pal_key_fn fn)     { g_keyfn = fn; }
 void PAL_Input_SetCharHandler(pal_char_fn fn)   { g_charfn = fn; }
 void PAL_Input_SetMouseHandler(pal_mouse_fn fn) { g_mousefn = fn; }
 void PAL_Input_SetGrab(int on)      { (void)on; }
+void PAL_Input_SetText(int on)      { (void)on; }        /* no characters, see above */
 
 void PAL_Input_Pump(void)
 {
@@ -920,6 +996,8 @@ void PAL_Input_Pump(void)
     touchPosition        t;
     u32                  held;
 
+    if (board.away)                       /* what is pressed is the keyboard's */
+        return;
     hidScanInput();
     held = hidKeysHeld();
     padkeys_step(held, g_keyfn);
@@ -938,7 +1016,7 @@ int PAL_Input_Touch(int *x, int *y)
 {
     touchPosition t;
 
-    if ((hidKeysHeld() & ~g_stale & KEY_TOUCH) == 0)
+    if (board.away || (hidKeysHeld() & ~g_stale & KEY_TOUCH) == 0)
         return 0;
     hidTouchRead(&t);
     if (x != NULL) *x = t.px;
@@ -946,33 +1024,93 @@ int PAL_Input_Touch(int *x, int *y)
     return 1;
 }
 
-/* The keyboard is a program of the system's, which takes both screens. What it was closed with, a touch or a button, is
- * no press for the game. */
-int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits)
+/* Every picture is on the screen, and nothing goes on behind this thread's back. */
+static void board_before(void)
 {
-    SwkbdState  board;
-    SwkbdButton with;
-    char        written[64];
-
-    if (text == NULL || cap < 2u || cap > sizeof written)
-        return -1;
     reading_over();
     jobs_wait();
     n3ds_gpu_idle();
     top_wait();
-    swkbdInit(&board, digits ? SWKBD_TYPE_NUMPAD : SWKBD_TYPE_QWERTY, 2, (int)cap - 1);
-    swkbdSetInitialText(&board, text);
-    swkbdSetHintText(&board, hint);
-    swkbdSetValidation(&board, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-    if (digits)
-        swkbdSetNumpadKeys(&board, L'.', 0);
-    with = swkbdInputText(&board, written, sizeof written);     /* on_apt gives the screens back their pictures */
+}
+
+/* What the keyboard was closed with, a touch or a button, is no press for the game. */
+static void board_after(void)
+{
     if (!g_quit && !aptMainLoop()) {     /* HOME > close, from there */
         PAL_Log("APT: exit requested");
         g_quit = 1;
     }
     hidScanInput();
     padkeys_back(hidKeysHeld());
+}
+
+int PAL_Input_KeyboardOpen(const char *hint, size_t most)
+{
+    s32 prio = 0x30;
+
+    if (board.away || g_quit || most < 1u || most * 3u >= sizeof board.text)
+        return 0;
+    board_before();
+    padkeys_suspend();
+    padkeys_step(0u, g_keyfn);           /* whoever walks stops: his fingers are elsewhere now */
+    snprintf(board.hint, sizeof board.hint, "%s", hint);
+    board.text[0] = '\0';
+    board.most = most;
+    board.done = 0;
+    board.turn = svcGetSystemTick();
+    if (N3ds_SecondCore && g_core.share > SHARE_READING)
+        g_core.less = R_SUCCEEDED(APT_SetAppCpuTimeLimit(SHARE_READING));        /* reading_over takes it back with the next picture */
+    svcGetThreadPriority(&prio, CUR_THREAD_HANDLE);
+    board.away = 1;                      /* before the thread: from here on the chip is not ours */
+    board.thread = threadCreate(board_main, NULL, 16 * 1024, prio + 1, -2, false);
+    if (board.thread == NULL) {
+        board.away = 0;
+        PAL_Log("PAL: no thread for the keyboard");
+        return 0;
+    }
+    PAL_Log("PAL: the keyboard is up, the game goes on without a picture");
+    return 1;
+}
+
+int PAL_Input_KeyboardDone(char *text, size_t cap)
+{
+    if (!board.away || !__atomic_load_n(&board.done, __ATOMIC_ACQUIRE))
+        return 0;
+    n3ds_board_wait();
+    if (!gspHasGpuRight()) {             /* the program is being closed, and the chip does not come back */
+        PAL_Log("APT: exit requested, from the keyboard");
+        g_quit = 1;
+        return board.done = 0, -1;       /* and it stays away */
+    }
+    board.away = 0;
+    board_after();
+    PAL_Log("PAL: the keyboard is closed");
+    if (board.with != SWKBD_BUTTON_CONFIRM)
+        return -1;
+    snprintf(text, cap, "%s", board.text);
+    return 1;
+}
+
+/* The one that everything waits for. It takes both screens. */
+int PAL_Input_Keyboard(const char *hint, char *text, size_t cap, int digits)
+{
+    SwkbdState  state;
+    SwkbdButton with;
+    char        written[64];
+
+    if (text == NULL || cap < 2u || cap > sizeof written)
+        return -1;
+    if (board.away)
+        return 0;
+    board_before();
+    swkbdInit(&state, digits ? SWKBD_TYPE_NUMPAD : SWKBD_TYPE_QWERTY, 2, (int)cap - 1);
+    swkbdSetInitialText(&state, text);
+    swkbdSetHintText(&state, hint);
+    swkbdSetValidation(&state, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+    if (digits)
+        swkbdSetNumpadKeys(&state, L'.', 0);
+    with = swkbdInputText(&state, written, sizeof written);     /* on_apt gives the screens back their pictures */
+    board_after();
     if (with != SWKBD_BUTTON_CONFIRM)
         return 0;
     snprintf(text, cap, "%s", written);
@@ -984,7 +1122,7 @@ int PAL_Input_Gamepad(int index, float axes[6], unsigned int *buttons)
     if (index != 0)
         return 0;
     if (axes != NULL)
-        padkeys_menu(hidKeysHeld(), axes);
+        padkeys_menu(board.away ? 0u : hidKeysHeld(), axes);
     if (buttons != NULL)
         *buttons = 0;
     return 2;
