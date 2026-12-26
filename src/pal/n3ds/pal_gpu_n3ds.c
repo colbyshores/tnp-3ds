@@ -145,6 +145,8 @@ static void to_vram(void *to, u32 size)
     u8 *from = staging();
 
     n3ds_flush(from, size);
+    if (PAL_QuitRequested())
+        return;                           /* as in PAL_Gpu_Show */
     C3D_SyncTextureCopy((u32 *)(void *)from, 0, (u32 *)to, 0, size, 8);
     G->half ^= 1;
 }
@@ -921,6 +923,8 @@ void PAL_Gpu_Show(const pal_gpu_picture *p)
         return;
     PAL_Gpu_Wait();
     n3ds_top_turn();                      /* the last picture is finished; HOME; the wait for the right moment */
+    if (PAL_QuitRequested())
+        return;                           /* the chip may be gone for good (closing() in pal_n3ds.c) */
     old_out();
     count_memory();
     G->picture = *p;

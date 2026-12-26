@@ -238,7 +238,7 @@ static void movie_show(const uint8_t *const plane[3], int w, int h)
     GSPGPU_InvalidateDataCache(V.line, luma * 2u);
     Y2RU_StartConversion();
     n3ds_top_turn();                    /* the system's turn meanwhile, and the last picture's */
-    if (svcWaitSynchronization(V.done, 100000000LL) != 0) {
+    if (svcWaitSynchronization(V.done, 100000000LL) != 0 || PAL_QuitRequested()) {
         Y2RU_StopConversion();
         return;
     }

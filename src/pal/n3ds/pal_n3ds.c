@@ -859,6 +859,28 @@ static void present(void *unused)
     n3ds_second();
 }
 
+/*
+ * The system wants the program closed (HOME, then "Close" or another program; POWER). It has taken the chip away by then and does not
+ * give it back: whoever draws one more picture waits for it for ever, and the whole console with him, at "Closing suspended software". So
+ * no picture is begun any more once g_quit is set: PAL_Gpu_Show, PAL_Video_Update, the movies. Should the way out get stuck all the same,
+ * the program ends itself: a last resort, the settings are written long before that.
+ */
+#define CLOSING_MOST 8                    /* s */
+static void last_resort(void *unused)
+{
+    (void)unused;
+    svcSleepThread(CLOSING_MOST * 1000000000LL);
+    svcExitProcess();
+}
+
+static void closing(const char *how)
+{
+    PAL_Log(how);
+    g_quit = 1;
+    if (aptShouldClose())                 /* otherwise somebody else goes on in this process: the Homebrew Launcher */
+        (void)threadCreate(last_resort, NULL, 4096, 0x18, -2, true);
+}
+
 static void system_turn(void)
 {
     if (board.away) {
@@ -869,10 +891,8 @@ static void system_turn(void)
     jobs_wait();                         /* the system may take the screens away in aptMainLoop */
     n3ds_gpu_idle();
     top_wait();
-    if (!g_quit && !aptMainLoop()) {     /* HOME > close: the engine shuts down in order */
-        PAL_Log("APT: exit requested");
-        g_quit = 1;
-    }
+    if (!g_quit && !aptMainLoop())       /* HOME > close: the engine shuts down in order */
+        closing("APT: exit requested");
 }
 
 /* For pal_gpu_n3ds.c */
@@ -906,7 +926,7 @@ void n3ds_top_refresh(void) { gspSetEventCallback(GSPGPU_EVENT_VBlank0, on_refre
 void PAL_Video_Update(void)
 {
     system_turn();
-    if (board.away)
+    if (board.away || g_quit)
         return;
     jobs_later(present, NULL);
 }
@@ -921,7 +941,7 @@ static void finish(void *ctx)
 void PAL_Video_UpdateAfter(pal_job_fn fn, int n, void (*last)(void *ctx), void *ctx)
 {
     system_turn();
-    if (board.away)
+    if (board.away || g_quit)
         return;
     g_last = last;
     jobs_row(fn, n, finish, ctx);
@@ -1036,10 +1056,8 @@ static void board_before(void)
 /* What the keyboard was closed with, a touch or a button, is no press for the game. */
 static void board_after(void)
 {
-    if (!g_quit && !aptMainLoop()) {     /* HOME > close, from there */
-        PAL_Log("APT: exit requested");
-        g_quit = 1;
-    }
+    if (!g_quit && !aptMainLoop())       /* HOME > close, from there */
+        closing("APT: exit requested");
     hidScanInput();
     padkeys_back(hidKeysHeld());
 }
@@ -1078,8 +1096,7 @@ int PAL_Input_KeyboardDone(char *text, size_t cap)
         return 0;
     n3ds_board_wait();
     if (!gspHasGpuRight()) {             /* the program is being closed, and the chip does not come back */
-        PAL_Log("APT: exit requested, from the keyboard");
-        g_quit = 1;
+        closing("APT: exit requested, from the keyboard");
         return board.done = 0, -1;       /* and it stays away */
     }
     board.away = 0;
