@@ -3,11 +3,16 @@
  * Extra arguments may be put in sdmc:/3ds/tnp/tnp.args (one line, space separated),
  * which is how tests select a map, a frame count or an input script.
  *
+ * The installed game (make cia) carries the game's files in itself, as romfs:/; the .3dsx reads them from sdmc:/3ds/tnp/. What lies
+ * beside the packs, movies, music, textures and recordings, is looked for where they are. Settings, saved games and the log are on the
+ * card either way.
+ *
  * Provenance: original.
  */
 #include <3ds.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 int Engine_Main(int argc, char **argv);
 
@@ -20,6 +25,11 @@ int main(void)
     };
     int   argc = 6, custom = 0;
     FILE *f = fopen("sdmc:/3ds/tnp/tnp.args", "r");
+
+    if (R_SUCCEEDED(romfsInit()) && access("romfs:/TNP.VPK", F_OK) == 0) {
+        argv[2] = "romfs:/TNP.VPK";
+        argv[4] = "romfs:/MAPS.VPK";
+    }
 
     if (f != NULL) {
         char *tok;

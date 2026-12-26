@@ -15,7 +15,7 @@
  *   CD audio    Dropped: the console has no drive. Music is the MIDI path only.
  *   Cutscenes   The game's own AVI files, from sdmc:/3ds/tnp/AVIS (pal_n3ds_avi.c).
  *   Networking  pal_n3ds_net.c; the original's own transport does not exist (its UDP calls fail cleanly).
- *   Assets      Read from sdmc:/3ds/tnp/ (user-supplied; nothing is bundled).
+ *   Assets      Read from sdmc:/3ds/tnp/, or from the program itself when it was built with them (make cia, main_n3ds.c).
  */
 #include <3ds.h>
 #include <dirent.h>
@@ -344,14 +344,19 @@ static struct {
 
 /* Measured on an Old 3DS: the graphics service takes 0.8 to 2 ms for one of these, however little it is, and several
  * times that when the game keeps its core busy; the kernel itself 0.01 to 0.07 ms, up to all of the memory. The
- * second way is open to programs that Luma's loader has started (it has the port hb:ldr), not to an installed one. */
+ * second way is open to programs that Luma's loader has started (it has the port hb:ldr), and to the installed game, whose
+ * app.rsf asks for that call. */
 static int g_direct;
 
 static void flush_open(void)
 {
     Handle h;
 
-    g_direct = envIsHomebrew() && R_SUCCEEDED(svcConnectToPort(&h, "hb:ldr"));
+    if (!envIsHomebrew()) {
+        g_direct = 1;
+        return;
+    }
+    g_direct = R_SUCCEEDED(svcConnectToPort(&h, "hb:ldr"));
     if (g_direct)
         svcCloseHandle(h);
 }

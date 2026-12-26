@@ -1,12 +1,13 @@
 # The HOME Menu's banner
 
-The cover of the 1997 comic as a pop-up book: the wall, the explosions, Slade, the title, laser beams, the flying blades and the blue burst are
+The cover of the comic as a pop-up book: the wall, the explosions, Slade, the title, laser beams, the flying blades and the blue burst are
 flat pictures at seven depths. They spring up one after another, then the scene sways, and the 3D slider pulls it apart.
 
 | File | |
 |---|---|
 | `banner.bnr` | what goes into `tnp.cia`: the scene and the sound in one file. Finished, so the build needs no tools for it |
-| `banner.cgfx`, `banner.wav` | the scene (at most 512 KB); the first 2.9 seconds of CD track 2 |
+| `banner.cgfx`, `banner.wav` | the scene (at most 512 KB); Slade's "Alright!" (`SOUNDS\ALRIGHT2.WAV`) once the last piece stands, at 1.8 seconds. The HOME Menu plays 3 seconds at most |
+| `icon.png` | the program's picture in the HOME Menu, 48 x 48, from the game's box |
 | `layers/` | the parts of the cover, cut out, with what they covered of one another filled in |
 
 `tools/banner/make.sh` makes `banner.bnr` anew; where everything stands and when it comes is the table `STAGE` in `tools/banner/build.py`.

@@ -1,8 +1,9 @@
 #!/bin/bash
 # packs.sh OUT GAME [3ds|pc] : the texture packs, from the pictures in assets/hd and your copy of the game (a directory with TNP.VPK)
 #
-# OUT/HD_3ds.pak, sizes up to 512 with the tone the 3DS's chip cannot do; OUT/HD_pc.pak, up to 1024. Beside the game's own packs they are
-# called Textures/HD.pak. Made again only when a picture or a tool is newer. Needs python3 with numpy and Pillow, a C compiler, and
+# OUT/HD_3ds.pak, sizes up to 512 with the tone the 3DS's chip cannot do; OUT/HD_pc.pak, up to 1024; OUT/Original_3ds.pak, the game's own
+# textures in the 3DS chip's format. Beside the game's own packs they are called Textures/HD.pak and Textures/Original.pak. Made again only
+# when a picture or a tool is newer. Needs python3 with numpy and Pillow, a C compiler, and
 # tex3ds (devkitPro), which encodes for both: the PC's cards read the same kind (gpu_pack.c). No graphics card.
 #
 # Provenance: original.
@@ -23,4 +24,5 @@ one() {        # name, options
   python3 "$H/pack.py" "$O/$1" --from "$R/assets/hd" $2
 }
 [ "$3" = pc ] || one HD_3ds.pak "--top 512 --rest --tone --quality medium"
+[ "$3" = pc ] || one Original_3ds.pak "--original --tone --quality high"
 [ "$3" = 3ds ] || one HD_pc.pak "--top 1024 --quality medium"

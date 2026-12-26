@@ -1,15 +1,17 @@
 # Take No Prisoners — Nintendo 3DS build (devkitARM + libctru).
 #
 #   make            tnp.3dsx (homebrew launcher)
-#   make cia        tnp.cia  (needs makerom; no assets inside)
+#   make cia        tnp.cia, the installed game: complete, with your copy's packs, movies, music, recordings and the HD textures inside, some
+#                   300 MB (needs makerom). For yourself only: the game in it is not ours to pass on
+#   make romfs      build/romfs/, what goes into it
 #   make movies     your movies as the console's own kind, build/AVIS/*.moflex (part of "make" when they are there)
 #   make textures   build/HD_3ds.pak, the pack of the remade textures in assets/hd
 #   make package    build/3ds/tnp/: the program, the movies, the recordings behind the menu, the HD textures; for sdmc:/3ds/tnp/
 #   make clean
 #
 # The engine core and src/asset compile UNMODIFIED: only src/pal/n3ds is specific.
-# Put your own TNP.VPK and MAPS.VPK in sdmc:/3ds/tnp/ — nothing is bundled.
-# The movies and recordings are taken from your copy of the game: GAME=directory with DEMO1.DEM and TNP/AVIS (default TC/).
+# The .3dsx has nothing of the game in it: put your own TNP.VPK and MAPS.VPK in sdmc:/3ds/tnp/.
+# What is taken from your copy of the game: GAME=directory with TNP.VPK, MAPS.VPK, DEMO1.DEM, TNP/AVIS and Music (default TC/).
 #
 # Provenance: original.
 ifeq ($(strip $(DEVKITARM)),)
@@ -47,7 +49,7 @@ CFLAGS  += -DPAL_GPU_TEXTURES=2048 -DPAL_GPU_VERTICES=16384 -DPAL_GPU_INDICES="(
 OBJS    := $(patsubst $(SRC)/%.c,$(OUT)/%.o,$(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c) $(ENETSRC) $(SRC)/third_party/mobiclip/mobiclip.c) \
            $(patsubst %.c,$(OUT)/n3ds/%.o,$(wildcard *.c)) $(OUT)/n3ds/gpu.shbin.o
 
-.PHONY: all cia clean movies textures package
+.PHONY: all cia clean movies music textures package romfs
 all: $(OUT)/tnp.3dsx movies
 
 # Only what is missing or older than its .AVI is made again; without the game or ffmpeg this says so and goes on.
@@ -62,6 +64,27 @@ movies:
 textures:
 	@$(SRC)/../tools/hd/packs.sh $(OUT) "$(GAME)" 3ds
 
+# The CD's music, TrackNN.ogg (or .flac, .wav, .mp3) in GAME/Music, in the sound chip's own format.
+MUSIC   ?= $(firstword $(wildcard $(GAME)/Music $(GAME)/music $(GAME)/MUSIC))
+music:
+	@if [ -z "$(MUSIC)" ]; then echo "music: none in GAME=$(GAME), left out"; \
+	elif [ -f $(OUT)/Music/ready ] && [ -z "$$(find "$(MUSIC)" -newer $(OUT)/Music/ready | head -1)" ]; then echo "music: up to date"; \
+	else $(SRC)/../tools/assets/cdmusic.sh "$(MUSIC)" $(OUT)/Music && touch $(OUT)/Music/ready; fi
+
+# All of the game as the installed program carries it. Upper-case names: this file system tells them from lower case.
+# Copied over what is there; "make clean" first if something is to be left out that was in before.
+ROMFS   := $(OUT)/romfs
+romfs: movies music textures
+	@[ -f "$(GAME)/TNP.VPK" ] && [ -f "$(GAME)/MAPS.VPK" ] || { echo "romfs: TNP.VPK and MAPS.VPK are needed in GAME=$(GAME)"; exit 1; }
+	@mkdir -p $(ROMFS)/AVIS $(ROMFS)/Music $(ROMFS)/Textures
+	@cp "$(GAME)/TNP.VPK" "$(GAME)/MAPS.VPK" $(ROMFS)/
+	@for n in 1 2 3; do for f in "$(GAME)"/[Dd][Ee][Mm][Oo]$$n.[Dd][Ee][Mm]; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/DEMO$$n.DEM; done; done
+	@for f in $(OUT)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/AVIS/; done
+	@for f in $(OUT)/Music/*.dsp; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/Music/; done
+	@[ ! -f $(OUT)/HD_3ds.pak ] || cp $(OUT)/HD_3ds.pak $(ROMFS)/Textures/HD.pak
+	@[ ! -f $(OUT)/Original_3ds.pak ] || cp $(OUT)/Original_3ds.pak $(ROMFS)/Textures/Original.pak
+	@du -sh $(ROMFS)
+
 P       := $(OUT)/3ds/tnp
 package: all textures
 	@mkdir -p $(P)/AVIS $(P)/Textures
@@ -69,6 +92,7 @@ package: all textures
 	for f in $(OUT)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(P)/AVIS/; done
 	for f in "$(GAME)"/[Dd][Ee][Mm][Oo][123].[Dd][Ee][Mm]; do [ ! -f "$$f" ] || cp "$$f" $(P)/; done
 	[ ! -f $(OUT)/HD_3ds.pak ] || cp $(OUT)/HD_3ds.pak $(P)/Textures/HD.pak
+	[ ! -f $(OUT)/Original_3ds.pak ] || cp $(OUT)/Original_3ds.pak $(P)/Textures/Original.pak
 
 # engine_main.c carries the desktop main(); the console has its own.
 $(OUT)/third_party/%.o: CFLAGS += -w
@@ -87,11 +111,12 @@ $(OUT)/n3ds/gpu.shbin.o: gpu.v.pica
 	$(TOOLS)/bin2s $(OUT)/n3ds/gpu.shbin > $(OUT)/n3ds/gpu.shbin.s
 	$(CC) $(ARCH) -c $(OUT)/n3ds/gpu.shbin.s -o $@
 
+ICON    := $(SRC)/../assets/banner/icon.png
 $(OUT)/tnp.elf: $(OBJS)
 	$(CC) -specs=3dsx.specs $(ARCH) -g -Wl,--gc-sections -Wl,-Map,$(OUT)/tnp.map $^ -L$(CTRU)/lib -lcitro3d -lctru -lm -o $@
-$(OUT)/tnp.smdh:
+$(OUT)/tnp.smdh: $(ICON)
 	$(TOOLS)/smdhtool --create "Take No Prisoners" "Vampire engine reconstruction" "tnp-3ds" \
-	    $(CTRU)/default_icon.png $@
+	    $(ICON) $@
 $(OUT)/tnp.3dsx: $(OUT)/tnp.elf $(OUT)/tnp.smdh
 	$(TOOLS)/3dsxtool $< $@ --smdh=$(OUT)/tnp.smdh
 
@@ -100,8 +125,8 @@ cia: $(OUT)/tnp.cia
 BANNER  := $(SRC)/../assets/banner/banner.bnr
 $(OUT)/tnp_cia.smdh: $(OUT)/tnp.smdh
 	python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x2028] |= 0x20; open(sys.argv[2], 'wb').write(d)" $< $@
-$(OUT)/tnp.cia: $(OUT)/tnp.elf $(OUT)/tnp_cia.smdh app.rsf $(BANNER)
-	makerom -f cia -o $@ -elf $(OUT)/tnp.elf -rsf app.rsf -icon $(OUT)/tnp_cia.smdh -banner $(BANNER) -target t -exefslogo
+$(OUT)/tnp.cia: $(OUT)/tnp.elf $(OUT)/tnp_cia.smdh app.rsf $(BANNER) romfs
+	makerom -f cia -o $@ -elf $(OUT)/tnp.elf -rsf app.rsf -DAPP_ROMFS=$(ROMFS) -icon $(OUT)/tnp_cia.smdh -banner $(BANNER) -target t -exefslogo
 
 clean:
 	rm -rf $(OUT)

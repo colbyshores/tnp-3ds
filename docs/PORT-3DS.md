@@ -8,12 +8,18 @@ commit, the renderer and the machine they were measured with.
 
 ```
 make -C src/pal/n3ds            # build/tnp.3dsx   (homebrew launcher)
-make -C src/pal/n3ds cia        # build/tnp.cia    (needs makerom)
+make -C src/pal/n3ds cia        # build/tnp.cia    (needs makerom; the whole game, about 290 MB)
 make -C src/pal/n3ds package    # build/3ds/tnp/   (all that goes to sdmc:/3ds/tnp/ but the two packs)
 ```
 
-Needs devkitARM + libctru. Copy your own `TNP.VPK` and `MAPS.VPK` to `sdmc:/3ds/tnp/`.
-Neither package contains game data. `sdmc:/3ds/tnp/tnp.log` holds the last run's log, and an
+Needs devkitARM + libctru. There are two ways to have it on the console:
+
+- **`tnp.cia`**, to install: complete. `make cia` puts your copy's packs, movies, music and recordings and the HD textures inside
+  (`GAME=` directory, default `TC/`; `make romfs` alone makes the folder that goes in). Nothing has to be copied to the card. It has the
+  game in it, so it is for yourself only.
+- **`tnp.3dsx`**, for the Homebrew Launcher: the program alone. Copy your own `TNP.VPK` and `MAPS.VPK` to `sdmc:/3ds/tnp/`.
+
+Both keep settings and saved games in `sdmc:/3ds/tnp/`, so they share them. `sdmc:/3ds/tnp/tnp.log` holds the last run's log, and an
 optional one-line `tnp.args` overrides the command line (map, frame count, input script, `--renderer`).
 What to try on a console, and in which order: `HARDWARE-TEST.md`.
 

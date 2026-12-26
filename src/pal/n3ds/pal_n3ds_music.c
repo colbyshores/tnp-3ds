@@ -9,9 +9,11 @@
 #include <3ds.h>
 #include <ctype.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "../common/dspfile.h"
 #include "../pal.h"
@@ -42,7 +44,7 @@ static struct {
     /* the thread's */
     Thread        thread;
     Handle        file;
-    int           open;
+    int           open, fd;               /* fd: of a file in the program itself (romfs:/), -1 = it is on the card */
     DspFile       dsp;
     u8           *ring, *sectors;
     ndspWaveBuf   wave[PIECES];
@@ -106,7 +108,9 @@ static void again(void)
 
 static void shut(void)
 {
-    if (M.open)
+    if (M.open && M.fd >= 0)
+        close(M.fd);
+    else if (M.open)
         FSFILE_Close(M.file);
     M.open = 0;
 }
@@ -116,6 +120,16 @@ static int read_at(u32 at, void *to, u32 bytes)
     const u32 from = at & ~(SECTOR - 1u), all = at - from + bytes;
     u32       got = 0;
 
+    if (M.fd >= 0) {
+        while (got < bytes) {
+            const ssize_t r = lseek(M.fd, (off_t)(at + got), SEEK_SET) < 0 ? -1 : read(M.fd, (u8 *)to + got, bytes - got);
+
+            if (r <= 0)
+                return 0;
+            got += (u32)r;
+        }
+        return 1;
+    }
     if (R_FAILED(FSFILE_Read(M.file, &got, from, M.sectors, all)) || got < all)
         return 0;
     memcpy(to, M.sectors + (at - from), bytes);
@@ -129,6 +143,13 @@ static int begin(const char *path)
     u64         size = 0;
 
     shut();
+    M.fd = -1;
+    if (strncmp(path, "romfs:", 6) == 0) {
+        const off_t n = (M.fd = open(path, O_RDONLY)) < 0 ? -1 : lseek(M.fd, 0, SEEK_END);
+
+        M.open = M.fd >= 0;
+        return n > 0 && read_at(0u, head, DSP_HEADER) && dsp_open(&M.dsp, head, (u32)n);
+    }
     if (R_FAILED(FSUSER_OpenFileDirectly(&M.file, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""), fsMakePath(PATH_ASCII, on),
                                          FS_OPEN_READ, 0)))
         return 0;

@@ -18,7 +18,7 @@ Without it the game runs silently.
 | `3ds/tnp/tnp.3dsx` | the game |
 | `3ds/tnp/Music/` | the CD's tracks as `.dsp`, made with `tools/assets/cdmusic.sh`; without them the MIDI score plays |
 | `3ds/tnp/Textures/` | `Original.pak`, `HD.pak`, made with `tools/hd`; without them the game's own textures |
-| `tnp.cia` | the game to install instead; never tried, not needed here |
+| `tnp.cia` | the whole game to install instead, with everything above inside; nothing else is needed. Not tried on a console yet |
 
 The game draws with the graphics chip, with coloured light, and in 3D when the slider is up. A `tnp.args` of an earlier package can be deleted.
 
