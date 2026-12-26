@@ -149,7 +149,7 @@ void PAL_Input_Pump(void)
         case SDL_KEYDOWN:
         case SDL_KEYUP: {
             int down = (e.type == SDL_KEYDOWN);
-            if (e.key.keysym.sym == SDLK_ESCAPE && in.grab && !in.text)
+            if (down && e.key.keysym.sym == SDLK_ESCAPE && in.grab && !in.text)
                 PAL_Input_SetGrab(0); /* Esc releases the grab, like the console */
             if (down && !e.key.repeat && (e.key.keysym.mod & KMOD_ALT) &&
                 (e.key.keysym.sym == SDLK_RETURN || e.key.keysym.sym == SDLK_KP_ENTER)) {

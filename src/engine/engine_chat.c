@@ -10,6 +10,7 @@
 
 #include "audio/engine_audio.h"
 #include "console/console.h"
+#include "console/ui.h"
 #include "engine_net.h"
 #include "engine_players.h"
 #include "hud/hud_pdd.h"
@@ -68,6 +69,8 @@ void EngineChat_Frame(void)
     }
     if (C.wanted && PAL_Input_Touch(NULL, NULL))
         return;                         /* the finger that asked for it is not the first one on the keyboard */
+    if (C.wanted && ConsoleUI_IsOpen())
+        return;                         /* `talktoggle` was typed there: once it is closed, the keys are free */
     if (C.wanted && !Menu_IsOpen() && EngineNet_CanSay()) {
         k = PAL_Input_KeyboardOpen("Say something to the others", ENGINE_NET_SAID);
         C.board = k > 0;
@@ -75,7 +78,7 @@ void EngineChat_Frame(void)
             begin();
     }
     C.wanted = 0;
-    if (C.writing && (Menu_IsOpen() || !EngineNet_CanSay()))
+    if (C.writing && (Menu_IsOpen() || ConsoleUI_IsOpen() || !EngineNet_CanSay()))
         end();
 }
 

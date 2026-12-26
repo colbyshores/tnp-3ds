@@ -172,18 +172,21 @@ def t_nobody(test, port):
 
 
 def t_chat(test, port):
-    """What one says, everybody hears, also over a bad line: "Ann: hello all" has 14 letters, "Host: so, it is" 15, "Ben: me" 7."""
+    """What one says, everybody hears, also over a bad line: "Ann: all; echo ran" has 18 letters, and is no command; "Host: so, it is" 15, "Ben: me" 7."""
     host = Machine(test, "Host", 1500, ["--host", "KAW3", "--port", port], "800 cmd say so, it is\n")
     check(test, host.wait_for("open to others", 15), "the host does not open")
     bad = ["--net-bad", "10", "40", "30"]
-    a = Machine(test, "Ann", 1200, ["--join", "127.0.0.1", "--bot", "--port", port] + bad, "500 cmd say hello all; echo CHAT: nothing\n")
+    a = Machine(test, "Ann", 1200, ["--join", "127.0.0.1", "--bot", "--port", port] + bad, '500 cmd say "all; echo ran"\n')
     b = Machine(test, "Ben", 1200, ["--join", "127.0.0.1", "--bot", "--port", port] + bad, "620 cmd say me\n")
     ta, tb, th = a.end(test), b.end(test), host.end(test)
     who = {n: int(k) for k, n in re.findall(r"(\d):(\w+):", re.findall(r"NET: role=.*players=(\S*)", th)[len(re.findall("NET: role", th)) // 2])}
-    for name, n in (("Host", 9), ("Ann", 9), ("Ben", 2)):
-        check(test, "CHAT: player %d to all, %d letters" % (who.get(name, 9), n) in th, "the host does not know that %s said something" % name)
+    for name, n in (("Host", 9), ("Ann", 13), ("Ben", 2)):
+        check(test, name in who, "the host has no %s: %s" % (name, who))
+        check(test, "CHAT: player %d to all, %d letters" % (who.get(name, -1), n) in th, "the host does not know that %s said something" % name)
+    for name, t in (("Host", th), ("Ann", ta), ("Ben", tb)):
+        check(test, re.search(r"^(INFO: )?ran$", t, re.M) is None, "%s did what was only said" % name)
     for name, t in (("Ann", ta), ("Ben", tb)):
-        check(test, sorted(re.findall(r"CHAT: heard (\d+) letters", t)) == ["14", "15", "7"], "%s heard %s" % (name, re.findall(r"CHAT: .*", t)))
+        check(test, sorted(re.findall(r"CHAT: heard (\d+) letters", t)) == ["15", "18", "7"], "%s heard %s" % (name, re.findall(r"CHAT: .*", t)))
 
 
 def t_lost(test, port):

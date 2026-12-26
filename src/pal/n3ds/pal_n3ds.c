@@ -997,8 +997,8 @@ static void on_apt(APT_HookType type, void *user)      /* HOME, or the lid */
     (void)user;
     if (type == APTHOOK_ONSUSPEND || type == APTHOOK_ONSLEEP)
         padkeys_suspend();
-    else if (type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP)
-        top_back();
+    else if ((type == APTHOOK_ONRESTORE || type == APTHOOK_ONWAKEUP) && gspHasGpuRight())
+        top_back();                       /* without the right the screens belong to somebody else still: the keyboard */
 }
 
 pal_result PAL_Input_Init(void)     { aptHook(&g_apt, on_apt, NULL); return PAL_Init(); }
