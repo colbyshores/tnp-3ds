@@ -14,6 +14,22 @@ def ffmpeg(path, *args):
                           stdout=subprocess.PIPE, check=True).stdout
 
 
+def again(path):
+    """Numbers of the pictures without data: "the same again". ffmpeg leaves them out."""
+    d, out, n = path.read_bytes(), [], 0
+    at = d.index(b"movi") + 4
+    while at + 8 <= len(d) and d[at:at + 4] != b"idx1":
+        kind, size = d[at:at + 4], int.from_bytes(d[at + 4:at + 8], "little")
+        if kind == b"LIST":
+            at += 12
+            continue
+        if kind[2:] in (b"db", b"dc"):
+            out += [n] if size == 0 else []
+            n += 1
+        at += 8 + size + (size & 1)
+    return out
+
+
 def main():
     dump, where = sys.argv[1], pathlib.Path(sys.argv[2])
     movies = sorted(p for p in where.iterdir() if p.suffix.lower() == ".avi")
@@ -25,6 +41,8 @@ def main():
         frame = int(size[1]) * int(size[2]) * 3
         want = ffmpeg(path, "-map", "0:v", "-fps_mode", "passthrough", "-f", "rawvideo",
                       "-pix_fmt", "rgb24")
+        for i in again(path):
+            want = want[:i * frame] + want[(i - 1) * frame:i * frame] + want[i * frame:]
         got = subprocess.run([dump, str(path), "rgb"], stdout=subprocess.PIPE, check=True).stdout
         n, k = len(want) // frame, len(got) // frame
         same = sum(want[i * frame:(i + 1) * frame] == got[i * frame:(i + 1) * frame]

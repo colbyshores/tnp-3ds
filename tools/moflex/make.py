@@ -47,19 +47,21 @@ def main():
         subprocess.run(['cc', '-std=c11', '-O2', HERE + '/moflex_enc.c', '-lm', '-o', enc], check=True)
         for name in names:
             path, to = os.path.join(src, name), target(out, name)
-            v = json.loads(run('ffprobe', '-v', 'error', '-count_packets', '-show_streams', '-of', 'json', path))['streams']
+            v = json.loads(run('ffprobe', '-v', 'error', '-show_streams', '-of', 'json', path))['streams']
             sound = [s for s in v if s['codec_type'] == 'audio']
             v = [s for s in v if s['codec_type'] == 'video'][0]
-            n, w, h = int(v['nb_read_packets']), int(v['width']), int(v['height'])
+            n, w, h = int(v['nb_frames']), int(v['width']), int(v['height'])
             num, den = map(int, v['r_frame_rate'].split('/'))
             high = min(LINES, round(h * WIDE / w * (LINES / 200) / (WIDE / 320)))
             whole = (high + 15) // 16 * 16
             k = f"if(lt(N,{FADE}),N/10,if(gte(N,{n - 1 - FADE}),({n - 1}-N)/10,1))"
             pic = (f"format=rgb24,geq=r='r(X,Y)*({k})':g='g(X,Y)*({k})':b='b(X,Y)*({k})',scale={WIDE}:{high}:flags=lanczos+accurate_rnd:"
                    f"out_color_matrix=bt601:out_range=tv,pad={WIDE}:{whole}:0:{(whole - high) // 2}:black,format=yuv420p")
-            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', path, '-map', '0:v', '-fps_mode', 'passthrough', '-vf', pic, '-f', 'rawvideo', d + '/v'], check=True)
+            subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', path, '-map', '0:v', '-fps_mode', 'cfr', '-r', v['r_frame_rate'], '-vf', pic, '-frames:v', str(n), '-f', 'rawvideo', d + '/v'], check=True)
             if sound:
                 subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', path, '-map', '0:a', '-ac', '1', '-f', 's16le', d + '/a'], check=True)
+            # an empty picture means "the same again"; ffmpeg leaves it out, and cfr puts it back
+            assert os.path.getsize(d + '/v') == n * WIDE * whole * 3 // 2, name + ': not as many pictures as it says'
             said = run(enc, str(WIDE), str(whole), str(round(num / den)), q, d + '/v', d + '/a' if sound else '-',
                        sound[0]['sample_rate'] if sound else '0', d + '/m')
             os.replace(d + '/m', to)
