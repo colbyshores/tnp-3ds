@@ -15,8 +15,8 @@ study of the original program; the same code also runs on Linux, where it is dev
 ## Install
 
 1. Your console needs custom firmware and [FBI](https://github.com/Steveice10/FBI).
-2. Install `tnp.cia` with FBI, from [archive.org](https://archive.org/details/tnp-3ds) or this repository's
-   [releases](https://github.com/colbyshores/tnp-3ds/releases).
+2. Install `tnp.cia` with FBI, from this repository's [latest release](https://github.com/colbyshores/tnp-3ds/releases/latest) or
+   from [archive.org](https://archive.org/details/tnp-3ds).
 3. Copy these from the folder of your PC game to the SD card, into `3ds/tnp`:
 
    | From the PC game | On the SD card | |
@@ -60,7 +60,7 @@ With devkitPro's `3ds-dev`, `3ds-curl` and `3ds-mbedtls`, and [makerom](https://
 ```
 make -C src/pal/n3ds            # the .3dsx for the Homebrew Launcher
 make -C src/pal/n3ds public     # the .cia without the game's files, as published
-make -C src/pal/n3ds cia        # a .cia with your copy of the game inside. It is for yourself: do not pass it on
+make -C src/pal/n3ds cia        # a .cia with your copy of the game inside
 ```
 
 [docs/PORT-3DS.md](docs/PORT-3DS.md) has the details, [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) network games, `tools/run_tests.sh` runs the tests.
