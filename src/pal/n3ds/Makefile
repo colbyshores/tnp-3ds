@@ -96,8 +96,12 @@ $(OUT)/tnp.3dsx: $(OUT)/tnp.elf $(OUT)/tnp.smdh
 	$(TOOLS)/3dsxtool $< $@ --smdh=$(OUT)/tnp.smdh
 
 cia: $(OUT)/tnp.cia
-$(OUT)/tnp.cia: $(OUT)/tnp.elf $(OUT)/tnp.smdh app.rsf
-	makerom -f cia -o $@ -elf $(OUT)/tnp.elf -rsf app.rsf -icon $(OUT)/tnp.smdh -target t -exefslogo
+# The banner (assets/banner, made by tools/banner) is a scene in 3D, which the HOME Menu shows only if a flag says so that smdhtool does not know.
+BANNER  := $(SRC)/../assets/banner/banner.bnr
+$(OUT)/tnp_cia.smdh: $(OUT)/tnp.smdh
+	python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x2028] |= 0x20; open(sys.argv[2], 'wb').write(d)" $< $@
+$(OUT)/tnp.cia: $(OUT)/tnp.elf $(OUT)/tnp_cia.smdh app.rsf $(BANNER)
+	makerom -f cia -o $@ -elf $(OUT)/tnp.elf -rsf app.rsf -icon $(OUT)/tnp_cia.smdh -banner $(BANNER) -target t -exefslogo
 
 clean:
 	rm -rf $(OUT)

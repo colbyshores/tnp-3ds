@@ -9,6 +9,7 @@ tools/*
 !tools/pcode/
 !tools/hd/
 !tools/moflex/
+!tools/banner/
 !tools/provenance_check.py
 !tools/playthrough/
 !tools/run_tests.sh
