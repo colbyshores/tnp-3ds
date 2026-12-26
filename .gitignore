@@ -141,3 +141,7 @@ src/engine/net/tests/net_recv_test
 src/engine/hud/tests/hud_glyphs_test
 src/engine/render/tests/render_color_selftest
 src/engine/render/tests/particle_draw_smoke
+# The 3DS build: the complete .cia and what goes into it hold the original game
+src/pal/n3ds/build/
+*.cia
+*.3dsx
