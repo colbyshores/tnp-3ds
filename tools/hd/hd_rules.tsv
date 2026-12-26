@@ -47,3 +47,6 @@ dt04	smooth		the lettering breaks
 bamc_dr2	plain		CAUTION is misspelt	44,1,84,16
 co_crwa6	plain		CAUTION is misspelt	12,33,52,56
 co_crw10	plain		CAUTION is misspelt	12,33,52,58
+dt12	smooth		the lettering breaks
+panel06	smooth		the writing on the screen is lost
+zoo_lab0	smooth		spikes that are not in the original
