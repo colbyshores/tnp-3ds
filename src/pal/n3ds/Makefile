@@ -51,7 +51,7 @@ all: $(OUT)/tnp.3dsx movies
 
 # Only what is missing or older than its .AVI is made again; without the game or ffmpeg this says so and goes on.
 GAME    ?= $(SRC)/../TC
-AVIS    ?= $(firstword $(wildcard $(GAME)/TNP/AVIS $(GAME)/AVIS))
+AVIS    ?= $(firstword $(wildcard $(GAME)/TNP/AVIS $(GAME)/tnp/avis $(GAME)/AVIS))
 movies:
 	@if [ -z "$(AVIS)" ] || [ ! -d "$(AVIS)" ]; then echo "movies: none in GAME=$(GAME), left out"; \
 	elif ! command -v ffmpeg >/dev/null; then echo "movies: ffmpeg is missing, left out"; \
@@ -63,7 +63,7 @@ package: all
 	@mkdir -p $(P)/AVIS $(P)/Textures
 	cp $(OUT)/tnp.3dsx $(P)/
 	for f in $(OUT)/AVIS/*.moflex; do [ ! -f "$$f" ] || cp "$$f" $(P)/AVIS/; done
-	for f in "$(GAME)"/DEMO[123].DEM; do [ ! -f "$$f" ] || cp "$$f" $(P)/; done
+	for f in "$(GAME)"/[Dd][Ee][Mm][Oo][123].[Dd][Ee][Mm]; do [ ! -f "$$f" ] || cp "$$f" $(P)/; done
 	if [ -n "$(HDPAK)" ]; then cp "$(HDPAK)" $(P)/Textures/HD.pak; fi
 
 # engine_main.c carries the desktop main(); the console has its own.

@@ -21,11 +21,11 @@ The engine core and `src/asset` compile unmodified; everything console-specific 
 `src/pal/n3ds/`.
 
 **Movies and recordings** come from your copy of the game (`GAME=` a directory with `DEMO1.DEM` and `TNP/AVIS`, else `TC/`). Every
-build makes the console's own kind of movie of the `.AVI` files that are new (`build/AVIS/*.moflex`, 11 MB for 14 movies; needs
+build makes the console's own kind of movie of the `.AVI` files that are new (`build/AVIS/*.moflex`, 20 MB for 29 movies; needs
 ffmpeg), and `package` puts them and the three recordings beside the program. The recordings are what plays behind the menu; without
-them the first level stands there. Movies that are missing are skipped. **The CD's folder `AVIS` holds more of them than some copies
-do**: the logos (`REDORB`, `RAVEN`, `TNP`), `INTRO1_3` to `1_5`, the flight to the prison (`INTRO3_1` to `3_3`) and `TYPE2MON` are not
-among the 14 this was built with. Put into the game's `AVIS` they are taken up by the next build.
+them the first level stands there. Movies that are missing are skipped. There are 29; the
+Steam version (app 2057910) has them all (`GAME="…/steamapps/common/Take No Prisoners"`), some copies only 14: without the logos, half
+of the intro and the flight to the prison.
 
 ## Decisions (spec §4.1)
 
@@ -43,7 +43,7 @@ among the 14 this was built with. Put into the game's `AVIS` they are taken up b
 | CD music | `sdmc:/3ds/tnp/Music/TrackNN.dsp`, 32 kHz, one channel, in the chip's own format (DSP-ADPCM); `tools/assets/cdmusic.sh` makes them from the disc's image or from rips. A thread on the second core reads 18 KB a second, seven seconds ahead; the chip unpacks. Which track when is the original's rule. Without the files the MIDI score plays, made in software on the second core | The owner's wish; the original's own way |
 | Wall and floor textures | ETC1 and ETC1A4 from packs in `sdmc:/3ds/tnp/Textures/`: `Original.pak`, the game's own (8 MB), and `HD.pak`, remade ones. Options, Video: Textures "Original" or "HD". Up to 256 texels a side on an Old 3DS, 512 on a New one, smaller where memory does not reach, first for what covers least of the map. Without packs the game's own files, 16 bits a texel | The owner's wish. A quarter of the memory; the chip is not faster for it (measured: its time goes into pixels, neither into texels nor into geometry). `tools/hd/README.md` |
 | Sound | The sound chip (DSP) does the work: 21 of its voices play the effects, 8-bit samples as the game has them, at twice the desktop's level for the small speakers | Costs the processors nothing. The first version mixed in software at half the level, and the owner could hardly hear the effects. Needs the console's `dspfirm.cdc`; without it the game runs silent |
-| Cutscenes | The console's own kind of movie, `.moflex` (MobiClip pictures at 400 columns, IMA-ADPCM sound), made of the game's `.AVI` files by the build (`tools/moflex/make.py`: 69 MB become 11); the console's converter (Y2R) makes pixels of them. The `.AVI` files themselves play as well (`src/pal/common/avi.c`) | Every picture and all sound as ffmpeg plays them, `.moflex` and `.AVI`, on the desktop; seen in the emulator. The speed on an Old 3DS is not measured |
+| Cutscenes | The console's own kind of movie, `.moflex` (MobiClip pictures at 400 columns, IMA-ADPCM sound), made of the game's `.AVI` files by the build (`tools/moflex/make.py`: 121 MB become 20); the console's converter (Y2R) makes pixels of them. The `.AVI` files themselves play as well (`src/pal/common/avi.c`) | Every picture and all sound as ffmpeg plays them, `.moflex` and `.AVI`, on the desktop; seen in the emulator. The speed on an Old 3DS is not measured |
 | Networking | ENet over the socket service, started only for Join Game and a network game (`docs/MULTIPLAYER.md`). Names and addresses are written with the system's keyboard | Played over Wi-Fi with a PC as host and as guest, 30 pictures a second; the menu and the keyboard have not been tried on a console |
 
 ## Memory

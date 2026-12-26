@@ -74,12 +74,12 @@ int Engine_MediaRoot(int n, char *out, size_t cap)
 
     if (O.media[0] != '\0' && n-- == 0)
         return (size_t)snprintf(out, cap, "%s", O.media) < cap;
-    if (n < 0 || n / 2 >= c->vpk_count)
+    if (n < 0 || n / 3 >= c->vpk_count)
         return 0;
-    p = c->vpk_paths[n / 2];
+    p = c->vpk_paths[n / 3];
     slash = strrchr(p, '/');
     snprintf(out, cap, "%.*s%s", slash != NULL ? (int)(slash - p) : 1, slash != NULL ? p : ".",
-             n % 2 ? "/TNP" : "");
+             n % 3 == 0 ? "" : n % 3 == 1 ? "/TNP" : "/tnp");      /* the CD, and Steam */
     return 1;
 }
 
