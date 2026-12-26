@@ -171,9 +171,10 @@ static void test_exit_and_return(void)
               EngineLevel_SameName(World_LevelName(to[0]), "PRISON"));
         CHECK(EngineLevel_AskedFor() < 0.5);
         Engine_HandleKey(PAL_KEY_LCTRL, 1); Engine_HandleKey(PAL_KEY_LCTRL, 0);
-        CHECK(Input_TakeMenuAction() == INPUT_MENU_NONE);
+        Engine_HandleKey(PAL_KEY_ENTER, 1); Engine_HandleKey(PAL_KEY_ENTER, 0);
+        Engine_HandleKey(PAL_KEY_SPACE, 1); Engine_HandleKey(PAL_KEY_SPACE, 0);
         Engine_HandleKey(PAL_KEY_ESCAPE, 1); Engine_HandleKey(PAL_KEY_ESCAPE, 0);
-        CHECK(Input_TakeMenuAction() == INPUT_MENU_BACK);
+        CHECK(Input_TakeMenuAction() == INPUT_MENU_NONE && !Menu_IsOpen());
     }
     CHECK(EngineLevel_MenuAction(INPUT_MENU_BACK) == 1);
     CHECK(!EngineLevel_Choosing());

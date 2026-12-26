@@ -92,6 +92,7 @@
 #include "engine_players.h"
 #include "engine_second.h"
 #include "engine_level.h"
+#include "engine_script.h"
 #include "engine_net.h"
 #include "hud/hud_pdd.h"
 #include "hud/hud_scores.h"
@@ -1975,8 +1976,8 @@ static pal_key answer_key(pal_key key)
 
     if (ConsoleUI_IsOpen() || (!menu && (Menu_IsOpen() || !EngineLevel_Choosing())))
         return key;
-    if (!menu && (fire || (pad && key == PAL_KEY_SPACE)) && EngineLevel_AskedFor() < ASKED_FIRST)
-        return PAL_KEY_NONE;
+    if (!menu && EngineLevel_AskedFor() < ASKED_FIRST && (key < PAL_KEY_F1 || key > PAL_KEY_F12) && (fire || !EngineScript_Active()))
+        return PAL_KEY_NONE;            /* (recorded keys were pressed as they are) */
     if (fire && (pad || !menu))
         return PAL_KEY_ENTER;
     if (pad && key == PAL_KEY_SPACE)
@@ -2030,6 +2031,11 @@ void Engine_HandleKey(pal_key key, int down)
             Menu_TypeChar(8);
         if (key != PAL_KEY_ENTER && key != PAL_KEY_ESCAPE)
             return;
+    }
+    /* While somebody else is asked at an exit, everybody waits, but not without the menu. */
+    if (game && key == PAL_KEY_ESCAPE && EngineLevel_State() == ENGINE_LEVEL_CHOICE && !EngineLevel_Choosing()) {
+        Menu_Open();
+        return;
     }
     if (game && running) {
         for (i = 0; i < sizeof k / sizeof k[0]; i++)

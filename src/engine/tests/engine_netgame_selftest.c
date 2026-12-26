@@ -315,6 +315,9 @@ static void test_choice(void)
     CHECK(EngineLevel_MenuAction(INPUT_MENU_ACTIVATE) == 1);
     frames(2);
     CHECK(EngineLevel_IsFrozen());                      /* it is not ours to answer */
+    Engine_HandleKey(PAL_KEY_ESCAPE, 1); Engine_HandleKey(PAL_KEY_ESCAPE, 0);
+    CHECK(Menu_IsOpen() && EngineLevel_IsFrozen());     /* but the menu is there meanwhile */
+    Menu_Close();
     EngineLevel_Answer(2, 3);
     CHECK(EngineLevel_IsFrozen());
     EngineLevel_Answer(1, -1);

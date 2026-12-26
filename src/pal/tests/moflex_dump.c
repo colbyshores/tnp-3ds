@@ -29,7 +29,7 @@ int main(int argc, char **argv)
         n = (size_t)m.width * (size_t)m.height;
         if (fwrite(m.plane[0], 1, n, v) != n || fwrite(m.plane[1], 1, n / 4, v) != n / 4 || fwrite(m.plane[2], 1, n / 4, v) != n / 4)
             return 1;
-        while (!m.soundEnd && sounds < (size_t)(pictures + 1) * (size_t)m.soundRate / 15u) {    /* by turns, as when it plays */
+        while (!m.soundEnd && sounds < (size_t)((pictures + 1) * m.soundRate / m.fps)) {    /* by turns, as when it plays */
             n = Moflex_ReadSound(&m, pcm, sizeof pcm / 2, 4);
             sounds += n;
             if (fwrite(pcm, 2, n, a) != n)
