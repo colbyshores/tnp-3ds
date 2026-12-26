@@ -167,6 +167,9 @@ void Engine_MuteEffects(int on);
  * stretched to (hud/hud_pdd.h), time what its markers blink by. Returns pixels written. */
 int  Engine_DrawPdd(uint8_t *fb, int w, int h, int panelRows, float time);
 
+/* Where the way out leads and which keys there are, while the player is asked at an exit. 1 = something is drawn. */
+int  Engine_DrawExitHelp(uint8_t *fb, int w, int h);
+
 /* Keyboard events go through here: function keys, Escape and the PDD keys act, the rest
  * is Input_HandleKey. */
 void Engine_HandleKey(pal_key key, int down);

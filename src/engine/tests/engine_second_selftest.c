@@ -420,6 +420,21 @@ static void test_exit(void)
     CHECK(EngineLevel_Choices(&levels, &selected) == 0);
     EngineLevel_OfferGoto("PRISON"); still(6);          /* one way out: the same page, "Travel" and "Stay" */
     CHECK(EngineLevel_Choices(&levels, &selected) == 1 && lit(3));
+    {                                                   /* on the first screen, too, and there it blinks */
+        static uint8_t a[W * 200];
+        uint8_t       *fb;
+        int            stride, h, i, y, same = 0, other = 0;
+
+        CHECK(PAL_Video_GetFramebuffer(&fb, &stride, &h) == PAL_OK);
+        memcpy(a, fb, sizeof a);
+        for (i = 0; i < 70; i++) {
+            still(1);
+            CHECK(PAL_Video_GetFramebuffer(&fb, &stride, &h) == PAL_OK);
+            for (y = 180; y < 190 && memcmp(a + y * W, fb + y * W, W) == 0; y++) {}
+            *(y == 190 ? &same : &other) += 1;
+        }
+        CHECK(same > 10 && other > 10);
+    }
     for (n = 0; n < 600 && EngineLevel_AskedFor() < 0.6; n++) still(1);
     Engine_HandleKey(PAL_KEY_SPACE, 1); Engine_HandleKey(PAL_KEY_SPACE, 0);
     CHECK(Input_TakeMenuAction() == INPUT_MENU_BACK);   /* the console's B, A and START */

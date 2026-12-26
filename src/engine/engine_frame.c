@@ -830,6 +830,7 @@ typedef struct {
 static Unfinished  g_unfinished[2];
 static Unfinished *g_later;               /* this frame's; NULL = there is none */
 static uint8_t    *g_over;                /* this frame's picture is the GPU renderer's, under this one */
+static int         g_overSays;            /* with a second screen: something is written on it */
 
 static void live_blit(uint8_t *dst, int stride, const uint8_t *fb)
 {
@@ -1115,6 +1116,7 @@ static void phase_render(void)
             }
             if (!Engine_BlackAndWhite() && !Engine_HasSecondScreen())
                 Hud_Draw(over, LIVE_W, LIVE_H, &st);
+            g_overSays = Engine_HasSecondScreen() && Engine_DrawExitHelp(over, LIVE_W, LIVE_H);
             Prof_Leave(was);
         }
 
@@ -1252,8 +1254,8 @@ static void phase_present(void)
     Engine_SecondScreen();
     Prof_Leave(was);
     if (g_over != NULL) {
-        /* with a second screen only the console lies over the picture, and nothing costs less */
-        Gpu_Show(Engine_HasSecondScreen() && !ConsoleUI_IsOpen() ? NULL : g_over, LIVE_W, LIVE_H);
+        /* with a second screen only the console and the question at an exit lie over the picture, and nothing costs less */
+        Gpu_Show(Engine_HasSecondScreen() && !ConsoleUI_IsOpen() && !g_overSays ? NULL : g_over, LIVE_W, LIVE_H);
         g_over = NULL;
     } else if (g_later != NULL) {
         const int bands = Scene_RowBands(&g_later->row);
