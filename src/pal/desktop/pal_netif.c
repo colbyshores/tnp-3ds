@@ -26,6 +26,15 @@ int PAL_NetStart(void)
 
 void PAL_NetStop(void) { }
 
+/* The desktop's game does not update itself. */
+pal_update PAL_Update(void)      { return (pal_update){ PAL_UPDATE_NONE, 0 }; }
+void PAL_UpdateCheck(void)       { }
+void PAL_UpdateInstall(void)     { }
+void PAL_UpdateCancel(void)      { }
+void PAL_UpdateRestart(void)     { }
+void PAL_UpdateDrop(void)        { }
+unsigned PAL_UpdateButtons(void) { return 0u; }
+
 /* The first interface that is up and not the loopback. Only looks; sends nothing. */
 int PAL_NetAddress(uint8_t ip[4])
 {

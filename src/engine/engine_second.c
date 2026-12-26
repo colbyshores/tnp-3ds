@@ -20,6 +20,7 @@
 #include "engine_net.h"
 #include "engine_players.h"
 #include "engine_subsystems.h"
+#include "engine_update.h"
 #include "entity/entity.h"
 #include "hud/automap.h"
 #include "hud/hud_effects.h"
@@ -40,6 +41,7 @@ enum {
     TURN = 3,                             /* pictures from one map to the next; the gauges in between */
     MENU_TURN = 2,
     MENU_TOP = 20,                        /* the menu has 200 rows, as on its own screen */
+    UPDATE_TOP = MENU_TOP + 201,          /* below it */
     PDD_ROW = LOWER_TOP, KEYS_ROW = PDD_ROW + HUD_PDD_H,
     GAUGE_W = 67, GAUGE_X = 260           /* the weapon's corner, the item's corner */
 };
@@ -175,6 +177,10 @@ static int press_menu(int x, int y)
     float     lo, hi, step;
     const int i = Menu_ItemAt(200, y - MENU_TOP);
 
+    if (y >= UPDATE_TOP) {
+        EngineUpdate_Touch();
+        return 1;
+    }
     if (y < MENU_TOP + 24 && x < 90) {
         Input_QueueMenuAction(INPUT_MENU_BACK);
     } else if (Menu_Capturing() || (Menu_Typing() && i != Menu_Selected())) {
@@ -441,6 +447,21 @@ static void draw_scores(void)
     changed(LOWER_TOP, LOWER_BOTTOM - 2);
 }
 
+/* A newer version of the game, below the menu. */
+static void draw_update(void)
+{
+    const TextFont *f = Menu_Font();
+    const char     *line[2];
+    int             i, y;
+
+    EngineUpdate_Words(line);
+    if (f == NULL)
+        return;
+    for (i = 0, y = line[1][0] != '\0' ? UPDATE_TOP : UPDATE_TOP + 5; i < 2; i++, y += 9)
+        if (line[i][0] != '\0')
+            (void) Text_Draw(S.fb, LOWER_W, LOWER_H, (LOWER_W - Text_Measure(line[i], f)) / 2, y, line[i], f, -1);
+}
+
 static void draw_menu(void)
 {
     const LowerInput in = lower_input();
@@ -449,6 +470,7 @@ static void draw_menu(void)
     (void) Menu_Draw(S.fb + MENU_TOP * LOWER_W, LOWER_W, 200, Menu_Font(), 15);
     if (!Menu_OnMain() || EngineLevel_InGame())
         Lower_DrawText(S.fb, &in, Menu_OnMain() ? "< Game" : "< Back", 28, 8);
+    draw_update();
     changed(0, LOWER_H);
 }
 

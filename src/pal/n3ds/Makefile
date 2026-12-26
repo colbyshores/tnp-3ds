@@ -3,7 +3,9 @@
 #   make            tnp.3dsx (homebrew launcher)
 #   make cia        tnp.cia, the installed game: complete, with your copy's packs, movies, music, recordings and the HD textures inside, some
 #                   300 MB (needs makerom). For yourself only: the game in it is not ours to pass on
-#   make romfs      build/romfs/, what goes into it
+#   make public     build/public/tnp.cia, the program to install with nothing of the game in it: the one that is published and that the
+#                   updater fetches. It reads the game from the player's card, as the .3dsx does
+#   make romfs      build/romfs/, what goes into the complete one
 #   make movies     your movies as the console's own kind, build/AVIS/*.moflex (part of "make" when they are there)
 #   make textures   build/HD_3ds.pak, the pack of the remade textures in assets/hd
 #   make package    build/3ds/tnp/: the program, the movies, the recordings behind the menu, the HD textures; for sdmc:/3ds/tnp/
@@ -49,7 +51,21 @@ CFLAGS  += -DPAL_GPU_TEXTURES=2048 -DPAL_GPU_VERTICES=16384 -DPAL_GPU_INDICES="(
 OBJS    := $(patsubst $(SRC)/%.c,$(OUT)/%.o,$(ENGINE) $(wildcard $(SRC)/asset/*.c) $(wildcard $(SRC)/pal/common/*.c) $(ENETSRC) $(SRC)/third_party/mobiclip/mobiclip.c) \
            $(patsubst %.c,$(OUT)/n3ds/%.o,$(wildcard *.c)) $(OUT)/n3ds/gpu.shbin.o
 
-.PHONY: all cia clean movies music textures package romfs
+# The updates of the installed game (pal_n3ds_update.cpp) need devkitPro's 3ds-curl and 3ds-mbedtls; without them the game is made without.
+PORTLIBS := $(DEVKITPRO)/portlibs/3ds
+UPDATER := $(SRC)/third_party/3ds-updater
+CXXFLAGS := $(ARCH) -std=gnu++17 -O2 -g -fno-exceptions -fno-rtti -fno-math-errno -ffunction-sections -fdata-sections -D__3DS__ \
+            -I$(OUT) -isystem $(CTRU)/include
+OBJS    += $(OUT)/n3ds/pal_n3ds_update.o
+ifeq ($(words $(wildcard $(PORTLIBS)/lib/libcurl.a $(PORTLIBS)/lib/libmbedtls.a $(PORTLIBS)/lib/libz.a)),3)
+CXXFLAGS += -DTHREEDS_UPDATER -isystem $(UPDATER)/include -isystem $(PORTLIBS)/include
+OBJS    += $(OUT)/n3ds/updater_3ds.o
+UPDLIBS := -L$(PORTLIBS)/lib -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz
+else
+$(warning no 3ds-curl: the game is made without its updater)
+endif
+
+.PHONY: all cia public clean movies music textures package romfs
 all: $(OUT)/tnp.3dsx movies
 
 # Only what is missing or older than its .AVI is made again; without the game or ffmpeg this says so and goes on.
@@ -101,6 +117,15 @@ package: all textures
 $(OUT)/third_party/%.o: CFLAGS += -w
 $(OUT)/engine/engine_main.o: CFLAGS += -Dmain=tnp_desktop_main
 
+$(OUT)/tnp_version.h: VERSION version.py
+	@mkdir -p $(OUT)
+	python3 version.py --header $@
+$(OUT)/n3ds/%.o: %.cpp $(OUT)/tnp_version.h
+	@mkdir -p $(dir $@)
+	$(CC) $(CXXFLAGS) -Wall -Wextra $(INCS) -MMD -MP -c $< -o $@
+$(OUT)/n3ds/updater_3ds.o: $(UPDATER)/src/updater_3ds.cpp
+	@mkdir -p $(dir $@)
+	$(CC) $(CXXFLAGS) -w -c $< -o $@
 $(OUT)/n3ds/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INCS) -MMD -MP -c $< -o $@
@@ -116,9 +141,9 @@ $(OUT)/n3ds/gpu.shbin.o: gpu.v.pica
 
 ICON    := $(SRC)/../assets/banner/icon.png
 $(OUT)/tnp.elf: $(OBJS)
-	$(CC) -specs=3dsx.specs $(ARCH) -g -Wl,--gc-sections -Wl,-Map,$(OUT)/tnp.map $^ -L$(CTRU)/lib -lcitro3d -lctru -lm -o $@
-$(OUT)/tnp.smdh: $(ICON)
-	$(TOOLS)/smdhtool --create "Take No Prisoners" "Vampire engine reconstruction" "tnp-3ds" \
+	$(DEVKITARM)/bin/arm-none-eabi-g++ -specs=3dsx.specs $(ARCH) -g -Wl,--gc-sections -Wl,-Map,$(OUT)/tnp.map $^ $(UPDLIBS) -L$(CTRU)/lib -lcitro3d -lctru -lm -o $@
+$(OUT)/tnp.smdh: $(ICON) Makefile
+	$(TOOLS)/smdhtool --create "Take No Prisoners" "Take No Prisoners" "killprocess" \
 	    $(ICON) $@
 $(OUT)/tnp.3dsx: $(OUT)/tnp.elf $(OUT)/tnp.smdh
 	$(TOOLS)/3dsxtool $< $@ --smdh=$(OUT)/tnp.smdh
@@ -128,8 +153,20 @@ cia: $(OUT)/tnp.cia
 BANNER  := $(SRC)/../assets/banner/banner.bnr
 $(OUT)/tnp_cia.smdh: $(OUT)/tnp.smdh
 	python3 -c "import sys; d = bytearray(open(sys.argv[1], 'rb').read()); d[0x2028] |= 0x20; open(sys.argv[2], 'wb').write(d)" $< $@
-$(OUT)/tnp.cia: $(OUT)/tnp.elf $(OUT)/tnp_cia.smdh app.rsf $(BANNER) romfs
-	makerom -f cia -o $@ -elf $(OUT)/tnp.elf -rsf app.rsf -DAPP_ROMFS=$(ROMFS) -icon $(OUT)/tnp_cia.smdh -banner $(BANNER) -target t -exefslogo
+$(OUT)/tnp.cia: $(OUT)/tnp.elf $(OUT)/tnp_cia.smdh app.rsf VERSION $(BANNER) romfs
+	makerom -f cia -o $@ -elf $(OUT)/tnp.elf -rsf app.rsf -DAPP_ROMFS=$(ROMFS) -icon $(OUT)/tnp_cia.smdh -banner $(BANNER) -target t -ver $(shell python3 version.py --packed) -exefslogo
+	python3 version.py --check $@
+
+# The only file in it besides the program: the licences of what is linked in.
+PUBLIC   := $(OUT)/public
+LICENCES := $(SRC)/../LICENSE $(foreach d,3ds-updater enet mobiclip,$(SRC)/third_party/$(d)/LICENSE) \
+            $(wildcard $(foreach d,curl mbedtls zlib,$(PORTLIBS)/licenses/3ds-$(d)/*))
+public: $(OUT)/tnp.elf $(OUT)/tnp_cia.smdh app.rsf VERSION $(BANNER)
+	@mkdir -p $(PUBLIC)/romfs
+	@tail -n +1 $(LICENCES) > $(PUBLIC)/romfs/LICENCES.txt
+	@test "$$(ls $(PUBLIC)/romfs)" = LICENCES.txt || { echo "public: something else is in $(PUBLIC)/romfs"; exit 1; }
+	makerom -f cia -o $(PUBLIC)/tnp.cia -elf $(OUT)/tnp.elf -rsf app.rsf -DAPP_ROMFS=$(PUBLIC)/romfs -icon $(OUT)/tnp_cia.smdh -banner $(BANNER) -target t -ver $(shell python3 version.py --packed) -exefslogo
+	python3 version.py --check $(PUBLIC)/tnp.cia
 
 clean:
 	rm -rf $(OUT)

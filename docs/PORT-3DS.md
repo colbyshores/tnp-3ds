@@ -9,17 +9,21 @@ commit, the renderer and the machine they were measured with.
 ```
 make -C src/pal/n3ds            # build/tnp.3dsx   (homebrew launcher)
 make -C src/pal/n3ds cia        # build/tnp.cia    (needs makerom; the whole game, about 290 MB)
+make -C src/pal/n3ds public     # build/public/tnp.cia (the same without anything of the game, 2 MB)
 make -C src/pal/n3ds package    # build/3ds/tnp/   (all that goes to sdmc:/3ds/tnp/ but the two packs)
 ```
 
-Needs devkitARM + libctru. There are two ways to have it on the console:
+Needs devkitARM + libctru. There are three ways to have it on the console:
 
 - **`tnp.cia`**, to install: complete. `make cia` puts your copy's packs, movies, music and recordings and the HD textures inside
   (`GAME=` directory, default `TC/`; `make romfs` alone makes the folder that goes in). Nothing has to be copied to the card. It has the
   game in it, so it is for yourself only.
-- **`tnp.3dsx`**, for the Homebrew Launcher: the program alone. Copy your own `TNP.VPK` and `MAPS.VPK` to `sdmc:/3ds/tnp/`.
+- **`public/tnp.cia`**, to install: the program alone, the one that is published. It reads the game from `sdmc:/3ds/tnp/`: `TNP.VPK` and
+  `MAPS.VPK`, and if they are there `DEMO1.DEM` to `DEMO3.DEM`, `AVIS/`, `Music/` and `Textures/`. If the first two are missing it says so. It is
+  the same title as the complete one: installing one replaces the other.
+- **`tnp.3dsx`**, for the Homebrew Launcher: the program alone, with the same files on the card.
 
-Both keep settings and saved games in `sdmc:/3ds/tnp/`, so they share them. `sdmc:/3ds/tnp/tnp.log` holds the last run's log, and an
+All keep settings and saved games in `sdmc:/3ds/tnp/`, so they share them. `sdmc:/3ds/tnp/tnp.log` holds the last run's log, and an
 optional one-line `tnp.args` overrides the command line (map, frame count, input script, `--renderer`).
 What to try on a console, and in which order: `HARDWARE-TEST.md`.
 
@@ -35,6 +39,33 @@ ffmpeg), and `package` puts them and the three recordings beside the program. Th
 them the first level stands there. Movies that are missing are skipped. There are 29; the
 Steam version (app 2057910) has them all (`GAME="…/steamapps/common/Take No Prisoners"`), some copies only 14: without the logos, half
 of the intro and the flight to the prison.
+
+## Updates
+
+The published game (`make public`, not the `.3dsx`) looks for a newer version once a start, as the owner's other ports do and with the same
+library (`src/third_party/3ds-updater`): at the archive.org item `tnp-3ds` first, and at the latest release of `colbyshores/tnp-3ds` on
+GitHub only if that has no `tnp.cia` to offer. Without a wireless network or a newer version nothing is said. The complete `tnp.cia` does not
+look, because what is offered has no game in it.
+
+A line under the main menu offers it: **Y** installs, **B** breaks the download off, **A** starts the new version afterwards; touching
+the line does the same. Meanwhile the menu is locked, and while the game is replaced the recording behind the menu and the music stop,
+because they would be read from the file that is being replaced. Saved games and settings stay. `checked=0` in
+`sdmc:/3ds/tnp/updater.cfg` switches it off; `updater.log` beside it has the reason of a failure.
+
+`src/pal/n3ds/pal_n3ds_update.cpp` is the console's side, `src/engine/engine_update.c` the menu's. While it is up it takes 4.1 MB, so it goes as
+soon as there is nothing to offer, before a level is loaded and before a network game.
+
+For a release: raise `src/pal/n3ds/VERSION` (`1.01`; the counter goes to 15, then `2.00`), commit, `make public`, install that file on a console and
+start it, then
+
+```
+ia upload tnp-3ds build/public/tnp.cia --remote-name=tnp.cia
+ia metadata tnp-3ds --modify version:1.01            # only when the file is there
+gh release create v1.01 build/public/tnp.cia
+```
+
+The console refuses a version that is not newer, and the build checks that the file has the number in `VERSION`. **Only `public/tnp.cia` is published.
+The complete one has the original game in it.**
 
 ## Decisions (spec §4.1)
 

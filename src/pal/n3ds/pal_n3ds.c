@@ -510,6 +510,7 @@ static struct {
 static int g_quit;
 static void last_resort_start(void);
 static void last_resort_stop(void);
+static void last_resort_ending(void);
 
 static void board_main(void *unused)
 {
@@ -590,6 +591,8 @@ void PAL_Shutdown(void)
 {
     int i;
 
+    last_resort_ending();
+    PAL_UpdateDrop();
     last_resort_stop();
     n3ds_board_wait();
     PAL_Gpu_Close();                     /* nothing when the engine has done it; not so after a fatal error */
@@ -880,8 +883,9 @@ static void present(void *unused)
  */
 #define CLOSING_MOST 20                   /* s */
 static struct {
-    Thread     thread;
-    LightEvent enough;
+    Thread        thread;
+    LightEvent    enough;
+    volatile int  ending;                 /* PAL_Shutdown waits for the updater, which may wait for the network */
 } last;
 
 static void last_resort(void *unused)
@@ -892,7 +896,7 @@ static void last_resort(void *unused)
     while (seconds < CLOSING_MOST) {
         if (LightEvent_WaitTimeout(&last.enough, 1000000000LL) == 0)
             return;
-        seconds = aptShouldClose() ? seconds + 1 : 0;
+        seconds = aptShouldClose() || last.ending ? seconds + 1 : 0;
     }
     svcExitProcess();
 }
@@ -913,6 +917,8 @@ static void last_resort_stop(void)
     threadFree(last.thread);
     last.thread = NULL;
 }
+
+static void last_resort_ending(void) { last.ending = 1; }
 
 static void closing(const char *how)
 {

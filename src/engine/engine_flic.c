@@ -508,6 +508,15 @@ static void loop_start(void)
     Q.running = 1;
 }
 
+void Engine_FlicTitle(void)
+{
+    if (!enabled())
+        return;
+    queue_clear();
+    queue_put(PIC, 1e9f, "sprites\\title.sfd");
+    Q.running = 1;
+}
+
 static void picture_draw(uint8_t *fb)
 {
     SpriteFrame f;

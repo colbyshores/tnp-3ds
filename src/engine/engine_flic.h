@@ -68,6 +68,8 @@ const uint8_t *Engine_FlicPalette(void);
 /* After the update, with the frame time: a recording or a picture is on screen, and the menu
  * and the console over it. 1 = the frame is drawn, but not shown. */
 int  Engine_FlicAttract(float dt);
+/* Only the title picture behind the menu, read once, until Engine_FlicDemoLoop: the game's files are to be left alone. */
+void Engine_FlicTitle(void);
 /* After it: what comes over the chip's picture of the recording, or NULL when nothing of it is the chip's. */
 uint8_t *Engine_FlicOver(void);
 

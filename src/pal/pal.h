@@ -947,6 +947,35 @@ void PAL_NetFindSend(int find, int port, int local, const void *data, int size);
 int  PAL_NetFindReceive(int find, void *data, int cap, uint8_t ip[4]);
 
 /* ------------------------------------------------------------------ */
+/* 8d. A newer version of the game itself (the installed 3DS game)     */
+/* ------------------------------------------------------------------ */
+
+/* Elsewhere the state is always NONE and the calls do nothing. None of them waits for the network but PAL_UpdateDrop, which may
+ * have to wait for a name to be looked up. */
+typedef enum pal_update_state {
+    PAL_UPDATE_NONE = 0,                  /* nothing to say */
+    PAL_UPDATE_CHECKING,
+    PAL_UPDATE_OFFERED,                   /* there is a newer one: PAL_UpdateInstall */
+    PAL_UPDATE_LOADING,                   /* PAL_UpdateCancel */
+    PAL_UPDATE_INSTALLING,                /* cannot be broken off by the player any more */
+    PAL_UPDATE_READY,                     /* PAL_UpdateRestart, and end the program */
+    PAL_UPDATE_FAILED                     /* after a PAL_UpdateInstall; a check that fails is NONE */
+} pal_update_state;
+typedef struct pal_update { pal_update_state state; int percent; } pal_update;       /* percent: of LOADING; -1 = not known */
+
+pal_update PAL_Update(void);              /* how it stands; to be asked once a picture */
+void PAL_UpdateCheck(void);               /* look for one; the first call only */
+void PAL_UpdateInstall(void);
+void PAL_UpdateCancel(void);
+void PAL_UpdateRestart(void);
+void PAL_UpdateDrop(void);                /* give back its memory and the network; breaks off what is going on */
+/* The buttons that were pressed since the last call. They are the same in all the owner's ports, whatever is bound to them. */
+#define PAL_UPDATE_Y 1u
+#define PAL_UPDATE_B 2u
+#define PAL_UPDATE_A 4u
+unsigned PAL_UpdateButtons(void);
+
+/* ------------------------------------------------------------------ */
 /* 9. AVI cutscene playback (AVIFIL32 / MSVFW32)                       */
 /* ------------------------------------------------------------------ */
 

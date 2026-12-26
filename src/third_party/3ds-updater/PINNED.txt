@@ -1,0 +1,5 @@
+https://github.com/colbyshores/3ds-updater, commit 9a69d9c6a50a2eac702bc431afc56ba6b23de034. License: MIT (LICENSE).
+The self-update library of the owner's 3DS ports (mdk-3ds, n2o, forsaken-3ds, t2k). Fetched 2026-12-26.
+
+The files here are byte for byte those of that commit; SHA256SUMS lists them and tools/provenance_check.py checks it.
+Left out: its tests and the tools that make updater_ca.h. What is this port's own is in src/pal/n3ds/pal_n3ds_update.cpp. Do not edit anything here.

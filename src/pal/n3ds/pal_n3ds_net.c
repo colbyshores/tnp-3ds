@@ -112,6 +112,7 @@ int PAL_NetStart(void)
 
     if (N.soc != NULL)
         return 1;
+    PAL_UpdateDrop();                   /* it has the service */
     N3ds_NetShare(1);                   /* before the first word to the service */
     ok = R_SUCCEEDED(acInit());         /* without an access point the answer is known at once, without waiting for one */
     if (ok) {                           /* acExit after a failed acInit counts one too few */

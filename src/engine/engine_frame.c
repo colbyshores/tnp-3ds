@@ -49,6 +49,7 @@
 #include "engine_script.h"
 #include "engine_second.h"
 #include "engine_subsystems.h"
+#include "engine_update.h"
 #include "world/world_effects.h"
 #include "world/world.h"
 #include "gpu/gpu_scene.h"
@@ -619,6 +620,10 @@ static void phase_input(void)
         }
     }
 
+    if (EngineUpdate_Frame()) {
+        Input_ClearMenuActions();
+        return;
+    }
     if (Menu_IsOpen()) {
         InputMenuAction a;
 

@@ -119,6 +119,7 @@ AccessControlInfo:
   ServiceAccessControl:
    - APT:U
    - ac:u
+   - am:net                               # updates of its own (pal_n3ds_update.cpp)
    - cfg:u
    - dsp::DSP
    - fs:USER
@@ -137,6 +138,7 @@ SystemControlInfo:
   StackSize: 0x40000
   Dependency:
     ac: 0x0004013000002402
+    am: 0x0004013000001502
     camera: 0x0004013000001602            # y2r:u lives there
     cfg: 0x0004013000001702
     codec: 0x0004013000001802

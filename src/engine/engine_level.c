@@ -56,6 +56,7 @@
 #include "engine_frame.h"
 #include "engine_players.h"
 #include "engine_subsystems.h"
+#include "engine_update.h"
 #include "entity/entity.h"
 #include "hud/hud_effects.h"
 #include "hud/hud_pdd.h"
@@ -1337,6 +1338,7 @@ void EngineLevel_Load(int slot)
         tell("No saved games in a network game");
         return;
     }
+    EngineUpdate_LevelComes();
     L.request = REQ_LOAD;
     L.slot = slot;
 }
@@ -1480,6 +1482,7 @@ int EngineLevel_IsFrozen(void)
 
 static void request(Request req, const char *name)
 {
+    EngineUpdate_LevelComes();
     L.request = req;
     copy_name(L.target, name);
 }
