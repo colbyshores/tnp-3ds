@@ -12,7 +12,7 @@ H=$(cd "$(dirname "$0")" && pwd); R=$(cd "$H/../.." && pwd); mkdir -p "$1"; O=$(
 command -v python3 > /dev/null && python3 -c 'import numpy, PIL' 2> /dev/null && [ -x /opt/devkitpro/tools/bin/tex3ds ] || { echo "textures: python3 with numpy and Pillow, or tex3ds, is missing; left out"; exit 0; }
 [ -f "$G/TNP.VPK" ] || { echo "textures: no TNP.VPK in $G, left out"; exit 0; }
 export TNP_HD=$O/hd
-if [ ! -f "$TNP_HD/art/ready" ]; then
+if [ ! -f "$TNP_HD/art/ready" ] || [ "$G/TNP.VPK" -nt "$TNP_HD/art/ready" ]; then
   mkdir -p "$TNP_HD/art" "$TNP_HD/tools"
   mkdir -p "$TNP_HD/src" && rsync -a --exclude build "$R/tools/assets" "$TNP_HD/tools/" && rsync -a --exclude '*.[oad]' "$R/src/asset" "$TNP_HD/src/"
   make -s -C "$TNP_HD/tools/assets" build/vpktool

@@ -72,7 +72,7 @@ music:
 	else $(SRC)/../tools/assets/cdmusic.sh "$(MUSIC)" $(OUT)/Music && touch $(OUT)/Music/ready; fi
 
 # All of the game as the installed program carries it. Upper-case names: this file system tells them from lower case.
-# Copied over what is there; "make clean" first if something is to be left out that was in before.
+# If something is missing the build stops, unless PARTIAL=1. Copied over what is there; "make clean" first if something is to be left out that was in before.
 ROMFS   := $(OUT)/romfs
 romfs: movies music textures
 	@[ -f "$(GAME)/TNP.VPK" ] && [ -f "$(GAME)/MAPS.VPK" ] || { echo "romfs: TNP.VPK and MAPS.VPK are needed in GAME=$(GAME)"; exit 1; }
@@ -83,7 +83,10 @@ romfs: movies music textures
 	@for f in $(OUT)/Music/*.dsp; do [ ! -f "$$f" ] || cp "$$f" $(ROMFS)/Music/; done
 	@[ ! -f $(OUT)/HD_3ds.pak ] || cp $(OUT)/HD_3ds.pak $(ROMFS)/Textures/HD.pak
 	@[ ! -f $(OUT)/Original_3ds.pak ] || cp $(OUT)/Original_3ds.pak $(ROMFS)/Textures/Original.pak
-	@du -sh $(ROMFS)
+	@cd $(ROMFS) && lost=; \
+	for f in AVIS/INTRO1_1.moflex Music/Track02.dsp DEMO1.DEM DEMO2.DEM DEMO3.DEM Textures/HD.pak Textures/Original.pak; do [ -f $$f ] || lost="$$lost $$f"; done; \
+	echo "romfs: $$(ls AVIS | wc -l) movies, $$(ls Music | wc -l) tracks, $$(du -sh . | cut -f1)"; \
+	if [ -n "$$lost" ]; then echo "romfs: not complete, without$$lost"; [ -n "$(PARTIAL)" ] || { echo "romfs: PARTIAL=1 if it shall be so"; exit 1; }; fi
 
 P       := $(OUT)/3ds/tnp
 package: all textures

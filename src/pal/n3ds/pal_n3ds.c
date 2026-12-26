@@ -508,6 +508,8 @@ static struct {
     u64          turn;
 } board;
 static int g_quit;
+static void last_resort_start(void);
+static void last_resort_stop(void);
 
 static void board_main(void *unused)
 {
@@ -580,6 +582,7 @@ pal_result PAL_Init(void)
     }
     gfxFlushBuffers();
     helper_start();
+    last_resort_start();
     return PAL_OK;
 }
 
@@ -587,6 +590,7 @@ void PAL_Shutdown(void)
 {
     int i;
 
+    last_resort_stop();
     n3ds_board_wait();
     PAL_Gpu_Close();                     /* nothing when the engine has done it; not so after a fatal error */
     helper_stop();
@@ -867,23 +871,53 @@ static void present(void *unused)
 /*
  * The system wants the program closed (HOME, then "Close" or another program; POWER). It has taken the chip away by then and does not
  * give it back: whoever draws one more picture waits for it for ever, and the whole console with him, at "Closing suspended software". So
- * no picture is begun any more once g_quit is set: PAL_Gpu_Show, PAL_Video_Update, the movies. Should the way out get stuck all the same,
- * the program ends itself: a last resort, the settings are written long before that.
+ * no picture is begun any more once g_quit is set: PAL_Gpu_Show, PAL_Video_Update, the movies. (What top_back does is only
+ * written down in memory shared with the graphics service; nobody waits for it.)
+ *
+ * Should the way out get stuck all the same, the program ends itself: a last resort, by a thread of its own that asks the system, since
+ * the game's own may be the one that is stuck, before it has heard of it. The time is long: settings and log are written on the way
+ * out, and a card has been seen to stand still for 3.8 seconds.
  */
-#define CLOSING_MOST 8                    /* s */
+#define CLOSING_MOST 20                   /* s */
+static struct {
+    Thread     thread;
+    LightEvent enough;
+} last;
+
 static void last_resort(void *unused)
 {
+    int seconds = 0;
+
     (void)unused;
-    svcSleepThread(CLOSING_MOST * 1000000000LL);
+    while (seconds < CLOSING_MOST) {
+        if (LightEvent_WaitTimeout(&last.enough, 1000000000LL) == 0)
+            return;
+        seconds = aptShouldClose() ? seconds + 1 : 0;
+    }
     svcExitProcess();
+}
+
+static void last_resort_start(void)
+{
+    LightEvent_Init(&last.enough, RESET_STICKY);
+    last.thread = threadCreate(last_resort, NULL, 4096, 0x18, -2, false);
+}
+
+/* When the system closes us it stays until the end. Otherwise somebody else goes on in this process: the Homebrew Launcher. */
+static void last_resort_stop(void)
+{
+    if (last.thread == NULL || aptShouldClose())
+        return;
+    LightEvent_Signal(&last.enough);
+    threadJoin(last.thread, U64_MAX);
+    threadFree(last.thread);
+    last.thread = NULL;
 }
 
 static void closing(const char *how)
 {
     PAL_Log(how);
     g_quit = 1;
-    if (aptShouldClose())                 /* otherwise somebody else goes on in this process: the Homebrew Launcher */
-        (void)threadCreate(last_resort, NULL, 4096, 0x18, -2, true);
 }
 
 static void system_turn(void)
