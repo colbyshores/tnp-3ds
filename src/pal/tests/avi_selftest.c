@@ -367,13 +367,13 @@ static void play_sound(void)            /* bring the pretended output up to T */
 static int      b_open(const char *p, uint32_t *n) { *n = g_file.n; return strcmp(p, "movie") == 0; }
 static size_t   b_read(void *u, uint32_t o, void *d, size_t n) { (void)u; n = rd(&g_file, o, d, n); if (n >= 24 * H && n < 24 * H + 16) T += g_cost; return n; }
 static void     b_close(void) {}
-static int      s_open(int rate) { CHECK(rate == 22050); g_put = g_played = 0; g_dry = 0; g_paused = 1; g_sound = g_haveSound; return g_haveSound; }
+static int      s_open(int rate, int wide) { CHECK(rate == 22050 && !wide); g_put = g_played = 0; g_dry = 0; g_paused = 1; g_sound = g_haveSound; return g_haveSound; }
 static void     s_play(void) { g_paused = 0; g_playedAt = T + g_late; }
 static size_t   s_room(void) { play_sound(); return g_put - g_played < 16537 ? 16537 - (g_put - g_played) : 0; }
-static int      s_put(const uint8_t *p, size_t n) { (void)p; CHECK(n <= AVI_SOUND_SLICE); if (g_refuse && g_put > 20000) return 0; play_sound(); g_put += (uint32_t)n; return 1; }
+static int      s_put(const void *p, size_t n) { (void)p; CHECK(n <= AVI_SOUND_SLICE); if (g_refuse && g_put > 20000) return 0; play_sound(); g_put += (uint32_t)n; return 1; }
 static uint32_t s_heard(void) { play_sound(); return g_stuck ? 0 : g_played == g_put ? g_put : g_played / 512 * 512; }
 static void     s_stop(void) { g_sound = 0; }
-const AviBackend g_aviBackend = { b_open, b_read, b_close, s_open, s_play, s_room, s_put, s_heard, s_stop };
+const AviBackend g_aviBackend = { b_open, b_read, b_close, s_open, s_play, s_room, s_put, s_heard, s_stop, NULL, NULL };
 
 static struct { int shown, last, late; double took, worst; } R;
 static void run(double poll, double sleepAt)

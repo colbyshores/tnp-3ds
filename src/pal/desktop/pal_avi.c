@@ -39,34 +39,35 @@ static void movie_close(void)
 
 #ifdef PAL_HAVE_SDL2
 static SDL_AudioDeviceID dev;
-static uint32_t          put, ahead;
+static uint32_t          put, ahead, each;      /* each: bytes of a sample */
 
-static int sound_open(int rate)
+static int sound_open(int rate, int wide)
 {
     SDL_AudioSpec want, have;
 
     if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0)
         return 0;
     SDL_zero(want);
-    want.freq = rate; want.format = AUDIO_U8; want.channels = 1; want.samples = DEVICE_BUF;
+    want.freq = rate; want.format = wide ? AUDIO_S16SYS : AUDIO_U8; want.channels = 1; want.samples = DEVICE_BUF;
     dev = SDL_OpenAudioDevice(NULL, 0, &want, &have, 0);
     if (dev == 0) {
         SDL_QuitSubSystem(SDL_INIT_AUDIO);
         return 0;
     }
     put = 0;
+    each = wide ? 2u : 1u;
     ahead = (uint32_t)rate * AHEAD_NUM / AHEAD_DEN;
     return 1;                           /* a new device is paused */
 }
 static void sound_play(void) { SDL_PauseAudioDevice(dev, 0); }
 static size_t sound_room(void)
 {
-    const uint32_t q = SDL_GetQueuedAudioSize(dev);
+    const uint32_t q = SDL_GetQueuedAudioSize(dev) / each;
     return q < ahead ? ahead - q : 0;
 }
-static int sound_put(const uint8_t *pcm, size_t n)
+static int sound_put(const void *pcm, size_t n)
 {
-    if (SDL_QueueAudio(dev, pcm, (Uint32)n) != 0)
+    if (SDL_QueueAudio(dev, pcm, (Uint32)n * each) != 0)
         return 0;
     put += (uint32_t)n;
     return 1;
@@ -74,7 +75,7 @@ static int sound_put(const uint8_t *pcm, size_t n)
 /* What left the queue is in the device's buffer: it is heard one buffer later. */
 static uint32_t sound_heard(void)
 {
-    const uint32_t q = SDL_GetQueuedAudioSize(dev), gone = put - (q < put ? q : put);
+    const uint32_t q = SDL_GetQueuedAudioSize(dev) / each, gone = put - (q < put ? q : put);
     return q == 0 ? put : gone > DEVICE_BUF ? gone - DEVICE_BUF : 0;
 }
 static void sound_stop(void)
@@ -84,13 +85,13 @@ static void sound_stop(void)
     dev = 0;
 }
 #else
-static int      sound_open(int rate) { (void)rate; return 0; }
+static int      sound_open(int rate, int wide) { (void)rate; (void)wide; return 0; }
 static void     sound_play(void) {}
 static size_t   sound_room(void) { return 0; }
-static int      sound_put(const uint8_t *pcm, size_t n) { (void)pcm; (void)n; return 0; }
+static int      sound_put(const void *pcm, size_t n) { (void)pcm; (void)n; return 0; }
 static uint32_t sound_heard(void) { return 0; }
 static void     sound_stop(void) {}
 #endif
 
 const AviBackend g_aviBackend = { movie_open, movie_read, movie_close,
-                                  sound_open, sound_play, sound_room, sound_put, sound_heard, sound_stop };
+                                  sound_open, sound_play, sound_room, sound_put, sound_heard, sound_stop, NULL, NULL };

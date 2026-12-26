@@ -16,14 +16,19 @@ typedef struct AviBackend {
     size_t   (*read)(void *user, uint32_t offset, void *dst, size_t n);
     void     (*close)(void);
 
-    /* unsigned 8-bit mono sound. open returns 0 when nothing can be heard. The output takes
+    /* mono sound, unsigned 8 bit or, when wide, signed 16. open returns 0 when nothing can be heard. The output takes
      * samples from then on and plays them from soundPlay on, silent while it has none. */
-    int      (*soundOpen)(int rate);
+    int      (*soundOpen)(int rate, int wide);
     void     (*soundPlay)(void);
     size_t   (*soundRoom)(void);        /* samples soundPut takes now without waiting */
-    int      (*soundPut)(const uint8_t *pcm, size_t n);     /* 0 = refused */
+    int      (*soundPut)(const void *pcm, size_t n);        /* n samples; 0 = refused */
     uint32_t (*soundHeard)(void);       /* samples played */
     void     (*soundStop)(void);
+
+    /* A machine with movies of its own kind: the end of their files' names ("moflex"), and what puts such a picture on the screen,
+     * brightness and colours apart, the colours of half the size. Both NULL elsewhere. */
+    const char *native;
+    void     (*show)(const uint8_t *const plane[3], int width, int height);
 } AviBackend;
 
 extern const AviBackend g_aviBackend;   /* pal_avi.c, pal_n3ds_avi.c */
