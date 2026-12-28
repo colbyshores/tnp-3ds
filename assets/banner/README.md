@@ -6,7 +6,7 @@ flat pictures at seven depths. They spring up one after another, once, and stand
 | File | |
 |---|---|
 | `banner.bnr` | what goes into `tnp.cia`: the scene and the sound in one file. Finished, so the build needs no tools for it |
-| `banner.cgfx`, `../../banners/ALRIGHT2_banner.wav` | the scene (at most 512 KB); Slade's "Alright!" (made from `SOUNDS\ALRIGHT2.WAV`, which stays as it is) once, as the last pieces slide in: it begins at 1.35 seconds and its loud half falls where they stop, at 1.65, in both speakers together (`tools/banner/sound.sh` makes and checks it). The HOME Menu plays 3 seconds at most |
+| `banner.cgfx`, `../../banners/SHOTGUN_banner.wav` | the scene (at most 512 KB); the shotgun blast (made from `SOUNDS\SHOTGUN.WAV`, which stays as it is) once, in both speakers together, from the start as the pieces spring up: it plays through the animation and ends at 1.2 seconds, before all of them stand at 1.7 (`tools/banner/sound.sh` makes and checks it). The HOME Menu plays 3 seconds at most |
 | `icon.png` | the program's picture in the HOME Menu, 48 x 48, from the game's box |
 | `layers/` | the parts of the cover, cut out, with what they covered of one another filled in |
 
