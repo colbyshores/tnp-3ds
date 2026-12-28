@@ -16,8 +16,7 @@ make -C src/pal/n3ds package    # build/3ds/tnp/   (all that goes to sdmc:/3ds/t
 Needs devkitARM + libctru. There are three ways to have it on the console:
 
 - **`tnp.cia`**, to install: complete. `make cia` puts your copy's packs, movies, music and recordings and the HD textures inside
-  (`GAME=` directory, default `TC/`; `make romfs` alone makes the folder that goes in). Nothing has to be copied to the card. It has the
-  game in it, so it is for yourself only.
+  (`GAME=` directory, default `TC/`; `make romfs` alone makes the folder that goes in). Nothing has to be copied to the card.
 - **`public/tnp.cia`**, to install: the program alone, the one that is published. It reads the game from `sdmc:/3ds/tnp/`: `TNP.VPK` and
   `MAPS.VPK`, and if they are there `DEMO1.DEM` to `DEMO3.DEM`, `AVIS/`, `Music/` and `Textures/`. If the first two are missing it says so. It is
   the same title as the complete one: installing one replaces the other.
@@ -68,8 +67,7 @@ ia metadata tnp-3ds --modify version:1.01            # only when the file is the
 gh release create v1.01 build/public/tnp.cia
 ```
 
-The console refuses a version that is not newer, and the build checks that the file has the number in `VERSION`. **Only `public/tnp.cia` is published.
-The complete one has the original game in it.**
+The console refuses a version that is not newer, and the build checks that the file has the number in `VERSION`.
 
 ## Decisions (spec §4.1)
 

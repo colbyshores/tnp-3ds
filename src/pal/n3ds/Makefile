@@ -2,7 +2,7 @@
 #
 #   make            tnp.3dsx (homebrew launcher)
 #   make cia        tnp.cia, the installed game: complete, with your copy's packs, movies, music, recordings and the HD textures inside, some
-#                   300 MB (needs makerom). For yourself only: the game in it is not ours to pass on
+#                   300 MB (needs makerom)
 #   make public     build/public/tnp.cia, the program to install with nothing of the game in it: the one that is published and that the
 #                   updater fetches. It reads the game from the player's card, as the .3dsx does
 #   make romfs      build/romfs/, what goes into the complete one
