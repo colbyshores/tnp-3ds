@@ -33,6 +33,15 @@ verified per the rule above before it is trusted or built upon.
   address→many-names, name→many-addresses, and duplicate `(addr,name)` pairs.
   Script: `/tmp/kilo/validate_names.py` (recreate from `research/notes/names/DEDUP.md` if missing).
 
+## 3DS build and release policy (standing)
+
+- **Default to the complete ("fat") CIA.** Build and ship `make -C src/pal/n3ds cia` (`src/pal/n3ds/build/tnp.cia`), which embeds all game
+  content in the romfs. Do not build or publish the program-only `public` CIA unless the user explicitly asks for it.
+- Every 3DS CIA build includes the current custom banner from `assets/banner/banner.bnr` (currently the shotgun blast banner built by
+  `tools/banner/`); verify the built CIA carries that banner and publisher `killprocess` before uploading.
+- Pushing to production means publishing that fat CIA: upload it to the `tnp-3ds` archive.org item as `tnp.cia` (`tools/release.sh`)
+  and keep `version` metadata in step with `src/pal/n3ds/VERSION`.
+
 ## Pre-apply gate (mechanical — do not skip because the work "looks fine")
 
 These four checks exist because coordinator work that no audit had touched still shipped a backwards name
