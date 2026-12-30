@@ -247,6 +247,35 @@ static int start(void)
     return G->shown != NULL && G->staging != NULL;
 }
 
+/* Old 2DS guard (issue #4): the wedge model has one rigid LCD panel with one
+ * shared backlight, so powering the bottom backlight off blanks the whole
+ * display while audio/game continue. TNP has no bottom-backlight-off path
+ * today (the bottom screen is always in use); this cached gate is for any
+ * future one: Old 2DS and an unreadable CFGU model must stay lit. */
+enum { N3DS_PANEL_SHARED = 0, N3DS_PANEL_SEPARATE = 1, N3DS_PANEL_UNKNOWN = 2 };
+static int n3ds_panel_kind(void)
+{
+    static int cached = -1;
+
+    if (cached >= 0)
+        return cached;
+    u8 model = 0xFF;
+    bool known = false;
+
+    if (R_SUCCEEDED(cfguInit())) {
+        known = R_SUCCEEDED(CFGU_GetSystemModel(&model));
+        cfguExit();
+    }
+    cached = !known ? N3DS_PANEL_UNKNOWN
+                    : (model == CFG_MODEL_2DS ? N3DS_PANEL_SHARED : N3DS_PANEL_SEPARATE);
+    return cached;
+}
+
+static bool n3ds_single_panel_backlight(void)
+{
+    return n3ds_panel_kind() != N3DS_PANEL_SEPARATE;
+}
+
 int PAL_Gpu_Open(void)
 {
     char line[120];
@@ -280,6 +309,11 @@ int PAL_Gpu_Open(void)
             cfguExit();
         }
         G->slider = model != CFG_MODEL_2DS && model != CFG_MODEL_N2DSXL;
+    }
+    if (n3ds_single_panel_backlight()) {
+        PAL_Log(n3ds_panel_kind() == N3DS_PANEL_SHARED
+                    ? "screen: Old 2DS shares one LCD panel; bottom backlight must stay lit"
+                    : "screen: console model unknown; bottom backlight kept lit");
     }
     snprintf(line, sizeof line, "GPU: PICA200, %lu KB of video memory and %lu KB of linear memory free",
              (u32)vramSpaceFree() / 1024u, (u32)linearSpaceFree() / 1024u);
