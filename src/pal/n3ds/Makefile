@@ -62,7 +62,8 @@ OBJS    += $(OUT)/n3ds/pal_n3ds_update.o
 ifeq ($(words $(wildcard $(PORTLIBS)/lib/libcurl.a $(PORTLIBS)/lib/libmbedtls.a $(PORTLIBS)/lib/libz.a)),3)
 CXXFLAGS += -DTHREEDS_UPDATER -isystem $(UPDATER)/include -isystem $(PORTLIBS)/include
 OBJS    += $(OUT)/n3ds/updater_3ds.o
-UPDLIBS := -L$(PORTLIBS)/lib -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz
+# The library's own poll() for curl: without the wrap curl waits inside the socket service and a download crawls.
+UPDLIBS := -Wl,--wrap=poll -L$(PORTLIBS)/lib -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -lz
 else
 $(warning no 3ds-curl: the game is made without its updater)
 endif

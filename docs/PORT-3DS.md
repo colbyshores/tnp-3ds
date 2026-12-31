@@ -55,8 +55,8 @@ the line does the same. Meanwhile the menu is locked, and while the game is repl
 because they would be read from the file that is being replaced. Saved games and settings stay. `checked=0` in
 `sdmc:/3ds/tnp/updater.cfg` switches it off; `updater.log` beside it has the reason of a failure.
 
-`src/pal/n3ds/pal_n3ds_update.cpp` is the console's side, `src/engine/engine_update.c` the menu's. While it is up it takes 4.1 MB, so it goes as
-soon as there is nothing to offer, before a level is loaded and before a network game.
+`src/pal/n3ds/pal_n3ds_update.cpp` is the console's side, `src/engine/engine_update.c` the menu's. While it is up it takes 1.1 MB (a 1 MB
+socket arena and a 128 KB stack; a download up to 1.5 MB more), so it goes as soon as there is nothing to offer, before a level is loaded and before a network game.
 
 For a release: raise `src/pal/n3ds/VERSION` (`1.01`; the counter goes to 15, then `2.00`), commit, `make cia`, install that file on a console and
 start it, then
