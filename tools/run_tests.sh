@@ -81,6 +81,7 @@ save-resume|p|python3 -I save/tests/save_resume.py $ENG $T $M $W/save3 COMPANY P
 tools|p|make -s -C $W/tools/assets test
 bot-accepts||bash $W/tools/playthrough/tests/play_refuses_test.sh $W/tools/playthrough/play.py && echo "7 checks: OK"
 bot-gap|p|$LINK -I$W/tools/playthrough -DNAVC='"nav.c"' $W/tools/playthrough/tests/nav_gap_test.c $LIBS -o $W/gap && $W/gap $T $M && echo "every place as the solid angle says: OK"
+terminal|p|bash $W/tools/playthrough/tests/terminal_test.sh $ENG $T $M $W/terminal
 boundary||make -s boundary CPPFLAGS="$CF"
 provenance||python3 -I $R/tools/provenance_check.py > /dev/null && echo "every file has a statement: OK"
 L

@@ -258,6 +258,13 @@ static void test_save_load(void)
     g_none = 0;
     Menu_Move(4); Menu_Activate();
     check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 2, "Back");
+    check(Menu_ItemCount() == 5 && strcmp(Menu_ItemName(3), "Remastered Rules") == 0 && strcmp(value_text(3), "OFF") == 0 &&
+          !Menu_ItemGreyed(3) && Menu_ItemNote(3)[0] != '\0' && Menu_ItemNote(2)[0] == '\0', "the remastered rules, off at first");
+    Menu_Move(1); Menu_Activate();
+    check(strcmp(Menu_Title(), "OPTIONS") == 0 && strcmp(Menu_PendingCommand(), "remastered_rules 1") == 0, "on");
+    (void)Menu_TakePendingCommand();
+    Menu_Move(1); Menu_Activate();
+    check(strcmp(Menu_Title(), "TAKE NO PRISONERS") == 0 && Menu_Selected() == 4, "and Back is behind them");
     g_only = 0;
     g_chip = 0.0f;
     Menu_Open(); Menu_Move(2);
@@ -490,12 +497,12 @@ int main(void)
 
     Menu_Open();
     Menu_Move(4); Menu_Activate();         /* Options */
-    check(Menu_ItemCount() == 4, "options screen has Controls/Audio/Video/Back");
+    check(Menu_ItemCount() == 5, "options screen has Controls/Audio/Video/Back");
     check(strcmp(Menu_ItemName(0), "Controls") == 0 &&
           strcmp(Menu_ItemName(1), "Audio") == 0 &&
           strcmp(Menu_ItemName(2), "Video") == 0 &&
-          strcmp(Menu_ItemName(3), "Back") == 0,
-          "options items match the retail order (menu-ui.md 2.5)");
+          strcmp(Menu_ItemName(4), "Back") == 0,
+          "options items match the retail order (menu-ui.md 2.5), the port's own behind them");
     check(strcmp(Menu_Title(), "OPTIONS") == 0, "options title");
 
     /* Controls (menu-ui.md 2.5, 0x507A78): record order is Remap Controls first,

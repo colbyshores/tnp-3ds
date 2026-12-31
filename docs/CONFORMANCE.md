@@ -303,6 +303,8 @@ no longer retail's `userdef.cfg` (which is read once).
 **Matches.** Order, texts, ranges and steps of the items (`menu-values.md`, `save-menu-pdd.md`);
 153 checks†. Volume, mouse, joystick and the sensitivities work; keys can be remapped.
 **Gaps.** Host Options lacks Zoners, Skill, Handicap, Team Play, Team and Respawning. CD entries are greyed out when no tracks are there.
+**Port decision.** Options has a fourth row, Remastered Rules, off at first (issue #2, `engine_rules.c`). Off, no script is treated differently.
+
 **Port decision.** Video Modes offers the renderer and its light instead of screen modes. Without a 3D chip the choice is
 kept and a line says that there is none.
 **Not verified.** The look against the captured retail menu pictures.

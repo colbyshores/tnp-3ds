@@ -332,6 +332,15 @@ static void run_process(World *w, Entity *e, int slot)
     }
 }
 
+static int  (*g_before)(World *w, int slot, int type);
+static void (*g_after)(World *w, int slot);
+
+void World_SetMessageHook(int (*before)(World *w, int slot, int type), void (*after)(World *w, int slot))
+{
+    g_before = before;
+    g_after = after;
+}
+
 static int pump_entity(World *w, int slot)
 {
     Entity  *e;
@@ -378,8 +387,13 @@ static int pump_entity(World *w, int slot)
         if (m.type != 0) w->msg.delivered++; else w->msg.thinks++;
 
         {
-            uint32_t faults = w->stats.faults;
-            run_process(w, e, slot);
+            uint32_t  faults = w->stats.faults;
+            const int hook = g_before != NULL ? g_before(w, slot, m.type) : 0;
+
+            if (hook >= 0)
+                run_process(w, e, slot);
+            if (hook > 0 && g_after != NULL)
+                g_after(w, slot);
             if (!Entity_IsLive(w->pool, slot)) {
                 w->stats.destroyedDuringRun++;
                 w->msg.running--;

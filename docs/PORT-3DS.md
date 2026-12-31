@@ -142,6 +142,11 @@ and fire), and 30.8 in a fight on COMPANY. The program itself adds 3.2, and the 
 | Touch | everything on the bottom screen, below |
 
 A saved game is named with the console's own keyboard (the level's name is there already), and so are players and addresses; everything else waits for it.
+Options has "Remastered Rules", off at first: what the port mends in the original's own levels (`src/engine/engine_rules.c`). It counts from the
+next level that is loaded. So far that is the locked terminal in the first level's library: used four times it sets the guards on Slade, those at the
+helipad too, and the original never says why. With the remastered rules it says so, twice and then for the last time, and a press while the
+warning stands does not count.
+
 In a network game "Chat" on the bottom screen brings it up beside the running game (`docs/MULTIPLAYER.md`, Chat). Quick load is in the menu.
 
 The game makes the folder `sdmc:/3ds/tnp/Save/` when it first starts (on the PC: `Save` in the working directory). In it are
