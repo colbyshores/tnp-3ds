@@ -70,6 +70,8 @@ static void type(const char *s) { while (*s) Menu_TypeChar(*s++); }
 
 /* Is the note in the picture? The font has only h, i, j and k, and the line that is there otherwise has none of them.
  * (The look with the game's own font: settings_selftest.) */
+static int g_wide = 1;
+static int host_wide(void) { return g_wide; }
 static int note_is_drawn(void)
 {
     static uint8_t blob[4 + 4 * 4 + 4 * (8 + 4)], fb[320 * 200];
@@ -93,7 +95,8 @@ static int note_is_drawn(void)
 static void test_save_load(void)
 {
     static const MenuHost host = { host_in_game, host_slot, host_title, host_value, NULL,
-                                   host_on, host_bind, host_reset, host_cd, NULL, host_none, host_only, host_hd };
+                                   host_on, host_bind, host_reset, host_cd, NULL, host_none, host_only, host_hd,
+                                   .wideScreen = host_wide };
 
     Menu_SetHost(&host);
     g_ingame = 0;
@@ -223,7 +226,7 @@ static void test_save_load(void)
     check(Menu_PendingCommand()[0] == '\0', "nothing after the last");
     g_only = 1;                             /* a machine with nothing but the chip: no choice of who draws */
     Menu_Open(); Menu_Move(4); Menu_Activate(); Menu_Move(2); Menu_Activate();
-    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_ItemCount() == 9 && !Menu_OnVideoScreen(), "a list of its own");
+    check(strcmp(Menu_Title(), "VIDEO") == 0 && Menu_ItemCount() == 10 && !Menu_OnVideoScreen(), "a list of its own");
     check(strcmp(Menu_ItemName(0), "Light") == 0 && !Menu_ItemGreyed(0) && !Menu_ItemGreyed(1), "Light first");
     Menu_Activate();
     check(strcmp(Menu_Title(), "VIDEO") == 0 && strcmp(Menu_PendingCommand(), "gpu_light 0") == 0, "Enter is the switch, not Video Modes");
@@ -239,8 +242,19 @@ static void test_save_load(void)
     Menu_Adjust(-1);
     check(strcmp(Menu_PendingCommand(), "stereo_depth 9") == 0, "less depth");
     (void)Menu_TakePendingCommand();
+    Menu_Move(1);
+    check(strcmp(Menu_ItemName(5), "800px Mode") == 0 && Menu_ItemValue(5) == 0.0f && strcmp(value_text(5), "OFF") == 0 &&
+          !Menu_ItemGreyed(5), "800 dots across: off at first");
+    Menu_Activate();
+    check(strcmp(Menu_PendingCommand(), "wide_800 1") == 0, "on");
+    (void)Menu_TakePendingCommand();
+    g_wide = 0;
+    Menu_Activate();
+    check(Menu_ItemGreyed(5) && Menu_ItemNote(5)[0] != '\0' && Menu_PendingCommand()[0] == '\0', "not on an Old 2DS");
+    g_wide = 1;
     g_none = 1;
-    check(Menu_ItemGreyed(0) && Menu_ItemGreyed(2) && Menu_ItemGreyed(4) && !Menu_ItemGreyed(5), "no chip: said here, there is no Video Modes");
+    check(Menu_ItemGreyed(0) && Menu_ItemGreyed(2) && Menu_ItemGreyed(4) && Menu_ItemGreyed(5) && !Menu_ItemGreyed(6),
+          "no chip: said here, there is no Video Modes");
     g_none = 0;
     Menu_Move(4); Menu_Activate();
     check(strcmp(Menu_Title(), "OPTIONS") == 0 && Menu_Selected() == 2, "Back");

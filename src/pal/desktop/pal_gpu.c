@@ -255,6 +255,7 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->depth = 0.0f;                    /* a flat screen */
     out->side = 1024;
     out->spare = 1 << 30;
+    out->wide = 0;                        /* a window has as many dots as it is large */
     return 1;
 }
 

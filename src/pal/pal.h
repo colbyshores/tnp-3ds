@@ -1159,6 +1159,9 @@ typedef struct pal_gpu_picture {
      * screen's plane; what is farther away lies behind it. apart 0 = one flat picture. The one over everything lies in
      * that plane. A backend that has no such screen draws one. */
     float    apart, focus;
+    /* The player wants twice the dots across wherever the screen can show them (pal_gpu_info.wide). The 3DS does it while its
+     * slider is down; the picture keeps its shape, and width and height in pal_gpu_info stay. */
+    int      wide;
 } pal_gpu_picture;
 
 typedef struct pal_gpu_info {
@@ -1171,6 +1174,7 @@ typedef struct pal_gpu_info {
     float depth;                          /* 0..1: how deep the player wants to see it (the 3DS's slider); 0 = flat */
     int side;                             /* the longest side a texture should have on this machine */
     int spare;                            /* room for wall textures beyond what the original's take, about */
+    int wide;                             /* this machine's screen can show pal_gpu_picture.wide */
 } pal_gpu_info;
 
 /* 1 = the chip shows the pictures from now on. To be called after PAL_Video_Init. */

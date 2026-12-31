@@ -559,7 +559,11 @@ static void test_depth(const Map *map)
     Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);
     Gpu_End();
     Gpu_Show(NULL, 0, 0);
-    CHECK(g_picture.apart == 0.0f);
+    CHECK(g_picture.apart == 0.0f && g_picture.wide == 0);
+    Gpu_SetWide(1);                        /* also of a picture without a world, as the title's */
+    Gpu_Show(NULL, 0, 0);
+    CHECK(g_picture.wide == 1);
+    Gpu_SetWide(0);
     Gpu_SetDepth(1, 0.0f);
     g_depth = 1.0f;
     Gpu_Begin(map, 1u, look_from(0.0f, 0.0f, 0.0f), NULL, 0, 0.0f);

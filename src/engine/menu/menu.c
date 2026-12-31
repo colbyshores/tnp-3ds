@@ -166,7 +166,8 @@ static const char *const k_blit[] = { "AUTO", "ON", "OFF" };
  * software ones and those that begin with "D3D" (0x40d080). Here the choice is who draws. Two things about the
  * chip's light (docs/GPU-RENDERER.md, 3) are in Video itself, after retail's items. All three write archived
  * variables. On a machine that has only the chip's pictures (host.chipOnly) there is nothing to choose, and what
- * is about the software's picture is left out as well; instead it has the two of its screen's depth.
+ * is about the software's picture is left out as well; instead it has the two of its screen's depth and the one for
+ * 800 dots across (host.wideScreen).
  */
 static const char *const k_renderer[] = { "SOFTWARE", "3D CARD" };
 static const char *const k_shadows[] = { "ORIGINAL", "FINE" };
@@ -189,12 +190,14 @@ static const menu_item k_video[] = {
     ACT("Back", "")
 };
 static const char *const k_style[] = { "CLASSIC", "DEEP" };
+static const char *const k_onoff[] = { "OFF", "ON" };
 static const menu_item k_video_chip[] = {
     CHC("Light",            "gpu_light",    1, k_light, 1),
     CHC("Shadows",          "gpu_shadows",  1, k_shadows, 1),
     CHC("Textures",         "gpu_textures", 1, k_textures, 1),
     CHC("3D Style",         "stereo_style", 1, k_style, 1),
     CHC("3D Depth",         "stereo_depth", 10, NULL, 10),
+    CHC("800px Mode",       "wide_800",     1, k_onoff, 0),
     SLD("Gamma Correction", "GAMMA",      0.3f, 1.0f, 0.8f),
     SLD("Brightness",       "BRIGHTNESS", 0.0f, 1.0f, 0.5f),
     SLD("Contrast",         "CONTRAST",   0.0f, 1.0f, 0.5f),
@@ -808,7 +811,8 @@ const char *Menu_ItemNote(int index)
         return "The pad is always on: see Remap Controls";
     if (g_screen == MENU_MODES && index == 0 && v_modes[0] != 0.0f && g_host.noChip != NULL && g_host.noChip())
         return "There is none: the software draws";
-    if (g_screen == MENU_VIDEO && (strncmp(v[index].cmd, "gpu_", 4) == 0 || strncmp(v[index].cmd, "stereo_", 7) == 0) &&
+    if (g_screen == MENU_VIDEO && (strncmp(v[index].cmd, "gpu_", 4) == 0 || strncmp(v[index].cmd, "stereo_", 7) == 0 ||
+                                   strcmp(v[index].cmd, "wide_800") == 0) &&
         g_host.noChip != NULL && g_host.noChip())
         return "There is none: the software draws";
     if (g_screen == MENU_VIDEO && strncmp(v[index].cmd, "gpu_", 4) == 0 && !chip_only() &&
@@ -816,6 +820,8 @@ const char *Menu_ItemNote(int index)
         return "This is for the 3D card: see Video Modes";
     if (g_screen == MENU_VIDEO && strcmp(v[index].cmd, "gpu_textures") == 0 && (g_host.hdPresent == NULL || !g_host.hdPresent()))
         return "No Textures/HD.pak: these are the original's";
+    if (g_screen == MENU_VIDEO && strcmp(v[index].cmd, "wide_800") == 0 && (g_host.wideScreen == NULL || !g_host.wideScreen()))
+        return "This console's screen cannot show it";
     if (g_screen == MENU_MAIN && (index == MAIN_SAVE || index == MAIN_LOAD) && playing())
         return "Not in a game with others";
     if (g_screen == MENU_HOST)

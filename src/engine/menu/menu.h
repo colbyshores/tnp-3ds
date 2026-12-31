@@ -95,6 +95,7 @@ typedef struct MenuHost {
     int         (*netUp)(void);                              /* 0 = there is no network */
     /* The machine's own keyboard: 1 = `text` is what was written, 0 = given up, -1 = it has none and the keys write. */
     int         (*keyboard)(const char *hint, char *text, size_t cap, int digits);
+    int         (*wideScreen)(void);                         /* the screen can show 800 dots across */
 } MenuHost;
 void Menu_SetHost(const MenuHost *host);
 void Menu_Refresh(void);     /* read the variables of the open screen again */

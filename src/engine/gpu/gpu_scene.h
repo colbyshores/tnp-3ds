@@ -42,6 +42,8 @@ void Gpu_FitView(Ren_View *view);
 void Gpu_SetFocus(float distance);
 /* Its kind, 0 = classic, 1 = deep (gpu_scene.c), and how much of it, 0..1; the console's slider works on top. */
 void Gpu_SetDepth(int deep, float amount);
+/* 1 = twice the dots across, on a screen that has them (pal_gpu_picture.wide). */
+void Gpu_SetWide(int on);
 /* A picture: Gpu_Begin, the others in the order the things are to be drawn in, Gpu_End. `level` tells two
  * maps at the same address apart. `seconds`: the clock of the liquids. */
 void Gpu_Begin(const Map *map, uint32_t level, const Ren_View *view, const GpuLight *light, int lights,

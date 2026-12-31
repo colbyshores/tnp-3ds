@@ -629,6 +629,7 @@ void Engine_FollowRenderer(void)
     Gpu_SetBrightness(c->light != 0 ? (float)c->light * 0.01f : bright ? 1.65f : 1.0f);
     Gpu_SetTexelGamma(c->texel_gamma || bright);
     Gpu_SetDepth(Console_GetFloat("stereo_style", 1.0f) != 0.0f, Console_GetFloat("stereo_depth", 10.0f) * 0.1f);
+    Gpu_SetWide(Console_GetFloat("wide_800", 0.0f) != 0.0f);
 }
 
 int  R_Init(void)
@@ -2460,6 +2461,8 @@ int CON_Init(void)
     /* and those of a screen with depth, as in N2O's port: deep or classic, 0 to 10 */
     (void)Console_AddVariable("stereo_style", 1.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("stereo_depth", 10.0f, 0.0f, 10.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
+    /* and the 3DS's 800 dots across while its slider is down */
+    (void)Console_AddVariable("wide_800", 0.0f, 0.0f, 1.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* PORT DECISION: retail keeps neither Video choice, they are plain globals (0x6bc5d4,
      * 0x444f20). The menu sets the renderer; settings_save copies the choice here. */
     (void)Console_AddVariable("vid_screensize", 6.0f, 0.0f, 6.0f, CON_FLAG_CLAMP | CON_FLAG_ARCHIVE,
@@ -2500,6 +2503,7 @@ static void CON_Update(void)
 
 /* ---- 12. Menu / UI (MNU_Init 0x440ba0) ----------------------------------- */
 static int no_chip(void) { return g_noChip; }
+static int wide_screen(void) { pal_gpu_info info; return PAL_Gpu_Info(&info) && info.wide; }
 static int pad_is_keys(void) { return PAL_Input_Gamepad(0, NULL, NULL) == 2; }
 
 static void menu_text(const char *cvar, char *out, size_t cap)
@@ -2524,7 +2528,7 @@ int MNU_Init(void)
                                    menu_rebind_defaults, EnginePlayers_CdPresent,
                                    pad_is_keys, no_chip, PAL_Gpu_Only, hd_present,
                                    menu_text, menu_net_playing, menu_net_map, EngineNet_GameText, EngineNet_GameWhere,
-                                   EngineNet_LookWorks, PAL_Input_Keyboard };
+                                   EngineNet_LookWorks, PAL_Input_Keyboard, wide_screen };
 
     Menu_SetHost(&host);
     Menu_Init();

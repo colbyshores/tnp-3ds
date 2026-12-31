@@ -255,7 +255,7 @@ static void movie_show(const uint8_t *const plane[3], int w, int h)
                 *out = from[i];
         }
     n3ds_flush(to, W * H * sizeof *to);
-    n3ds_top_ready(buffer, 0);
+    n3ds_top_ready(buffer, N3DS_FLAT);
     n3ds_second();
 }
 

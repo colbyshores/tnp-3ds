@@ -28,6 +28,8 @@ Start "Take No Prisoners" from the Homebrew Launcher. The first level is there a
 
 1. The menu, a new game, some minutes of play with sound. Does the sound crackle or lag? Are the effects loud enough beside the music (Options, Audio)? Are the pictures even? Seams, flicker?
    Is it bright enough (Options, Video: Light "Bright")?
+   **800px**: Options, Video, "800px Mode" ON with the slider down. Is the picture finer, of the same shape, and as fluent (`tnp.log`,
+   "GPU: ... the chip took")? Move the slider up and down some times, press HOME and come back, close the lid, open the keyboard.
    Then **3D**, with the slider up: is it easy on the eyes, also between narrow walls? Does anything flicker or stand in only one eye's
    picture? Which is better, Options, Video, 3D Style "Deep" or "Classic", and at which 3D Depth?
 2. Press **HOME**, wait, return. Then close the lid, wait, open it. Both screens must come back, and the sound.

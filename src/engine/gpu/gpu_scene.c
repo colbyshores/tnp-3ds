@@ -130,6 +130,7 @@ static struct {
     int       ray;
     float     depth;                      /* Gpu_SetDepth */
     int       deep;
+    int       wide;                       /* Gpu_SetWide */
     GpuLight  light[16];
     int       lights, mostLights;         /* there are; one draw may have */
     float     seconds;
@@ -1621,6 +1622,12 @@ void Gpu_SetDepth(int deep, float amount)
     }
 }
 
+void Gpu_SetWide(int on)
+{
+    if (P != NULL)
+        P->wide = on != 0;
+}
+
 /* Half the eyes' distance over the glass's: a far point is then FAR of the picture's width apart, whose half is 0.5 vp
  * wide at a distance of 1. The slider and the menu count both. Under a fiftieth it is flat. */
 static float eye_slope(const pal_gpu_info *info, float vp)
@@ -1738,6 +1745,7 @@ void Gpu_Show(const uint8_t *over, int w, int h)
     p->draw = P->draw;
     p->draws = P->draws;
     p->greenOnly = P->green;
+    p->wide = P->wide;
     p->over = over;
     p->overWidth = w;
     p->overHeight = h;

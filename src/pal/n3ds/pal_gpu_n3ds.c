@@ -14,6 +14,9 @@
  * Moving light: rgb * (1 - d*d / R*R) for each pixel. The lighting unit's second colour is, without any of its
  * tables, light colour x material x distance table, whatever way the surface looks; the table is that falloff
  * over d / R.
+ *
+ * 800 dots across (the player's choice, off at first): while the slider is down the one picture is drawn as wide as the two
+ * eyes' together. Everything has room for two eyes already, so nothing is made anew when the slider moves.
  */
 #include <3ds.h>
 #include <citro3d.h>
@@ -40,6 +43,8 @@ extern u32 __ctru_linear_heap, __ctru_linear_heap_size;
 #define OVER_H 256
 #define VRAM_SPARE (64u * 1024u)
 #define STAGING    (32u * 1024u)          /* textures go to video memory in pieces of this size */
+#define STEADY     3                      /* pictures for which the slider has to stay before the kind of picture changes */
+#define DOWN       0.02f                  /* so little of the slider is down: the engine makes nothing of it either (eye_slope) */
 #define COMMANDS   (2u * C3D_DEFAULT_CMDBUF_SIZE)        /* for a picture for each eye */
 
 typedef struct { C3D_Tex tex; u8 used, light; } Texture;
@@ -68,8 +73,10 @@ static struct {
     int                overW, overH;
     LightEvent         done;
     volatile int       buffer;            /* the picture under way goes to this one, or -1 */
-    volatile int       eyes;              /* it is one for each eye */
+    volatile int       kind;              /* N3DS_FLAT and so on */
     int                slider;            /* the console has one */
+    int                canWide;           /* its screen can show 800 dots */
+    int                wide, steady;      /* it does, unless flat pictures come from elsewhere; how long it should be otherwise */
     u8                *staging;           /* two halves, see to_vram */
     int                half;
     /* for the log */
@@ -96,7 +103,7 @@ static void on_copied(void *unused)
         return;
     if ((i = G->buffer) < 0)
         return;
-    n3ds_top_ready(i, G->eyes > 1);
+    n3ds_top_ready(i, G->kind);
     G->buffer = -1;                       /* last: from here on the next picture may begin */
     LightEvent_Signal(&G->done);
 }
@@ -121,7 +128,8 @@ void n3ds_gpu_idle(void)
                 continue;
             }
             PAL_Log("GPU: no answer for a second, picture given up");
-            G->eyes = 1;                  /* who knows what the right eye has */
+            if (G->kind == N3DS_DEEP)
+                G->kind = N3DS_FLAT;      /* who knows what the right eye has */
             on_copied(NULL);
         }
 }
@@ -310,6 +318,7 @@ int PAL_Gpu_Open(void)
         }
         G->slider = model != CFG_MODEL_2DS && model != CFG_MODEL_N2DSXL;
     }
+    G->canWide = n3ds_panel_kind() == N3DS_PANEL_SEPARATE;        /* libctru's gfx.h: not on an Old 2DS, but on a New 2DS XL */
     if (n3ds_single_panel_backlight()) {
         PAL_Log(n3ds_panel_kind() == N3DS_PANEL_SHARED
                     ? "screen: Old 2DS shares one LCD panel; bottom backlight must stay lit"
@@ -369,6 +378,9 @@ void PAL_Gpu_Close(void)
     G = NULL;
 }
 
+/* How far up the slider is; a 2DS has none. */
+static float slider(void) { return G->slider && n3ds_top_right(2) != NULL ? osGet3DSliderState() : 0.0f; }
+
 int PAL_Gpu_Info(pal_gpu_info *out)
 {
     if (G == NULL)
@@ -381,7 +393,8 @@ int PAL_Gpu_Info(pal_gpu_info *out)
     out->hand[0] = G->hand[0];
     out->hand[1] = G->hand[1];
     out->hand[2] = G->hand[2];
-    out->depth = G->slider && n3ds_top_right(2) != NULL ? osGet3DSliderState() : 0.0f;
+    out->depth = slider();
+    out->wide = G->canWide;
     /* PORT DECISION, the owner's: 256 on an Old 3DS, 512 on a New one, which has more memory */
     out->side = n3ds_large() ? 512 : 256;
     out->spare = n3ds_large() ? out->bytes - (12 << 20) : 1 << 20;
@@ -807,8 +820,9 @@ static const pal_gpu_draw *next_draw(const pal_gpu_picture *p, const pal_gpu_dra
 
 /* The picture's eye, moved `aside` to the right. The planes of both eyes meet the screen's in the same place, so what
  * lies there is seen alike by both, and nothing is turned. Only clipx knows of it: the rest is as for the middle.
+ * A wide picture takes the room of both; that the panel's lines are half as high then is all there is to it.
  * Returns the first draw, which it has made. */
-static const pal_gpu_draw *begin_eye(const pal_gpu_picture *p, int eye, float aside)
+static const pal_gpu_draw *begin_eye(const pal_gpu_picture *p, int eye, float aside, int wide)
 {
     const float a = p->near / (p->far - p->near), b = -p->near * p->far / (p->far - p->near);
     const float turn = aside != 0.0f ? aside / p->focus : 0.0f;
@@ -818,7 +832,10 @@ static const pal_gpu_draw *begin_eye(const pal_gpu_picture *p, int eye, float as
 
     for (i = 0; i < 3; i++)
         across[i] = p->right[i] + turn * p->forward[i];
-    C3D_SetViewport(0, (1 - eye) * W, H, W);               /* it counts from the end of the memory */
+    if (wide)
+        C3D_SetViewport(0, 0, H, 2 * W);
+    else
+        C3D_SetViewport(0, (1 - eye) * W, H, W);           /* it counts from the end of the memory */
     C3D_BindProgram(&G->program);
     C3D_CullFace(GPU_CULL_NONE);
     C3D_DepthMap(true, -1.0f, 0.0f);
@@ -870,7 +887,9 @@ static int room(ptrdiff_t words)
 static void draw(void *unused)
 {
     const pal_gpu_picture *p = &G->picture;
-    const int eyes = p->apart > 0.0f && p->focus > 0.0f && n3ds_top_right(2) != NULL ? 2 : 1;
+    const int wide = G->wide;             /* PAL_Gpu_Show has set it, and waits for this before it does again */
+    const int eyes = !wide && p->apart > 0.0f && p->focus > 0.0f && n3ds_top_right(2) != NULL ? 2 : 1;
+    const int lines = wide ? 2 * W : eyes * W;
     const int over = p->over != NULL && p->overWidth <= OVER_W && p->overHeight <= OVER_H && p->overWidth % 8 == 0 &&
                      p->overHeight % 8 == 0;
     const u32 *from = NULL, *to = NULL;
@@ -894,10 +913,10 @@ static void draw(void *unused)
     if (over)
         make_over(p);
     i = n3ds_top_take();
-    G->eyes = eyes;
+    G->kind = wide ? N3DS_WIDE : eyes > 1 ? N3DS_DEEP : N3DS_FLAT;
     G->buffer = i;
     one = G->target->frameBuf;
-    one.height = (u16)(eyes * W);
+    one.height = (u16)lines;
     C3D_FrameBufClear(&one, C3D_CLEAR_ALL, 0x000000ff, 0);
     C3D_FrameDrawOn(G->target);
     for (n = 0; n < eyes; n++) {
@@ -905,10 +924,10 @@ static void draw(void *unused)
         const pal_gpu_draw *first;
 
         if (n == 1 && !room(to - from)) {
-            G->eyes = 1;                  /* no room for the other eye: this picture is flat */
+            G->kind = N3DS_FLAT;          /* no room for the other eye: this picture is flat */
             break;
         }
-        first = begin_eye(p, n, side * p->apart);
+        first = begin_eye(p, n, side * p->apart, wide);
         if (n == 0) {
             from = written();
             rest_of_eye(p, first, over);
@@ -924,8 +943,8 @@ static void draw(void *unused)
         }
     }
     G->longest = C3D_GetCmdBufUsage() > G->longest ? C3D_GetCmdBufUsage() : G->longest;
-    C3D_SyncDisplayTransfer((u32 *)G->target->frameBuf.colorBuf, GX_BUFFER_DIM(H, eyes * W), (u32 *)n3ds_top_buffer(i),
-                            GX_BUFFER_DIM(H, eyes * W),
+    C3D_SyncDisplayTransfer((u32 *)G->target->frameBuf.colorBuf, GX_BUFFER_DIM(H, lines), (u32 *)n3ds_top_buffer(i),
+                            GX_BUFFER_DIM(H, lines),
                             GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                 GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) |
                                 GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB565) |
@@ -951,6 +970,19 @@ void PAL_Gpu_Wait(void)
     }
 }
 
+/* Is the next picture a wide one? Not at the slider's first twitch: it has to stay for some pictures. */
+static void choose_width(const pal_gpu_picture *p)
+{
+    const int want = p->wide && G->canWide && slider() <= DOWN;
+
+    G->steady = want != G->wide ? G->steady + 1 : 0;
+    if (G->steady < STEADY)
+        return;
+    G->wide = want;
+    G->steady = 0;
+    PAL_Log(want ? "GPU: 800 dots across" : "GPU: 400 dots across");
+}
+
 void PAL_Gpu_Show(const pal_gpu_picture *p)
 {
     if (G == NULL || PAL_Video_Away())
@@ -961,6 +993,7 @@ void PAL_Gpu_Show(const pal_gpu_picture *p)
         return;                           /* the chip may be gone for good (closing() in pal_n3ds.c) */
     old_out();
     count_memory();
+    choose_width(p);
     G->picture = *p;
     G->showing = 1;
     G->given = PAL_Time_Seconds();
@@ -970,19 +1003,20 @@ void PAL_Gpu_Show(const pal_gpu_picture *p)
 int PAL_Gpu_ReadPixels(uint8_t *rgb, int w, int h)
 {
     const u16 *from;
-    int        x, y;
+    int        x, y, wide;
 
     if (G == NULL || w != W || h != H)
         return 0;
     PAL_Gpu_Wait();
     n3ds_gpu_idle();
-    from = n3ds_top_newest();             /* also one that the software has made: a movie's */
+    from = n3ds_top_newest(&wide);       /* also one that the software has made: a movie's */
     if (from == NULL)
         return 0;
-    GSPGPU_InvalidateDataCache(from, W * H * sizeof *from);
+    wide = wide ? 2 : 1;                  /* of a wide one every other column */
+    GSPGPU_InvalidateDataCache(from, (u32)wide * W * H * sizeof *from);
     for (y = 0; y < H; y++)
         for (x = 0; x < W; x++, rgb += 3) {
-            const u16 c = from[x * H + H - 1 - y];
+            const u16 c = from[x * wide * H + H - 1 - y];
 
             rgb[0] = (u8)((c >> 11) * 255 / 31);
             rgb[1] = (u8)((c >> 5 & 63) * 255 / 63);

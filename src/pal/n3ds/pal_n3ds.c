@@ -336,7 +336,7 @@ static struct {
     LightEvent room;                     /* a ready picture has been sent */
     Pace       pace;
     u16       *buffer[3], *right[3];     /* for both eyes or the left, and for the right */
-    int        deep[3];                  /* there is a picture for each eye */
+    int        kind[3];                  /* N3DS_FLAT and so on */
     int        newest;                   /* the last one that was finished, -1 = none */
     unsigned   bank;                     /* the system keeps two; it is given the other one each time */
     int        up;
@@ -370,13 +370,16 @@ void n3ds_flush(const void *p, u32 size)
 /* The mode gfxPresentFramebuffer uses for a buffer in linear memory without the 3D effect. */
 #define TOP_MODE (GSP_RGB565_OES | BIT(6) | BIT(8))
 #define TOP_MODE_DEEP (GSP_RGB565_OES | BIT(5) | BIT(8))         /* and with it */
+#define TOP_MODE_WIDE (GSP_RGB565_OES | BIT(8))                  /* and after gfxSetWide: 800 lines of half the height */
 
 /* With top.lock held. */
 static void top_send(int i)
 {
+    static const u32 mode[] = { [N3DS_FLAT] = TOP_MODE, [N3DS_DEEP] = TOP_MODE_DEEP, [N3DS_WIDE] = TOP_MODE_WIDE };
+
     top.bank ^= 1u;
-    gspPresentBuffer(GSP_SCREEN_TOP, top.bank, top.buffer[i], top.deep[i] ? top.right[i] : top.buffer[i],
-                     TOP_H * sizeof (u16), top.deep[i] ? TOP_MODE_DEEP : TOP_MODE);
+    gspPresentBuffer(GSP_SCREEN_TOP, top.bank, top.buffer[i], top.kind[i] == N3DS_DEEP ? top.right[i] : top.buffer[i],
+                     TOP_H * sizeof (u16), mode[top.kind[i]]);
 }
 
 /* In libctru's event thread, at every refresh. */
@@ -812,7 +815,7 @@ static void present_top(void)
         }
     }
     n3ds_flush(dst, TOP_W * TOP_H * sizeof *dst);
-    n3ds_top_ready(buffer, 0);
+    n3ds_top_ready(buffer, N3DS_FLAT);
 }
 
 #define BOTTOM_W 320
@@ -955,12 +958,16 @@ int n3ds_top_take(void)
     return i;
 }
 
-u16 *n3ds_top_newest(void) { return top.newest >= 0 ? top.buffer[top.newest] : NULL; }
+u16 *n3ds_top_newest(int *wide)
+{
+    *wide = top.newest >= 0 && top.kind[top.newest] == N3DS_WIDE;
+    return top.newest >= 0 ? top.buffer[top.newest] : NULL;
+}
 
-void n3ds_top_ready(int i, int deep)
+void n3ds_top_ready(int i, int kind)
 {
     LightLock_Lock(&top.lock);
-    top.deep[i] = deep;
+    top.kind[i] = kind;
     top.newest = i;
     pace_ready(&top.pace, i);
     LightLock_Unlock(&top.lock);
@@ -1089,6 +1096,30 @@ int PAL_Input_Touch(int *x, int *y)
     return 1;
 }
 
+/* libctru gives the keyboard the picture that is on the screen as its background, and takes it for 400 columns: of a wide one
+ * that would be the left half. So the last one is shown once more, two columns made one. */
+static void top_narrow(void)
+{
+    int        wide, i, n;
+    const u16 *from = n3ds_top_newest(&wide);
+    u16       *to;
+
+    if (!wide || g_quit)
+        return;
+    GSPGPU_InvalidateDataCache(from, 2u * TOP_W * TOP_H * sizeof *from);
+    i = n3ds_top_take();
+    to = top.buffer[i];
+    for (n = 0; n < TOP_W * TOP_H; n++) {
+        const u16 a = from[n / TOP_H * 2 * TOP_H + n % TOP_H], b = from[(n / TOP_H * 2 + 1) * TOP_H + n % TOP_H];
+
+        to[n] = (u16)((a & b) + ((a ^ b) >> 1 & 0x7bef));       /* the mean of each of the three */
+    }
+    n3ds_flush(to, TOP_W * TOP_H * sizeof *to);
+    n3ds_top_ready(i, N3DS_FLAT);
+    for (n = 0; n < 4; n++)              /* one until it is sent, one until it is there; 30 a second */
+        gspWaitForVBlank();
+}
+
 /* Every picture is on the screen, and nothing goes on behind this thread's back. */
 static void board_before(void)
 {
@@ -1096,6 +1127,7 @@ static void board_before(void)
     jobs_wait();
     n3ds_gpu_idle();
     top_wait();
+    top_narrow();
 }
 
 /* What the keyboard was closed with, a touch or a button, is no press for the game. */
