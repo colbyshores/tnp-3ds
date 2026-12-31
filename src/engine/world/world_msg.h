@@ -85,10 +85,6 @@ void World_ResetMessages(struct World *w);
  * after advancing the clock and before the actor sweep. */
 void World_BeginFrame(struct World *w, float dt);
 
-/* PORT: for engine_rules.c. `before` sees each message (type 0 = a think) before the actor's script does: 0 = it is nothing
- * to him, 1 = `after` is to be called when the script has run, -1 = the script does not get it. NULL = nobody looks. */
-void World_SetMessageHook(int (*before)(struct World *w, int slot, int type), void (*after)(struct World *w, int slot));
-
 /* Run the actor's messages/think for this frame. Returns 1 when the rest of its
  * per-frame work (animation) should run, 0 when the actor died. */
 int World_PumpEntity(struct World *w, int slot);

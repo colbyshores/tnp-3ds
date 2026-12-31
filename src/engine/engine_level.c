@@ -55,7 +55,6 @@
 #include "console/ui.h"
 #include "engine_frame.h"
 #include "engine_players.h"
-#include "engine_rules.h"
 #include "engine_subsystems.h"
 #include "engine_update.h"
 #include "entity/entity.h"
@@ -835,7 +834,6 @@ static int enter_level(World *w, EntityPool *pool, const char *name, const char 
     if (!swap_map(w, name))
         return 0;
     pdd_shut();
-    EngineRules_LevelStarts(w);
     (void)World_SpawnLevelEx(w, Engine_Map(), pool, Engine_LevelName(), g_from,
                              save != NULL ? WORLD_SPAWN_NO_POST | WORLD_SPAWN_NO_ACTORS : 0u,
                              &stats);

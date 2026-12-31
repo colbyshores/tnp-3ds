@@ -109,15 +109,12 @@ static const menu_item k_hosting[HOST_ROWS] = {
     SPN("Computer Players:", "host_bots", 7, 1, 2),
     ACT("Back", "")
 };
-static const char *const k_onoff[] = { "OFF", "ON" };
 /* Options (menu-ui.md §2.5, 0x505AA0): three submenu items in retail order,
- * plus this lane's Back (retail pops the parent chain on Escape), and before it
- * PORT DECISION: the remastered rules (engine_rules.h). */
+ * plus this lane's Back (retail pops the parent chain on Escape). */
 static const menu_item k_opts[] = {
     { "Controls", "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
     { "Audio",    "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
     { "Video",    "", 0, 0.0f, 0.0f, 0.0f, NULL, 0.0f },
-    CHC("Remastered Rules", "remastered_rules", 1, k_onoff, 0),
     ACT("Back", "")
 };
 /*
@@ -193,6 +190,7 @@ static const menu_item k_video[] = {
     ACT("Back", "")
 };
 static const char *const k_style[] = { "CLASSIC", "DEEP" };
+static const char *const k_onoff[] = { "OFF", "ON" };
 static const menu_item k_video_chip[] = {
     CHC("Light",            "gpu_light",    1, k_light, 1),
     CHC("Shadows",          "gpu_shadows",  1, k_shadows, 1),
@@ -290,7 +288,6 @@ static uint8_t    *g_cells;             /* g_font's glyphs on their 8x8 cells */
  * cvars (and re-seeds Blit Overlays from the renderer globals when the Video
  * menu opens, 0x444820); this lane cannot read cvars, so it seeds from the
  * retail defaults and is corrected by Menu_SetItemValue. */
-static float v_opts[NELEMS(k_opts)];
 static float v_controls[NELEMS(k_controls)];
 static float v_audio[NELEMS(k_audio)];
 static float v_video[NELEMS(k_video)];
@@ -331,7 +328,6 @@ static const menu_item *items(int *count)
 static float *screen_values(int *count)
 {
     switch (g_screen) {
-    case MENU_OPTIONS:  *count = NELEMS(k_opts);     return v_opts;
     case MENU_CONTROLS: *count = NELEMS(k_controls); return v_controls;
     case MENU_AUDIO:    *count = NELEMS(k_audio);    return v_audio;
     case MENU_VIDEO:
@@ -352,7 +348,6 @@ static void seed_screen(const menu_item *items, float *vals, int n)
 
 static void seed_values(void)
 {
-    seed_screen(k_opts, v_opts, NELEMS(k_opts));
     seed_screen(k_controls, v_controls, NELEMS(k_controls));
     seed_screen(k_audio, v_audio, NELEMS(k_audio));
     seed_screen(k_video, v_video, NELEMS(k_video));
@@ -795,7 +790,7 @@ int Menu_ItemGreyed(int index)
         return !in_game();
     if (g_screen == MENU_LOAD)
         return index >= 0 && index < LOAD_ROWS && !g_slotUsed[index];
-    if (g_screen == MENU_OPTIONS || (g_screen == MENU_MODES && index == 0))
+    if (g_screen == MENU_MODES && index == 0)
         return 0;                         /* its note is only a note */
     return Menu_ItemNote(index)[0] != '\0';
 }
@@ -807,8 +802,6 @@ const char *Menu_ItemNote(int index)
 
     if (v == NULL || index < 0 || index >= n)
         return "";
-    if (g_screen == MENU_OPTIONS && v[index].type == 4)
-        return in_game() ? "Counts from the next level on" : "A locked terminal warns before the guards come";
     if (g_screen == MENU_AUDIO && strncmp(v[index].cmd, "CD_", 3) == 0 &&
         (g_host.cdPresent == NULL || !g_host.cdPresent()))
         return "No music CD: the MIDI score plays";
@@ -1230,7 +1223,6 @@ static void activate(void)
         if (g_sel == 0) { g_screen = MENU_CONTROLS; g_sel = 0; }
         else if (g_sel == 1) { g_screen = MENU_AUDIO; g_sel = 0; }
         else if (g_sel == 2) { g_screen = MENU_VIDEO; g_sel = 0; }
-        else if (g_sel < n - 1) { if (v != NULL) activate_value_item(&v[g_sel]); }
         else { g_screen = MENU_MAIN; g_sel = MAIN_OPTIONS; }
         break;
     case MENU_CONTROLS:

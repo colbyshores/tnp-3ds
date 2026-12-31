@@ -91,7 +91,6 @@
 #include "engine_demo.h"
 #include "engine_flic.h"
 #include "engine_players.h"
-#include "engine_rules.h"
 #include "engine_second.h"
 #include "engine_level.h"
 #include "engine_script.h"
@@ -1458,7 +1457,6 @@ int Engine_SpawnWorldEntities(void)
     engine_register_rule_cvars();
     engine_sync_naturals();
     engine_hook_level();
-    EngineRules_LevelStarts(&g_world);
     if (g_scripts_rpc != NULL) {
         /* Retail level start: pre services, each actor created and constructed in
          * map order, post services (world_level.h). */
@@ -2398,9 +2396,6 @@ int CON_Init(void)
     (void)Console_AddVariable("RULE_SKILL", 2.0f, 0.0f, 3.0f,
                               CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     (void)Console_AddVariable("RULE_HANDICAP", 0.0f, 0.0f, 100.0f,
-                              CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
-    /* The port's own: engine_rules.h */
-    (void)Console_AddVariable("remastered_rules", 0.0f, 0.0f, 1.0f,
                               CON_FLAG_CLAMP | CON_FLAG_ARCHIVE, NULL, NULL);
     /* SV_RegisterPlayerCmdVars 0x44d5d0: the player_ai script's command block. */
     (void)Console_AddVariable("p_CmdForward",     0.0f, -2000.0f, 2000.0f, 0, NULL, NULL);
