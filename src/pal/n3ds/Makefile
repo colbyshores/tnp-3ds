@@ -127,7 +127,7 @@ $(OUT)/n3ds/%.o: %.cpp $(OUT)/tnp_version.h
 	$(CC) $(CXXFLAGS) -Wall -Wextra $(INCS) -MMD -MP -c $< -o $@
 $(OUT)/n3ds/updater_3ds.o: $(UPDATER)/src/updater_3ds.cpp
 	@mkdir -p $(dir $@)
-	$(CC) $(CXXFLAGS) -w -c $< -o $@
+	$(CC) $(CXXFLAGS) -w -MMD -MP -c $< -o $@
 $(OUT)/n3ds/%.o: %.c
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) $(INCS) -MMD -MP -c $< -o $@
