@@ -17,7 +17,7 @@ Needs devkitARM + libctru. There are three ways to have it on the console:
 
 - **`tnp.cia`**, to install: complete. `make cia` puts your copy's packs, movies, music and recordings and the HD textures inside
   (`GAME=` directory, default `TC/`; `make romfs` alone makes the folder that goes in). Nothing has to be copied to the card.
-- **`public/tnp.cia`**, to install: the program alone, the one that is published. It reads the game from `sdmc:/3ds/tnp/`: `TNP.VPK` and
+- **`public/tnp.cia`**, to install: the program alone. It reads the game from `sdmc:/3ds/tnp/`: `TNP.VPK` and
   `MAPS.VPK`, and if they are there `DEMO1.DEM` to `DEMO3.DEM`, `AVIS/`, `Music/` and `Textures/`. If the first two are missing it says so. It is
   the same title as the complete one: installing one replaces the other.
 - **`tnp.3dsx`**, for the Homebrew Launcher: the program alone, with the same files on the card.
@@ -58,13 +58,12 @@ because they would be read from the file that is being replaced. Saved games and
 `src/pal/n3ds/pal_n3ds_update.cpp` is the console's side, `src/engine/engine_update.c` the menu's. While it is up it takes 4.1 MB, so it goes as
 soon as there is nothing to offer, before a level is loaded and before a network game.
 
-For a release: raise `src/pal/n3ds/VERSION` (`1.01`; the counter goes to 15, then `2.00`), commit, `make public`, install that file on a console and
+For a release: raise `src/pal/n3ds/VERSION` (`1.01`; the counter goes to 15, then `2.00`), commit, `make cia`, install that file on a console and
 start it, then
 
 ```
-ia upload tnp-3ds build/public/tnp.cia --remote-name=tnp.cia
+ia upload tnp-3ds build/tnp.cia --remote-name=tnp.cia
 ia metadata tnp-3ds --modify version:1.01            # only when the file is there
-gh release create v1.01 build/public/tnp.cia
 ```
 
 The console refuses a version that is not newer, and the build checks that the file has the number in `VERSION`.

@@ -59,8 +59,8 @@ With devkitPro's `3ds-dev`, `3ds-curl` and `3ds-mbedtls`, and [makerom](https://
 
 ```
 make -C src/pal/n3ds            # the .3dsx for the Homebrew Launcher
-make -C src/pal/n3ds public     # the .cia without the game's files, as published
-make -C src/pal/n3ds cia        # a .cia with your copy of the game inside
+make -C src/pal/n3ds public     # the .cia without the game's files
+make -C src/pal/n3ds cia        # the .cia with the game's files inside, as published
 ```
 
 [docs/PORT-3DS.md](docs/PORT-3DS.md) has the details, [docs/MULTIPLAYER.md](docs/MULTIPLAYER.md) network games, `tools/run_tests.sh` runs the tests.
