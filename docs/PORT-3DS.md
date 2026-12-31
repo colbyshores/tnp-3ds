@@ -59,7 +59,7 @@ because they would be read from the file that is being replaced. Saved games and
 socket arena and a 128 KB stack; a download up to 1.5 MB more), so it goes as soon as there is nothing to offer, before a level is loaded and before a network game.
 
 For a release: raise `src/pal/n3ds/VERSION` (`1.01`; the counter goes to 15, then `2.00`), commit, `make cia`, install that file on a console and
-start it, then
+start it, then run `tools/release.sh`. It makes the complete `tnp.cia` again if something has changed, refuses one without the game's files in it, and does
 
 ```
 ia upload tnp-3ds build/tnp.cia --remote-name=tnp.cia
