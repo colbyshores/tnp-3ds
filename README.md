@@ -4,8 +4,7 @@ A port of *Take No Prisoners* (Raven Software, 1997/98) to the Nintendo 3DS, by 
 study of the original program; the same code also runs on Linux, where it is developed and tested.
 
 > [!IMPORTANT]
-> **You need your own copy of the original PC game.** The download has none of its levels, textures, music or movies; the game reads them
-> from your SD card.
+> **`tnp.cia` is the whole game**, with its levels, textures, music and movies inside: nothing has to be copied to the SD card.
 
 - Stereoscopic 3D, coloured light, and the graphics chip of the Old and the New 3DS
 - The bottom screen has the menu, a live map, weapons, items and the PDD, all of which can be touched
@@ -17,20 +16,18 @@ study of the original program; the same code also runs on Linux, where it is dev
 1. Your console needs custom firmware and [FBI](https://github.com/Steveice10/FBI).
 2. Install `tnp.cia` with FBI, from [archive.org](https://archive.org/details/tnp-3ds) or this repository's
    [releases](https://github.com/colbyshores/tnp-3ds/releases).
-3. Copy these from the folder of your PC game to the SD card, into `3ds/tnp`:
+3. For sound the console needs `3ds/dspfirm.cdc` on the SD card. The homebrew "DSP1" makes it, once.
 
-   | From the PC game | On the SD card | |
-   |---|---|---|
-   | `TNP.VPK`, `MAPS.VPK` | `3ds/tnp/` | needed |
-   | `DEMO1.DEM`, `DEMO2.DEM`, `DEMO3.DEM` | `3ds/tnp/` | what plays behind the menu |
-   | the folder `TNP/AVIS` | `3ds/tnp/AVIS` | the movies |
+The `.3dsx`, and a `.cia` made with `make public`, are the program alone. They read the game from the SD card, from the folder `3ds/tnp`:
 
-4. For sound the console needs `3ds/dspfirm.cdc` on the SD card. The homebrew "DSP1" makes it, once.
+| From the PC game | On the SD card | |
+|---|---|---|
+| `TNP.VPK`, `MAPS.VPK` | `3ds/tnp/` | needed |
+| `DEMO1.DEM`, `DEMO2.DEM`, `DEMO3.DEM` | `3ds/tnp/` | what plays behind the menu |
+| the folder `TNP/AVIS` | `3ds/tnp/AVIS` | the movies |
 
-If a needed file is missing, the game says so when it starts.
-
-The CD's music and the remade HD textures have to be converted first ([docs/PORT-3DS.md](docs/PORT-3DS.md)). Without them the game plays its
-MIDI music and shows its own textures.
+If a needed file is missing, the game says so when it starts. For these two the CD's music and the remade HD textures have to be converted
+first ([docs/PORT-3DS.md](docs/PORT-3DS.md)). Without them the game plays its MIDI music and shows its own textures.
 
 ## Updates
 
