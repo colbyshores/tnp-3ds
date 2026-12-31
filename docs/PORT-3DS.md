@@ -45,10 +45,10 @@ of the intro and the flight to the prison.
 
 ## Updates
 
-The published game (`make public`, not the `.3dsx`) looks for a newer version once a start, as the owner's other ports do and with the same
+The installed game (either `.cia`, not the `.3dsx`) looks for a newer version once a start, as the owner's other ports do and with the same
 library (`src/third_party/3ds-updater`): at the archive.org item `tnp-3ds` first, and at the latest release of `colbyshores/tnp-3ds` on
-GitHub only if that has no `tnp.cia` to offer. Without a wireless network or a newer version nothing is said. The complete `tnp.cia` does not
-look, because what is offered has no game in it.
+GitHub only if that has no `tnp.cia` to offer. Without a wireless network or a newer version nothing is said. The complete `tnp.cia`
+takes only what is bigger than the `TNP.VPK` inside it: the program alone would replace it and take the game's files away.
 
 A line under the main menu offers it: **Y** installs, **B** breaks the download off, **A** starts the new version afterwards; touching
 the line does the same. Meanwhile the menu is locked, and while the game is replaced the recording behind the menu and the music stop,

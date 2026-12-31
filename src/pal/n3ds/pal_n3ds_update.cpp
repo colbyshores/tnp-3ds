@@ -19,7 +19,7 @@ extern "C" {
 #include <3ds.h>
 #include <stdio.h>
 #include <string.h>
-#include <unistd.h>
+#include <sys/stat.h>
 
 #define DIR      "sdmc:/3ds/tnp"
 #define ITEM     "tnp-3ds"
@@ -33,6 +33,7 @@ static const UpdaterHostInfo k_host = {
 };
 
 static bool g_up, g_asked, g_failed;    /* asked: the player said yes, so from now on a failure is told */
+static uint64_t g_pack;                 /* of the complete program: the size of the game's pack inside it; 0 = the game is on the card */
 
 /* ---- what the library asks of its host ---- */
 
@@ -98,6 +99,16 @@ static bool wireless(void)
     return wifi != 0;
 }
 
+/* archive.org has the complete program, a release on GitHub may be the program alone. That one would replace the game's files with
+ * nothing, so the complete program takes only what is bigger than its own pack. */
+static bool keeps_the_game(void)
+{
+    UpdaterResult r;
+
+    updater_get_result(&r);
+    return g_pack == 0 || r.size > g_pack;
+}
+
 /* ---- pal.h ---- */
 
 extern "C" void PAL_UpdateCheck(void)
@@ -107,10 +118,9 @@ extern "C" void PAL_UpdateCheck(void)
     if (done || envIsHomebrew())
         return;
     done = true;
-    if (access("romfs:/TNP.VPK", F_OK) == 0) {  /* what is offered has no game in it and would replace the one that has */
-        PAL_Log("UPDATE: version " TNP_VERSION ", complete with the game's files, so no check");
-        return;
-    }
+    struct stat pack;
+    if (stat("romfs:/TNP.VPK", &pack) == 0)
+        g_pack = (uint64_t)pack.st_size;
     if (!wireless()) {
         PAL_Log("UPDATE: version " TNP_VERSION ", no wireless network, so no check");
         return;
@@ -168,6 +178,11 @@ extern "C" pal_update PAL_Update(void)
         u.state = PAL_UPDATE_CHECKING;
         break;
     case UpdaterStatus::UpdateAvailable:
+        if (!g_asked && !keeps_the_game()) {
+            PAL_Log("UPDATE: the newer version comes without the game's files, so it is not offered");
+            PAL_UpdateDrop();
+            break;
+        }
         u.state = g_asked ? PAL_UPDATE_LOADING : PAL_UPDATE_OFFERED;    /* the thread takes a moment to begin */
         break;
     case UpdaterStatus::Downloading: {
